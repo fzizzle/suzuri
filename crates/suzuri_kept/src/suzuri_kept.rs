@@ -6,6 +6,7 @@
 
 pub mod join;
 mod left_behind;
+mod names;
 mod own;
 mod questions;
 mod save;
@@ -27,10 +28,12 @@ pub use unread::Unread;
 
 use anyhow::{Error, Result, bail};
 use chrono::Local;
-use collections::HashSet;
+use collections::{HashMap, HashSet};
 use fs::Fs;
 use futures::{FutureExt as _, future::Shared};
-use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
+use gpui::FutureExt as _;
+use gpui::{App, AppContext as _, Context, Entity, EntityId, EventEmitter, Global, Task};
+use names::Home;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -39,9 +42,9 @@ use std::{
 pub use text::LineEnding;
 use text::Rope;
 
-const SOON: Duration = Duration::from_secs(3);
 /// An agent or a sync that is at work all day changes a note again and again.
 const TIDIED_EVERY: Duration = Duration::from_secs(60 * 60);
+const REPLACED_WITHIN: Duration = Duration::from_secs(2);
 /// Two versions that git put into one file are taken apart by then if another program is at it, or
 /// never will be. Of a sync of this program it is known ([`Store::taking_apart`]).
 const TAKEN_APART: Duration = Duration::from_secs(30);
@@ -55,7 +58,14 @@ pub struct KeptVersions {
     /// The notes for which what their pages were given last was written in another window.
     followed_from_here: HashSet<PathBuf>,
     _tidying: Task<()>,
+    /// A second rename must see every name from the first, even on a closed page.
+    moving: Shared<Task<()>>,
+    pages: HashMap<u64, Page>,
+    recent: HashMap<PathBuf, (std::time::Instant, Vec<EntityId>, PathBuf, Page)>,
 }
+
+type Page = Shared<Task<Option<Home>>>;
+type Move = (Option<EntityId>, PathBuf, PathBuf);
 
 struct GlobalKeptVersions(Entity<KeptVersions>);
 
@@ -65,13 +75,23 @@ pub enum KeptEvent {
     /// A text was kept that nobody was told of yet.
     Kept(Kept),
     /// A note stays as it is on its page, because what is there could not be kept.
-    NotTakenIn { note: PathBuf, error: String },
+    NotTakenIn {
+        note: PathBuf,
+        error: String,
+    },
+    Unavailable,
+    Swapped(HashMap<PathBuf, PathBuf>),
     /// The student knows of these.
     Told(Vec<Kept>),
-    /// What was kept of a note is in another folder now, as the note has another name.
-    Moved { old: PathBuf, new: PathBuf },
+    /// A note has another name now, or its old one again ([`Store::note_of`]).
+    Renamed {
+        folder: PathBuf,
+        note: PathBuf,
+    },
     /// Something else may be asked about this note now.
-    Asked { note: PathBuf },
+    Asked {
+        note: PathBuf,
+    },
 }
 
 impl EventEmitter<KeptEvent> for KeptVersions {}
@@ -93,6 +113,9 @@ impl KeptVersions {
             untold,
             followed_from_here: HashSet::default(),
             _tidying: Task::ready(()),
+            moving: Task::ready(()).shared(),
+            pages: Default::default(),
+            recent: Default::default(),
         });
         cx.set_global(GlobalKeptVersions(this));
     }
@@ -138,35 +161,37 @@ impl KeptVersions {
         self.untold.clone()
     }
 
+    fn emit(event: KeptEvent, cx: &mut App) {
+        if let Some(this) = Self::global(cx) {
+            this.update(cx, |_, cx| cx.emit(event));
+        }
+    }
+
     pub fn tell(kept: Kept, cx: &mut App) {
-        if let Some(this) = Self::global(cx) {
-            this.update(cx, |_, cx| cx.emit(KeptEvent::Kept(kept)));
-        }
+        Self::emit(KeptEvent::Kept(kept), cx)
     }
-
+    pub fn unavailable(cx: &mut App) {
+        Self::emit(KeptEvent::Unavailable, cx)
+    }
     pub fn tell_asked(note: PathBuf, cx: &mut App) {
-        if let Some(this) = Self::global(cx) {
-            this.update(cx, |_, cx| cx.emit(KeptEvent::Asked { note }));
-        }
+        Self::emit(KeptEvent::Asked { note }, cx)
     }
-
     pub fn tell_not_taken_in(note: PathBuf, error: &Error, cx: &mut App) {
         let error = error.root_cause().to_string();
-        if let Some(this) = Self::global(cx) {
-            this.update(cx, |_, cx| cx.emit(KeptEvent::NotTakenIn { note, error }));
-        }
+        Self::emit(KeptEvent::NotTakenIn { note, error }, cx)
     }
 
     /// A page is to show `new`, the text that its file has now. Before that, what goes from the page
-    /// is kept. If that fails the page is to stay as it is, and the windows are told.
+    /// is kept, and so is another version that was asked about, if it is gone by this. If that fails
+    /// the page is to stay as it is, and the windows are told.
     pub fn keep_before_reload(
         note: PathBuf,
         page: Rope,
         new: String,
         cx: &App,
-    ) -> Task<Result<Option<Kept>>> {
+    ) -> Task<Result<Vec<Kept>>> {
         let Some((store, fs)) = Self::store(cx).filter(|_| is_note(&note)) else {
-            return Task::ready(Ok(None));
+            return Task::ready(Ok(Vec::new()));
         };
         let executor = cx.background_executor().clone();
         let keep = cx.background_spawn({
@@ -187,9 +212,9 @@ impl KeptVersions {
                 }
                 let is_from_here = store.is_from_here(fs, &note, &page, &new).await;
                 let gone = store.keep_before(fs, &note, &page, &new, Why::GaveWay);
-                let mut kept = gone.await?;
+                let mut kept = Vec::from_iter(gone.await?);
                 match store.ask_about(fs, &note, None, &new).await {
-                    Ok(asked_about) => kept = kept.or(asked_about),
+                    Ok(asked_about) => kept.extend(asked_about),
                     // It stays noted down, and is looked at again.
                     Err(error) => log::error!("{:?} is not kept yet: {error:#}", note),
                 }
@@ -229,28 +254,187 @@ impl KeptVersions {
         Self::global(cx).is_some_and(|this| this.read(cx).followed_from_here.contains(note))
     }
 
-    /// Unless the old name still has a file.
-    pub fn note_moved(old: PathBuf, new: PathBuf, cx: &mut App) {
-        let Some((store, fs)) = Self::store(cx) else {
-            return;
-        };
-        cx.spawn(async move |cx| {
-            // Its file can have been put aside, and another is laid in its place.
-            cx.background_executor().timer(SOON).await;
-            if fs.is_file(&old).await {
-                return;
+    /// A page carries the home it saw, even when the file watcher reports late.
+    pub fn observe<T: 'static>(page: &Entity<T>, name: PathBuf, cx: &mut App) {
+        if let Some(this) = Self::global(cx).filter(|_| is_note(&name)) {
+            this.update(cx, |this, cx| {
+                let (store, fs) = (this.store.clone(), this.fs.clone());
+                let moving = this.moving.clone();
+                let read = cx.background_spawn(async move {
+                    // The history that belongs to this name can still have another one.
+                    moving.await;
+                    let fs = fs.as_ref();
+                    let _lock = store.naming(fs).await.ok()?;
+                    store.on_open(fs, &name).await.ok()?.into_iter().next()
+                });
+                let id = page.entity_id().as_u64();
+                if this.pages.insert(id, read.shared()).is_none() {
+                    cx.observe_release(page, move |this, _, _| {
+                        this.pages.remove(&id);
+                    })
+                    .detach();
+                }
+            });
+        }
+    }
+
+    pub fn moved(moves: impl IntoIterator<Item = Move>, cx: &mut App) {
+        if let Some(this) = Self::global(cx) {
+            this.update(cx, |this, cx| this.follow(moves, cx));
+        }
+    }
+
+    pub fn comes_back(name: &Path, cx: &mut App) -> Option<Vec<EntityId>> {
+        Self::global(cx)?.update(cx, |this, cx| {
+            let (until, pages, from, _) = this.recent.remove(name)?;
+            if cx.background_executor().now() >= until {
+                return None;
             }
-            match store.note_moved(fs.as_ref(), &old, &new).await {
-                Ok(true) => cx.update(|cx| {
-                    if let Some(this) = Self::global(cx) {
-                        this.update(cx, |_, cx| cx.emit(KeptEvent::Moved { old, new }));
-                    }
-                }),
-                Ok(false) => {}
-                Err(error) => log::error!("what is kept of {new:?} has its old name: {error:#}"),
-            }
+            this.follow([(pages.first().copied(), from, name.into())], cx);
+            Some(pages)
         })
-        .detach();
+    }
+
+    fn follow(&mut self, moves: impl IntoIterator<Item = Move>, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        self.recent.retain(|_, (until, ..)| *until > now);
+        let mut batch = Vec::new();
+        let mut leaving = HashMap::default();
+        for (page, old, new) in moves {
+            if old == new || !is_note(&old) {
+                continue;
+            }
+            let slot = page.and_then(|id| self.pages.get_mut(&id.as_u64()));
+            if let Some((_, pages, to, next)) = self.recent.get_mut(&old)
+                && *to == new
+            {
+                pages.extend(page);
+                if let Some(slot) = slot {
+                    *slot = next.clone();
+                }
+                continue;
+            }
+            let (send, read) = futures::channel::oneshot::channel();
+            let next = cx.background_spawn(async move { read.await.ok() }).shared();
+            let before = slot.map(|t| std::mem::replace(t, next.clone()));
+            let until = now + REPLACED_WITHIN;
+            let report = (until, Vec::from_iter(page), new.clone(), next);
+            self.recent.insert(old.clone(), report);
+            leaving.insert(old.clone(), new.clone());
+            batch.push((before, old, new, send));
+        }
+        if batch.is_empty() {
+            return;
+        }
+        let linked = leaving.values().any(|to| leaving.contains_key(to));
+        if linked {
+            cx.emit(KeptEvent::Swapped(leaving.clone()));
+        } else {
+            batch.sort_by_key(|(before, ..)| before.is_none());
+        }
+        let (store, fs) = (self.store.clone(), self.fs.clone());
+        let previous = self.moving.clone();
+        let moving = cx.spawn(async move |_, cx| {
+            previous.await;
+            let fs = fs.as_ref();
+            let mut sources = Vec::new();
+            for (before, old, new, send) in batch {
+                let seen = futures::future::OptionFuture::from(before).await.flatten();
+                sources.push((seen, old, new, send));
+            }
+            let moved = async {
+                let mut lock = Some(store.naming(fs).await?);
+                let homes = store.all_homes(fs).await?;
+                for (seen, old, new, send) in sources {
+                    // A chain or swap must finish before any of its names can be used again.
+                    let _turn = if linked {
+                        None
+                    } else {
+                        Some(match lock.take() {
+                            Some(first) => first,
+                            None => store.naming(fs).await?,
+                        })
+                    };
+                    let open = seen.is_some();
+                    let from = seen.unwrap_or_else(|| Store::at(&homes, &old).remove(0));
+                    if from.name != old {
+                        send.send(from).ok();
+                        continue;
+                    }
+                    let displace = !leaving.contains_key(&new);
+                    let to = Store::at(&homes, &new);
+                    if !open && !store.known(fs, &from).await && !store.known(fs, &to[0]).await {
+                        continue;
+                    }
+                    let target = store.with_homes(to);
+                    let result = target.bind(fs, Some(&from), &new, displace).await;
+                    if result.is_err() {
+                        cx.update(Self::unavailable);
+                    }
+                    let home = store.read_home(fs, from.folder.clone()).await;
+                    if home.name != new {
+                        send.send(from).ok();
+                        continue;
+                    }
+                    let folder = store.folder_of(&home);
+                    send.send(home).ok();
+                    cx.update(|cx| {
+                        for k in result.into_iter().flatten() {
+                            Self::tell(k, cx);
+                        }
+                        Self::emit(KeptEvent::Renamed { folder, note: new }, cx);
+                    });
+                }
+                anyhow::Ok(())
+            }
+            .await;
+            if moved.is_err() {
+                cx.update(Self::unavailable);
+            }
+        });
+        self.moving = moving.shared();
+    }
+
+    pub fn for_save(
+        &mut self,
+        page: u64,
+        note: PathBuf,
+        new: bool,
+        cx: &App,
+    ) -> Task<Result<(Store, bool, Vec<Kept>)>> {
+        if new {
+            self.recent.remove(&note);
+        }
+        let seen = self.pages.get(&page).cloned();
+        // The note that had this name before takes its history along first.
+        let moving = new.then(|| self.moving.clone());
+        let executor = cx.background_executor().clone();
+        let (store, fs) = (self.store.clone(), self.fs.clone());
+        cx.background_spawn(async move {
+            let fs = fs.as_ref();
+            let mut kept = Vec::new();
+            let check = async {
+                let (seen, _lock) = async {
+                    let seen = futures::future::OptionFuture::from(seen.filter(|_| !new)).await;
+                    futures::future::OptionFuture::from(moving).await;
+                    anyhow::Ok((seen.flatten(), store.naming(fs).await?))
+                }
+                .with_timeout(Duration::from_secs(1), &executor)
+                .await??;
+                if new || seen.as_ref().is_some_and(|home| home.name != note) {
+                    kept = store.bind(fs, seen.as_ref(), &note, true).await?;
+                }
+                anyhow::Ok((seen, store.homes(fs, &note).await?))
+            }
+            .await;
+            let Ok((seen, homes)) = check else {
+                return Ok(((*store).clone(), false, kept));
+            };
+            if seen.is_some_and(|home| home.folder != homes[0].folder) {
+                bail!("This name belongs to another note. Try again or Save As.");
+            }
+            Ok((store.with_homes(homes), true, kept))
+        })
     }
 
     /// The marks are taken from the files, so that nobody is told again after a restart.

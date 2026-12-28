@@ -371,15 +371,12 @@ impl Keeper {
             TwoVersions::show(versions, cx);
         }
         if note.path != path {
-            let old = std::mem::replace(&mut note.path, path.clone());
+            note.path = path.clone();
             if let Some(arrivals) = &note.arrivals {
                 arrivals.update(cx, |arrivals, _| arrivals.note_moved(path.clone()));
             }
             if let Some(versions) = &note.two_versions {
-                versions.update(cx, |versions, _| versions.note_moved(path.clone()));
-            }
-            if let Some((old, new)) = old.zip(path) {
-                KeptVersions::note_moved(old, new, cx);
+                versions.update(cx, |versions, cx| versions.note_moved(path, cx));
             }
         }
         if note.is_busy {

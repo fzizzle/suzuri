@@ -3,7 +3,7 @@
 
 use crate::{
     join,
-    store::{Kept, Store, Why, hash, names_in, remove},
+    store::{Kept, Store, WRITING, Why, hash, names_in, remove},
 };
 use anyhow::Result;
 use fs::Fs;
@@ -31,7 +31,7 @@ pub(crate) async fn clean(
     }
     for (note, aside) in store.put_aside_before(fs).await? {
         let Some(_writing) = fs
-            .try_lock_file(&store.writing(&note), fs::FileLockKind::Exclusive)
+            .try_lock_file(&aside.with_file_name(WRITING), fs::FileLockKind::Exclusive)
             .await?
         else {
             continue;
@@ -51,7 +51,11 @@ pub(crate) async fn clean(
         if let Err(error) = recover.await {
             // On a full disk the copy itself can still be read. Leave it for the next start.
             log::error!("could not keep the copy at {aside:?}: {error:#}");
-            pending.push(Kept { note, path: aside });
+            pending.push(Kept {
+                note,
+                path: aside,
+                is_left: false,
+            });
             continue;
         }
         if let Err(error) = remove(fs, &aside).await {
