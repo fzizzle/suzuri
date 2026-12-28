@@ -76,9 +76,10 @@ enum Place {
     Tab, Preview, Embed, Older, ColumnBefore, ColumnAfter, WindowBefore, WindowAfter, Linked,
     Renamed, PrintOffered, MenuAfter, CopyLatex, CellCopy, Dragged, Outline, Replaced,
     FoundNext, SelectedAll, Finder, Canvas, OutlineWindow, ReplacedEverywhere,
+    FoundInOlder, OlderRenamed,
     // These are open, or selected, when the cover is laid.
     LineLaid, LookLaid, MenuLaid, RowLaid, FoundLaid, OutlineLaid, PathLaid,
-    ReplacedLaid,
+    ReplacedLaid, OlderLaid,
     // The cover was laid and is lifted again.
     FoundAgain,
 }
@@ -96,6 +97,9 @@ fn may_show(cover: Cover, place: Place) -> &'static [&'static str] {
         (C::GoodNight, P::Embed) => &WORDS,
         // A note with a cover is left out of results and quotations, all of it.
         (_, P::FoundEverywhere | P::FoundThroughLink | P::Finder | P::Embed) => &["papaya"],
+        // So is an older version of it. Only what is open is searched there.
+        (C::None, P::FoundInOlder) => ALL,
+        (_, P::FoundInOlder) => NOTHING,
         // Nor is it written in.
         (_, P::ReplacedEverywhere | P::ReplacedLaid) => &["papaya"],
         (C::Sheet | C::Exam | C::Paper, P::Canvas) => NOTHING,
@@ -137,8 +141,10 @@ fn may_show(cover: Cover, place: Place) -> &'static [&'static str] {
         (_, P::Tab | P::PrintOffered) if cover != C::GoodNight => &["walnut"],
         // Nothing is given from a page that is only read.
         (C::Exam | C::Paper, P::Cut | P::Replaced) => NOTHING,
+        // Where its passages went is not known in another version.
+        (C::Sheet | C::Exam | C::Paper, P::Older | P::OlderRenamed | P::OlderLaid) => NOTHING,
         // A sheet lies on one view only, and a view opened under it gets one of its own.
-        (C::Sheet, P::Older | P::ColumnBefore | P::WindowBefore | P::Linked) => ALL,
+        (C::Sheet, P::ColumnBefore | P::WindowBefore | P::Linked) => ALL,
         // Good Night is dark over the whole of its window. Another window shows the note, and so
         // does a view that is opened under it.
         (
@@ -170,7 +176,8 @@ fn has_cell(cover: Cover, place: Place) -> bool {
                 | P::CellCopy | P::Dragged | P::Outline | P::LineLaid | P::LookLaid | P::MenuLaid
                 | P::RowLaid | P::FoundLaid | P::OutlineLaid | P::Replaced | P::FoundNext
                 | P::PathLaid | P::SelectedAll | P::Finder | P::OutlineWindow
-                | P::ReplacedEverywhere | P::ReplacedLaid | P::FoundAgain),
+                | P::ReplacedEverywhere | P::ReplacedLaid | P::FoundAgain | P::FoundInOlder
+                | P::OlderRenamed | P::OlderLaid),
         _ => true,
     }
 }
@@ -269,7 +276,10 @@ async fn what_is_covered_shows_nowhere(cover: Cover, cx: &mut TestAppContext) {
         let mut due = may_show(cover, place).to_vec();
         found.sort();
         // A list of results may say a word twice.
-        if matches!(place, Place::FoundEverywhere | Place::FoundThroughLink) {
+        if matches!(
+            place,
+            Place::FoundEverywhere | Place::FoundThroughLink | Place::FoundInOlder
+        ) {
             found.dedup();
         }
         due.sort();

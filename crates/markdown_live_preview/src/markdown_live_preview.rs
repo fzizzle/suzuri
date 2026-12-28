@@ -1157,18 +1157,24 @@ pub fn reveal_source_only_while_focused(
 
 /// Draws an excerpt or an older version of `note` in a read-only editor.
 /// Its pictures and links are those of the note, and no source opens at the cursor.
-/// What covers the note covers it here too.
-pub fn show_version_of(
+pub fn show_version_of(editor: &mut Editor, note: PathBuf, cx: &mut Context<Editor>) {
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.version_of = Some(note);
+    }
+    recompute(editor, cx);
+}
+
+/// [`show_version_of`] for an older version of the whole note. While anything of the note is covered
+/// it shows none of its words: no rule can say which of them would tell what is covered.
+pub fn show_older_version(
     editor: &mut Editor,
     note: PathBuf,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) {
-    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-        addon.version_of = Some(note);
-    }
+    covered::remember_older_version(editor, &note, cx);
+    show_version_of(editor, note, cx);
     other_views::follow(editor, window, cx);
-    recompute(editor, cx);
 }
 
 fn is_enabled(addon: &LivePreviewAddon, cx: &App) -> bool {

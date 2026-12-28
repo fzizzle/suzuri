@@ -14,7 +14,7 @@ use crate::{
     blocks::apply_decorations,
     callout_block::{note_editor, range_in_note},
     comments,
-    covered::is_partly_off_page,
+    covered::{self, is_partly_off_page},
     folds::hidden_placeholder,
     formula_ink::LitPart,
     highlights::apply_heading_line_styles,
@@ -997,6 +997,25 @@ fn draw_sheet(
     )
 }
 
+/// The words in place of an older version that shows nothing now.
+fn draw_covered_version(
+    editor: &Editor,
+    page: &TextOverlayContext,
+    cx: &App,
+) -> Option<AnyElement> {
+    let note = covered::older_version_of(editor, cx)?;
+    covered::is_covered(note, cx).then(|| {
+        div()
+            .absolute()
+            .top(page.line_height)
+            .left(page.margin)
+            .right_0()
+            .text_color(cx.theme().colors().text_muted)
+            .child("Part of this note is covered.")
+            .into_any_element()
+    })
+}
+
 /// The overlay of a note: the question strip, with the layers if there are any.
 pub(crate) fn draw(
     editor: &Entity<Editor>,
@@ -1008,6 +1027,7 @@ pub(crate) fn draw(
     let mut over_page = Vec::new();
     over_page.extend(crate::ask_again::kept(editor.read(cx), cx));
     over_page.extend(draw_sheet(editor, page, window, cx));
+    over_page.extend(draw_covered_version(editor.read(cx), page, cx));
     over_page.extend(reading::draw_edge(editor, page, window, cx));
     let layers = layers(editor.read(cx));
     let mut drawn = Vec::new();

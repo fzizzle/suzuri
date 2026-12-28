@@ -25,6 +25,26 @@ fn painted(desk: &mut Desk) -> Vec<(Bounds<Pixels>, SharedString, bool)> {
     desk.cx.update(|window, _| window.painted_text())
 }
 
+async fn rename(fs: &FakeFs, folder: &str, desk: &mut Desk) {
+    let from = Path::new(folder).join("note.md");
+    let to = Path::new(folder).join("new.md");
+    let renamed = fs.rename(&from, &to, Default::default()).await;
+    renamed.expect("renamed");
+    desk.pause(1200);
+}
+
+/// Opens the version of the note that a change from elsewhere takes away.
+async fn open_older(fs: &FakeFs, folder: &str, desk: &mut Desk) -> Option<Entity<Editor>> {
+    fs.set_next_mtime(SystemTime::now());
+    let path = Path::new(folder).join("note.md");
+    let changed = NOTE.replace("Find the stress", "Find it");
+    fs.write(&path, changed.as_bytes()).await.expect("written");
+    desk.pause(3000);
+    act(suzuri_disk_changes::OpenLast, desk);
+    desk.pause(1200);
+    others(desk).pop()
+}
+
 /// The words of the lines that can be seen where `is_there` says.
 fn painted_where(desk: &mut Desk, is_there: impl Fn(Bounds<Pixels>) -> bool) -> String {
     let lines = painted(desk).into_iter();
@@ -279,6 +299,7 @@ pub(super) async fn read(
             | Place::OutlineLaid
             | Place::PathLaid
             | Place::ReplacedLaid
+            | Place::OlderLaid
     );
     // An exam and paper reach this window from one opened before. A sheet lies on its own view.
     let is_from_afar = is_laid_later && matches!(cover, Cover::Exam | Cover::Paper);
@@ -304,12 +325,7 @@ pub(super) async fn read(
     let shown = match place {
         Place::Page | Place::Renamed => {
             if place == Place::Renamed {
-                let from = Path::new(&folder).join("note.md");
-                let to = Path::new(&folder).join("new.md");
-                fs.rename(&from, &to, Default::default())
-                    .await
-                    .expect("renamed");
-                desk.pause(1200);
+                rename(&fs, &folder, &mut desk).await;
             }
             page_of(&note, &mut desk)
         }
@@ -333,7 +349,13 @@ pub(super) async fn read(
         | Place::FoundEverywhere
         | Place::FoundThroughLink
         | Place::FoundAgain
+        | Place::FoundInOlder
         | Place::Finder => {
+            if place == Place::FoundInOlder {
+                let older = open_older(&fs, &folder, &mut desk).await;
+                assert!(older.is_some(), "an older version");
+                act(workspace::ActivatePreviousPane, &mut desk);
+            }
             let (open, asked) = match place {
                 Place::Found => ("ctrl-f", "quasar"),
                 Place::Finder => ("ctrl-alt-f", "the"),
@@ -352,9 +374,16 @@ pub(super) async fn read(
                 keys("enter", &mut desk);
             }
             desk.pause(1200);
+            if place == Place::FoundInOlder {
+                act(search::project_search::ToggleFilters, &mut desk);
+                let only_open = marked(&["ICON-FolderSearch"], &mut desk);
+                let only_open = only_open.first().expect("the button").center();
+                desk.cx.simulate_click(only_open, Default::default());
+                desk.pause(1200);
+            }
             // That a covered word is there is not to be told either.
             let told = match place {
-                Place::Finder => listed(&before, &mut desk),
+                Place::Finder | Place::FoundInOlder => listed(&before, &mut desk),
                 _ => appeared(&before, &mut desk),
             };
             if place != Place::Found {
@@ -688,20 +717,26 @@ pub(super) async fn read(
                 painted_where(&mut desk, is_there)
             }
         }
-        Place::Embed | Place::Older | Place::ColumnBefore | Place::Linked | Place::ColumnAfter => {
+        Place::Older | Place::OlderRenamed | Place::OlderLaid => {
+            let older = open_older(&fs, &folder, &mut desk).await;
+            if place != Place::Older {
+                rename(&fs, &folder, &mut desk).await;
+            }
+            if place == Place::OlderLaid {
+                lay_now(&mut desk, &mut window);
+                desk.pause(600);
+            }
+            let shown = older.map(|older| page_of(&older, &mut desk));
+            let mut shown = shown.unwrap_or_else(|| SHUT.into());
+            let says_so = shown.contains("Part of this note is covered.");
+            if says_so != matches!(cover, Cover::Sheet | Cover::Exam | Cover::Paper) {
+                shown.push_str("KEEPS QUIET");
+            }
+            shown
+        }
+        Place::Embed | Place::ColumnBefore | Place::Linked | Place::ColumnAfter => {
             let editor = match place {
                 Place::Embed => Some(beside("host.md", &mut desk).await),
-                Place::Older => {
-                    fs.set_next_mtime(SystemTime::now());
-                    let path = Path::new(&folder).join("note.md");
-                    // A version is kept of what a change takes away.
-                    let changed = NOTE.replace("Find the stress", "Find it");
-                    fs.write(&path, changed.as_bytes()).await.expect("written");
-                    desk.pause(3000);
-                    act(suzuri_disk_changes::OpenLast, &mut desk);
-                    desk.pause(1200);
-                    others(&mut desk).pop()
-                }
                 Place::ColumnAfter => {
                     desk.editor.update_in(&mut desk.cx, |editor, window, cx| {
                         window.focus(&gpui::Focusable::focus_handle(editor, cx), cx)

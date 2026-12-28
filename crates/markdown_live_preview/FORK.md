@@ -258,15 +258,15 @@ Files: `crates/editor/src/items.rs` (`find_matches`, `replace`, `replace_all`, `
 
 ## The search in all files leaves covered notes out
 
-The search in all files gives out no note that is partly covered in any view, nor the list of names beside it: not on the page of results, not in the pop-up and not to an agent. So "Replace all" does not reach it either. The page and the pop-up say how many covered notes the project has, but neither which ones nor whether they have the word. In a list that was open before, the note is folded, and nothing is copied or replaced in it. The card of a canvas says that the note is covered. `what_is_covered_shows_nowhere` (suzuri_rules) fails if a merge drops it
+The search in all files gives out no note that is partly covered in any view, nor the list of names beside it: not on the page of results, not in the pop-up and not to an agent. So "Replace all" does not reach it either. The page and the pop-up say how many covered notes the project has, but neither which ones nor whether they have the word; the number is right at once when a cover comes or goes. An agent hears it with what was found too, and gets nothing of a note that is covered while it searches. In a list that was open before, the note is folded, and nothing is copied or replaced in it. The card of a canvas says that the note is covered. `what_is_covered_shows_nowhere` (suzuri_rules), `test_the_bar_hears_of_a_cover` (search) and `test_grep_leaves_out_a_note_that_is_covered_meanwhile` (agent) fail if a merge drops it
 
 Files: `crates/markdown_live_preview/src/covered.rs` (`text_is_covered`), `other_views.rs` (`cover_excerpts`), `crates/project/src/project_search.rs` (`LeftOut`), `crates/search/src/project_search.rs` (`left_out_line`), `crates/search/src/text_finder/delegate.rs` (`render_footer`), `crates/agent/src/tools/grep_tool.rs`, `crates/json_canvas/src/json_canvas.rs`
 
 ## An older version of a covered note is covered too
 
-An older version that is opened beside a note, and a passage of it drawn elsewhere, takes over the covers of the note. A window with unsaved changes does the same for the other windows of its file. The two texts are compared line by line: a line that is in both is covered, or shows, as it does in the note, wherever it stands in the other text, and the lines changed right beside covered ones are covered too. The rest can be read. `what_is_covered_shows_nowhere` (suzuri_rules, "Older") and `what_is_covered_is_covered_in_another_version_and_the_rest_shows` fail if a merge drops it
+While anything of a note is covered, an older version that is open beside it shows none of its words, only "Part of this note is covered." The passages of the two can not be matched for certain, so the whole is covered, as in an embed and in the preview. It comes back when the sheet is lifted or the exam ends. It follows the note through a new name, and the search in all files leaves it out with the note. `what_is_covered_shows_nowhere` (suzuri_rules, "Older", "OlderRenamed", "OlderLaid", "FoundInOlder") fails if a merge drops it
 
-Files: `crates/markdown_live_preview/src/covered.rs` (`carried`, `note_of`), `crates/markdown_live_preview/src/markdown_live_preview.rs` (`show_version_of`), `crates/suzuri_disk_changes/src/kept.rs` (`show_to_be_read`)
+Files: `crates/markdown_live_preview/src/covered.rs` (`remember_older_version`, `older_version_of`, `note_of`), `other_views.rs` (`follow`), `page_layer.rs` (`draw_covered_version`), `markdown_live_preview.rs` (`show_older_version`), `crates/suzuri_disk_changes/src/kept.rs` (`show_to_be_read`)
 
 ## Text from elsewhere uncovers nothing
 

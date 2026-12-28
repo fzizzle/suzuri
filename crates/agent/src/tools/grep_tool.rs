@@ -263,6 +263,11 @@ impl AgentTool for GrepTool {
                     parse_status.changed().await.map_err(|e| e.to_string())?;
                 }
 
+                // SUZURI: A cover can have come since the search read it.
+                if cx.update(|cx| LeftOut::contains(&buffer, cx)) {
+                    continue;
+                }
+
                 let snapshot = buffer.read_with(cx, |buffer, _cx| buffer.snapshot());
 
                 let mut ranges = ranges
@@ -396,19 +401,12 @@ impl AgentTool for GrepTool {
                 );
             }
 
-            if limit_reached {
+            let found = if limit_reached {
                 Ok(format!(
                     "Found {matches_found} matches, but the search limit was reached and later matches may be missing. Use a narrower regex or include_pattern to find them:\n{output}"
                 ))
             } else if matches_found == 0 {
-                // SUZURI: One of these may have it.
-                let left_out = project
-                    .upgrade()
-                    .and_then(|project| cx.update(|cx| LeftOut::notice(&project, cx)));
-                Ok(match left_out {
-                    Some(left_out) => format!("No matches found. {left_out}"),
-                    None => "No matches found".into(),
-                })
+                Ok("No matches found".into())
             } else if has_more_matches {
                 Ok(format!(
                     "Showing matches {}-{} (there were more matches found; use offset: {} to see next page):\n{output}",
@@ -418,7 +416,15 @@ impl AgentTool for GrepTool {
                 ))
             } else {
                 Ok(format!("Found {matches_found} matches:\n{output}"))
-            }
+            };
+            // SUZURI: One of these may have more.
+            let left_out = project
+                .upgrade()
+                .and_then(|project| cx.update(|cx| LeftOut::notice(&project, cx)));
+            found.map(|found: String| match left_out {
+                Some(left_out) => format!("{found}\n\n{left_out}"),
+                None => found,
+            })
         })
     }
 }
@@ -433,6 +439,7 @@ mod tests {
     use serde_json::json;
     use settings::{SettingsStore, SplicingVec};
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use unindent::Unindent;
     use util::path;
 
@@ -1189,6 +1196,40 @@ mod tests {
                 result.lines().next().unwrap_or_default()
             );
         }
+    }
+
+    /// SUZURI
+    #[gpui::test]
+    async fn test_grep_leaves_out_a_note_that_is_covered_meanwhile(cx: &mut TestAppContext) {
+        static LOOKS: AtomicUsize = AtomicUsize::new(0);
+        init_test(cx);
+        cx.set_global(LeftOut {
+            // The cover comes after the search has read the note, before the tool has.
+            contains: |buffer, cx| {
+                let file = buffer.read(cx).file();
+                file.is_some_and(|file| file.file_name(cx) == "covered.md")
+                    && LOOKS.fetch_add(1, Ordering::SeqCst) > 0
+            },
+            count: |_, _| 1,
+        });
+        let fs = FakeFs::new(cx.executor());
+        let notes = json!({ "covered.md": "the quince", "open.md": "the papaya" });
+        fs.insert_tree(path!("/root"), notes).await;
+        let project = Project::test(fs, [path!("/root").as_ref()], cx).await;
+        let input = GrepToolInput {
+            regex: "the".to_string(),
+            include_pattern: None,
+            offset: 0,
+            case_sensitive: false,
+            max_ancestor_lines: default_max_ancestor_lines(),
+            context_lines: default_context_lines(),
+        };
+        let result = run_grep_tool(input, project, cx).await;
+        assert!(LOOKS.load(Ordering::SeqCst) > 1, "the tool looks again");
+        assert!(!result.contains("quince"), "{result}");
+        assert!(result.contains("papaya"), "{result}");
+        let says = "1 partly covered note is left out.";
+        assert!(result.ends_with(says), "{result}");
     }
 
     async fn run_grep_tool(

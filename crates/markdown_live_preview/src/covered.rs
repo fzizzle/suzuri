@@ -11,7 +11,7 @@ use crate::{
     other_views::{NoteKey, note_path},
     page_layer, sheet,
 };
-use collections::{HashMap, HashSet};
+use collections::HashMap;
 use editor::Editor;
 use gpui::{App, Context, Entity, EntityId, Window};
 use language::{Buffer, BufferSnapshot};
@@ -222,9 +222,12 @@ impl Told {
         let ranges = self.lent().map(offsets).filter(|range| !range.is_empty());
         let mut ranges = ranges.collect::<Vec<_>>();
         let (old, new) = (self.text.text(), text.text());
-        if old != new && !ranges.is_empty() {
-            // An older version, or a window with unsaved changes.
-            ranges = carried(&old, &ranges, &new);
+        if old != new
+            && let Some(first) = ranges.iter().map(|range| range.start).min()
+        {
+            // One window has unsaved changes. Nothing that may be covered shows.
+            let (from, _) = sheet::boundary_in(&old, first, None, &new);
+            ranges = vec![from..new.len()];
         }
         let ranges = ranges.into_iter().map(|range| {
             text.anchor_before(MultiBufferOffset(range.start))
@@ -236,66 +239,6 @@ impl Told {
     pub(crate) fn has_exam(&self) -> bool {
         self.laid.iter().any(|(by, _)| *by == CoverOf::Exam)
     }
-}
-
-/// The lines of `new` that stand for what is covered in `old`. A line that is in both is known by
-/// its words, wherever it stands now. What was changed beside a covered line is covered too.
-pub(crate) fn carried(old: &str, covered: &[Range<usize>], new: &str) -> Vec<Range<usize>> {
-    let row_of = |at: usize| old[..at].matches('\n').count();
-    let rows = covered
-        .iter()
-        .map(|range| row_of(range.start)..row_of(range.end - 1) + 1)
-        .collect::<Vec<_>>();
-    let was_covered = |row: usize| rows.iter().any(|rows| rows.contains(&row));
-    let (mut hidden, mut shown) = (HashSet::default(), HashSet::default());
-    for (row, line) in old.split('\n').enumerate() {
-        let lines = if was_covered(row) {
-            &mut hidden
-        } else {
-            &mut shown
-        };
-        lines.insert(line.trim());
-    }
-
-    let edits = language::line_diff(&format!("{old}\n"), &format!("{new}\n"));
-    let is_covered = |row: usize| {
-        let mut moved = 0;
-        for (was, is) in &edits {
-            let (was, is) = (
-                was.start as usize..was.end as usize,
-                is.start as usize..is.end as usize,
-            );
-            if is.contains(&row) {
-                return (was.start.saturating_sub(1)..was.end + 1).any(was_covered);
-            }
-            if is.start > row {
-                break;
-            }
-            moved = is.end as isize - was.end as isize;
-        }
-        was_covered((row as isize - moved) as usize)
-    };
-    let mut from = 0;
-    let mut ranges = Vec::<Range<usize>>::new();
-    for (row, line) in new.split('\n').enumerate() {
-        let to = (from + line.len() + 1).min(new.len());
-        let words = line.trim();
-        let was_hidden = hidden.contains(words);
-        let is_known = sheet::is_telling(words) && was_hidden != shown.contains(words);
-        let hides = if is_known {
-            was_hidden
-        } else {
-            is_covered(row)
-        };
-        if hides {
-            match ranges.last_mut().filter(|last| last.end == from) {
-                Some(last) => last.end = to,
-                None => ranges.push(from..to),
-            }
-        }
-        from = to;
-    }
-    ranges
 }
 
 /// Tells the other views and all that reads the note without one. Call it when the text or the name
@@ -338,16 +281,51 @@ pub(crate) fn covers_told(cx: &App) -> impl Iterator<Item = (&EntityId, &Told)> 
 
 /// A preview or a quoted passage can include anything in the note, even a hidden answer.
 pub fn note_is_covered(editor: &Editor, cx: &App) -> bool {
-    is_covered(&note_of(editor, cx), cx)
+    is_covered(&note_of(editor.buffer().read(cx).as_singleton(), cx), cx)
 }
 
-/// The note whose covers `editor` takes over. For an older version that is the note itself.
-pub(crate) fn note_of(editor: &Editor, cx: &App) -> NoteKey {
-    let addon = editor.addon::<LivePreviewAddon>();
-    match addon.and_then(|addon| addon.version_of.as_deref()) {
-        Some(note) => NoteKey::of_file(note_path(note, editor.project(), cx)),
-        None => NoteKey::of(editor, cx),
-    }
+/// Which note an older version is of, by the text of the version.
+#[derive(Default)]
+struct OlderVersions(HashMap<EntityId, NoteKey>);
+
+impl gpui::Global for OlderVersions {}
+
+/// From now on `editor` shows an older version of the note at `path`, also when that gets a new
+/// name while it is open.
+pub(crate) fn remember_older_version(editor: &Editor, path: &Path, cx: &mut Context<Editor>) {
+    let Some(version) = editor.buffer().read(cx).as_singleton() else {
+        return;
+    };
+    let note = NoteKey::of_file(note_path(path, editor.project(), cx));
+    let this = cx.entity_id();
+    let others = page_layer::note_editors(cx).into_iter();
+    let others = others.filter(|other| other.entity_id() != this);
+    let open = others
+        .map(|other| NoteKey::of(other.read(cx), cx))
+        .find(|other| other.is_same(&note, cx));
+    let versions = cx.default_global::<OlderVersions>();
+    versions.0.insert(version.entity_id(), open.unwrap_or(note));
+    let id = version.entity_id();
+    // The text can outlive its view.
+    let app: &mut App = cx;
+    app.observe_release(&version, move |_, cx| {
+        cx.default_global::<OlderVersions>().0.remove(&id);
+    })
+    .detach();
+}
+
+pub(crate) fn older_version_of<'a>(editor: &Editor, cx: &'a App) -> Option<&'a NoteKey> {
+    let version = editor.buffer().read(cx).as_singleton()?;
+    let versions = cx.try_global::<OlderVersions>()?;
+    versions.0.get(&version.entity_id())
+}
+
+/// The note that `text` is of, or is an older version of.
+fn note_of(text: Option<Entity<Buffer>>, cx: &App) -> NoteKey {
+    let versions = cx.try_global::<OlderVersions>();
+    let known = text.as_ref().zip(versions);
+    let known = known.and_then(|(text, versions)| versions.0.get(&text.entity_id()));
+    known.cloned().unwrap_or_else(|| NoteKey::of_text(text, cx))
 }
 
 pub(crate) fn path_is_covered(path: &Path, project: Option<&Entity<Project>>, cx: &App) -> bool {
@@ -369,7 +347,7 @@ fn covered_notes(cx: &App) -> impl Iterator<Item = &Told> {
 
 /// Whether `text` is of a covered note, or is the list of names beside one, which has its words.
 pub fn text_is_covered(text: &Entity<Buffer>, cx: &App) -> bool {
-    let text = NoteKey::of_text(Some(text.clone()), cx);
+    let text = note_of(Some(text.clone()), cx);
     let file = text.file(cx);
     covered_notes(cx).any(|told| {
         let names = || study_file_for(&told.note.file(cx)?);
@@ -379,6 +357,11 @@ pub fn text_is_covered(text: &Entity<Buffer>, cx: &App) -> bool {
 
 /// The search in all files knows no covers. It asks this.
 pub(crate) fn init(cx: &mut App) {
+    cx.observe_global::<NoteCovers>(|cx| {
+        // Who shows how many there are looks again.
+        cx.global_mut::<LeftOut>();
+    })
+    .detach();
     cx.set_global(LeftOut {
         contains: text_is_covered,
         count: |project, cx| {

@@ -707,7 +707,7 @@ impl PageExcerpt {
         let editor = body_editor(source, Some(language), registry, None, None, window, cx);
         editor.update(cx, |editor, cx| {
             editor.addon_mut::<LivePreviewAddon>()?.excerpt = Some(excerpt);
-            crate::show_version_of(editor, path.to_owned(), window, cx);
+            crate::show_version_of(editor, path.to_owned(), cx);
             Some(())
         })?;
         let size = Arc::new(parking_lot::Mutex::new(None));

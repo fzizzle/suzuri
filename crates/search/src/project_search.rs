@@ -3461,7 +3461,10 @@ impl ToolbarItemView for ProjectSearchBar {
         self.subscription = None;
         self.active_project_search = None;
         if let Some(search) = active_pane_item.and_then(|i| i.downcast::<ProjectSearchView>()) {
-            self.subscription = Some(cx.observe(&search, |_, _, cx| cx.notify()));
+            self.subscription = Some(Subscription::join(
+                cx.observe(&search, |_, _, cx| cx.notify()),
+                cx.observe_global::<LeftOut>(|_, cx| cx.notify()), // SUZURI
+            ));
             self.active_project_search = Some(search);
             ToolbarItemLocation::PrimaryLeft {}
         } else {
@@ -3570,7 +3573,7 @@ mod type_to_search_tests; // SUZURI
 #[cfg(test)]
 pub mod tests {
     use std::{
-        cell::RefCell,
+        cell::{Cell, RefCell},
         path::PathBuf,
         rc::Rc,
         sync::{
@@ -9713,6 +9716,27 @@ pub mod tests {
         search_bar: Entity<ProjectSearchBar>,
         search_view: Entity<ProjectSearchView>,
         cx: VisualTestContext,
+    }
+
+    /// SUZURI: Nothing else draws the bar anew in a column where nobody works.
+    #[gpui::test]
+    async fn test_the_bar_hears_of_a_cover(cx: &mut TestAppContext) {
+        init_test(cx);
+        let SearchBarTest { search_bar, cx, .. } =
+            &mut setup_search_bar_test(json!({ "one.md": "one" }), cx).await;
+        cx.run_until_parked();
+        let drawn_anew = Rc::new(Cell::new(0));
+        let count = drawn_anew.clone();
+        let _subscription =
+            cx.update(|_, cx| cx.observe(search_bar, move |_, _| count.set(count.get() + 1)));
+        cx.update(|_, cx| {
+            cx.set_global(LeftOut {
+                contains: |_, _| false,
+                count: |_, _| 1,
+            })
+        });
+        cx.run_until_parked();
+        assert!(drawn_anew.get() > 0);
     }
 
     async fn setup_search_bar_test(

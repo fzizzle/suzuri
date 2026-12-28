@@ -16,7 +16,7 @@ use crate::{
 use editor::{Editor, EditorEvent, display_map::Concealment};
 use gpui::{App, Context, Entity, EntityId, RetainAllImageCache, Subscription, WeakEntity, Window};
 use language::Buffer;
-use multi_buffer::{Anchor, ToOffset as _};
+use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _};
 use project::{File, Project, Worktree};
 use suzuri_ink::DrawingCache;
 
@@ -188,7 +188,13 @@ pub(crate) fn follow(editor: &mut Editor, window: &mut Window, cx: &mut Context<
     let Some(addon) = editor.addon::<LivePreviewAddon>() else {
         return;
     };
-    let note = covered::note_of(editor, cx);
+    if let Some(note) = covered::older_version_of(editor, cx) {
+        let text = editor.buffer().read(cx).snapshot(cx);
+        let all = || text.anchor_before(MultiBufferOffset(0))..text.anchor_after(text.len());
+        let hidden = covered::is_covered(note, cx).then(all);
+        return take_off(editor, hidden.into_iter().collect(), &text, window, cx);
+    }
+    let note = NoteKey::of(editor, cx);
     // Two windows do not hear of a new name at the same moment. The answers of an exam must not
     // show in between.
     let covered_by = &addon.other_views.covered_by;
@@ -213,8 +219,21 @@ pub(crate) fn follow(editor: &mut Editor, window: &mut Window, cx: &mut Context<
         return;
     };
     addon.other_views.covered_by = covered_by;
+    take_off(editor, hidden, &text, window, cx);
+}
+
+fn take_off(
+    editor: &mut Editor,
+    hidden: Vec<Range<Anchor>>,
+    text: &MultiBufferSnapshot,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    let Some(addon) = editor.addon::<LivePreviewAddon>() else {
+        return;
+    };
     let offsets =
-        |range: &Range<Anchor>| range.start.to_offset(&text).0..range.end.to_offset(&text).0;
+        |range: &Range<Anchor>| range.start.to_offset(text).0..range.end.to_offset(text).0;
     let before = addon.covers.from_others().iter().map(offsets);
     if !before.eq(hidden.iter().map(offsets)) {
         covered::borrow(editor, hidden, window, cx);
