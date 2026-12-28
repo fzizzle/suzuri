@@ -8,6 +8,8 @@ In Preview d, "Replace in all notes" also changes words that lie under the sheet
 
 Below a table that has a row without a word, Enter does not go on with a quote or a box, and the outline shows no headings. Take the empty row away first.
 
+In a note that shows another note inside it, Undo can move the page by many lines when that other note was out of sight. Nothing in the text changes by it.
+
 Rename a note in the file list and not with F2 in its text: F2 leaves its names of signs behind. Links to it in other notes have to be changed by hand.
 
 ## Cutting a release
