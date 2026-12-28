@@ -75,7 +75,7 @@ enum Place {
     Renamed, PrintOffered, MenuAfter, CopyLatex, CellCopy, Dragged, Outline, Replaced,
     FoundNext,
     // These are open, or selected, when the cover is laid.
-    LineLaid, LookLaid, MenuLaid, RowLaid, FoundLaid, OutlineLaid,
+    LineLaid, LookLaid, MenuLaid, RowLaid, FoundLaid, OutlineLaid, PathLaid,
 }
 
 /// The words that show. All others show nowhere. Two covers paint words and lay ink over them, which
@@ -101,6 +101,10 @@ fn may_show(cover: Cover, place: Place) -> &'static [&'static str] {
         (C::Sheet, P::Card) => &["walnut", "mango"],
         (C::None, P::Contents | P::Outline | P::OutlineLaid) => &["almond", "quince"],
         (C::Sheet | C::Exam | C::Paper, P::Contents | P::Outline | P::OutlineLaid) => &["almond"],
+        // The path over the page names the headings that the cursor stood under. New ones come when
+        // it moves.
+        (C::None, P::PathLaid) => &["quince"],
+        (_, P::PathLaid) => NOTHING,
         // Only a sheet lies inside a formula. Its menu offers nothing of what shows in part.
         (C::Sheet, P::CopyLatex) => &[SHUT],
         (_, P::CopyLatex) => &["walnut", "quasar"],
@@ -151,7 +155,8 @@ fn has_cell(cover: Cover, place: Place) -> bool {
             P::Copied | P::Cut | P::Found | P::FoundEverywhere | P::FoundThroughLink | P::Line
                 | P::Contents | P::Stand | P::Card | P::Look | P::MenuAfter | P::CopyLatex
                 | P::CellCopy | P::Dragged | P::Outline | P::LineLaid | P::LookLaid | P::MenuLaid
-                | P::RowLaid | P::FoundLaid | P::OutlineLaid | P::Replaced | P::FoundNext),
+                | P::RowLaid | P::FoundLaid | P::OutlineLaid | P::Replaced | P::FoundNext
+                | P::PathLaid),
         _ => true,
     }
 }

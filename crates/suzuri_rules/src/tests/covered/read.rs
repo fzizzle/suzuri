@@ -14,7 +14,7 @@ use markdown_live_preview::{
 use outline_panel::OutlinePanel;
 use project::{FakeFs, Fs as _};
 use util::rel_path::rel_path;
-use workspace::SplitRight;
+use workspace::{Item, SplitRight};
 
 use super::{ALL, Cover, NOTE, Place, SHUT};
 use crate::tests::desk::Desk;
@@ -251,6 +251,7 @@ pub(super) async fn read(
             | Place::RowLaid
             | Place::FoundLaid
             | Place::OutlineLaid
+            | Place::PathLaid
     );
     // An exam and paper reach this window from one opened before. A sheet lies on its own view.
     let is_from_afar = is_laid_later && matches!(cover, Cover::Exam | Cover::Paper);
@@ -364,6 +365,18 @@ pub(super) async fn read(
                 }
             }
             lines.join("\n")
+        }
+        Place::PathLaid => {
+            note.update_in(&mut desk.cx, |editor, window, cx| {
+                let at = MultiBufferOffset(NOTE.find("s = c L").expect("the last formula"));
+                let effects = editor::SelectionEffects::default();
+                editor.change_selections(effects, window, cx, |it| it.select_ranges([at..at]));
+            });
+            desk.pause(600);
+            lay_now(&mut desk, &mut window);
+            let path = note.read_with(&desk.cx, |note, cx| Item::breadcrumbs(note, cx));
+            let (path, _) = path.expect("the name at least");
+            path.iter().map(|part| format!("{}\n", part.text)).collect()
         }
         Place::Replaced => {
             keys("ctrl-h", &mut desk);

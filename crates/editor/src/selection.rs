@@ -1,5 +1,6 @@
 use super::*;
 use crate::columnar_selection::ColumnarSelectionRows;
+use crate::selections_collection::is_covered;
 
 /// How a [`crate::actions::SelectNext`] or [`crate::actions::SelectPrevious`]
 /// action originated.
@@ -1572,6 +1573,16 @@ impl Editor {
         }
     }
 
+    /// SUZURI: A match or a heading can be from before a cover was laid.
+    pub(crate) fn is_range_covered(&self, found: &Range<Anchor>, cx: &App) -> bool {
+        self.selections.has_covered()
+            && is_covered(
+                found,
+                self.selections.covered(),
+                &self.buffer.read(cx).snapshot(cx),
+            )
+    }
+
     /// SUZURI: A new cover applies to a selection already on the page. If
     /// that selection still owns the primary clipboard, shorten it there too.
     pub fn set_covered(&mut self, mut ranges: Vec<Range<Anchor>>, cx: &mut Context<Self>) {
@@ -1583,11 +1594,12 @@ impl Editor {
         } else {
             None
         };
-        if self.selections.covered() != ranges.as_slice() {
+        let is_changed = self.selections.covered() != ranges.as_slice();
+        self.selections.set_covered(ranges, &buffer);
+        if is_changed {
             // The search bar and the outline panel show less now, or more.
             cx.emit(workspace::searchable::SearchEvent::MatchesInvalidated);
         }
-        self.selections.set_covered(ranges, &buffer);
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         if let Some(previous) = previous {
             let shown = self.primary_text(cx).unwrap_or_default();

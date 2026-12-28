@@ -252,9 +252,9 @@ Files: `crates/markdown_live_preview/src/covered.rs` (`lay_cover`), `page_layer.
 
 ## Zed's own search and outline keep to what shows
 
-While something is covered in a view, its search finds and replaces only what shows, and says so: "Only what shows is searched." The outline panel names no covered heading. Both look again when a cover is laid or lifted. `what_is_covered_shows_nowhere` (suzuri_rules) fails if a merge drops it
+While something is covered in a view, its search finds and replaces only what shows, and says so: "Only what shows is searched." The outline panel and the path over the page name no covered heading. The search and the panel look again when a cover is laid or lifted, and what they had before is left alone. `what_is_covered_shows_nowhere` (suzuri_rules) and `test_a_match_from_before_the_cover_is_left_alone` fail if a merge drops it
 
-Files: `crates/editor/src/items.rs` (`find_matches`, `replace_all`), `document_symbols.rs` (`buffer_outline_items`), `selection.rs` (`set_covered`), `selections_collection.rs` (`is_covered`), `crates/search/src/buffer_search.rs` (`covered_line`), `crates/outline_panel/src/outline_panel.rs` (the tagged lines at `MatchesInvalidated`)
+Files: `crates/editor/src/items.rs` (`find_matches`, `replace`, `replace_all`, `activate_match`, `select_matches`), `editor.rs` (`breadcrumbs_inner`), `document_symbols.rs` (`buffer_outline_items`), `selection.rs` (`set_covered`), `selections_collection.rs` (`is_covered`), `crates/search/src/buffer_search.rs` (`covered_line`), `crates/outline_panel/src/outline_panel.rs` (the tagged lines at `MatchesInvalidated`)
 
 ## Text from elsewhere uncovers nothing
 

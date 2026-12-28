@@ -12324,7 +12324,11 @@ impl Editor {
         if let Some((buffer_id, symbols)) = self.outline_symbols_at_cursor.as_ref()
             && multi_buffer.buffer(*buffer_id).is_some()
         {
-            breadcrumbs.extend(symbols.iter().map(|symbol| HighlightedText {
+            // SUZURI: They can be from before a cover was laid.
+            let symbols = symbols
+                .iter()
+                .filter(|symbol| !self.is_range_covered(&symbol.selection_range, cx));
+            breadcrumbs.extend(symbols.map(|symbol| HighlightedText {
                 text: symbol.text.clone(),
                 highlights: symbol.highlight_ranges.clone(),
             }));

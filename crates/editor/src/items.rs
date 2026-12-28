@@ -2094,6 +2094,10 @@ impl SearchableItem for Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // SUZURI: The next search drops it.
+        if self.is_range_covered(&matches[index], cx) {
+            return;
+        }
         self.unfold_ranges(&[matches[index].clone()], false, true, cx);
         let range = self.range_for_match(&matches[index]);
         let autoscroll = if EditorSettings::get_global(cx).search.center_on_match {
@@ -2118,6 +2122,12 @@ impl SearchableItem for Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // SUZURI: The matches can be from before a cover was laid.
+        let matches = matches.iter().filter(|it| !self.is_range_covered(it, cx));
+        let matches = &matches.cloned().collect::<Vec<_>>();
+        if matches.is_empty() {
+            return;
+        }
         self.unfold_ranges(matches, false, false, cx);
         self.change_selections(SelectionEffects::no_scroll(), window, cx, |s| {
             s.select_ranges(matches.iter().cloned())
@@ -2131,6 +2141,10 @@ impl SearchableItem for Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // SUZURI: Nothing changes that is not seen.
+        if self.is_range_covered(identifier, cx) {
+            return;
+        }
         let replacement = if query.replacement_requires_context() {
             let snapshot = self.buffer.read(cx).snapshot(cx);
             let mut context = SearchHitContext::default();
@@ -3430,6 +3444,49 @@ mod tests {
             urlencoding::decode(&tricky_target).unwrap(),
             "attachments/chart (v2) 100%.png"
         );
+    }
+
+    /// SUZURI: The matches of the last search are there until the next one is done.
+    #[gpui::test]
+    fn test_a_match_from_before_the_cover_is_left_alone(cx: &mut gpui::TestAppContext) {
+        init_test(cx, |_| {});
+
+        let buffer = cx.new(|cx| Buffer::local("one\nmore\none\nend\n", cx));
+        let (editor, cx) = cx.add_window_view(|window, cx| {
+            let buffer = cx.new(|cx| MultiBuffer::singleton(buffer, cx));
+            Editor::new(crate::EditorMode::full(), buffer, None, window, cx)
+        });
+        let query = SearchQuery::text(
+            "one",
+            false,
+            false,
+            false,
+            Default::default(),
+            Default::default(),
+            false,
+            None,
+        );
+        let query = query.unwrap().with_replacement("two".into());
+        editor.update_in(cx, |editor, window, cx| {
+            let text = editor.buffer.read(cx).snapshot(cx);
+            let range = |from, to| {
+                text.anchor_before(Point::new(from, 0))..text.anchor_after(Point::new(to, 3))
+            };
+            let matches = [range(0, 0), range(2, 2)];
+            editor.fold_ranges(vec![Point::new(1, 4)..Point::new(3, 0)], false, window, cx);
+            let folded = editor.display_text(cx);
+            editor.set_covered(vec![range(2, 2)], cx);
+
+            let token = SearchToken::default();
+            editor.replace(&matches[1], &query, token, window, cx);
+            editor.activate_match(1, &matches, token, window, cx);
+            editor.select_matches(&matches, token, window, cx);
+            assert_eq!(editor.selections.count(), 1, "only what shows is selected");
+            assert_eq!(editor.display_text(cx), folded);
+
+            editor.replace(&matches[0], &query, token, window, cx);
+            assert_eq!(editor.text(cx), "two\nmore\none\nend\n");
+        });
     }
 
     #[gpui::test]
