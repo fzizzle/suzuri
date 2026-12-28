@@ -29,7 +29,7 @@ pub(super) fn sizes(
             em_width: f32::from(setting.em),
             line_height: f32::from(line),
         };
-        let (height, status) = if let Some(page) =
+        let (parts, status) = if let Some(page) =
             pdf_page::PageBlock::new(&block.kind, block.image_file.as_ref(), block.indent_columns)
         {
             let Some((height, numbered, status)) =
@@ -38,19 +38,18 @@ pub(super) fn sizes(
                 // Error text can wrap. Measure the actual message.
                 continue;
             };
-            let note = if numbered { setting.snap(line) } else { px(0.) };
-            (setting.snap(height) + note, status)
+            let note = if numbered { line } else { px(0.) };
+            ([above, height, note], status)
         } else if let Some(page) = frames_page::PageBlock::of(block) {
             let (height, status) = addon
                 .diagrams
                 .update(cx, |diagrams, cx| diagrams.dimensions(&page, metrics, cx));
-            (setting.snap(height), status)
+            ([above, height, px(0.)], status)
         } else {
             // A missing file shows its name.
             continue;
         };
-        let rows = f64::from((setting.snap(above) + height) / line).max(0.001);
-        pages.insert(id, (rows, status));
+        pages.insert(id, (setting.rows(&parts), status));
     }
     pages
 }

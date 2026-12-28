@@ -12,7 +12,7 @@ pub(crate) use pages::{changed_pages, pages_arrived};
 use std::{any::TypeId, ops::Range, time::Duration};
 
 use collections::{HashMap, HashSet};
-use editor::{BlockSpace, Editor, display_map::CustomBlockId};
+use editor::{BlockSpace, Editor, block_rows, display_map::CustomBlockId};
 use gpui::{App, Context, Entity, Pixels, Subscription, Task, WeakEntity, Window, px, size};
 use markdown::Markdown;
 use math_render::NumbersPlace;
@@ -73,7 +73,7 @@ pub(crate) struct Heights {
     /// Use the same token while measuring a body and while laying out the
     /// drawing. A root gets a fresh token before each scroll decision.
     pass: std::rc::Rc<()>,
-    /// What the editor was told, in rows.
+    /// What was worked out from the formulas and pages alone, in rows.
     given: HashMap<CustomBlockId, f64>,
     /// What the editor was told of the formulas in lines.
     widths: HashMap<Range<Anchor>, Pixels>,
@@ -83,8 +83,9 @@ pub(crate) struct Heights {
     /// Identity of this body across changes of width and contents.
     version: prepare::VersionLink,
     inputs: HashMap<CustomBlockId, prepare::Inputs>,
+    /// The blocks that need not be measured again. The page itself has their heights.
     measured: HashMap<CustomBlockId, prepare::Measured>,
-    /// Formula dimensions ready to publish alongside the measured blocks.
+    /// Those of `given` that the page is still to be told.
     install: HashMap<CustomBlockId, f64>,
     waiting: Vec<CustomBlockId>,
     pub(super) has_live_inputs: bool,
@@ -97,6 +98,11 @@ pub(crate) struct Heights {
 impl Heights {
     pub(crate) fn is_untouched(&self) -> bool {
         self.setting.is_none() && self.given.is_empty() && self.inputs.is_empty()
+    }
+
+    /// Everything is worked out as if the note were laid out for the first time.
+    pub(crate) fn forget(&mut self) {
+        self.setting = None;
     }
 }
 
@@ -140,10 +146,15 @@ impl Setting {
             BlockHeight::Whole(height) => [room_above, height, px(0.), px(0.)],
             BlockHeight::Formula(height) => [room_above, above, height, below],
         };
+        self.rows(&parts)
+    }
+
+    /// The height of a block that is drawn in these parts, in rows.
+    fn rows(&self, parts: &[Pixels]) -> f64 {
         let height = parts
-            .into_iter()
-            .fold(px(0.), |height, part| height + self.snap(part));
-        f64::from(height / self.line_height).max(0.001)
+            .iter()
+            .fold(px(0.), |height, part| height + self.snap(*part));
+        block_rows(height, self.line_height, self.scale_factor)
     }
 
     /// As `render_math_block` draws it, in rows.
@@ -160,10 +171,7 @@ impl Setting {
         let available = room_for_formula(width_em, numbers, column, column - self.em * 2.);
         let formula = fit_display_math(size(em * width_em, em * height_em), available);
         let (above, below) = self.beside_formula;
-        let height = [self.line_height * room_above, above, formula.height, below]
-            .into_iter()
-            .fold(px(0.), |height, part| height + self.snap(part));
-        f64::from(height / self.line_height).max(0.001)
+        self.rows(&[self.line_height * room_above, above, formula.height, below])
     }
 }
 
@@ -225,10 +233,6 @@ pub(crate) fn awaiting_text(editor: &Editor, cx: &App) -> bool {
                 .values()
                 .any(|input| !input.cells.is_empty())
         })
-}
-
-pub(crate) fn opening_changed(addon: &LivePreviewAddon) {
-    addon.heights.version.changed();
 }
 
 /// A reparse can change a text line inside a box without replacing any widget.

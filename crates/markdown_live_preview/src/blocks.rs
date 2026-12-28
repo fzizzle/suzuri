@@ -52,9 +52,9 @@ use crate::{
 };
 use collections::{HashMap, HashSet};
 use editor::{
-    Editor, HighlightKey, display_map::BlockPlacement, display_map::BlockProperties,
-    display_map::BlockStyle, display_map::Concealment, display_map::CustomBlockId,
-    display_map::RenderBlock,
+    Editor, HighlightKey, display_map::BlockId, display_map::BlockPlacement,
+    display_map::BlockProperties, display_map::BlockStyle, display_map::Concealment,
+    display_map::CustomBlockId, display_map::RenderBlock,
 };
 use gpui::{App, AppContext as _, Context, ElementId, SharedString, WeakEntity, Window};
 use markdown::Markdown;
@@ -886,15 +886,15 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         }
 
         // A cell editor can ask for its place between insertion and the
-        // next layout. Start with the previous measurement, adjusted only
+        // next layout. Start with the previous height, adjusted only
         // for rows added or removed. The new block gets its own measurement.
         if matches!(applied.kind, BlockRenderKind::Table(_))
             && let Some(estimate) = tables.get_mut(&applied.range.start.to_offset(&snapshot))
-            && let Some(rows) = editor
-                .addon::<LivePreviewAddon>()
-                .and_then(|addon| addon.heights.measured_rows(applied.block_id))
+            && let Some(block) = editor
+                .display_snapshot(cx)
+                .block_for_id(BlockId::Custom(applied.block_id))
         {
-            *estimate = (rows + *estimate)
+            *estimate = (block.height() + *estimate)
                 .saturating_sub(applied.height_estimate)
                 .max(1);
         }
@@ -1028,7 +1028,7 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 );
                 if !markdown_blocks
                     .get(&key)
-                    .is_some_and(|(cached_source, _)| cached_source == source)
+                    .is_some_and(|(cached_source, _, _)| cached_source == source)
                 {
                     let markdown = frame_wait::wait(cx, |time, cx| {
                         cx.new(|cx| {
@@ -1046,18 +1046,12 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                             )
                         })
                     });
-                    // A diagram can change size on zoom or when showing its code.
-                    // Its block keeps the same renderer when an edit moves it out
-                    // of this offset cache, so watch it for as long as it lives.
-                    let start = marker.range.start;
-                    cx.observe(&markdown, move |editor, _, cx| {
-                        heights::invalidate(editor, |block| block.range.start == start);
+                    let subscription = cx.observe(&markdown, |editor, _, cx| {
                         apply_decorations(editor, cx);
-                    })
-                    .detach();
-                    markdown_blocks.insert(key, (source.clone(), markdown));
+                    });
+                    markdown_blocks.insert(key, (source.clone(), markdown, subscription));
                 }
-                let Some((_, markdown)) = markdown_blocks.get(&key) else {
+                let Some((_, markdown, _)) = markdown_blocks.get(&key) else {
                     continue;
                 };
                 // A fresh Markdown entity is empty until its background parse

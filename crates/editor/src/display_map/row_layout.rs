@@ -370,9 +370,6 @@ impl Editor {
             .display_map
             .update(cx, |map, _| map.set_opening(opening))
         {
-            for addon in self.addons.values() {
-                addon.opening_changed();
-            }
             cx.notify();
         }
     }

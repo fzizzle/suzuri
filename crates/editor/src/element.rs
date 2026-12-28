@@ -3780,7 +3780,18 @@ impl EditorElement {
             window,
             cx,
         );
-        let mut element_height_in_lines = ((final_size.height / line_height).ceil() as u32).max(1);
+        let mut rows =
+            blocks_ahead::block_rows(final_size.height, line_height, window.scale_factor());
+        if exact_heights.is_none() {
+            rows = rows.ceil();
+        }
+        if let BlockId::Custom(id) = block_id {
+            let known = snapshot.rows_of(block);
+            rows = self
+                .editor
+                .update(cx, |editor, _| editor.settling.take_drawn(id, rows, known));
+        }
+        let mut element_height_in_lines = (rows.ceil() as u32).max(1);
 
         let effective_row_start = block_row_start.0 as i32 + *block_resize_offset;
         debug_assert!(effective_row_start >= 0);
@@ -3820,12 +3831,8 @@ impl EditorElement {
                 resized_blocks.insert(custom_block_id, element_height_in_lines);
             }
             // SUZURI
-            if let Some(heights) = exact_heights {
-                // A row without any height would count as a whole one.
-                let height = f64::from(final_size.height / line_height).max(0.001);
-                if heights.get(&custom_block_id) != Some(&height) {
-                    measured_blocks.insert(custom_block_id, height);
-                }
+            if exact_heights.is_some_and(|heights| heights.get(&custom_block_id) != Some(&rows)) {
+                measured_blocks.insert(custom_block_id, rows);
             }
         }
         for i in 0..element_height_in_lines {

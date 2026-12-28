@@ -862,7 +862,7 @@ struct LivePreviewAddon {
     heading_passes: usize,
     #[cfg(test)]
     math_blocks_rendered: Rc<Cell<usize>>,
-    markdown_blocks: HashMap<(usize, usize), (String, Entity<Markdown>)>,
+    markdown_blocks: HashMap<(usize, usize), (String, Entity<Markdown>, Subscription)>,
     callout_bodies: Vec<Arc<CalloutBody>>,
     /// The Markdown of the text in each table's cells, by where the table
     /// starts, then by the data row (`None` for the header), the column and
@@ -1064,10 +1064,6 @@ impl Addon for LivePreviewAddon {
         self.markers
             .is_some()
             .then_some(reading::first_text_on_screen as editor::FirstTextOnScreen)
-    }
-
-    fn opening_changed(&self) {
-        heights::opening_changed(self);
     }
 
     fn before_layout(&self) -> Option<editor::BeforeLayout> {

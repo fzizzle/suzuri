@@ -95,7 +95,7 @@ mod rewrap;
 mod selection;
 
 pub(crate) use actions::*;
-pub use blocks_ahead::{BeforeLayout, BlockSize, BlockSpace}; // SUZURI
+pub use blocks_ahead::{BeforeLayout, BlockSize, BlockSpace, block_rows}; // SUZURI
 pub use clipboard::ClipboardSelection;
 pub use code_actions::CodeActionProvider;
 use collections::TypeIdHashMap;
@@ -1026,9 +1026,6 @@ pub trait Addon: 'static {
     fn first_text_on_screen(&self) -> Option<FirstTextOnScreen> {
         None
     }
-
-    // SUZURI: A gap below a line changes the size of an editor inside a block.
-    fn opening_changed(&self) {}
 
     // SUZURI: Once the text has a width, before even the scroll limits are known.
     fn before_layout(&self) -> Option<BeforeLayout> {

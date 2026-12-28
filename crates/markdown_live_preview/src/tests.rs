@@ -8618,7 +8618,7 @@ async fn test_fenced_code_block_nested_in_list_keeps_its_language(cx: &mut TestA
             let languages: Vec<_> = addon
                 .markdown_blocks
                 .values()
-                .flat_map(|(_, markdown)| {
+                .flat_map(|(_, markdown, _)| {
                     markdown
                         .read(cx)
                         .parsed_markdown()

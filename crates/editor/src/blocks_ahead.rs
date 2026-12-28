@@ -162,9 +162,27 @@ pub struct BlockSize {
     pub body: Option<WeakEntity<Editor>>,
 }
 
+/// The one sum for a height in rows, whoever adds it up. The screen only has whole pixels, so the
+/// same height is the same number, at any scale of the screen.
+pub fn block_rows(height: Pixels, line_height: Pixels, scale_factor: f32) -> f64 {
+    let scale = f64::from(scale_factor);
+    let pixels = (f64::from(height) * scale).round();
+    // A row without any height would count as a whole one.
+    (pixels / (f64::from(line_height) * scale)).max(0.001)
+}
+
 impl DisplaySnapshot {
     pub fn uses_exact_heights(&self) -> bool {
         self.exact_block_heights().is_some()
+    }
+
+    /// The height that the page has for a block, in rows.
+    pub fn rows_of(&self, block: &Block) -> f64 {
+        let exact = match block {
+            Block::Custom(custom) => self.exact_block_heights().and_then(|it| it.get(&custom.id)),
+            _ => None,
+        };
+        exact.copied().unwrap_or(f64::from(block.height()))
     }
 }
 
@@ -215,7 +233,7 @@ impl BlockSpace<'_> {
             editor.blocks_ahead.body.take()
         });
         Some(BlockSize {
-            rows: f64::from(height / self.line_height).max(0.001),
+            rows: block_rows(height, self.line_height, window.scale_factor()),
             body,
         })
     }
@@ -242,12 +260,13 @@ pub(crate) fn layout(
 impl Editor {
     /// Tells how high custom blocks will be when they are drawn, in rows. An editor that rounds its
     /// blocks to whole rows rounds these up as well. A block that turns out to be of another height
-    /// gets that when it is drawn.
+    /// gets that when it is drawn, and keeps it until another height is told between two frames.
     pub fn set_block_heights_ahead(
         &mut self,
-        heights: HashMap<CustomBlockId, f64>,
+        mut heights: HashMap<CustomBlockId, f64>,
         cx: &mut Context<Self>,
     ) -> bool {
+        heights.retain(|id, _| !self.settling.drawn.contains_key(id));
         let is_changed = self
             .display_map
             .update(cx, |map, cx| map.set_block_heights_ahead(heights, cx));

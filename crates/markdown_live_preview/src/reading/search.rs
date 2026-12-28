@@ -211,7 +211,7 @@ fn draw(editor: &mut Editor, cx: &mut Context<Editor>) {
         .filter(|block| !block.below)
         .filter_map(|block| {
             let range = offsets(&block.range, &snapshot);
-            let (_, markdown) = addon.markdown_blocks.get(&(range.start, range.end))?;
+            let (_, markdown, _) = addon.markdown_blocks.get(&(range.start, range.end))?;
             let marks = within(&range)
                 .map(|index| {
                     let place = |offset: usize| {

@@ -3,7 +3,7 @@
 
 use super::*;
 use editor::{
-    BlockSize, RowExt as _,
+    RowExt as _,
     display_map::{Block, BlockId, DisplayRow, DisplaySnapshot},
 };
 use std::{
@@ -56,7 +56,6 @@ struct Body {
 }
 
 pub(super) struct Measured {
-    rows: f64,
     body: Option<Body>,
     resource: Option<Status>,
 }
@@ -64,12 +63,12 @@ pub(super) struct Measured {
 impl Measured {
     fn new(
         id: CustomBlockId,
-        size: BlockSize,
+        body: Option<WeakEntity<Editor>>,
         parent: &VersionLink,
         resource: Option<Status>,
         cx: &mut App,
     ) -> Self {
-        let body = size.body.and_then(|editor| {
+        let body = body.and_then(|editor| {
             let child = editor.upgrade()?;
             let child = child.read(cx);
             let map = child.display_map.clone();
@@ -112,11 +111,7 @@ impl Measured {
                 _wrap: wrap,
             })
         });
-        Self {
-            rows: size.rows,
-            resource,
-            body,
-        }
+        Self { resource, body }
     }
 
     fn current(&self, cx: &App) -> bool {
@@ -181,13 +176,10 @@ impl Pass<'_> {
             return f64::from(block.height());
         };
         let exact = self.map.uses_exact_heights();
-        let rows = if let Some(rows) = self.sizes.get(&id).or_else(|| heights.given.get(&id)) {
-            *rows
-        } else if !input.live
-            && let Some(measured) = heights.measured.get(&id).filter(|m| m.current(cx))
-        {
-            measured.rows
-        } else {
+        let is_known = self.sizes.contains_key(&id)
+            || heights.given.contains_key(&id)
+            || !input.live && heights.measured.get(&id).is_some_and(|it| it.current(cx));
+        if !is_known {
             let live = input.live;
             heights.resource.set(None);
             let Some(size) = self.space.measure(self.editor, block, exact, window, cx) else {
@@ -198,15 +190,17 @@ impl Pass<'_> {
                 .read(cx)
                 .addon::<LivePreviewAddon>()
                 .and_then(|addon| addon.heights.resource.take());
-            let measured = Measured::new(id, size, &self.version, resource, cx);
-            let rows = measured.rows;
+            let measured = Measured::new(id, size.body, &self.version, resource, cx);
             self.live |= live || !measured.current(cx);
             self.measured.insert(id, measured);
-            rows
-        };
+            self.sizes.insert(id, size.rows);
+        }
         self.visited.insert(id);
-        self.sizes.insert(id, rows);
-        if exact { rows } else { rows.ceil() }
+        match self.sizes.get(&id) {
+            Some(rows) if exact => *rows,
+            Some(rows) => rows.ceil(),
+            None => self.map.rows_of(block),
+        }
     }
 
     /// Take a screen at a time in each direction, including the block that
@@ -336,10 +330,4 @@ pub(super) fn prepare(
         heights.waiting = waiting;
         !pass.sizes.is_empty() && editor.set_block_heights_ahead(pass.sizes, cx)
     })
-}
-
-impl Heights {
-    pub(crate) fn measured_rows(&self, id: CustomBlockId) -> Option<u32> {
-        Some(self.measured.get(&id)?.rows.ceil() as u32)
-    }
 }

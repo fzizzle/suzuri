@@ -82,15 +82,13 @@ End of embed."#,
                 // Invalidate all four maps with no executor turn before the first drawing.
                 for editor in drawn_editors(&note, cx) {
                     editor.update(cx, |editor, cx| {
-                        let addon = editor.addon::<LivePreviewAddon>().expect("preview");
+                        let addon = editor.addon_mut::<LivePreviewAddon>().expect("preview");
+                        addon.heights.forget();
                         let heights = addon
                             .applied_blocks
                             .iter()
                             .map(|block| (block.block_id, 1.))
                             .collect();
-                        if fresh {
-                            crate::heights::invalidate(editor, |_| true);
-                        }
                         editor.set_block_heights_ahead(heights, cx);
                     });
                 }
@@ -151,7 +149,8 @@ async fn a_jump_prepares_the_short_blocks_behind_a_tall_estimate(cx: &mut TestAp
                     selections.select_ranges([target..target]);
                 },
             );
-            let addon = editor.addon::<LivePreviewAddon>().expect("a note");
+            let addon = editor.addon_mut::<LivePreviewAddon>().expect("a note");
+            addon.heights.forget();
             let ids = addon
                 .applied_blocks
                 .iter()

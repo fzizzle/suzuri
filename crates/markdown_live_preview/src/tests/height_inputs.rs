@@ -274,6 +274,12 @@ async fn a_height_depends_only_on_its_inputs(cx: &mut TestAppContext) {
 
 /// Watch the change and one extra frame after the app has stopped asking for them.
 fn at_rest(vault: &mut Vault, after: &str) {
+    at_rest_with(vault, after, 0);
+}
+
+/// The size of what is on the screen may only be known as it is drawn: a gap that opens in a box, a
+/// diagram that is zoomed. The boxes around it then get their heights within the same frame.
+fn at_rest_with(vault: &mut Vault, after: &str, new_heights: usize) {
     frames(vault);
     let during = editor::page_counts::take();
     vault.cx.update(|window, cx| {
@@ -283,7 +289,9 @@ fn at_rest(vault: &mut Vault, after: &str) {
     let rest = editor::page_counts::take();
     assert!(rest.contains_key(&vault.editor.entity_id()));
     assert!(
-        during.values().all(|count| count.new_heights == 0)
+        during
+            .values()
+            .all(|count| count.new_heights <= new_heights)
             && rest
                 .values()
                 .all(|count| count.new_heights == 0 && count.layouts == 1),
@@ -344,18 +352,18 @@ async fn check_page(cx: &mut TestAppContext, container: &str) {
         }));
     }
     for (after, gap) in [("opening a gap", Some((at, 2.5))), ("closing a gap", None)] {
+        let line = super::book::place_of(&mut vault, "Compare [").origin;
         editor.update(vault.cx, |editor, cx| editor.set_opening(gap, cx));
-        at_rest(&mut vault, after);
+        at_rest_with(&mut vault, after, 1);
+        let now = super::book::place_of(&mut vault, "Compare [").origin;
+        assert_eq!(now, line, "the line moved on {after}");
     }
     let before = super::book::place_of(&mut vault, "Load --> Stress");
     zoom_mermaid(vault.cx, before.center());
-    at_rest(&mut vault, "zooming");
-    assert!(
-        super::book::place_of(&mut vault, "Load --> Stress")
-            .size
-            .height
-            > before.size.height
-    );
+    at_rest_with(&mut vault, "zooming", 1);
+    let zoomed = super::book::place_of(&mut vault, "Load --> Stress");
+    assert!(zoomed.size.height > before.size.height);
+    assert_eq!(zoomed.top(), before.top(), "the diagram moved on zooming");
 
     vault.editor.update_in(vault.cx, |editor, window, cx| {
         let p = Point::new(5, 2);
@@ -407,13 +415,16 @@ async fn check_page(cx: &mut TestAppContext, container: &str) {
     });
     at_rest(&mut vault, "a new text size");
     assert_ne!(before, text_size(&mut vault));
-    for (scale, after) in [(1.25, "125% scale"), (1.5, "150% scale")] {
+    for scale in [1., 1.25, 1.5, 2.] {
         vault.cx.simulate_scale_factor_change(scale);
-        at_rest(&mut vault, after);
-        switch(&mut vault);
-        at_rest(&mut vault, "reading at a fractional scale");
-        switch(&mut vault);
-        at_rest(&mut vault, "writing at a fractional scale");
+        for width in [560., 700., 1100.] {
+            vault.cx.simulate_resize(size(px(width), px(9000.)));
+            at_rest(&mut vault, &format!("{width} px at scale {scale}"));
+        }
+        for look in ["reading", "writing"] {
+            switch(&mut vault);
+            at_rest(&mut vault, &format!("{look} at scale {scale}"));
+        }
     }
 }
 

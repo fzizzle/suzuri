@@ -2,10 +2,12 @@
 //! an ordinary editor block changed the row map. Notes prepare their own
 //! widget heights before scrolling.
 
+use collections::HashMap;
 use gpui::{App, Context, Entity, Window};
 
 use crate::{
     Editor,
+    display_map::CustomBlockId,
     scroll::{Autoscroll, ScrollAnchor},
 };
 
@@ -19,11 +21,44 @@ pub type AfterLayout = fn(&Entity<Editor>, &mut Window, &mut App);
 #[derive(Default)]
 pub(crate) struct Settling {
     frames_unsettled: usize,
+    /// The heights that blocks turned out to have in this frame, in rows. They go before what was
+    /// worked out ahead.
+    pub(crate) drawn: HashMap<CustomBlockId, Vec<f64>>,
+    has_warned: bool,
 }
 
 impl Settling {
     pub(crate) fn may_retry(&self) -> bool {
         self.frames_unsettled < MAX_FRAMES_UNSETTLED
+    }
+
+    fn end_frame(&mut self, is_settled: bool) {
+        self.drawn.clear();
+        self.frames_unsettled = if is_settled {
+            0
+        } else {
+            self.frames_unsettled + 1
+        };
+    }
+
+    /// The height a block gets that was drawn `rows` high in a page that has `known` for it. Of
+    /// heights that take turns the block keeps the larger one.
+    pub(crate) fn take_drawn(&mut self, id: CustomBlockId, rows: f64, known: f64) -> f64 {
+        if rows == known {
+            return known;
+        }
+        let drawn = self.drawn.entry(id).or_default();
+        if rows < known && drawn.contains(&rows) {
+            let turns = format!("{id:?} takes turns between {rows} and {known} rows");
+            if cfg!(any(test, feature = "test-support")) {
+                panic!("{turns}");
+            } else if !std::mem::replace(&mut self.has_warned, true) {
+                log::warn!("{turns}");
+            }
+            return known;
+        }
+        drawn.push(rows);
+        rows
     }
 }
 
@@ -101,16 +136,15 @@ pub(crate) fn settled<T>(
                 (_, false) => Err(()),
             });
             if let Ok(layout) = layout {
-                editor.update(cx, |editor, _| editor.settling.frames_unsettled = 0);
+                editor.update(cx, |editor, _| editor.settling.end_frame(true));
                 return layout;
             }
         }
     }
     let (layout, is_settled) = attempt(window, cx);
     let is_tried_again = editor.update(cx, |editor, _| {
-        let frames = &mut editor.settling.frames_unsettled;
-        *frames = if is_settled { 0 } else { *frames + 1 };
-        !is_settled && *frames <= MAX_FRAMES_UNSETTLED
+        editor.settling.end_frame(is_settled);
+        !is_settled && editor.settling.frames_unsettled <= MAX_FRAMES_UNSETTLED
     });
     if is_tried_again {
         window.request_animation_frame();
@@ -120,12 +154,25 @@ pub(crate) fn settled<T>(
 
 #[cfg(test)]
 mod tests {
-    use std::{any::Any, cell::Cell, rc::Rc};
+    use std::{
+        any::Any,
+        cell::Cell,
+        rc::Rc,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering::SeqCst},
+        },
+    };
 
-    use gpui::{TestAppContext, point};
+    use gpui::{TestAppContext, div, point, prelude::*};
 
     use super::*;
-    use crate::{Addon, editor_tests::init_test, test::editor_test_context::EditorTestContext};
+    use crate::{
+        Addon,
+        display_map::{BlockPlacement, BlockProperties, BlockStyle},
+        editor_tests::init_test,
+        test::editor_test_context::EditorTestContext,
+    };
 
     /// More than any frame may take, over all the frames that are tried.
     const ENDLESS: usize = 2 * LAYOUTS_PER_FRAME * (MAX_FRAMES_UNSETTLED + 1);
@@ -175,6 +222,29 @@ mod tests {
             let height = 1. + (count % 2) as f32;
             editor.set_opening(Some((multi_buffer::Anchor::Min, height)), cx);
         });
+    }
+
+    /// It shows only the larger of the two heights, and a test says which block it is.
+    #[gpui::test]
+    #[should_panic(expected = "takes turns between 1 and 2 rows")]
+    async fn test_a_block_with_two_heights_is_named(cx: &mut TestAppContext) {
+        init_test(cx, |_| {});
+        let mut cx = EditorTestContext::new(cx).await;
+        let drawn = Arc::new(AtomicUsize::new(0));
+        cx.update_editor(|editor, _, cx| {
+            let block = BlockProperties {
+                placement: BlockPlacement::Below(multi_buffer::Anchor::Min),
+                height: Some(1),
+                style: BlockStyle::Flex,
+                render: Arc::new(move |cx| {
+                    let rows = 1 + drawn.fetch_add(1, SeqCst) % 2;
+                    div().h(cx.line_height * rows as f32).into_any_element()
+                }),
+                priority: 0,
+            };
+            editor.insert_blocks([block], None, cx);
+        });
+        cx.run_until_parked();
     }
 
     /// Whatever goes on in the layouts of a page, it comes to rest. After the next key it is laid out
