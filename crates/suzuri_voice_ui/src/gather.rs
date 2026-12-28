@@ -49,6 +49,7 @@ pub fn note_view(editor: &mut Editor, beside: Option<Rows>, cx: &mut Context<Edi
     let text = editor.buffer().read(cx).snapshot(cx).text();
     let changes = covers.changes(&text);
     let row_at = |at: usize| text[..at].matches('\n').count() as u32;
+    // Until the page is drawn its closed boxes are not known, so none is named then.
     let folded = markdown_live_preview::folded_on_page(editor, cx)
         .unwrap_or_default()
         .into_iter()

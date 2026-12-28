@@ -23,9 +23,9 @@ does not ask whether an action is available.
 which has no window, no clock and no network: inputs go in, outputs come out.
 `suzuri_voice_ui/src/talking.rs` carries them out, and `apply.rs` is the only file that
 knows both the talk and the page. What the student reads is in `sentences.rs`, what
-Claude reads in `suzuri_voice/src/context.rs`, `instructions.md` and `instructions.rs`.
+Claude reads in `suzuri_voice/src/context.rs`, `instructions.md`, `folded.md` and `instructions.rs`.
 Folded lines are sent with the note, named after Covered in each question and left out
-of what is on screen; their rule is added even if the rest of the instructions is
+of what is on screen and beside; their rule is added even if the rest of the instructions is
 replaced one day. The program of
 Claude is started and understood in `suzuri_claude`, a small crate without sound, which
 also asks it a single question (`ask_once`).

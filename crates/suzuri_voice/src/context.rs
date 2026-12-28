@@ -103,7 +103,7 @@ pub struct Situation {
     pub covered_from: Option<u32>,
     /// Other rows that are kept from the student, in the order of the note.
     pub kept_from_view: Vec<Rows>,
-    /// Rows in closed boxes that the student has folded, in the order of the note.
+    /// Rows in boxes that are closed on the page, in the order of the note.
     pub folded: Vec<Rows>,
 }
 
@@ -279,14 +279,18 @@ impl TalkContext {
         let covered_rows = together(kept.iter().cloned().chain(under_sheet));
         let covered = covered_rows.iter().filter_map(place).collect::<Vec<_>>();
         let folded_rows = together(situation.folded.iter().cloned());
-        let folded = together(
-            folded_rows
+        let folded = folded_rows
+            .iter()
+            .flat_map(|rows| without(rows, &covered_rows))
+            .filter_map(|rows| place(&rows))
+            .collect::<Vec<_>>();
+        // What is folded is named only as folded, never as on screen or beside.
+        let unfolded = |rows: &Rows| {
+            without(rows, &folded_rows)
                 .iter()
-                .flat_map(|rows| without(rows, &covered_rows)),
-        )
-        .iter()
-        .filter_map(place)
-        .collect::<Vec<_>>();
+                .filter_map(place)
+                .collect::<Vec<_>>()
+        };
         let selected = selected.filter(|selected| {
             // What is selected would be said, also where the student cannot see it.
             let rows = &selected.rows;
@@ -306,18 +310,11 @@ impl TalkContext {
         });
         let on_screen = situation.on_screen.as_ref().map(|rows| without(rows, kept));
         let on_screen = on_screen.unwrap_or_default();
-        let on_screen = on_screen
-            .iter()
-            .flat_map(|rows| without(rows, &folded_rows))
-            .filter_map(|rows| place(&rows))
-            .collect::<Vec<_>>();
+        let on_screen = on_screen.iter().flat_map(&unfolded).collect::<Vec<_>>();
+        let beside = situation.beside.as_ref().map(&unfolded).unwrap_or_default();
         let screen = [
             (!on_screen.is_empty()).then(|| format!("On screen: {}.", on_screen.join(", "))),
-            situation
-                .beside
-                .as_ref()
-                .and_then(place)
-                .map(|place| format!("Beside: {place}.")),
+            (!beside.is_empty()).then(|| format!("Beside: {}.", beside.join(", "))),
             selected,
             (!covered.is_empty()).then(|| format!("Covered: {}.", covered.join(", "))),
             (!folded.is_empty()).then(|| format!("Folded: {}.", folded.join(", "))),
@@ -944,6 +941,33 @@ mod tests {
             ask(&mut context, &text, &situation),
             "[Folded: lines 4 to 7, lines 10 to 11.]\nWhy?"
         );
+    }
+
+    #[test]
+    fn a_folded_line_is_not_named_beside() {
+        let text = numbered_lines(20, 2);
+        let (mut context, _) = opened(note(&text));
+        let cases = [
+            (
+                Situation {
+                    beside: Some(2..=3),
+                    folded: vec![3..=3],
+                    ..Situation::default()
+                },
+                "[Beside: line 3. Folded: line 4.]\nWhy?",
+            ),
+            (
+                Situation {
+                    beside: Some(2..=4),
+                    folded: vec![4..=4],
+                    ..Situation::default()
+                },
+                "[Beside: lines 3 to 4. Folded: line 5.]\nWhy?",
+            ),
+        ];
+        for (situation, sent) in cases {
+            assert_eq!(ask(&mut context, &text, &situation), sent);
+        }
     }
 
     #[test]
