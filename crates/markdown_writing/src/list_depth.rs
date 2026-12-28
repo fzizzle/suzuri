@@ -82,6 +82,10 @@ fn lines_of_list(text: &str, offset: usize) -> Option<Range<usize>> {
     let line = line_at(text, offset);
     let quote = quote_of(&text[line.clone()]);
     Marker::read(&text[line.start + quote.len()..line.end])?;
+    // A row of a formula can begin with a minus.
+    if crate::emphasis::is_literal_line(text, line.start) {
+        return None;
+    }
     let kind_of = |line: Range<usize>| {
         let Some(line) = after_quote(&text[line], quote) else {
             return Kind::Other;
@@ -594,6 +598,11 @@ mod tests {
     async fn an_item_moves_with_what_is_in_it(cx: &mut gpui::TestAppContext) {
         let mut cx = markdown_editor(cx).await;
         for (before, after) in [
+            ("`$$`\n\n- a\n- ˇb", "`$$`\n\n- a\n  - ˇb"),
+            ("~~~\n$$\n~~~\n\n- a\n- ˇb", "~~~\n$$\n~~~\n\n- a\n  - ˇb"),
+            ("%% $$ %%\n\n- a\n- ˇb", "%% $$ %%\n\n- a\n  - ˇb"),
+            ("Price: $$5\n\n- a\n- ˇb", "Price: $$5\n\n- a\n  - ˇb"),
+            ("$$\n\n- a\n- ˇb", "$$\n\n- a\n  - ˇb"),
             ("- a\n- ˇb", "- a\n  - ˇb"),
             ("- a\n- bcˇ", "- a\n  - bcˇ"),
             ("- a\n- «bˇ»c", "- a\n  - «bˇ»c"),
@@ -801,10 +810,17 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn numbers_in_a_box_of_code_are_not_a_list(cx: &mut gpui::TestAppContext) {
+    async fn numbers_in_code_or_a_formula_are_not_a_list(cx: &mut gpui::TestAppContext) {
         let mut cx = markdown_editor(cx).await;
-        for quote in ["", "> "] {
-            let input = format!("{quote}~~~\n{quote}3. x\n{quote}4. yˇ\n{quote}5. z\n{quote}~~~");
+        for (start, quote, end) in [
+            ("~~~", "", "~~~"),
+            ("> ~~~", "> ", "> ~~~"),
+            ("$$", "", "$$"),
+            ("- Force\n  $$", "  ", "  $$"),
+            ("- Force\n  \\[", "  ", "  \\]"),
+            ("- $$", "  ", "  $$"),
+        ] {
+            let input = format!("{start}\n{quote}3. x\n{quote}4. yˇ\n{quote}5. z\n{end}");
             cx.set_state(&input);
             cx.executor().run_until_parked();
             cx.dispatch_action(Tab);
