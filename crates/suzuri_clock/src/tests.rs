@@ -388,6 +388,7 @@ const WORDINGS: &[&str] = &[
     "Compute the force.\n\n‹> [!tip]- Hint\n> Take the sum.›\n\nTake $g = 9.81$.\n\n‹It is 3 N.›",
     "Compute the force.\n\n> [!note]-\n> Take $g = 9.81$.\n\n‹It is 3 N.›",
     "Compute the force.\n\n> [!note]- Units\n> Take metres.\n\n‹> [!answer]-\n> It is 3 N.›",
+    "Compute the force.\n\n‹> [!tip]- What holds it?\n> The bolt.\n\n> [!answer]-\n> It is 3 N.›",
     "Compute the force.\n\n> [!info] Data\n> The bar is 2 m long.\n\n‹It is 3 N.›",
     "Compute the force. Take $g = 9.81$ and neglect the weight of the rod.\n\n‹It is 3 N.›",
     "Compute the force.\n\nTake $g = 9.81$.\n\n‹It is 3 N.›",

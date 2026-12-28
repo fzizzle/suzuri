@@ -2,7 +2,7 @@
 
 use crate::{
     markdown_block::indent_bytes,
-    question_strip::{holds_answer, holds_hint},
+    question_strip::{holds_answer, holds_hint, title_asks},
 };
 use gpui::{App, Hsla};
 use pulldown_cmark::{Event, Parser, Tag};
@@ -187,10 +187,13 @@ pub fn callout_bodies(text: &str) -> CalloutBodies {
             && let Some((kind, title, collapse)) = callout_header(first)
             && !body.is_empty()
         {
-            if holds_answer(kind, title) || holds_hint(kind, title) {
+            let is_folded = collapse == Some(true);
+            // Who writes an open box under a question shows the answer.
+            let is_asked_for = is_folded && title_asks(kind, title);
+            if holds_answer(kind, title) || holds_hint(kind, title) || is_asked_for {
                 bodies.answers.push(body.clone());
             }
-            if collapse == Some(true) {
+            if is_folded {
                 bodies.folded.push(body);
             }
         }

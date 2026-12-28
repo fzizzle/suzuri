@@ -1263,12 +1263,17 @@ pub fn holds_answer(kind: &str, title: &str) -> bool {
     is_of_kind(kind, &["solution", "answer", "success", "check", "done"]) || names_solution(title)
 }
 
-/// The same for a hint. A title that asks something is one too: the box holds what it asks for.
+/// The same for a hint.
 pub(crate) fn holds_hint(kind: &str, title: &str) -> bool {
-    let asks = title.trim_end_matches(['*', '_', ' ']).ends_with('?');
     let title = fold(title);
     let mut words = title.split(|character: char| !character.is_alphanumeric());
-    asks || is_of_kind(kind, &["hint"]) || words.any(|word| matches!(word, "hint" | "hints"))
+    is_of_kind(kind, &["hint"]) || words.any(|word| matches!(word, "hint" | "hints"))
+}
+
+/// Whether the title of a callout asks for what is in it. In the box of an exercise that is what
+/// was given.
+pub(crate) fn title_asks(kind: &str, title: &str) -> bool {
+    !is_of_kind(kind, &["question"]) && title.trim_end_matches(['*', '_', ' ']).ends_with('?')
 }
 
 /// The kind can have more behind it, as in `hint|wide`.
