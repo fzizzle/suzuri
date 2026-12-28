@@ -944,10 +944,16 @@ async fn test_the_arrows_turn_the_pages_of_the_pdf_in_sight(cx: &mut TestAppCont
     assert_eq!(shown_page(&mut vault), Some(2));
 
     // Out of sight it stays as it is.
-    press(&mut vault, "ctrl-end");
+    let (to_end, to_start) = if cfg!(target_os = "macos") {
+        ("cmd-down", "cmd-up")
+    } else {
+        ("ctrl-end", "ctrl-home")
+    };
+    press(&mut vault, to_end);
     frames(&mut vault);
+    assert!(vault.cx.debug_bounds("mdlp-pdf-page-2").is_none());
     press(&mut vault, "right");
-    press(&mut vault, "ctrl-home");
+    press(&mut vault, to_start);
     frames(&mut vault);
     assert_eq!(shown_page(&mut vault), Some(2));
     let editor = active(&mut vault);
