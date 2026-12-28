@@ -322,3 +322,15 @@ async fn emptying_the_first_cell_leaves_the_next_in_its_column(cx: &mut TestAppC
     assert_eq!(written_cells(row, 2), ["", "2"], "{text}");
     assert!(formulas(&mut cx).is_empty());
 }
+
+/// A cell with only a no-break space keeps it when a column is added.
+#[gpui::test]
+async fn a_no_break_space_survives_a_new_column(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state("ˇTop\n\na | b\n--- | ---\n\u{a0} | 2\n3 | 4\n");
+    cx.executor().run_until_parked();
+    change_table(&mut cx, TableStructuralChange::AddColumn);
+    let text = cx.buffer_text();
+    let row = text.lines().nth(4).expect("the row");
+    assert!(row.starts_with("| \u{a0} |"), "{text}");
+}

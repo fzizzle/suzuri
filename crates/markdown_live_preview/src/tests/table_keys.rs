@@ -1447,6 +1447,76 @@ async fn undo_in_a_field_keeps_the_original_padding(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_no_break_space_in_a_cell_can_be_taken_away(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    for (cell, cleared) in [("\u{a0}", ""), ("word\u{a0}", "word")] {
+        let note = format!("top\n\n| a | b |\n| - | - |\n| {cell} | 2 |\n| 3 | 4 |\n\nend\n");
+        set_note(&mut vault, &note);
+        click(&mut vault, "mdlp-cell-0-0");
+        act(&mut vault, editor::actions::MoveToEndOfLine::default());
+        assert_eq!(active_text(&mut vault).as_deref(), Some(cell));
+        act(&mut vault, Backspace);
+        let cleared_note =
+            format!("top\n\n| a | b |\n| - | - |\n| {cleared} | 2 |\n| 3 | 4 |\n\nend\n");
+        assert_eq!(note_text(&mut vault), cleared_note, "{cell:?}");
+        act(&mut vault, Newline);
+        assert_eq!(
+            super::deleting::save_and_read(&mut vault).await,
+            cleared_note,
+            "{cell:?}"
+        );
+        act(&mut vault, Undo);
+        assert_eq!(note_text(&mut vault), note, "undo {cell:?}");
+        assert_eq!(
+            super::deleting::save_and_read(&mut vault).await,
+            note,
+            "saved undo {cell:?}"
+        );
+    }
+}
+
+/// Blanks around a cell's words mean nothing; a no-break space is a word.
+#[gpui::test]
+async fn opening_and_leaving_a_cell_with_blanks_writes_nothing(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    for cell in [
+        "  word  ",
+        "  \u{a0}word\u{a0}  ",
+        "  \u{a0}  ",
+        "\tword\t",
+        "\u{a0}",
+        "word\u{a0}",
+    ] {
+        let note = format!("top\n\n| a | b |\n| - | - |\n|{cell}| 2 |\n| 3 | 4 |\n\nend\n");
+        set_note(&mut vault, &note);
+        click(&mut vault, "mdlp-cell-0-0");
+        act(&mut vault, Newline);
+        assert_eq!(note_text(&mut vault), note, "{cell:?}");
+        assert_eq!(
+            super::deleting::save_and_read(&mut vault).await,
+            note,
+            "{cell:?}"
+        );
+    }
+}
+
+/// A no-break space in a copied cell is pasted with it.
+#[gpui::test]
+async fn a_no_break_space_in_a_copied_cell_is_pasted_with_it(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    let source = "top\n\n| a | b |\n| - | - |\n| \u{a0} | 2 |\n| 3 | 4 |\n\nend\n";
+    set_note(&mut vault, source);
+    click(&mut vault, "mdlp-row-handle-0");
+    act(&mut vault, Copy);
+    click(&mut vault, "mdlp-cell-1-0");
+    act(&mut vault, Paste);
+    assert_eq!(
+        note_text(&mut vault),
+        source.replace("| 3 | 4 |", "| \u{a0} | 2 |")
+    );
+}
+
+#[gpui::test]
 async fn a_sheet_keeps_the_hidden_cell_closed_and_allows_the_visible_property(
     cx: &mut TestAppContext,
 ) {
