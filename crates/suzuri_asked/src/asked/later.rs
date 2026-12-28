@@ -43,6 +43,10 @@ impl NoteAsked {
                 && markdown_live_preview::layer_at_foot(editor.read(cx))
                     .is_none_or(|owner| owner == LayerOwner::Asked)
         });
+        // A press on the page takes the keys, and says nothing yet: letting go decides.
+        if is_beside && self.press.is_some() {
+            return;
+        }
         if !is_beside {
             self.set_aside(cx);
         }

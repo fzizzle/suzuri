@@ -216,7 +216,8 @@ const MOST_PIECES: usize = 14;
 impl Course {
     /// Whether nothing was read since.
     pub fn is_same(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.notes, &other.notes)
+        let mut both = self.notes().zip(other.notes());
+        self.notes.len() == other.notes.len() && both.all(|(one, other)| Arc::ptr_eq(one, other))
     }
 
     pub fn put(&mut self, note: impl Into<Arc<Note>>) {

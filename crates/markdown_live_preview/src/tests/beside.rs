@@ -375,6 +375,44 @@ async fn test_a_selected_drawing_stays_selected_under_its_menu(cx: &mut TestAppC
     }
 }
 
+#[gpui::test]
+async fn a_click_in_the_margin_ends_beside_the_same_row(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    set_note(&mut vault, &format!("top\n\n{TABLE}\n\nend\n"));
+    let x = margin_beside(&mut vault, Right, 0.8).x;
+    let edge = vault.editor.read_with(vault.cx, |editor, _| {
+        let addon = editor.addon::<LivePreviewAddon>().unwrap();
+        crate::page::drawn_table_row(
+            vault.editor.entity_id(),
+            addon,
+            addon.applied_blocks[0].block_id,
+            1,
+        )
+        .unwrap()
+        .end
+    });
+    let from = point(x, edge - px(1.));
+    for (dx, dy, opens) in [(0., 2., false), (3., -3., false), (4., 0., true)] {
+        let none = Modifiers::none();
+        vault.cx.simulate_mouse_down(from, MouseButton::Left, none);
+        vault
+            .cx
+            .simulate_mouse_up(from + point(px(dx), px(dy)), MouseButton::Left, none);
+        draw(&mut vault);
+        vault.editor.read_with(vault.cx, |editor, _| {
+            assert_eq!(
+                editor
+                    .addon::<LivePreviewAddon>()
+                    .unwrap()
+                    .open_cell()
+                    .is_some(),
+                opens,
+                "{dx} {dy}"
+            );
+        });
+    }
+}
+
 /// Dragging from the margin still selects text, and opens no cell.
 #[gpui::test]
 async fn test_text_is_selected_from_beside_a_table(cx: &mut TestAppContext) {

@@ -962,7 +962,7 @@ impl QuestionBox {
         cx.emit(DismissEvent);
     }
 
-    fn cancel(&mut self, _: &menu::Cancel, _: &mut Window, cx: &mut Context<Self>) {
+    fn cancel<A: gpui::Action>(&mut self, _: &A, _: &mut Window, cx: &mut Context<Self>) {
         self.is_done = true;
         cx.emit(DismissEvent);
     }
@@ -1118,7 +1118,9 @@ impl Render for QuestionBox {
                 .key_context("StudyDraft")
                 .occlude()
                 .on_action(cx.listener(Self::confirm))
-                .on_action(cx.listener(Self::cancel))
+                // Catch the input's Escape before the search bar puts the draft aside.
+                .on_action(cx.listener(Self::cancel::<menu::Cancel>))
+                .on_action(cx.listener(Self::cancel::<editor::actions::Cancel>))
                 .w(rems(28.))
                 .px_2()
                 .py_1()

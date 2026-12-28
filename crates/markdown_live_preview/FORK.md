@@ -48,12 +48,6 @@ drawing. Vim selects in the source, and what it chose there stays exactly that w
 returns, also in a macro, after `g v` or a search, and for `.` (`SourceForCommand::is_choice`). Only
 `j` or `k` onto a drawing of more than one line, and a selection of lines, take all of it.
 
-**Commands and the cursor.** Before an editing command uncovers the note, and again
-when the command reaches it, `Editor::refuses_command` asks the addons. The live preview
-answers in `keys.rs`. Its listeners for a table act on the selection there before trying
-the ordinary cursor. Typed text still goes through `Addon::typed_text`. Vim is off by
-default. Its own registrations in `Vim::action` bypass the command check.
-
 **Do not resize your own `BlockStyle::Flex` blocks from a render closure.** The editor
 measures and resizes them during prepaint; doing it yourself fights the editor. This
 invalidates the obvious-looking fix for image-sizing bugs.
@@ -80,12 +74,11 @@ that is out of sight still reports its old bounds. Ask `page::is_drawn` before u
 
 ## Which file holds what
 
-All in `src/`, where a folder with the name of a file belongs to that file. Every file there but
-the tests has a row. Who changes a thing stands apart from who reads or draws it.
+A folder in `src/` belongs to the file of the same name.
 
 | File | What is in it |
 | --- | --- |
-| `markdown_live_preview.rs` | The state `LivePreviewAddon`, what is registered (`attach_live_preview`), the order of a new reading (`recompute`), what a press on a drawn block does, `is_note_extension` |
+| `markdown_live_preview.rs` | `LivePreviewAddon`, `attach_live_preview`, `recompute`, a press on a drawn block, `is_note_extension` |
 | `extraction.rs`, `markers.rs` | Reads a note and says what is drawn, also whether it is Quarto's; the markers and their kinds that this produces |
 | `empty_rows.rs`, `quiet_letter.rs` | A table row with nothing in it, at which the grammar gives up; letters after which the note is not read anew at once |
 | `blocks.rs` | What a widget is made from (`BlockInputs`), which are drawn and when one is made anew: when one of those has changed (`apply_decorations`, `clear_decorations`); the rows and places of the selections |
@@ -94,6 +87,7 @@ the tests has a row. Who changes a thing stands apart from who reads or draws it
 | `deleting.rs`, `block_edge.rs` | What Backspace and Delete may not cut away beside something drawn; arrows, Backspace and Delete at the edge of a drawn block. For Backspace and Delete the selected cells of `cells.rs` come first, then `deleting.rs`, then `block_edge.rs` |
 | `beside.rs`, `before_edit.rs`, `still_page.rs`, `held_space.rs` | A press beside a drawing; source back on the page while a command edits or copies; the page stays still as the cursor moves; Space held in a formula's source |
 | `note_menu.rs`, `title_press.rs` | The right-click menu; a press on the title of a callout |
+| `let_go.rs` | `on_page_click` waits for the same button on the same target within four pixels. Raw listeners use `is_a_click`. |
 | `table_block.rs`, `tables.rs`, `table_scroll.rs`, `cell_text.rs` | A table as drawn, with what is dragged in it; the text of a table; its sideways scrolling; the text of a cell around its formulas |
 | `keys.rs` | Who has the keys, and where the first letter makes room after a drawing |
 | `cells.rs`, `table_arrows.rs`, `copied_cells.rs`, `cell_bars.rs` | Writing in a table and selecting in it, also changing its rows and columns; arrows at the edge of a cell; cells through the clipboard; bars `\|` in a cell |
@@ -117,20 +111,25 @@ the tests has a row. Who changes a thing stands apart from who reads or draws it
 
 ## Where the next key goes
 
-Only `keys::set` changes the answer from `keys::at`. The open
-field is separate. If the note refused a write, that field can wait with its words while the
-reader writes elsewhere.
+Read `keys::at(editor)` before deciding where to write. Only `keys::set` changes the answer.
+`KeysAt::Note` gives the note its cursor. `Field` gives a cell or property its own cursor.
+`Cells` names a rectangle and `Unit` a row or column. `Nowhere` keeps a letter from going
+to a hidden cursor. A field can stay open with words it cannot write while the keys go elsewhere.
 
 | What happened | Where the keys go |
 |---|---|
 | A motion, even at an edge, or a press in the text | The note. A late report of the cursor already seen by `set` changes nothing |
 | Reading ends | The note |
 | A field gets focus | The field |
+| Enter in a cell or value, Escape in a field, or a command that retires it | Beside the table or card if the note can be edited. Otherwise nobody |
+| Tab or Shift+Tab in a cell | The next or previous cell. Tab in the last one adds a row. Shift+Tab in the first stays there |
 | Tab after a new property name | Its value, as with Enter |
 | Tab in a property value or Shift+Tab in a property | The next or previous editable value, or nobody at the edge of the card |
 | A field gives up focus without a new choice in the note | Beside the table or card, if writing is allowed |
 | Cells are selected or pasted, or a grip is chosen | The rectangle, row or column |
 | A row or column is added | Its first cell |
+| A grip menu opens | Its row or column |
+| A cell menu opens on a selection | The selection |
 | A grip is dragged | The previous choice until a drop succeeds, then the moved row or column |
 | A cell menu with no field or selection, a deleted row or column, Escape on a selection, or a second click on a selected grip | Beside the table, or nobody when writing is refused |
 | Undo or Redo ends a table selection | The restored cursor if it moved, otherwise beside the table |
@@ -150,40 +149,44 @@ reader writes elsewhere.
   hunk open) it clears the selection and returns the keys too. A gap while blocks are being
   replaced changes nothing.
 
+**Commands.** Register edits with `register_editing_action` in the editor’s `element.rs`.
+`Editor::refuses_command` checks before preparing and running an edit. A focused field
+gets first use. For early listeners use `keys::own_command` as Paste does in
+`markdown_live_preview.rs`. It tries the table, checks the gate, then tries the cursor.
+`keys::refuses_command` requires the note to own the keys and no field to have focus.
+At the end of a drawing with no free line, only Paste and Newline can make room.
+`Addon::typed_text` handles letters, including typing over cells.
+
+Eight commands have their own destination and pass the gate. They are `Undo`, `Redo`,
+`RestoreFile`, `ApplyAllDiffHunks`, `Format`, `OrganizeImports`, `ConfirmCodeAction`
+and `ConfirmRename`. Completions use the cursor. Vim’s `Vim::action` bypasses the gate.
+
 ## Leaving a table cell or a property
 
-At most one field is open in a view. `OpenField` holds either a cell or a property, with its own
-cursor and undo history. Each edit also reaches the note so that saving or
-closing it keeps the words. Only `field_source::leave` removes the field. If it cannot write the
-last change, the field stays open and says why. When the lock or cover lifts, the field tries
-again without taking back the cursor. If another writer has changed the same place, the note
-keeps their words and the field keeps yours and your Undo steps. You can copy your words or
-give them up with Escape. An outside edit that removes the source leaves the note's old cursor
-unable to take letters.
+Follow `start_cell_edit` or `start_property_edit`. Call `field_source::begin`, keep the
+span and original words in `FieldSource`, then use `field_source::watch` and
+`cell_steps::register`. Only `field_source::leave` removes the field. See `Exit` for
+Move, Command, Submit, Cancel and Removed. Use `retire` to return focus to the note.
+Stop on `None`. A refused edit stays open and retries when the lock or cover lifts.
+If someone else edited the same place, the field keeps your words to copy or discard.
 
-For a note with a file, `field_source/unwritten.rs` keeps a copy with your words in place, at
-once, after a second at rest, at least every five seconds while typing, and on close. Only the
-latest copy needs a notice. Removing the row brings it up now, closing the note leaves it for
-the next start, and writing the words or giving them up clears it.
+`field_source/unwritten.rs` keeps the latest unwritten words on refusal, after a second
+at rest, every five seconds while typing and on close. A removed row brings a notice
+now, a closed tab at next start. A manual save starts a new visit. Escape restores its
+initial words as one undo step. Autosave leaves it open. `cell_steps` checks which view
+owns an undo step. Only words still waiting to reach the note use local Undo.
 
-`field_source::refusal` checks whether a field or control can write now. A lock, an exam or a
-paper cover prevents both. On a page being read only a task can be ticked. A reader's sheet
-keeps fields below its edge closed. A successful edit above the edge lifts the sheet in the
-writing column. Other columns keep their sheets. Controls use `cell_steps::change_note`, which
-checks again when the change is made, leaves the current field and records one undo step. Growing a table
-and pasting into it share that step, as do the movements of a picture's resize handle.
+**Controls.** Follow the row menu in `note_menu.rs`. Recheck the target at confirmation.
+Use `cell_steps::change_note` with `Asks::Control`, the current snapshot and
+`Change::replace` for one undo step. A lock, exam or paper cover prevents writing.
+Reading allows only ticks. Success lifts only the writer’s sheet. Then choose the keys.
 
-Escape restores the words from when the field opened or from the last manual save in that field.
-A save command starts a new visit without moving the cursor. Autosave leaves the visit open.
-When Escape changes the note, it makes one edit of its own, so Undo brings the words back in one step.
-
-Use `begin` to open another field and `retire` to return to the note. `put_beside` finds a place
-beside the table or properties and keeps the page still for a command. Undo and a new paragraph
-use `put_cursor` to bring their destination into view.
-The note groups uninterrupted typing into one step, in prose and in fields alike. Undo and Redo
-in a cell, property value or new property name follow the note's history. `cell_steps` checks
-that this view owns the whole step. Only words that have yet to reach the note use local Undo.
-`undo_takes_back_my_last_step_and_only_that` checks the whole text after Undo and Redo.
+Pictures and table grips give `keys::drag` the same edit for Enter and mouse release.
+A changed picture line or stale table cancels the drop. When the preview ends, even
+off screen, `keys::end_drag` clears the trial and restores the cursor on cancellation.
+Cell rectangles use a button press outside `keys::drag`. Until release, Escape clears
+that press even in the first cell and returns to a still available note cursor.
+Test in `suzuri_rules/src/tests/every_key/{controls,escape,commands}.rs`.
 
 ## Tests
 

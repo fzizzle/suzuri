@@ -31,7 +31,7 @@ use collections::HashSet;
 use editor::Editor;
 use gpui::{
     App, Context, CursorStyle, DispatchPhase, Focusable as _, Global, InteractiveElement as _,
-    KeyContext, MouseDownEvent, SharedString, Subscription, WeakEntity, Window, WindowId, actions,
+    KeyContext, SharedString, Subscription, WeakEntity, Window, WindowId, actions,
     prelude::FluentBuilder as _,
 };
 use multi_buffer::Anchor;
@@ -324,11 +324,14 @@ pub(crate) fn register(
                 return;
             }
             let clicked_editor = clicked_editor.clone();
-            window.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| {
-                if phase == DispatchPhase::Capture {
+            crate::let_go::on_a_click_in_window(
+                clicked_editor.entity_id(),
+                window,
+                |_, _, _| Some(((), false)),
+                move |(), _, _, cx| {
                     clicked_editor.update(cx, search::forget_result).ok();
-                }
-            });
+                },
+            );
         }),
         // The Document menu greys the entry out where no listener is found.
         editor.register_action_renderer(move |editor, window, _| {

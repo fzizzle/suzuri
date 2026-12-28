@@ -10,7 +10,7 @@ use fs::Fs;
 
 use crate::store::{Store, hash, remove};
 
-const UNREAD: &str = "unread";
+pub(crate) const UNREAD: &str = "unread";
 
 /// A paragraph that nobody has read yet. It is known by a hash of its text.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,12 +49,13 @@ impl Unread {
 
 impl Store {
     pub async fn unread(&self, fs: &dyn Fs, note: &Path) -> Result<Vec<Unread>> {
-        let unread = self.seen(fs, note, UNREAD).await?.unwrap_or_default();
+        let home = self.home(fs, note).await?;
+        let unread = self.seen(fs, &home, UNREAD).await?.unwrap_or_default();
         Ok(unread.lines().filter_map(Unread::of_line).collect())
     }
 
     pub async fn set_unread(&self, fs: &dyn Fs, note: &Path, unread: &[Unread]) -> Result<()> {
-        let path = self.seen_path(note, UNREAD);
+        let path = self.seen_path(&self.home(fs, note).await?, UNREAD);
         if unread.is_empty() {
             return remove(fs, &path).await;
         }

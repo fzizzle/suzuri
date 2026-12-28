@@ -371,15 +371,12 @@ impl Keeper {
             TwoVersions::show(versions, cx);
         }
         if note.path != path {
-            let old = std::mem::replace(&mut note.path, path.clone());
+            note.path = path.clone();
             if let Some(arrivals) = &note.arrivals {
                 arrivals.update(cx, |arrivals, _| arrivals.note_moved(path.clone()));
             }
             if let Some(versions) = &note.two_versions {
-                versions.update(cx, |versions, _| versions.note_moved(path.clone()));
-            }
-            if let Some((old, new)) = old.zip(path) {
-                KeptVersions::note_moved(old, new, cx);
+                versions.update(cx, |versions, cx| versions.note_moved(path, cx));
             }
         }
         if note.is_busy {
@@ -1010,10 +1007,12 @@ fn note_key(item: &dyn ItemHandle, cx: &App) -> EntityId {
 
 fn note_name(item: &dyn ItemHandle, cx: &App) -> SharedString {
     let name = item.tab_content_text(0, cx);
-    [".md", ".qmd", ".markdown"]
-        .iter()
-        .find_map(|extension| name.strip_suffix(*extension))
-        .map_or_else(|| name.clone(), |name| name.to_string().into())
+    if suzuri_kept::is_markdown(Path::new(name.as_str()))
+        && let Some((title, _)) = name.rsplit_once('.')
+    {
+        return SharedString::new(title);
+    }
+    name
 }
 
 /// Nothing on a page in reading mode can be undone before it is left.

@@ -161,6 +161,33 @@ async fn test_the_keys_for_the_speed(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn play_and_speed_wait_for_a_click(cx: &mut TestAppContext) {
+    let mut vault = open_wide(cx).await;
+    let mark = bounds(&mut vault, "mdlp-page-x").origin + gpui::point(px(7.), px(TRACK));
+    for (at, playing) in [(mark, false), (place_of_speed(&mut vault).center(), true)] {
+        for (x, y, button) in [
+            (5., 0., MouseButton::Left),
+            (3., 3., MouseButton::Left),
+            (0., 0., MouseButton::Middle),
+            (4., 0., MouseButton::Left),
+        ] {
+            let none = Modifiers::none();
+            vault.cx.simulate_mouse_down(at, MouseButton::Left, none);
+            assert_eq!(is_playing(&mut vault, 0), playing);
+            vault
+                .cx
+                .simulate_mouse_up(at + gpui::point(px(x), px(y)), button, none);
+            frames(&mut vault, 3);
+            if playing {
+                assert_eq!(vault.cx.debug_bounds("MENU_ITEM-0.5×").is_some(), x == 4.);
+            } else {
+                assert_eq!(is_playing(&mut vault, 0), x == 4.);
+            }
+        }
+    }
+}
+
+#[gpui::test]
 async fn test_the_speed_is_chosen_from_a_menu(cx: &mut TestAppContext) {
     let mut vault = open_wide(cx).await;
     click_mark(&mut vault, "mdlp-page-x");

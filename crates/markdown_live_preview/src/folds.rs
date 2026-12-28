@@ -1,7 +1,7 @@
 //! What stands in a line in place of hidden marks.
 
 use crate::{
-    LivePreviewAddon, LivePreviewFoldTag,
+    LivePreviewAddon, LivePreviewFoldTag, PageClick as _,
     aim::DrawnFormula,
     callout_block::{callout_parent, range_in_callout_parent},
     cell_steps, cell_text,
@@ -165,8 +165,7 @@ pub(super) fn fold_placeholder(
                     .size(Checkbox::container_size())
                     .justify_center()
                     .cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .on_click(move |_, _, cx| {
+                    .on_page_click(move |_, _, cx| {
                         toggle_task_marker(&editor, &marker_range, checked, cx);
                     })
                     .child(
@@ -232,14 +231,7 @@ pub(super) fn fold_placeholder(
                         .when(look.is_reading(), |this| this.underline())
                         .hover(|style| style.underline())
                         .child(words)
-                        // Opening the note is the link's job, so it claims the
-                        // press instead of letting the editor place the cursor
-                        // (which would reveal the source under the pointer).
-                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                        .on_click(move |_, window, cx| {
-                            // With the modifier held the editor would also go
-                            // to a definition, on top of the opened page.
-                            cx.stop_propagation();
+                        .on_page_click(move |_, window, cx| {
                             open_link(&editor, &destination, window, cx);
                         })
                         .into_any_element()

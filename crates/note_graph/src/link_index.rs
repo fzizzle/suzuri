@@ -194,14 +194,13 @@ impl NoteCatalog {
     pub fn new(notes: impl IntoIterator<Item = (String, PathBuf)>) -> Self {
         let mut catalog = Self::default();
         for (index, (relative_path, absolute)) in notes.into_iter().enumerate() {
-            let lowercase = relative_path.to_lowercase();
             let stem = Path::new(&relative_path)
                 .file_stem()
                 .and_then(|stem| stem.to_str())
                 .map(str::to_string);
             catalog
                 .by_path
-                .entry(lowercase.trim_end_matches(".md").to_string())
+                .entry(WikilinkTarget::key(&relative_path))
                 .or_default()
                 .push(index);
             if let Some(stem) = &stem {

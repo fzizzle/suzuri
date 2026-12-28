@@ -17,7 +17,7 @@ use crate::{
     folds::hidden_placeholder,
     formula_ink::LitPart,
     highlights::apply_heading_line_styles,
-    let_go::on_a_click,
+    let_go::PageClick as _,
     markers::MarkerSet,
     math_rows::InlineMath,
     other_views::is_same_note,
@@ -27,8 +27,8 @@ use crate::{
 };
 use editor::{Editor, SoftWrap, TextOverlayContext, display_map::Concealment};
 use gpui::{
-    App, Bounds, Context, ElementId, Entity, Focusable as _, Font, Hsla, IntoElement, MouseButton,
-    SharedString, Subscription, WeakEntity, Window, canvas, px,
+    App, Bounds, Context, ElementId, Entity, Focusable as _, Font, Hsla, IntoElement, SharedString,
+    Subscription, WeakEntity, Window, canvas, px,
 };
 use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _};
 use strum::{EnumCount as _, IntoEnumIterator as _};
@@ -955,16 +955,12 @@ pub fn hint_words(
         .text_color(cx.theme().colors().text_muted)
         .hover(move |style| style.text_color(color))
         .cursor_pointer()
-        .on_mouse_down(MouseButton::Left, |_, window, cx| {
-            window.prevent_default();
-            cx.stop_propagation();
-        })
-        .on_click(on_a_click(move |click, window, cx| {
+        .on_page_click(move |click, window, cx| {
             // A double click must not also answer what its first half asked.
             if click.click_count() == 1 {
                 act(window, cx);
             }
-        }))
+        })
         .child(words.into())
 }
 
@@ -1079,11 +1075,7 @@ fn draw_sheet(
                 .top(top.max(px(0.)))
                 .bottom_0()
                 .w_full()
-                .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                })
-                .on_click(on_a_click(move |_, window, cx| click(window, cx))),
+                .on_page_click(move |_, window, cx| click(window, cx)),
         );
     Some(
         surface

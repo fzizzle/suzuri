@@ -972,3 +972,164 @@ async fn a_sheet_over_a_link_also_covers_the_original_in_the_line(cx: &mut TestA
     let found = asked(&desk, "walrus", cx);
     assert!(!found.contains(&"Copper".to_string()), "{found:?}");
 }
+
+/// A hint is kept from the list as long as every view of its note keeps it folded.
+#[gpui::test]
+async fn a_hint_that_one_view_shows_is_found(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    cx.update_global::<SettingsStore, _>(|store, cx| {
+        store.update_user_settings(cx, |settings| {
+            settings.workspace.autosave = Some(settings::AutosaveSetting::Off);
+        });
+    });
+    let book = "# Zinc\n\n> [!hint]- Try it\n> Zirconium.\n\nRow.\n";
+    let mut wrong = Vec::new();
+    for is_first_open in [false, true] {
+        let name = format!("Zinc {is_first_open}");
+        let path = format!("{}/{name}.md", path!("/course"));
+        add(&desk, &path, book, cx).await;
+        let note = open_at(&desk, &path, cx).await;
+        if !note.read_with(cx, |note, _| is_reading(note)) {
+            cx.dispatch_action(ToggleReadingMode);
+        }
+        wait(800, cx);
+        let turn = |cx: &mut VisualTestContext| {
+            let title = cx.debug_bounds("mdlp-callout-title-Try it").expect("hint");
+            cx.simulate_click(title.center(), Modifiers::none());
+            wait(500, cx);
+        };
+        if is_first_open {
+            turn(cx);
+        }
+        // Its title is the one that is drawn last, and so clicked.
+        let second = second_view(&desk, &note, &path, Way::SplitKey, cx).await;
+        for is_second_open in [false, true] {
+            if is_second_open {
+                turn(cx);
+            }
+            for asks in [note.downgrade(), second.clone()] {
+                focus_view(&asks.upgrade().expect("open"), cx);
+                let is_found = asked(&desk, "zirconium", cx).contains(&name);
+                if is_found != (is_first_open || is_second_open) {
+                    wrong.push(format!(
+                        "open in the first {is_first_open}, in the second {is_second_open}: \
+                         found {is_found}"
+                    ));
+                }
+            }
+        }
+        turn(cx);
+        // Words above the hint that are in no file yet move it.
+        note.update(cx, |note, cx| {
+            note.buffer().update(cx, |buffer, cx| {
+                let at = MultiBufferOffset("# Zinc".len());
+                buffer.edit([(at..at, "\n\nMore words.".repeat(9))], None, cx);
+            });
+        });
+        wait(500, cx);
+        let is_found = asked(&desk, "zirconium", cx).contains(&name);
+        let is_dirty = note.read_with(cx, |note, cx| note.buffer().read(cx).is_dirty(cx));
+        if is_found != is_first_open || !is_dirty {
+            wrong.push(format!(
+                "open {is_first_open}, words not saved {is_dirty}: found {is_found}"
+            ));
+        }
+        cx.dispatch_action(workspace::JoinAll);
+        cx.dispatch_action(workspace::SaveAll { save_intent: None });
+        wait(500, cx);
+        drop(note);
+        cx.dispatch_action(workspace::CloseAllItemsAndPanes::default());
+        wait(1500, cx);
+        if asked(&desk, "zirconium", cx).contains(&name) {
+            wrong.push(format!("found in a closed file, opened {is_first_open}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What is asked is what the open page says now, and not what its file still says.
+#[gpui::test]
+async fn words_that_are_not_saved_yet_are_asked(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    cx.update_global::<SettingsStore, _>(|store, cx| {
+        store.update_user_settings(cx, |settings| {
+            settings.workspace.autosave = Some(settings::AutosaveSetting::Off);
+        });
+    });
+    let mut wrong = Vec::new();
+    for (index, (body, old, new, is_kept)) in [
+        ("> [!note]- Try it\n> Zirconium.", "note", "hint", true),
+        ("> [!note]- Try it\n> Zirconium.", "Try it", "Answer", true),
+        ("> [!hint]- Try it\n> Zirconium.", "hint", "note", false),
+        ("Row.", "Row", "Zirconium", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let name = format!("Metal {index}");
+        let path = format!("{}/{name}.md", path!("/course"));
+        add(&desk, &path, &format!("# Metal\n\n{body}\n\nEnd.\n"), cx).await;
+        let note = open_at(&desk, &path, cx).await;
+        if !note.read_with(cx, |note, _| is_reading(note)) {
+            cx.dispatch_action(ToggleReadingMode);
+        }
+        wait(800, cx);
+        let before = asked(&desk, "zirconium", cx).contains(&name);
+        note.update(cx, |note, cx| {
+            let start = note.text(cx).find(old).expect("it is there");
+            note.buffer().update(cx, |buffer, cx| {
+                let range = MultiBufferOffset(start)..MultiBufferOffset(start + old.len());
+                buffer.edit([(range, new)], None, cx);
+            });
+        });
+        wait(800, cx);
+        let after = asked(&desk, "zirconium", cx).contains(&name);
+        if (before, after) != (is_kept, !is_kept) {
+            wrong.push(format!(
+                "{old} to {new}: found before {before}, after {after}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Another window can have other words of the same note, and then the same hint stands elsewhere.
+#[gpui::test]
+async fn a_hint_stays_folded_beside_a_window_with_other_words(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    cx.update_global::<SettingsStore, _>(|store, cx| {
+        store.update_user_settings(cx, |settings| {
+            settings.workspace.autosave = Some(settings::AutosaveSetting::Off);
+        });
+    });
+    for changes_first in [true, false] {
+        let name = format!("Lead {changes_first}");
+        let path = format!("{}/{name}.md", path!("/course"));
+        let book = "# Lead\n\n> [!hint]- Try it\n> Zirconium.\n\nEnd.\n";
+        add(&desk, &path, book, cx).await;
+        let note = open_at(&desk, &path, cx).await;
+        if !note.read_with(cx, |note, _| is_reading(note)) {
+            cx.dispatch_action(ToggleReadingMode);
+        }
+        wait(800, cx);
+        let other = second_view(&desk, &note, &path, Way::OtherWindow, cx).await;
+        let other = other.upgrade().expect("open");
+        let is_found = asked(&desk, "zirconium", cx).contains(&name);
+        assert!(!is_found, "with the same words");
+        let changed = if changes_first { &note } else { &other };
+        changed.update(cx, |note, cx| {
+            note.buffer().update(cx, |buffer, cx| {
+                let at = MultiBufferOffset("# Lead".len());
+                buffer.edit([(at..at, "\n\nMore words.".repeat(9))], None, cx);
+            });
+        });
+        wait(800, cx);
+        let [here, there] = [&note, &other].map(|note| note.read_with(cx, |it, cx| it.text(cx)));
+        assert_ne!(here, there);
+        let is_found = asked(&desk, "zirconium", cx).contains(&name);
+        assert!(
+            !is_found,
+            "with other words, the first changed {changes_first}"
+        );
+    }
+}

@@ -5,6 +5,37 @@
 
 use std::borrow::Cow;
 use std::ops::Range;
+use std::path::{Path, PathBuf};
+
+const QUARTO_EXTENSION: &str = "qmd";
+
+/// The part after the last dot of a note's name.
+pub fn is_note_ending(ending: &str) -> bool {
+    ["md", QUARTO_EXTENSION, "markdown"]
+        .iter()
+        .any(|known| ending.eq_ignore_ascii_case(known))
+}
+
+pub fn is_markdown(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ending| ending.to_str())
+        .is_some_and(is_note_ending)
+}
+
+/// Where a list of names would stand beside any file. Only to read one that is there.
+pub fn study_list_beside(file: &Path) -> PathBuf {
+    file.with_extension("study")
+}
+
+/// Where the list of names of `note` is, or would be made. None beside a file that is no note.
+pub fn study_file_for(note: &Path) -> Option<PathBuf> {
+    is_markdown(note).then(|| study_list_beside(note))
+}
+
+pub fn is_quarto(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ending| ending.eq_ignore_ascii_case(QUARTO_EXTENSION))
+}
 
 /// Where the block of properties at the head of `note` begins and ends, in
 /// bytes, including its closing line break.

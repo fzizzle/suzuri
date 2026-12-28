@@ -16,12 +16,13 @@ use gpui::{AppContext as _, AsyncWindowContext, Context, WeakEntity, Window};
 use language::TransactionId;
 use serde::{Deserialize, Serialize, de};
 use serde_json::{Map, Value, json, ser::Formatter};
+use suzuri_kept::{study_file_for, study_list_beside};
 use suzuri_study::{kept_on, one_line};
 use util::ResultExt as _;
 
 use crate::{
     agent::MODEL,
-    asked::{AgentAnswer, NoteAsked, Stage, in_window, second_file_of},
+    asked::{AgentAnswer, NoteAsked, Stage, in_window, path_of},
     read::Reading,
     signs,
     write::{CANNOT, CHANGED},
@@ -273,8 +274,16 @@ impl NoteAsked {
         if question.is_stale {
             return self.say(CHANGED, cx);
         }
-        let path = second_file_of(editor.read(cx), cx);
-        let (Some(path), Some(reading)) = (path, question.reading.clone()) else {
+        let note = path_of(editor.read(cx), cx);
+        let (Some(note), Some(reading)) = (note, question.reading.clone()) else {
+            return self.say(CANNOT, cx);
+        };
+        // A list that is there is added to. A new one is made beside a note only.
+        let path = match reading.file {
+            Some(_) => Some(study_list_beside(&note)),
+            None => study_file_for(&note),
+        };
+        let Some(path) = path else {
             return self.say(CANNOT, cx);
         };
         let Some((sign, row, nth)) = question.kept_for() else {

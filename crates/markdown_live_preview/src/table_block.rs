@@ -16,6 +16,7 @@ use crate::{
         InlineMathLayout, MathCache, MathEntry, MathKey, at_editor_font_size, math_source_fallback,
     },
     keys::{self, KeysAt},
+    let_go::{PageClick as _, is_a_click},
     level_text,
     links::open_rendered_link,
     note_menu,
@@ -33,7 +34,7 @@ use crate::{
 use collections::HashMap;
 use editor::{Editor, display_map::RenderBlock};
 use gpui::{
-    App, AppContext as _, Edges, ElementId, Entity, Focusable as _, FontWeight, Hsla, MouseButton,
+    App, Edges, ElementId, Entity, Focusable as _, FontWeight, Hsla, MouseButton,
     RetainAllImageCache, SharedString, WeakEntity, Window, rems,
 };
 use markdown::{Markdown, MarkdownElement, MarkdownStyle};
@@ -723,6 +724,9 @@ pub(super) fn render_table_block(
                     )
                 })
                 .paint_images_as(Rc::new(lamp_pictures::paint_figure))
+                .filter_link_click(|down, up| {
+                    down.button == MouseButton::Left && is_a_click(down.button, down.position, up)
+                })
                 .on_url_click(move |url, window, cx| {
                     open_rendered_link(&editor, &url, None, window, cx)
                 })
@@ -1043,6 +1047,10 @@ pub(super) fn render_table_block(
 
             let is_sentinel = cell_range.start == Anchor::Min && cell_range.end == Anchor::Min;
             let mut cell = div()
+                .id((
+                    "mdlp-table-cell",
+                    position.0 * structure.header.len() + column,
+                ))
                 .debug_selector(|| {
                     format!(
                         "mdlp-cell-{}-{column}",
@@ -1132,8 +1140,15 @@ pub(super) fn render_table_block(
                                 return;
                             }
                             weak.update(cx, |editor, _| {
+                                let selection = editor.selections.newest_anchor();
+                                let cursor = (keys::in_note(editor)
+                                    && !keys::at_end(editor)
+                                    && editor.selections.count() == 1
+                                    && selection.start == selection.end)
+                                    .then(|| selection.head());
                                 if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-                                    addon.cell_press = Some((cell_table_range.clone(), position));
+                                    addon.cell_press =
+                                        Some((cell_table_range.start, position, cursor));
                                 }
                             })
                             .log_err();
@@ -1218,8 +1233,7 @@ pub(super) fn render_table_block(
                             cx,
                         );
                     })
-                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                        cx.stop_propagation();
+                    .on_page_click(move |_, window, cx| {
                         if !editable {
                             let table = normalize_range.clone();
                             start_cell_edit(weak.clone(), table, None, window, cx);
@@ -1257,7 +1271,15 @@ pub(super) fn render_table_block(
                 let paste_range = cell_range.clone();
                 cell = cell
                     .when(editable, |this| {
-                        this.on_mouse_up(MouseButton::Middle, move |_, window, cx| {
+                        this.on_aux_click(move |click, window, cx| {
+                            let gpui::ClickEvent::Mouse(click) = click else {
+                                return;
+                            };
+                            if click.down.button != MouseButton::Middle
+                                || !is_a_click(click.down.button, click.down.position, &click.up)
+                            {
+                                return;
+                            }
                             // Pressed in the text, it has been selecting there.
                             let is_selecting = paste_editor
                                 .read_with(cx, |editor, _| editor.has_pending_selection())
@@ -1353,7 +1375,8 @@ pub(super) fn render_table_block(
             cell
         };
 
-        let record_press = {
+        let record_press = |unit| {
+            let start = table_range.start;
             let weak = editor.clone();
             move |event: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| {
                 // Record only — no notify. A re-render here would tear down
@@ -1361,7 +1384,7 @@ pub(super) fn render_table_block(
                 let position = event.position;
                 weak.update(cx, |editor, _| {
                     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-                        addon.handle_press = Some(position);
+                        addon.handle_press = Some((start, unit, position));
                     }
                 })
                 .log_err();
@@ -1372,15 +1395,16 @@ pub(super) fn render_table_block(
             let unit_table_range = table_range.clone();
             move |event: &gpui::MouseUpEvent, window: &mut Window, cx: &mut App| {
                 weak.update(cx, |editor, cx| {
-                    let Some(press) = editor
+                    let Some((start, pressed, at)) = editor
                         .addon_mut::<LivePreviewAddon>()
                         .and_then(|addon| addon.handle_press.take())
                     else {
                         return;
                     };
-                    // A real drag ends far from where it started; only a
-                    // click (press + release in place) selects.
-                    if (event.position - press).magnitude() > 4. {
+                    if start != unit_table_range.start
+                        || pressed != unit
+                        || !is_a_click(MouseButton::Left, at, event)
+                    {
                         return;
                     }
                     if field_source::leave(editor, field_source::Exit::Move, cx).is_none() {
@@ -1439,6 +1463,83 @@ pub(super) fn render_table_block(
                 })
         };
 
+        let apply_boundary_drop = |weak: WeakEntity<Editor>,
+                                   container_table_range: Range<Anchor>,
+                                   from_unit: TableUnit| {
+            move |cx: &mut App| {
+                weak.update(cx, |editor, cx| {
+                    let Some(boundary) = editor
+                        .addon::<LivePreviewAddon>()
+                        .and_then(|addon| addon.drop_boundary.as_ref())
+                        .filter(|(range, _)| range.start == container_table_range.start)
+                        .map(|(_, boundary)| *boundary)
+                    else {
+                        return;
+                    };
+                    // Even an insertion above the dragged row can change which row it is.
+                    let source = editor
+                        .addon::<LivePreviewAddon>()
+                        .and_then(|addon| addon.drag_source.as_ref());
+                    if !source.is_some_and(|source| {
+                        source.unit == from_unit
+                            && source.table_range.start == container_table_range.start
+                            && source.edits == editor.buffer().read(cx).read(cx).edit_count()
+                    }) {
+                        return;
+                    }
+                    // Boundary b means "insert before index b". Removing the
+                    // source first shifts later indices down by one; the two
+                    // boundaries flanking the source are no-ops.
+                    let move_to = |from: usize, boundary: usize| {
+                        if boundary == from || boundary == from + 1 {
+                            None
+                        } else if boundary > from {
+                            Some(boundary - 1)
+                        } else {
+                            Some(boundary)
+                        }
+                    };
+                    let (change, unit) = match (from_unit, boundary) {
+                        (TableUnit::Row(from), TableBoundary::Row(boundary)) => {
+                            match move_to(from, boundary) {
+                                Some(to) => (
+                                    TableStructuralChange::MoveRow { from, to },
+                                    TableUnit::Row(to),
+                                ),
+                                None => return,
+                            }
+                        }
+                        (TableUnit::Column(from), TableBoundary::Column(boundary)) => {
+                            match move_to(from, boundary) {
+                                Some(to) => (
+                                    TableStructuralChange::MoveColumn { from, to },
+                                    TableUnit::Column(to),
+                                ),
+                                None => return,
+                            }
+                        }
+                        _ => return,
+                    };
+                    if !apply_table_structural_change(editor, &container_table_range, change, cx) {
+                        return;
+                    }
+                    let selection =
+                        TableUnitSelection::new(editor, container_table_range.clone(), unit, cx);
+                    keys::set(editor, KeysAt::Unit(selection), cx);
+                    cx.notify();
+                })
+                .log_err();
+            }
+        };
+        let grip = |unit| {
+            let weak = editor.clone();
+            let table = table_range.clone();
+            move |window: &Window, cx: &mut App| {
+                record_drag_source(&weak, &table, unit, cx);
+                let place = apply_boundary_drop(weak.clone(), table.clone(), unit);
+                keys::drag(EmptyDragPreview, weak.clone(), window, cx, place)
+            }
+        };
         let mut grid = v_flex().flex_none().w(grid_width);
         if editable {
             // Column handles.
@@ -1463,7 +1564,7 @@ pub(super) fn render_table_block(
                                 .h(gpui::px(4.))
                                 .mt(gpui::px(9.)),
                         )
-                        .on_mouse_down(MouseButton::Left, record_press.clone())
+                        .on_mouse_down(MouseButton::Left, record_press(TableUnit::Column(column)))
                         .on_mouse_up(MouseButton::Left, select_unit(TableUnit::Column(column)))
                         .on_mouse_down(
                             MouseButton::Right,
@@ -1490,17 +1591,8 @@ pub(super) fn render_table_block(
                                 column,
                             },
                             {
-                                let weak = editor.clone();
-                                let drag_table_range = table_range.clone();
-                                move |_, _, _, cx| {
-                                    record_drag_source(
-                                        &weak,
-                                        &drag_table_range,
-                                        TableUnit::Column(column),
-                                        cx,
-                                    );
-                                    cx.new(|_| EmptyDragPreview)
-                                }
+                                let start = grip(TableUnit::Column(column));
+                                move |_, _, window, cx| start(window, cx)
                             },
                         )
                 }),
@@ -1517,7 +1609,7 @@ pub(super) fn render_table_block(
                         .debug_selector(|| format!("mdlp-row-handle-{row_index}"))
                         .cursor_pointer()
                         .child(handle_pill(selected).w(gpui::px(4.)).h_full())
-                        .on_mouse_down(MouseButton::Left, record_press.clone())
+                        .on_mouse_down(MouseButton::Left, record_press(TableUnit::Row(row_index)))
                         .on_mouse_up(MouseButton::Left, select_unit(TableUnit::Row(row_index)))
                         .on_mouse_down(
                             MouseButton::Right,
@@ -1529,17 +1621,8 @@ pub(super) fn render_table_block(
                                 row: row_index,
                             },
                             {
-                                let weak = editor.clone();
-                                let drag_table_range = table_range.clone();
-                                move |_, _, _, cx| {
-                                    record_drag_source(
-                                        &weak,
-                                        &drag_table_range,
-                                        TableUnit::Row(row_index),
-                                        cx,
-                                    );
-                                    cx.new(|_| EmptyDragPreview)
-                                }
+                                let start = grip(TableUnit::Row(row_index));
+                                move |_, _, window, cx| start(window, cx)
                             },
                         )
                         .into_any_element()
@@ -1694,8 +1777,7 @@ pub(super) fn render_table_block(
                     .when_some(action, move |this, change| {
                         this.cursor_pointer()
                             .hover(|this| this.bg(colors.element_hover))
-                            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                                cx.stop_propagation();
+                            .on_page_click(move |_, window, cx| {
                                 weak.update(cx, |editor, cx| {
                                     crate::cells::delete_unit(
                                         editor,
@@ -1727,78 +1809,6 @@ pub(super) fn render_table_block(
                 .child(unit_button("mdlp-unit-delete", IconName::Trash, delete))
         });
 
-        let apply_boundary_drop = |weak: WeakEntity<Editor>,
-                                   container_table_range: Range<Anchor>,
-                                   from_unit: TableUnit| {
-            move |cx: &mut App| {
-                weak.update(cx, |editor, cx| {
-                    let Some(boundary) = editor
-                        .addon::<LivePreviewAddon>()
-                        .and_then(|addon| addon.drop_boundary.as_ref())
-                        .filter(|(range, _)| range.start == container_table_range.start)
-                        .map(|(_, boundary)| *boundary)
-                    else {
-                        return;
-                    };
-                    // Even an insertion above the dragged row can change which row it is.
-                    let source = editor
-                        .addon::<LivePreviewAddon>()
-                        .and_then(|addon| addon.drag_source.as_ref());
-                    if !source.is_some_and(|source| {
-                        source.unit == from_unit
-                            && source.table_range.start == container_table_range.start
-                            && source.edits == editor.buffer().read(cx).read(cx).edit_count()
-                    }) {
-                        return;
-                    }
-                    // Boundary b means "insert before index b". Removing the
-                    // source first shifts later indices down by one; the two
-                    // boundaries flanking the source are no-ops.
-                    let move_to = |from: usize, boundary: usize| {
-                        if boundary == from || boundary == from + 1 {
-                            None
-                        } else if boundary > from {
-                            Some(boundary - 1)
-                        } else {
-                            Some(boundary)
-                        }
-                    };
-                    let (change, unit) = match (from_unit, boundary) {
-                        (TableUnit::Row(from), TableBoundary::Row(boundary)) => {
-                            match move_to(from, boundary) {
-                                Some(to) => (
-                                    TableStructuralChange::MoveRow { from, to },
-                                    TableUnit::Row(to),
-                                ),
-                                None => return,
-                            }
-                        }
-                        (TableUnit::Column(from), TableBoundary::Column(boundary)) => {
-                            match move_to(from, boundary) {
-                                Some(to) => (
-                                    TableStructuralChange::MoveColumn { from, to },
-                                    TableUnit::Column(to),
-                                ),
-                                None => return,
-                            }
-                        }
-                        _ => return,
-                    };
-                    if !apply_table_structural_change(editor, &container_table_range, change, cx) {
-                        return;
-                    }
-                    let selection =
-                        TableUnitSelection::new(editor, container_table_range.clone(), unit, cx);
-                    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-                        addon.drag_source = None;
-                        addon.drop_boundary = None;
-                    }
-                    keys::set(editor, KeysAt::Unit(selection), cx);
-                    cx.notify();
-                })
-                .log_err();
-            }
-        };
         let container_row_drop = {
             let weak = editor.clone();
             let container_table_range = table_range.clone();
@@ -1888,6 +1898,7 @@ pub(super) fn render_table_block(
                                     // Reveal the table's markdown source.
                                     div()
                                         .id("mdlp-table-source")
+                                        .debug_selector(|| "mdlp-table-source".into())
                                         .h(gpui::px(22.))
                                         .flex()
                                         .items_center()
@@ -1903,8 +1914,7 @@ pub(super) fn render_table_block(
                                                 .color(Color::Muted),
                                         )
                                         .tooltip(ui::Tooltip::text("Edit table source"))
-                                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                                            cx.stop_propagation();
+                                        .on_page_click(move |_, window, cx| {
                                             reveal_source_editor
                                                 .update(cx, |editor, cx| {
                                                     if let Some(addon) =
@@ -1948,10 +1958,7 @@ pub(super) fn render_table_block(
                                         .hover(|this| this.opacity(1.))
                                         .child("+")
                                         .tooltip(ui::Tooltip::text("Add column to the right"))
-                                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                                            cx.stop_propagation();
-                                            // Else the note takes the keys from the new cell.
-                                            window.prevent_default();
+                                        .on_page_click(move |_, window, cx| {
                                             add_and_edit(
                                                 &add_column_editor,
                                                 &add_column_range,
@@ -1981,10 +1988,7 @@ pub(super) fn render_table_block(
                         .hover(|this| this.opacity(1.))
                         .child("+")
                         .tooltip(ui::Tooltip::text("Add row below"))
-                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                            cx.stop_propagation();
-                            // Else the note takes the keys from the new cell.
-                            window.prevent_default();
+                        .on_page_click(move |_, window, cx| {
                             add_and_edit(
                                 &add_row_editor,
                                 &add_row_range,
@@ -2016,6 +2020,8 @@ pub(super) fn render_table_block(
         // At its left edge, so that the table takes its content width and the
         // add-row strip hugs the grid.
         column::with_even_room()
+            // Each table keeps the press on its own Add, Delete and Source buttons.
+            .id(block_cx.block_id)
             .items_start()
             .pl(table_left - handle_width)
             .w(block_cx.max_width)

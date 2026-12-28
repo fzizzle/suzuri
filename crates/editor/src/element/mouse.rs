@@ -384,6 +384,18 @@ impl EditorElement {
 
                             *pending_mouse_down.borrow_mut() = Some(event.clone());
 
+                            // SUZURI: Keep the actual link, even if the page moves before release.
+                            editor.pressed_page_link =
+                                if editor.is_page() && !window.default_prevented() {
+                                    position_map
+                                        .character_at(event.position)
+                                        .and_then(|at| {
+                                            editor.page_link_at(at, &position_map.snapshot, cx)
+                                        })
+                                        .map(|link| link.start)
+                                } else {
+                                    None
+                                };
                             Self::mouse_left_down(
                                 editor,
                                 event,
@@ -1077,7 +1089,7 @@ impl EditorElement {
                 && mouse_event.up.click_count == 1
                 && !mouse_event.up.modifiers.modified()
                 && let Some(position) = position_map.character_at(mouse_position)
-                && editor.open_page_link(position, &position_map.snapshot, window, cx)
+                && editor.open_page_link(position, &position_map.snapshot, event, window, cx)
             {
                 cx.stop_propagation();
                 return;

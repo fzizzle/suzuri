@@ -33,6 +33,34 @@ fn git(folder: &Path, arguments: &[&str]) -> (bool, String) {
     (output.status.success(), text)
 }
 
+#[gpui::test]
+#[allow(clippy::disallowed_methods)]
+async fn git_joins_each_note_ending_as_a_note(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let folder = tempfile::tempdir().expect("a folder");
+    let fs = fs::RealFs::new(None, cx.executor());
+    let apart = notes::NotesApart::new(fs.as_ref(), None)
+        .await
+        .expect("attributes");
+    assert!(git(folder.path(), &["init", "-q"]).0);
+    for name in ["a.md", "a.MD", "a.QmD", "a.Markdown", "a.study", "a.mdx"] {
+        let checked = std::process::Command::new("git")
+            .current_dir(folder.path())
+            .envs(apart.environment())
+            .args(["check-attr", "merge", "--", name])
+            .output()
+            .expect("git runs");
+        assert!(checked.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&checked.stdout)
+                .trim()
+                .ends_with(": suzuri"),
+            suzuri_kept::is_markdown(Path::new(name)),
+            "{name}"
+        );
+    }
+}
+
 impl Clones {
     async fn new(cx: &mut TestAppContext) -> Self {
         cx.executor().allow_parking();

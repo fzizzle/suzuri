@@ -55,12 +55,17 @@ pub(super) fn refusal(editor: &Editor, asks: Asks, cx: &App) -> Option<Refusal> 
     (editor.read_only(cx) && !tick_on_page).then_some(Refusal::Locked)
 }
 
-/// A click or a motion chooses the next place. A command has no such place.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Exit {
+    /// Finish writing. A click or motion chooses where the keys go next.
     Move,
+    /// Finish before a command or focus change. Retire beside the drawing without scrolling.
     Command,
+    /// Check a new property name. Enter or Tab opens its value, including an editable
+    /// value already there. A name needing correction stays open.
     Submit,
+    /// Restore the words from the start of this visit if the source still matches.
+    /// One Undo brings the discarded words back.
     Cancel,
     /// An outside edit has removed the source, or replaced the whole row.
     Removed,

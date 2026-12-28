@@ -382,6 +382,12 @@ const WORDINGS: &[&str] = &[
     "Compute the force with the values\n\n$$E = 210\\,\\text{GPa}$$\n\n‹It is 3 N.›",
     "Compute the force of this bar.\n\n![[bar.png]]\n\n‹It is 3 N.›",
     "Compute the force.\n\n> [!hint]\n> Take the sum.\n\n‹It is 3 N.›",
+    // What the note keeps folded does not, but only a hint or an answer is kept.
+    "Compute the force.\n\n‹> [!hint|wide]-\n> Take the sum.\n\nIt is 3 N.›",
+    "Compute the force.\n\n‹> [!tip]- Hint\n> Take the sum.\n\nIt is 3 N.›",
+    "Compute the force.\n\n‹> [!tip]- Hint\n> Take the sum.›\n\nTake $g = 9.81$.\n\n‹It is 3 N.›",
+    "Compute the force.\n\n> [!note]-\n> Take $g = 9.81$.\n\n‹It is 3 N.›",
+    "Compute the force.\n\n> [!note]- Units\n> Take metres.\n\n‹> [!answer]-\n> It is 3 N.›",
     "Compute the force.\n\n> [!info] Data\n> The bar is 2 m long.\n\n‹It is 3 N.›",
     "Compute the force. Take $g = 9.81$ and neglect the weight of the rod.\n\n‹It is 3 N.›",
     "Compute the force.\n\nTake $g = 9.81$.\n\n‹It is 3 N.›",
@@ -477,6 +483,7 @@ fn test_what_follows_a_question_shows_unless_it_answers() {
         ("## Question 1\n\n", "", ""),
         ("**Question 1.** ", "", ""),
         ("> [!question] Question 1\n> ", "> ", ""),
+        ("> [!question]- Question 1, with a hint\n> ", "> ", ""),
         ("## Questions\n\n1. ", "   ", "\n2. Why does the wind blow?"),
     ] {
         for wording in WORDINGS {

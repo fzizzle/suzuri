@@ -15,6 +15,7 @@ doctest = false
 [dependencies]
 gpui.workspace = true
 project.workspace = true
+suzuri_note_text.workspace = true
 util.workspace = true
 worktree.workspace = true
 
