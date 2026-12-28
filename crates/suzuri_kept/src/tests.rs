@@ -1051,7 +1051,7 @@ async fn left_behind(fs: &FakeFs, note: &str, text: &str) -> PathBuf {
 }
 
 /// A file that could not be removed at first can be the last one with its words when it can: the note
-/// has another text by then, or the version is gone in which they were. An older version can have
+/// has another text by then, or the version in which they were is gone or has another one. An older version can have
 /// only what the note did not have.
 #[gpui::test]
 async fn a_file_that_stays_can_be_the_last_with_its_words(cx: &mut TestAppContext) {
@@ -1063,6 +1063,10 @@ async fn a_file_that_stays_can_be_the_last_with_its_words(cx: &mut TestAppContex
         (OLD, OLD, None, "the note goes"),
         (&*both, THEIRS, Some("More.\n"), "the note goes"),
         (THEIRS, OURS, None, "the version goes"),
+        (THEIRS, OURS, None, "the version is emptied"),
+        (THEIRS, OURS, None, "the version is written"),
+        (THEIRS, OURS, None, "more is written in the version"),
+        (THEIRS, OURS, None, "nothing"),
     ];
     for (words, in_note, older, then) in rows {
         let fs = disk(cx, in_note).await;
@@ -1091,7 +1095,11 @@ async fn a_file_that_stays_can_be_the_last_with_its_words(cx: &mut TestAppContex
         match then {
             "the note is written" => fs.write(NOTE.as_ref(), OURS.as_bytes()).await,
             "the note goes" => fs.remove_file(NOTE.as_ref(), Default::default()).await,
-            _ => fs.remove_file(&first[0].path, Default::default()).await,
+            "the version goes" => fs.remove_file(&first[0].path, Default::default()).await,
+            "the version is emptied" => fs.write(&first[0].path, b"").await,
+            "the version is written" => fs.write(&first[0].path, OLD.as_bytes()).await,
+            "more is written in the version" => fs.write(&first[0].path, both.as_bytes()).await,
+            _ => Ok(()),
         }
         .unwrap();
         let store = Store::new(STORE.into());
@@ -1099,11 +1107,16 @@ async fn a_file_that_stays_can_be_the_last_with_its_words(cx: &mut TestAppContex
         let row = format!("{words:?}, {then}");
         assert_eq!(
             first.len() + opened.unwrap().len(),
-            if then == "the version goes" { 2 } else { 1 },
+            if then.starts_with("the version") {
+                2
+            } else {
+                1
+            },
             "{row}"
         );
         assert_eq!(beside(&fs, "/notes"), Vec::<PathBuf>::new(), "{row}");
-        assert!(kept_texts(&fs).iter().any(|kept| kept == words), "{row}");
+        let kept = kept_texts(&fs);
+        assert!(kept.iter().any(|kept| kept.contains(words)), "{row}");
     }
 }
 

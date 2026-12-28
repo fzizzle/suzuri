@@ -94,12 +94,17 @@ async fn look_at(
     };
     let path = folder.join(left);
     let text = fs.load_bytes(&path).await?;
-    // Names the version that has all of it, or a file that cannot be removed would be told of at
+    // Names the version that was made of it, or a file that cannot be removed would be told of at
     // every opening.
+    let words = String::from_utf8_lossy(&text);
     let mark = hash(&[left.as_bytes(), &text].concat()) + ".left";
     let mark = store.folder_of_seen().join(mark);
     let is_kept = match fs.load(&mark).await {
-        Ok(version) => fs.is_file(version.as_ref()).await,
+        Ok(version) => {
+            let version = fs.load_bytes(version.as_ref()).await.unwrap_or_default();
+            let has_all = |version| join::gives_way(&words, version).is_empty();
+            version == text || std::str::from_utf8(&version).is_ok_and(has_all)
+        }
         Err(_) => false,
     };
     let note = names.iter().find(|name| hash(name.as_bytes()) == of_note);
@@ -112,7 +117,6 @@ async fn look_at(
         } else {
             Vec::new()
         };
-        let words = String::from_utf8_lossy(&text);
         if !join::gives_way(&words, &String::from_utf8_lossy(&in_note)).is_empty() {
             let all = join::gives_way(&words, "");
             let keep = store.keep(fs, &note, &text, Some(&all), Why::LeftBehind);
