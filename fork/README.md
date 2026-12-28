@@ -74,6 +74,7 @@ code; `SUZURI` marks our changes in Zed's files. When you have understood it, ad
 - gpui: An SVG makes Suzuri read no file
 - gpui: A modifier that is held while an input method writes text is no tap by itself
 - gpui: A window can hold a painted page and paint it again up to a level edge
+- gpui: What a frame painted, for a test to read
 - grammars: Less than in a note
 - grammars: No LaTeX colors between the dollars of a note
 - language: The test of bracket colors waits for its parser
