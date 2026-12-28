@@ -65,46 +65,23 @@ const ALL: &[&str] = &["almond", "walnut", "mango", "quasar", "quince"];
 const ABOVE: &[&str] = &["almond", "walnut", "mango"];
 const NOTHING: &[&str] = &[];
 
+#[rustfmt::skip]
 #[derive(Clone, Copy, Debug, PartialEq, EnumIter)]
-enum Cover {
-    None,
-    Sheet,
-    Exam,
-    Paper,
-    GoodNight,
-}
+enum Cover { None, Sheet, Exam, Paper, GoodNight }
 
+#[rustfmt::skip]
 #[derive(Clone, Copy, Debug, PartialEq, EnumIter)]
 enum Place {
-    Page,
-    Copied,
-    Cut,
-    Found,
-    FoundEverywhere,
-    Line,
-    Contents,
-    Stand,
-    Card,
-    Look,
-    Tab,
-    Preview,
-    Embed,
-    Older,
-    ColumnBefore,
-    ColumnAfter,
-    WindowBefore,
-    WindowAfter,
-    Linked,
-    Renamed,
-    PrintOffered,
-    FoundThroughLink,
+    Page, Copied, Cut, Found, FoundEverywhere, FoundThroughLink, Line, Contents, Stand, Card, Look,
+    Tab, Preview, Embed, Older, ColumnBefore, ColumnAfter, WindowBefore, WindowAfter, Linked,
+    Renamed, PrintOffered,
     // These are open when the cover is laid.
-    LineLaid,
-    LookLaid,
-    MenuLaid,
+    LineLaid, LookLaid, MenuLaid,
 }
 
-/// The words that show. All others show nowhere.
+/// The words that show. All others show nowhere. Two covers paint words and lay ink over them, which
+/// is how they work and counts as not shown: "Cover this step" (page, column opened before, stand)
+/// and Good Night (page, rename, tab title, preview tab, link, column opened before).
 fn may_show(cover: Cover, place: Place) -> &'static [&'static str] {
     use Cover as C;
     use Place as P;
@@ -158,22 +135,10 @@ fn has_cell(cover: Cover, place: Place) -> bool {
         // There the key of the look uncovers the next step.
         (C::Paper, P::Look) => false,
         // The first key ends the night.
-        (C::GoodNight, place) => !matches!(
-            place,
-            P::Copied
-                | P::Cut
-                | P::Found
-                | P::FoundEverywhere
-                | P::FoundThroughLink
-                | P::Line
-                | P::Contents
-                | P::Stand
-                | P::Card
-                | P::Look
-                | P::LineLaid
-                | P::LookLaid
-                | P::MenuLaid
-        ),
+        #[rustfmt::skip]
+        (C::GoodNight, place) => !matches!(place,
+            P::Copied | P::Cut | P::Found | P::FoundEverywhere | P::FoundThroughLink | P::Line
+                | P::Contents | P::Stand | P::Card | P::Look | P::LineLaid | P::LookLaid | P::MenuLaid),
         _ => true,
     }
 }
