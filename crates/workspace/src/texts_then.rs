@@ -5,18 +5,11 @@ use collections::HashMap;
 use gpui::{App, EntityId};
 
 /// Losing the file after “Don’t Save” puts the saved words at risk as well.
-#[derive(PartialEq)]
-struct State {
-    version: clock::Global,
-    deleted: bool,
-}
+type State = (clock::Global, bool);
 
 fn state(item: &dyn ItemHandle, cx: &App) -> Option<(EntityId, State)> {
     let buffer = item.read_only_toggle_buffer(cx)?;
-    let state = State {
-        version: buffer.read(cx).version(),
-        deleted: item.has_deleted_file(cx),
-    };
+    let state = (buffer.read(cx).version(), item.has_deleted_file(cx));
     Some((buffer.entity_id(), state))
 }
 
@@ -34,10 +27,15 @@ impl TextsThen {
         texts
     }
 
-    pub(crate) fn note(&mut self, item: &dyn ItemHandle, cx: &App) {
+    /// False when another view has already supplied this same text.
+    pub(crate) fn note(&mut self, item: &dyn ItemHandle, cx: &App) -> bool {
         if let Some((id, state)) = state(item, cx) {
+            if self.0.get(&id) == Some(&state) {
+                return false;
+            }
             self.0.insert(id, state);
         }
+        true
     }
 
     /// An unlisted text needs its own question. Search results and other

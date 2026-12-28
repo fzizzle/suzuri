@@ -106,13 +106,6 @@ pub enum SaveIntent {
     Skip,
 }
 
-// SUZURI: The discard takes effect only once every window agrees to quit.
-pub(crate) enum SaveOutcome {
-    Proceed,
-    Cancel,
-    DiscardOnQuit,
-}
-
 /// Activates a specific item in the pane by its index.
 #[derive(Clone, PartialEq, Debug, Deserialize, JsonSchema, Default, Action)]
 #[action(namespace = pane)]
@@ -2017,8 +2010,8 @@ impl Pane {
         dirty_project_item_ids.is_empty()
     }
 
-    pub(super) fn file_names_for_prompt<'a>(
-        items: impl IntoIterator<Item = &'a dyn ItemHandle>,
+    pub(super) fn file_names_for_prompt(
+        items: &mut dyn Iterator<Item = &Box<dyn ItemHandle>>,
         cx: &App,
     ) -> String {
         let mut file_names = BTreeSet::default();
@@ -2031,7 +2024,7 @@ impl Pane {
                 }
                 let filename = project_item
                     .project_path(cx)
-                    .map(|path| path_in_question(item, path, cx)) // SUZURI
+                    .map(|path| path_in_question(item.as_ref(), path, cx)) // SUZURI
                     .and_then(|path| path.path.file_name().map(ToOwned::to_owned));
                 file_names.insert(filename.unwrap_or("untitled".to_string()));
             });
@@ -2102,8 +2095,7 @@ impl Pane {
             {
                 // SUZURI: begin. Remember only the texts in this question.
                 let (answer, asked) = pane.update_in(cx, |_, window, cx| {
-                    let detail =
-                        Self::file_names_for_prompt(dirty_items.iter().map(Box::as_ref), cx);
+                    let detail = Self::file_names_for_prompt(&mut dirty_items.iter(), cx);
                     let asked = TextsThen::of(dirty_items.iter().map(Box::as_ref), cx);
                     let answer = window.prompt(
                         PromptLevel::Warning,
@@ -2223,7 +2215,7 @@ impl Pane {
         cx: &mut AsyncWindowContext,
     ) -> Result<bool> {
         let answer = cx.update(|window, cx| {
-            let detail = Self::file_names_for_prompt([item], cx);
+            let detail = Self::file_names_for_prompt(&mut [&item.boxed_clone()].into_iter(), cx);
             // Enter keeps what was written.
             window.prompt(
                 PromptLevel::Warning,
@@ -2424,21 +2416,24 @@ impl Pane {
         save_intent: SaveIntent,
         cx: &mut AsyncWindowContext,
     ) -> Result<bool> {
-        let save = Self::save_or_discard(project, pane, item, save_intent, false, cx);
-        Ok(matches!(save.await?, SaveOutcome::Proceed))
+        Self::save_or_discard(project, pane, item, save_intent, None, cx).await
     }
 
-    // SUZURI
-    pub(crate) async fn save_or_discard(
+    // SUZURI: A discard at Quit waits for all the other windows.
+    pub(super) async fn save_or_discard(
         project: Entity<Project>,
         pane: Entity<Pane>,
         item: &dyn ItemHandle,
         save_intent: SaveIntent,
-        quitting: bool,
+        discard_on_quit: Option<&std::cell::Cell<bool>>,
         cx: &mut AsyncWindowContext,
-    ) -> Result<SaveOutcome> {
-        use SaveOutcome::{Cancel, DiscardOnQuit, Proceed};
-
+    ) -> Result<bool> {
+        let defer_discard = || {
+            discard_on_quit.is_some_and(|discard| {
+                discard.set(true);
+                true
+            })
+        };
         // SUZURI: begin. Says first what is safe, and names what each button keeps.
         const CONFLICT_MESSAGE: &str = "What you wrote is safe on this page. It was also changed somewhere else. Which one do you want to keep?";
 
@@ -2447,8 +2442,8 @@ impl Pane {
 
         let path_style = project.read_with(cx, |project, cx| project.path_style(cx));
         if save_intent == SaveIntent::Skip {
-            if quitting {
-                return Ok(DiscardOnQuit);
+            if defer_discard() {
+                return Ok(true);
             }
             let is_saveable_singleton = cx.update(|_window, cx| {
                 item.can_save(cx) && item.buffer_kind(cx) == ItemBufferKind::Singleton
@@ -2464,7 +2459,7 @@ impl Pane {
             if is_saveable_singleton {
                 Self::reload_on_discard(project, &pane, item, cx).await?; // SUZURI
             }
-            return Ok(Proceed);
+            return Ok(true);
         };
         // SUZURI: begin. Another version that nobody has heard of yet is not written over.
         // A save by hand waits until a running save ends; a close waits at most five seconds
@@ -2486,7 +2481,7 @@ impl Pane {
         };
         // SUZURI: end
         let Some(item_ix) = pane.read_with(cx, |pane, _| pane.index_for_item(item)) else {
-            return Ok(Proceed);
+            return Ok(true);
         };
 
         if (save_intent == SaveIntent::Save
@@ -2494,7 +2489,7 @@ impl Pane {
             || save_intent == SaveIntent::SaveWithoutFormat)
             && cx.update(|_window, cx| !item.capability(cx).editable())?
         {
-            return Ok(Proceed);
+            return Ok(true);
         }
 
         let (
@@ -2548,90 +2543,123 @@ impl Pane {
             if !pane.update(cx, |pane, _| {
                 pane.save_modals_spawned.insert(item.item_id())
             }) {
-                return Ok(Cancel);
+                return Ok(false);
             }
-            // SUZURI: begin. Name the page and let Enter keep both versions where possible.
-            let deleted = (has_deleted_file || missing_note) && is_singleton;
-            let keeper = pane.read_with(cx, |pane, cx| {
-                pane.keeps_both
-                    .clone()
-                    .filter(|keeper| !deleted && keeper.can_keep_both(item, cx))
+            // SUZURI: Name the file even when it has gone.
+            let name = pane.read_with(cx, |pane, cx| {
+                Self::file_names_for_prompt(&mut pane.items.get(item_ix).into_iter(), cx)
             });
-            let (message, answers): (_, &[&str]) = if deleted {
-                (DELETED_MESSAGE, &["Keep it", "Close", "Cancel"])
-            } else if keeper.is_some() {
-                (
-                    CONFLICT_MESSAGE,
-                    &["Keep both", "Keep this one", "Take the other one", "Cancel"],
-                )
-            } else {
-                (
-                    CONFLICT_MESSAGE,
-                    &["Keep this one", "Take the other one", "Cancel"],
-                )
-            };
-            let answer = pane
-                .update_in(cx, |pane, window, cx| {
+            if (has_deleted_file || missing_note) && is_singleton {
+                let answer = pane.update_in(cx, |pane, window, cx| {
                     pane.activate_item(item_ix, true, true, window, cx);
-                    let name = Self::file_names_for_prompt([item], cx);
-                    window.prompt(PromptLevel::Warning, message, Some(&name), answers, cx)
-                })?
-                .await;
-            pane.update(cx, |pane, _| {
-                pane.save_modals_spawned.remove(&item.item_id())
-            });
-            let answer = match (answer, keeper) {
-                (Ok(0), Some(keeper)) => {
-                    let kept = cx
-                        .update(|window, cx| keeper.keep_both(item.boxed_clone(), window, cx))?
-                        .await?;
-                    return Ok(if kept { Proceed } else { Cancel });
-                }
-                (Ok(index), Some(_)) => Ok(index - 1),
-                (answer, _) => answer,
-            };
-            match answer {
-                Ok(0) => {
-                    if missing_note {
-                        cx.update(|_, cx| item.look_at_files(None, cx))?.await;
-                        if !pane.read_with(cx, |pane, cx| {
-                            !item.is_dirty(cx) && pane.deleted_elsewhere(item, cx)
-                        }) {
-                            return Ok(Cancel);
+                    window.prompt(
+                        PromptLevel::Warning,
+                        DELETED_MESSAGE,
+                        Some(&name),
+                        &["Keep it", "Close", "Cancel"], // SUZURI
+                        cx,
+                    )
+                })?;
+                // SUZURI: Release the question for this tab before acting on the answer.
+                let answer = answer.await;
+                pane.update(cx, |pane, _| {
+                    pane.save_modals_spawned.remove(&item.item_id())
+                });
+                match answer {
+                    Ok(0) => {
+                        if missing_note {
+                            cx.update(|_, cx| item.look_at_files(None, cx))?.await;
+                            if !pane.read_with(cx, |pane, cx| {
+                                !item.is_dirty(cx) && pane.deleted_elsewhere(item, cx)
+                            }) {
+                                return Ok(false);
+                            }
                         }
-                    }
-                    pane.update_in(cx, |_, window, cx| {
-                        item.save(
-                            SaveOptions {
-                                format: should_format && !missing_note,
-                                force_format,
-                                autosave: false,
-                            },
-                            project,
-                            window,
-                            cx,
-                        )
-                    })?
-                    .await?
-                }
-                Ok(1) if !deleted => {
-                    pane.update_in(cx, |_, window, cx| item.reload(project, window, cx))?
+                        pane.update_in(cx, |_, window, cx| {
+                            item.save(
+                                SaveOptions {
+                                    format: should_format && !missing_note,
+                                    force_format,
+                                    autosave: false,
+                                },
+                                project,
+                                window,
+                                cx,
+                            )
+                        })?
                         .await?
+                    }
+                    // The close loop checks the version once more after the question.
+                    Ok(1) if defer_discard() || missing_note => return Ok(true),
+                    Ok(1) => {
+                        cx.update(|_window, cx| item.give_up_unsaved(false, cx))?; // SUZURI
+                        pane.update_in(cx, |pane, window, cx| {
+                            pane.remove_item(item.item_id(), false, true, window, cx)
+                        })?;
+                    }
+                    _ => return Ok(false),
                 }
-                Ok(1) if quitting => return Ok(DiscardOnQuit),
-                Ok(1) if missing_note => return Ok(Proceed),
-                Ok(1) => {
-                    cx.update(|_, cx| item.give_up_unsaved(false, cx))?;
-                    pane.update_in(cx, |pane, window, cx| {
-                        pane.remove_item(item.item_id(), false, true, window, cx)
-                    })?;
+                return Ok(true);
+            } else {
+                // SUZURI: begin. Enter gives the first answer, and with both in the note nothing
+                // is lost.
+                let keeps_both = pane.read_with(cx, |pane, cx| {
+                    let keeps_both = pane.keeps_both.clone();
+                    keeps_both.filter(|keeps_both| keeps_both.can_keep_both(item, cx))
+                });
+                let mut answers = vec!["Keep this one", "Take the other one", "Cancel"];
+                if keeps_both.is_some() {
+                    answers.insert(0, "Keep both");
                 }
-                _ => return Ok(Cancel),
+                let answer = pane.update_in(cx, |pane, window, cx| {
+                    pane.activate_item(item_ix, true, true, window, cx);
+                    window.prompt(
+                        PromptLevel::Warning,
+                        CONFLICT_MESSAGE,
+                        Some(&name),
+                        &answers,
+                        cx,
+                    )
+                })?;
+                let answer = answer.await;
+                pane.update(cx, |pane, _| {
+                    pane.save_modals_spawned.remove(&item.item_id())
+                });
+                let answer = match (answer, keeps_both) {
+                    (Ok(0), Some(keeps_both)) => {
+                        return cx
+                            .update(|window, cx| {
+                                keeps_both.keep_both(item.boxed_clone(), window, cx)
+                            })?
+                            .await;
+                    }
+                    (Ok(answer), Some(_)) => Ok(answer - 1),
+                    (answer, _) => answer,
+                };
+                // SUZURI: end
+                match answer {
+                    Ok(0) => {
+                        pane.update_in(cx, |_, window, cx| {
+                            item.save(
+                                SaveOptions {
+                                    format: should_format,
+                                    force_format,
+                                    autosave: false,
+                                },
+                                project,
+                                window,
+                                cx,
+                            )
+                        })?
+                        .await?
+                    }
+                    Ok(1) => {
+                        pane.update_in(cx, |_, window, cx| item.reload(project, window, cx))?
+                            .await?
+                    }
+                    _ => return Ok(false),
+                }
             }
-            if deleted {
-                return Ok(Proceed);
-            }
-            // SUZURI: end
         } else if is_dirty && (can_save || can_save_as) {
             if save_intent == SaveIntent::Close {
                 // SUZURI: Keep the new note's save-on-close rule through its first save.
@@ -2678,13 +2706,13 @@ impl Pane {
                         });
                         match answer {
                             Ok(0) => {}
-                            Ok(1) if quitting => return Ok(DiscardOnQuit),
+                            Ok(1) if defer_discard() => return Ok(true), // SUZURI
                             Ok(1) => {
                                 // Don't save this file - reload from disk to discard changes
                                 let is_reloaded = can_save && is_singleton;
                                 // SUZURI: begin. Reloading would erase the keys after the question.
                                 if cx.update(|_, cx| item.is_dirty(cx) && !asked.has(item, cx))? {
-                                    return Ok(Cancel);
+                                    return Ok(false);
                                 }
                                 cx.update(|_window, cx| item.give_up_unsaved(is_reloaded, cx))?;
                                 // SUZURI: end
@@ -2697,12 +2725,12 @@ impl Pane {
                                 if is_reloaded {
                                     Self::reload_on_discard(project, &pane, item, cx).await?; // SUZURI
                                 }
-                                return Ok(Proceed);
+                                return Ok(true);
                             }
-                            _ => return Ok(Cancel), // Cancel
+                            _ => return Ok(false), // Cancel
                         }
                     } else {
-                        return Ok(Cancel);
+                        return Ok(false);
                     }
                 }
                 // SUZURI: After a timeout or a question, check again before writing. A save
@@ -2713,7 +2741,7 @@ impl Pane {
                         pane,
                         item,
                         SaveIntent::SaveAll,
-                        quitting,
+                        discard_on_quit,
                         cx,
                     ))
                     .await;
@@ -2754,14 +2782,14 @@ impl Pane {
                 })??;
                 let Some(new_path) = new_path.await.ok().flatten().into_iter().flatten().next()
                 else {
-                    return Ok(Cancel);
+                    return Ok(false);
                 };
 
                 // SUZURI: in a folder of notes, a name without an ending is a note's.
                 let Some(new_path) =
                     crate::note_ending::path_to_save(item, &project, new_path, cx).await?
                 else {
-                    return Ok(Cancel);
+                    return Ok(false);
                 };
                 let outside = project.read_with(cx, |project, cx| {
                     crate::note_ending::words_for_outside(&new_path, project, cx)
@@ -2775,7 +2803,7 @@ impl Pane {
                         .ok()
                 });
                 let Some(project_path) = project_path else {
-                    return Ok(Cancel);
+                    return Ok(false);
                 };
                 let (worktree, path) = project_path.await?;
                 let worktree_id = worktree.read_with(cx, |worktree, _| worktree.id());
@@ -2843,7 +2871,7 @@ impl Pane {
                     })?
                     .await?;
                 }
-                return Ok(Proceed);
+                return Ok(true);
             }
         }
 
@@ -2852,7 +2880,7 @@ impl Pane {
                 item: item.downgrade_item(),
                 save_intent,
             });
-            Proceed
+            true
         }))
     }
 
