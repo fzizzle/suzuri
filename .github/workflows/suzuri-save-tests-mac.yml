@@ -26,6 +26,8 @@ permissions:
 jobs:
   save-tests:
     if: github.repository == 'fzizzle/suzuri'
+    # On a try/ branch a red test is an answer that somebody asked for: the job shows it, no letter goes out.
+    continue-on-error: ${{ startsWith(github.ref, 'refs/heads/try/') }}
     # Apple Silicon, as in the app.
     runs-on: macos-26
     timeout-minutes: 150
