@@ -114,6 +114,112 @@ fn a_new_name_elsewhere_is_followed(cx: &mut TestAppContext) {
     }));
 }
 
+/// The project refreshes the names itself. The disk can report the same move later,
+/// or report the old name gone before it sends the new one.
+#[gpui::test]
+fn a_new_name_here_is_followed(cx: &mut TestAppContext) {
+    let mut rows = Vec::new();
+    let old = "Book/Part/note.md";
+    let closed = "Book/Part/closed.md";
+    let start = |saves| {
+        let notes = json!({
+            "Book": {"Part": {"note.md": NOTE, "closed.md": "Closed."}},
+            "Other": {}
+        });
+        let mut app = App::new(notes, saves, cx);
+        app.keep_older(old, "Before.");
+        app.keep_older(closed, "Earlier.");
+        app.start(Start::Folder);
+        app.open(old);
+        app.wait(SETTLED);
+        app
+    };
+    for (from, to, new) in [
+        (old, "Book/Part/new.md", "Book/Part/new.md"),
+        (old, "Book/Part/Note.md", "Book/Part/Note.md"),
+        ("Book", "Tome", "Tome/Part/note.md"),
+        ("Book", "book", "book/Part/note.md"),
+        ("Book/Part", "Book/Next", "Book/Next/note.md"),
+        (old, "Other/note.md", "Other/note.md"),
+        ("Book", "Other/Book", "Other/Book/Part/note.md"),
+    ] {
+        for (news, by_hand) in [("together", true), ("apart", false), ("late", false)] {
+            let row = || -> Result<()> {
+                let saves = if by_hand {
+                    AutosaveSetting::Off
+                } else {
+                    after_a_delay()
+                };
+                let mut app = start(saves);
+                app.type_text(MINE);
+                // Autosave falls halfway between the two reports of the move.
+                if news == "apart" {
+                    app.wait(AUTOSAVE_DELAY - Duration::from_millis(15));
+                }
+                app.hold_news(news != "together");
+                app.rename_here(from, to)?;
+                let text = format!("{MINE}{NOTE}");
+                if news == "apart" {
+                    app.send_one_change();
+                    app.wait(Duration::from_millis(30));
+                    ensure!(app.file(new) == text, "autosave missed the move");
+                    app.hold_news(false);
+                }
+                if by_hand {
+                    app.wait(SETTLED);
+                    app.press("secondary-s");
+                }
+                app.wait(SETTLED);
+                ensure!(
+                    app.page() == text && app.file(new) == text,
+                    "not saved: {:?}",
+                    app.file(new)
+                );
+                app.hold_news(false);
+                app.wait(SEEN);
+                ensure!(!app.has_file(old), "old file came back");
+                ensure!(app.kept(old).is_empty(), "versions left behind");
+                ensure!(
+                    app.kept(new).iter().filter(|v| *v == "Before.").count() == 1,
+                    "wrong versions: {:?}",
+                    app.kept(new)
+                );
+                let other = closed.replacen(from, to, 1);
+                ensure!(
+                    app.kept(&other) == ["Earlier."],
+                    "closed note lost its versions"
+                );
+                let text = type_and_save(&mut app, LATER, by_hand)?;
+                ensure!(app.file(new) == text, "later save failed");
+                Ok(())
+            };
+            rows.push((format!("{from} to {to}, news {news}"), row()));
+        }
+    }
+    let undo = || -> Result<()> {
+        let mut app = start(after_a_delay());
+        app.rename_here("Book", "Tome")?;
+        app.wait(Duration::from_secs(1));
+        app.rename_here("Tome", "Book")?;
+        app.wait(SEEN);
+        let versions = app.put_aside(closed);
+        ensure!(
+            versions == [(false, Some(suzuri_kept::Why::GaveWay), "Earlier.".into())],
+            "the closed note has {versions:?}"
+        );
+        ensure!(
+            app.kept("Tome/Part/closed.md").is_empty(),
+            "versions left behind"
+        );
+        Ok(())
+    };
+    rows.push((
+        "folder renamed and taken back after a second".into(),
+        undo(),
+    ));
+    check(rows);
+}
+
 fn closing_asks(app: &mut App, words: &str) -> Result<()> {
     app.press("secondary-w");
     let question = app.question().unwrap_or_default();

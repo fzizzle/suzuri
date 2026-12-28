@@ -294,6 +294,14 @@ impl KeptVersions {
     fn follow(&mut self, moves: impl IntoIterator<Item = Move>, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
         self.recent.retain(|_, (until, ..)| *until > now);
+        // A confirmed move has already filled the name. A later scan of its
+        // children must not count as a sync putting another file there.
+        let moves = moves.into_iter().collect::<Vec<_>>();
+        for (_, old, new, _) in &moves {
+            if old != new {
+                self.recent.remove(new);
+            }
+        }
         let mut batch = Vec::new();
         let mut leaving = HashMap::default();
         for (page, old, new, inode) in moves {

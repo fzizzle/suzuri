@@ -42,6 +42,47 @@ pub(crate) async fn move_study_file(fs: &dyn fs::Fs, old: &Path, new: &Path) -> 
     Some(left())
 }
 
+pub(crate) fn renamed_here(
+    before: &worktree::Snapshot,
+    entry: &worktree::Entry,
+    after: &worktree::Snapshot,
+    new: &RelPath,
+    cx: &mut App,
+) {
+    // Renaming a link leaves its target where it is.
+    if entry.canonical_path.is_some() || KeptVersions::global(cx).is_none() {
+        return;
+    }
+    let old = file_behind(before, &entry.path);
+    let new = file_behind(after, new);
+    let moves: collections::HashMap<_, _> = moved_files(before, &entry.path, &old, &new).collect();
+    KeptVersions::moved(
+        moves
+            .into_iter()
+            .map(|(from, (to, inode))| (None, from, to, Some(inode))),
+        cx,
+    );
+}
+
+/// A link may be the only scanned name of a note in an ignored folder.
+/// Only targets inside the moved folder go along.
+pub(crate) fn moved_files(
+    before: &worktree::Snapshot,
+    path: &RelPath,
+    old: &Path,
+    new: &Path,
+) -> impl Iterator<Item = (PathBuf, (PathBuf, u64))> {
+    before
+        .traverse_from_path(true, false, true, path)
+        .take_while(move |entry| entry.path.starts_with(path))
+        .filter_map(move |entry| {
+            let from = file_behind(before, &entry.path);
+            let rest = from.strip_prefix(old).ok()?;
+            let to = new.components().chain(rest.components()).collect();
+            Some((from, (to, entry.inode)))
+        })
+}
+
 /// What the worktree knows about a new name, including links in its parents.
 pub fn file_behind(tree: &worktree::Snapshot, path: &RelPath) -> PathBuf {
     file_before(tree, path, tree)
