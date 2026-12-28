@@ -1,7 +1,7 @@
 //! A callout or quote as it is drawn, with a body that is an editor of its own.
 
 use crate::{
-    LivePreviewAddon, aim, attach_live_preview, beside,
+    LivePreviewAddon, attach_live_preview,
     callout_text::{CalloutKind, quote_line_prefix_len},
     callout_title::{self, CalloutTitle},
     clicked_in_sight, column,
@@ -14,14 +14,10 @@ use crate::{
     title_press::DrawnTitle,
 };
 use collections::HashMap;
-use editor::{
-    Editor, EditorEvent, EditorMode,
-    display_map::{BlockId, RenderBlock},
-};
+use editor::{Editor, EditorEvent, EditorMode, display_map::RenderBlock};
 use gpui::{
     App, AppContext as _, Context, ElementId, Entity, Focusable as _, IntoElement, MouseButton,
-    MouseDownEvent, RetainAllImageCache, SharedString, TextStyleRefinement, WeakEntity, Window,
-    rems,
+    RetainAllImageCache, SharedString, TextStyleRefinement, WeakEntity, Window, rems,
 };
 use language::{Buffer, Capability, Language, LanguageRegistry, language_settings::SoftWrap};
 use multi_buffer::{
@@ -236,12 +232,7 @@ pub(super) fn render_callout_block(
         // The rows of the block can be higher than what is drawn in them.
         column::with_even_room()
             .relative()
-            .child(aim_beside(
-                body.as_ref().map(|body| &body.body),
-                Some((drawn_title, range.clone())),
-                &editor,
-                block_cx.block_id,
-            ))
+            .child(drawn_title.kept_by(&editor, block_cx.block_id))
             .pl(gutter_width)
             .w(width)
             .cursor(reading::widget_cursor(&editor, block_cx.app))
@@ -337,13 +328,6 @@ pub(super) fn render_quote_block(
             .flex_col()
             .justify_center()
             .h_full()
-            .relative()
-            .child(aim_beside(
-                body.as_ref().map(|body| &body.body),
-                None,
-                &editor,
-                block_cx.block_id,
-            ))
             .pl(gutter_width)
             .w(max_width)
             .cursor(reading::widget_cursor(&editor, block_cx.app))
@@ -366,73 +350,6 @@ pub(super) fn render_quote_block(
             )
             .into_any_element()
     })
-}
-
-/// Lies under a callout or a quote. A press beside its text puts the cursor on the line that is
-/// drawn there, and one above the text of a callout in its title. The editor by itself only finds
-/// the start of the block, where a letter before the `>` would break it. What is drawn on top of
-/// this hears of the press later, and can say the place more exactly.
-fn aim_beside(
-    body: Option<&Arc<CalloutBody>>,
-    title: Option<(DrawnTitle, Range<Anchor>)>,
-    editor: &WeakEntity<Editor>,
-    block: BlockId,
-) -> impl IntoElement {
-    let body = body.cloned();
-    let editor = editor.clone();
-    gpui::canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-                // Not in the gutter, where a click selects lines.
-                let is_over_text = || {
-                    let drawn = editor.upgrade()?.read(cx).drawn_text()?;
-                    Some(drawn.bounds().contains(&event.position))
-                };
-                if phase != gpui::DispatchPhase::Capture
-                    || !(bounds.top()..bounds.bottom()).contains(&event.position.y)
-                    || is_over_text() != Some(true)
-                    || !aim::shows_source(&editor, event, window, cx)
-                {
-                    return;
-                }
-                let text = body.as_ref().and_then(|body| {
-                    let state = body.state.lock();
-                    Some(state.editor.as_ref()?.read(cx).drawn_text()?.bounds())
-                });
-                if let Some((title, range)) = &title
-                    && text.is_none_or(|text| event.position.y < text.top())
-                {
-                    return title.aim(&editor, range, event, window, cx);
-                }
-                // The text has a mouse of its own.
-                let Some(text) = text.filter(|text| !text.contains(&event.position)) else {
-                    return;
-                };
-                let BlockId::Custom(widget) = block else {
-                    return;
-                };
-                editor
-                    .update(cx, |editor, cx| {
-                        let at = event.position;
-                        let is_start = at.x < text.left();
-                        let place = beside::find_widget(editor, widget).and_then(|applied| {
-                            page::end_of_line(cx.entity_id(), editor, applied, at.y, is_start, cx)
-                        });
-                        if let Some(place) = place {
-                            let snapshot = editor.buffer().read(cx).snapshot(cx);
-                            editor.aim_press(at, snapshot.anchor_before(place));
-                        }
-                    })
-                    // The editor was closed.
-                    .ok();
-            })
-        },
-    )
-    .absolute()
-    .top_0()
-    .left_0()
-    .size_full()
 }
 
 /// How positions inside a body editor map back into the enclosing editor.

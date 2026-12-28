@@ -49,6 +49,7 @@ use crate::{
     still_page::{self, reveal_signature},
     svg_block,
     table_block::{CellPiece, TableCells, render_table_block},
+    title_press::DrawnTitle,
 };
 use collections::{HashMap, HashSet};
 use editor::{
@@ -66,6 +67,7 @@ use settings::Settings as _;
 use std::{
     any::TypeId,
     borrow::Cow,
+    cell::RefCell,
     ops::{Deref, Range},
     path::PathBuf,
     sync::Arc,
@@ -162,6 +164,8 @@ pub(super) struct AppliedBlock {
     pub(super) block_id: CustomBlockId,
     /// To put it back as it was. See [`before_edit::put_widgets_back`].
     pub(super) properties: BlockProperties<Anchor>,
+    /// Of a callout, as it was drawn last.
+    pub(super) title: RefCell<DrawnTitle>,
 }
 
 impl Deref for AppliedBlock {
@@ -1513,6 +1517,7 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 range,
                 block_id,
                 properties,
+                title: RefCell::default(),
             });
         }
     }
@@ -1748,14 +1753,14 @@ impl gpui::Element for ClipLeft {
         &mut self,
         _id: Option<&gpui::GlobalElementId>,
         _inspector_id: Option<&gpui::InspectorElementId>,
-        bounds: gpui::Bounds<gpui::Pixels>,
+        _bounds: gpui::Bounds<gpui::Pixels>,
         _request_layout: &mut Self::RequestLayoutState,
         hitbox: &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
         if let Some((beside, hitbox)) = self.beside.take().zip(hitbox.take()) {
-            beside.listen(hitbox, bounds.bottom(), window);
+            beside.listen(hitbox, window);
         }
         let mask = self.mask(window);
         window.with_content_mask(Some(mask), |window| self.child.paint(window, cx));
