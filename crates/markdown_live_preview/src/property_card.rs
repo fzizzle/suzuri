@@ -614,6 +614,9 @@ pub(super) fn render_frontmatter_block(
                 .addon::<LivePreviewAddon>()
                 .and_then(LivePreviewAddon::open_property)
                 .filter(|active| {
+                    !field_source::leaving_new_key(active, block_cx.window, block_cx.app)
+                })
+                .filter(|active| {
                     active.frontmatter_range.start.to_offset(&snapshot)
                         == range.start.to_offset(&snapshot)
                 })

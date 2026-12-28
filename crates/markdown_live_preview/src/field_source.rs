@@ -677,6 +677,17 @@ pub(super) fn name(text: &str) -> String {
     }
 }
 
+/// The field's blur arrives after drawing. When focus has already moved
+/// and the name is safely in the note, measure and draw its ordinary row.
+pub(super) fn leaving_new_key(property: &ActivePropertyEdit, window: &Window, cx: &App) -> bool {
+    property.target == PropertyEditTarget::NewKey
+        && window.is_window_active()
+        && !property.editor.read(cx).is_focused(window)
+        && property.source.pending.is_none()
+        && new_key(&property.source.text)
+            .is_some_and(|key| key == name(&property.editor.read(cx).text(cx)))
+}
+
 /// Saving may trim the space after the colon.
 pub(super) fn new_key(line: &str) -> Option<&str> {
     let (key, value) = line.strip_suffix('\n')?.rsplit_once(':')?;
