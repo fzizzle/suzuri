@@ -76,8 +76,14 @@ pub(super) fn toggle_reading(vault: &mut Vault) {
     draw(vault);
 }
 
+thread_local! {
+    /// How many frames `draw` takes. A test that draws thousands of times and is deterministic
+    /// with fewer sets it.
+    pub(super) static FRAMES: std::cell::Cell<u8> = const { std::cell::Cell::new(3) };
+}
+
 pub(super) fn draw(vault: &mut Vault) {
-    for _ in 0..3 {
+    for _ in 0..FRAMES.get() {
         vault.cx.run_until_parked();
         vault.cx.update(|window, cx| {
             window.simulate_next_frame(cx);

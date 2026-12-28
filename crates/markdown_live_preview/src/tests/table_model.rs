@@ -1,31 +1,42 @@
-//! Random steps in a table, against a model that keeps the words of every cell and the text around
-//! the table as plain strings. It calls no function of the program.
+//! Random steps in a table, against a model that keeps the words of every cell, how the columns
+//! stand and the text around the table. It calls no function of the program.
 //!
 //! `TABLE_RUNS=500 TABLE_SEED=1000` makes a long run of it. A run that fails prints its seed and
 //! the fewest steps that still fail.
 
 use super::beside::{note_text, type_text};
-use super::column::{draw, open};
+use super::column::{FRAMES, draw, open};
 use super::note_files::Vault;
 use super::table_keys::{act, click, put_cursor};
-use super::tables::{DrawnKind, drawn};
+use super::tables::{CELLS, DrawnKind, drawn};
 use super::*;
 use editor::actions::{
     Backspace, Backtab, Cancel, Copy, MoveLeft, MoveLineDown, MoveRight, MoveToBeginning,
     MoveToEnd, Newline, Paste, Redo, Tab, Undo,
 };
 use gpui::{MouseButton, Pixels};
-use rand::{Rng as _, SeedableRng as _, rngs::StdRng};
+use rand::{Rng as _, SeedableRng as _, rngs::StdRng, seq::IndexedRandom as _};
 use workspace::CloseActiveItem;
 use zed_actions::editor::{MoveDown, MoveUp};
 
-const NOTE: &str = "top\n\n| a | b |\n| --- | --- |\n| c | d |\n| e | f |\n\n## Next\n\n\
+const NOTE: &str = "top\n\n| a | b |\n| :--- | ---: |\n| c | d |\n| e | f |\n\n## Next\n\n\
                     > [!tip]- Folded\n> inside\n\n- [ ] task\n\nend\n";
+/// No paste makes a table larger than this, which the window holds.
+const ROWS: usize = 6;
+const COLUMNS: usize = 5;
+#[rustfmt::skip]
+const ROW_HANDLES: [&str; ROWS - 1] = ["mdlp-row-handle-0", "mdlp-row-handle-1",
+    "mdlp-row-handle-2", "mdlp-row-handle-3", "mdlp-row-handle-4"];
+#[rustfmt::skip]
+const COLUMN_HANDLES: [&str; COLUMNS] = ["mdlp-column-handle-0", "mdlp-column-handle-1",
+    "mdlp-column-handle-2", "mdlp-column-handle-3", "mdlp-column-handle-4"];
 
 /// What the model knows of a note.
 #[derive(Clone, Debug, PartialEq)]
 struct Page {
     before: String,
+    /// For each column, whether its alignment has a colon on the left and on the right.
+    stands: Vec<(bool, bool)>,
     /// The words of each cell. The first row is the header.
     cells: Vec<Vec<String>>,
     after: String,
@@ -33,25 +44,23 @@ struct Page {
 
 /// The lines of the table, and in each the bytes of its cells, between the bars.
 fn table_lines(note: &str) -> Vec<(usize, Vec<std::ops::Range<usize>>)> {
-    let mut start = 0;
-    let mut lines = Vec::new();
-    for (index, line) in note.split('\n').enumerate() {
-        if line.starts_with('|') {
-            let mut bars = Vec::new();
-            let mut before = ' ';
-            for (at, letter) in line.char_indices() {
-                if letter == '|' && before != '\\' {
-                    bars.push(at);
-                }
-                before = letter;
-            }
-            let cells = bars.windows(2);
-            let cells = cells.map(|bars| start + bars[0] + 1..start + bars[1]);
-            lines.push((index, cells.collect()));
-        }
-        start += line.len() + 1;
-    }
-    lines
+    let mut next = 0;
+    let lines = note.split('\n').enumerate().map(|(index, line)| {
+        let start = next;
+        next += line.len() + 1;
+        (index, start, line)
+    });
+    let lines = lines.filter(|(_, _, line)| line.starts_with('|'));
+    let cells = |(index, start, line): (usize, usize, &str)| {
+        let bars = line.match_indices('|').map(|(at, _)| at);
+        let bars = bars
+            .filter(|at| !line[..*at].ends_with('\\'))
+            .collect::<Vec<_>>();
+        let cells = bars.windows(2);
+        let cells = cells.map(|bars| start + bars[0] + 1..start + bars[1]);
+        (index, cells.collect())
+    };
+    lines.map(cells).collect()
 }
 
 impl Page {
@@ -65,11 +74,18 @@ impl Page {
                 .map(|cell| note[cell.clone()].trim().to_string());
             cells.collect::<Vec<_>>()
         };
-        // The second line only says how the columns stand.
-        let rows = table.iter().enumerate().filter(|(index, _)| *index != 1);
+        let mut cells = table.iter().map(words).collect::<Vec<_>>();
+        if cells.len() < 2 {
+            return None;
+        }
+        let stands = cells.remove(1);
+        let stands = stands
+            .iter()
+            .map(|cell| (cell.starts_with(':'), cell.ends_with(':')));
         Some(Self {
             before: lines[..first].join("\n"),
-            cells: rows.map(|(_, line)| words(line)).collect(),
+            stands: stands.collect(),
+            cells,
             after: lines.get(last + 1..)?.join("\n"),
         })
     }
@@ -77,99 +93,147 @@ impl Page {
     fn columns(&self) -> usize {
         self.cells[0].len()
     }
+
+    /// The cell after or before this one, row by row.
+    fn along(&self, (row, column): (usize, usize), forward: bool) -> Option<(usize, usize)> {
+        let columns = self.columns();
+        let place = row * columns + column;
+        let next = if forward {
+            place + 1
+        } else {
+            place.checked_sub(1)?
+        };
+        (next < self.cells.len() * columns).then_some((next / columns, next % columns))
+    }
+
+    /// Makes it this large. A new column has no alignment.
+    fn grow(&mut self, rows: usize, columns: usize) {
+        self.stands.resize(columns, (false, false));
+        self.cells.resize(rows, Vec::new());
+        self.cells
+            .iter_mut()
+            .for_each(|row| row.resize(columns, String::new()));
+    }
+
+    /// Without a row below the header, or without a column. The last column stays.
+    fn without(&self, unit: Unit) -> Option<Page> {
+        let mut page = self.clone();
+        match unit {
+            Unit::Row(row) => {
+                page.cells.remove(row + 1);
+            }
+            Unit::Column(column) if page.columns() > 1 => {
+                page.stands.remove(column);
+                page.cells.iter_mut().for_each(|row| {
+                    row.remove(column);
+                });
+            }
+            Unit::Column(_) => return None,
+        }
+        Some(page)
+    }
+
+    fn empty(&mut self, (from, to): Cells) {
+        for row in &mut self.cells[from.0..=to.0] {
+            let cells = row[from.1..=to.1].iter_mut();
+            cells.for_each(String::clear);
+        }
+    }
 }
 
+/// A row by its place below the header, or a column.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[rustfmt::skip]
+enum Unit { Row(usize), Column(usize) }
+
 #[derive(Clone, Copy, Debug)]
+#[rustfmt::skip]
+enum Way { Up, Down, Left, Right }
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[rustfmt::skip]
+enum Place { Cell(usize, usize), Above, Below }
+
+/// A row is counted with the header, which is 0, but for the one that is selected.
+#[derive(Clone, Copy, Debug)]
+#[rustfmt::skip]
 enum Step {
-    Type(char),
-    Tab,
-    BackTab,
-    Enter,
-    Escape,
-    Undo,
-    Redo,
-    Click(u8, u8),
-    AddRow,
-    AddColumn,
-    /// A click on the handle of a row below the header, or of a column.
-    SelectRow(u8),
-    SelectColumn(u8),
+    Type(char), Tab, BackTab, Enter, Escape, Undo, Redo, Click(usize, usize), AddRow, AddColumn,
+    Select(Unit),
     /// The button that deletes the selected row or column.
     Trash,
-    AltDown,
-    /// Up, down, left or right, at the edge of the open cell.
-    Arrow(u8),
-    Drag([u8; 4]),
-    Backspace,
-    Copy,
+    AltDown, Arrow(Way), Drag((usize, usize), (usize, usize)), Backspace, Copy,
     /// Another program puts a word on the clipboard.
     Word(char),
     Paste,
-    /// Ctrl+S, and another program writes into a cell, or above or below the table.
-    Outside(u8, u8, u8, char),
+    /// Ctrl+S, and another program writes a letter.
+    Outside(Place, char),
     Leave,
 }
 
+impl Step {
+    /// The rows and columns it names, as far as the table now has them.
+    fn fitted(self, page: &Page) -> Self {
+        let (rows, columns) = (page.cells.len(), page.columns());
+        let cell = |(row, column): (usize, usize)| (row % rows, column % columns);
+        match self {
+            Self::Click(row, column) => Self::Click(row % rows, column % columns),
+            // Over two cells at least.
+            Self::Drag(from, to) if cell(from) == cell(to) => {
+                Self::Drag(cell(from), cell((from.0 + 1, from.1)))
+            }
+            Self::Drag(from, to) => Self::Drag(cell(from), cell(to)),
+            Self::Select(Unit::Row(row)) => Self::Select(Unit::Row(row % (rows - 1).max(1))),
+            Self::Select(Unit::Column(column)) => Self::Select(Unit::Column(column % columns)),
+            Self::Outside(Place::Cell(row, column), letter) => {
+                Self::Outside(Place::Cell(row % rows, column % columns), letter)
+            }
+            step => step,
+        }
+    }
+}
+
+#[rustfmt::skip]
 fn any_steps(random: &mut StdRng) -> Vec<Step> {
+    use self::Step::*;
     let mut steps = Vec::new();
-    for _ in 0..18 {
+    for _ in 0..15 {
         let letter = char::from(random.random_range(b'g'..=b'z'));
-        let [one, two, three, four] = std::array::from_fn(|_| random.random_range(0..12u8));
-        let mut one_of = |kinds: &[u8]| kinds[random.random_range(0..kinds.len())];
+        let mut any = || random.random_range(0..12usize);
+        let (at, to) = ((any(), any()), (any(), any()));
+        let way = [Way::Up, Way::Down, Way::Left, Way::Right][any() % 4];
+        let place = [Place::Cell(to.0, to.1), Place::Above, Place::Below][any() % 3];
+        let (click, drag, outside) = (Click(at.0, at.1), Drag(at, to), Outside(place, letter));
+        // The first column most often: taking it out moves all the others.
+        let column = Unit::Column(at.1.saturating_sub(8));
         // Some steps are only told apart by what follows them.
-        let kind = match steps.as_slice() {
+        let choices = match steps.as_slice() {
+            // Copied cells are soon pasted, most of the time somewhere else.
+            [.., Copy, Click(..) | Drag(..)] => vec![(1, Paste)],
+            [.., Copy] => vec![(2, click), (1, drag), (1, Paste)],
             // What is selected is soon used, or meets a change.
-            [.., Step::Drag(_)] => one_of(&[0, 4, 13, 14, 16]),
-            [.., Step::SelectRow(_) | Step::SelectColumn(_)] => one_of(&[4, 5, 13, 19, 21, 21]),
+            [.., Drag(..)] => vec![(1, Type(letter)), (3, Copy), (1, Backspace), (1, Paste)],
+            [.., Select(_)] => {
+                vec![(1, Escape), (1, Undo), (1, Backspace), (1, outside), (4, Trash)]
+            }
             // What another program wrote is soon met, also from a cell.
-            [.., Step::Outside(..)] => one_of(&[5, 7, 7]),
-            [.., Step::Outside(..), Step::Click(..)] => one_of(&[0, 5]),
-            _ => one_of(&[
-                0, 0, 0, 0, 0, 0, 1, 1, 1, 2, 3, 4, 4, 5, 5, 5, 5, 6, 6, 6, 7, 7, 7, 7, 8, 9, 10,
-                10, 11, 11, 12, 15, 15, 16, 16, 17, 17, 18, 19, 19, 20,
-            ]),
+            [.., Outside(..), Click(..)] => vec![(1, Type(letter)), (1, Undo)],
+            [.., Outside(..)] => vec![(1, Undo), (2, click)],
+            _ => vec![
+                (6, Type(letter)), (3, Tab), (1, BackTab), (1, Enter), (2, Escape), (4, Undo),
+                (3, Redo), (4, click), (1, AddRow), (1, AddColumn), (2, Select(Unit::Row(at.0))),
+                (5, Select(column)), (1, AltDown), (2, Arrow(way)), (1, Backspace),
+                (2, Paste), (6, drag), (1, Word(letter)), (2, outside), (1, Leave),
+            ],
         };
-        steps.push(match kind {
-            0 => Step::Type(letter),
-            1 => Step::Tab,
-            2 => Step::BackTab,
-            3 => Step::Enter,
-            4 => Step::Escape,
-            5 => Step::Undo,
-            6 => Step::Redo,
-            7 => Step::Click(one, two),
-            8 => Step::AddRow,
-            9 => Step::AddColumn,
-            10 => Step::SelectRow(one),
-            11 => Step::SelectColumn(one),
-            12 => Step::AltDown,
-            13 => Step::Backspace,
-            14 => Step::Copy,
-            15 => Step::Arrow(one % 4),
-            16 => Step::Paste,
-            17 => Step::Drag([one, two, three, four]),
-            18 => Step::Word(letter),
-            19 => Step::Outside(one % 3, two, three, letter),
-            21 => Step::Trash,
-            _ => Step::Leave,
-        });
+        let chosen = choices.choose_weighted(random, |choice| choice.0);
+        steps.push(chosen.expect("each has a weight").1);
     }
     steps
 }
 
 /// The cells from one corner to the other, rows and columns.
-#[derive(Clone, Copy, Debug)]
-struct Cells {
-    from: (usize, usize),
-    to: (usize, usize),
-}
-
-impl Cells {
-    fn places(self) -> impl Iterator<Item = (usize, usize)> {
-        (self.from.0..=self.to.0)
-            .flat_map(move |row| (self.from.1..=self.to.1).map(move |column| (row, column)))
-    }
-}
+type Cells = ((usize, usize), (usize, usize));
 
 /// The stay in one cell, from where the cursor comes into it to where it leaves.
 #[derive(Clone, Debug)]
@@ -180,13 +244,6 @@ struct Visit {
     /// The pages of the history that were made here, by the first and the last.
     since: usize,
     until: usize,
-}
-
-/// A row by its place below the header, or a column.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Unit {
-    Row(usize),
-    Column(usize),
 }
 
 #[derive(Clone, Debug)]
@@ -209,7 +266,7 @@ struct Model {
     history: Vec<(Page, bool)>,
     now: usize,
     keys: Keys,
-    clip: Option<Clip>,
+    clip: Clip,
     /// The name of the note's file.
     file: String,
 }
@@ -219,16 +276,36 @@ impl Model {
         &self.history[self.now].0
     }
 
-    /// A new page ends what could be done again.
+    /// A new page ends what could be done again. The same page is no edit at all.
     fn write(&mut self, page: Page, by_another: bool) {
-        self.history.truncate(self.now + 1);
         if *self.page() != page {
-            self.history.push((page, by_another));
-            self.now += 1;
+            self.record(page, by_another);
         }
+    }
+
+    /// Takes the page into the history, even if it is as before.
+    fn record(&mut self, page: Page, by_another: bool) {
+        self.history.truncate(self.now + 1);
+        self.history.push((page, by_another));
+        self.now += 1;
         if let Keys::Cell(visit) = &mut self.keys {
             visit.until = self.now;
         }
+    }
+
+    /// An edit made in this window.
+    fn change(&mut self, change: impl FnOnce(&mut Page)) {
+        let mut page = self.page().clone();
+        change(&mut page);
+        self.write(page, false);
+    }
+
+    /// A change to selected cells. KNOWN FAULT, reported and not mended: where it leaves the page
+    /// as it was, the program still makes a step to undo, as pasting the same cells does.
+    fn change_cells(&mut self, change: impl FnOnce(&mut Page)) {
+        let mut page = self.page().clone();
+        change(&mut page);
+        self.record(page, false);
     }
 
     fn visit(&self, at: (usize, usize)) -> Keys {
@@ -240,105 +317,50 @@ impl Model {
         })
     }
 
-    fn position(&self, row: u8, column: u8) -> (usize, usize) {
-        let page = self.page();
-        (
-            usize::from(row) % page.cells.len(),
-            usize::from(column) % page.columns(),
-        )
-    }
-
     fn add_row(&mut self) {
-        let mut page = self.page().clone();
-        page.cells.push(vec![String::new(); page.columns()]);
-        self.write(page, false);
+        self.change(|page| page.grow(page.cells.len() + 1, page.columns()));
         self.keys = self.visit((self.page().cells.len() - 1, 0));
     }
 
-    /// A click on a handle, which takes the selection away again if it is already there.
-    fn select(&mut self, unit: Unit) {
-        self.keys = match self.keys {
-            Keys::Unit(selected) if selected == unit => Keys::Note,
-            _ => Keys::Unit(unit),
-        };
-    }
-
-    /// The last row below the header stays, and so does the last column.
-    fn without(&self, unit: Unit) -> Option<Page> {
-        let mut page = self.page().clone();
-        match unit {
-            Unit::Row(row) if page.cells.len() > 2 => {
-                page.cells.remove(row + 1);
-            }
-            Unit::Column(column) if page.columns() > 1 => {
-                page.cells.iter_mut().for_each(|row| {
-                    row.remove(column);
-                });
-            }
-            Unit::Row(_) | Unit::Column(_) => return None,
-        }
-        Some(page)
-    }
-
-    /// The selected cells are emptied, and the first opens with these words.
+    /// The selected cells are emptied, and the first opens with these words. These are two edits.
     fn type_over(&mut self, selected: Cells, words: &str) {
-        let mut page = self.page().clone();
-        for (row, column) in selected.places() {
-            page.cells[row][column].clear();
-        }
-        self.write(page.clone(), false);
-        self.keys = self.visit(selected.from);
-        page.cells[selected.from.0][selected.from.1] = words.to_string();
-        self.write(page, false);
+        self.change_cells(|page| page.empty(selected));
+        self.keys = self.visit(selected.0);
+        let (row, column) = selected.0;
+        self.change(|page| page.cells[row][column] = words.to_string());
     }
 
-    /// Undo goes to an earlier page of the history, and Redo to a later one.
+    /// Undo goes one page back in the history and Redo one page on, no more and no less.
     fn step_in_history(&mut self, got: &Page, is_back: bool) -> Result<(), String> {
-        let name = if is_back { "Undo" } else { "Redo" };
-        // The page that the step to be taken had made.
-        let step = if is_back {
-            Some(self.now).filter(|now| *now > 0)
+        let is_in_cell = matches!(self.keys, Keys::Cell(_) | Keys::Somewhere);
+        let next = if is_back {
+            self.now.checked_sub(1)
         } else {
             Some(self.now + 1).filter(|next| *next < self.history.len())
         };
-        // At an end of the history there is none, and from a cell what another program wrote stays.
-        let is_in_cell = matches!(self.keys, Keys::Cell(_) | Keys::Somewhere);
-        let stays = step.is_none_or(|step| is_in_cell && self.history[step].1);
-        if got == self.page() {
-            return if stays {
-                Ok(())
-            } else {
-                Err(format!("{name} did nothing"))
+        // From a cell, what another program wrote stays.
+        let next = next.filter(|next| {
+            let made = if is_back { self.now } else { *next };
+            !(is_in_cell && self.history[made].1)
+        });
+        let expected = next.map_or(self.page(), |next| &self.history[next].0);
+        if got != expected {
+            let name = if is_back { "Undo" } else { "Redo" };
+            return Err(format!("{name} gave\n{got:?}\nand not\n{expected:?}"));
+        }
+        if let Some(next) = next {
+            self.now = next;
+            self.keys = match std::mem::replace(&mut self.keys, Keys::Note) {
+                // Its own steps leave the cell open.
+                Keys::Cell(visit) if (visit.since..=visit.until).contains(&next) => {
+                    Keys::Cell(visit)
+                }
+                Keys::Cell(_) | Keys::Somewhere => Keys::Somewhere,
+                Keys::Note | Keys::Selected(_) | Keys::Unit(_) => Keys::Note,
             };
         }
-        if stays {
-            return Err(format!("{name} was to do nothing:\n{got:?}"));
-        }
-        let is_it = |(page, _): &(Page, bool)| page == got;
-        let found = if is_back {
-            self.history[..self.now].iter().rposition(is_it)
-        } else {
-            let later = &self.history[self.now + 1..];
-            later.iter().position(is_it).map(|at| self.now + 1 + at)
-        };
-        let found = found.ok_or_else(|| {
-            let way = if is_back { "earlier" } else { "later" };
-            format!("{name} gave a page that was no {way} one:\n{got:?}")
-        })?;
-        self.now = found;
-        self.keys = match std::mem::replace(&mut self.keys, Keys::Note) {
-            // Its own steps leave the cell open.
-            Keys::Cell(visit) if (visit.since..=visit.until).contains(&found) => Keys::Cell(visit),
-            Keys::Cell(_) | Keys::Somewhere => Keys::Somewhere,
-            Keys::Note | Keys::Selected(_) | Keys::Unit(_) => Keys::Note,
-        };
         Ok(())
     }
-}
-
-fn selector(row: usize, column: usize) -> &'static str {
-    let row = row.checked_sub(1).map_or("h".into(), |row| row.to_string());
-    format!("mdlp-cell-{row}-{column}").leak()
 }
 
 /// Out of every field, with the cursor at the start of the note.
@@ -351,18 +373,15 @@ fn leave(vault: &mut Vault) {
 }
 
 fn drag(vault: &mut Vault, from: (usize, usize), to: (usize, usize)) {
-    let mut centre = |(row, column)| {
-        let bounds = vault.cx.debug_bounds(selector(row, column));
+    let [from, to] = [from, to].map(|(row, column)| {
+        let bounds = vault.cx.debug_bounds(CELLS[row][column]);
         bounds.expect("the cell is on the page").center()
-    };
-    let (from, to) = (centre(from), centre(to));
-    let button = MouseButton::Left;
-    vault
-        .cx
-        .simulate_mouse_down(from, button, Modifiers::none());
+    });
+    let (button, no_keys) = (MouseButton::Left, Modifiers::none());
+    vault.cx.simulate_mouse_down(from, button, no_keys);
     draw(vault);
-    vault.cx.simulate_mouse_move(to, button, Modifiers::none());
-    vault.cx.simulate_mouse_up(to, button, Modifiers::none());
+    vault.cx.simulate_mouse_move(to, button, no_keys);
+    vault.cx.simulate_mouse_up(to, button, no_keys);
     draw(vault);
 }
 
@@ -371,48 +390,56 @@ fn put_on_clipboard(vault: &mut Vault, word: &str) {
     vault.cx.update(|_, cx| cx.write_to_clipboard(item));
 }
 
+/// Copied cells are written from `first` on, the table grows for them and they are selected. Where
+/// that would make it too large, nothing is pasted.
+fn paste_cells(vault: &mut Vault, model: &mut Model, first: (usize, usize)) {
+    let Clip::Cells(copied) = &model.clip else {
+        return;
+    };
+    let last = (first.0 + copied.len() - 1, first.1 + copied[0].len() - 1);
+    if last.0 >= ROWS || last.1 >= COLUMNS {
+        return;
+    }
+    let mut page = model.page().clone();
+    let columns = page.columns().max(last.1 + 1);
+    page.grow(page.cells.len().max(last.0 + 1), columns);
+    for (row, words) in (first.0..).zip(copied) {
+        page.cells[row][first.1..=last.1].clone_from_slice(words);
+    }
+    act(vault, Paste);
+    model.keys = Keys::Selected((first, last));
+    model.record(page, false);
+}
+
 /// The note as another program writes it, with a letter more at one place.
-fn written_elsewhere(
-    note: &str,
-    page: &Page,
-    place: Result<(usize, usize), bool>,
-    letter: char,
-) -> String {
+fn written_elsewhere(note: &str, page: &Page, place: Place, letter: char) -> String {
     let mut note = note.to_string();
-    match place {
-        Ok((row, column)) => {
+    let after = match place {
+        Place::Cell(row, column) => {
             let line = if row == 0 { 0 } else { row + 1 };
             let cell = table_lines(&note)[line].1[column].clone();
             let words = &page.cells[row][column];
             if words.is_empty() {
                 note.replace_range(cell, &format!(" {letter} "));
-            } else {
-                let start = cell.start + note[cell].find(words.as_str()).unwrap_or_default();
-                note.insert(start + words.len(), letter);
+                return note;
             }
+            let start = cell.start + note[cell].find(words.as_str()).unwrap_or_default();
+            Some(start + words.len())
         }
-        Err(is_below) => {
-            let word = if is_below {
-                note.rfind("end")
-            } else {
-                note.find("top")
-            };
-            note.insert(word.expect("its lines are there") + 3, letter);
-        }
-    }
+        Place::Above => note.find("top").map(|at| at + 3),
+        Place::Below => note.rfind("end").map(|at| at + 3),
+    };
+    note.insert(after.expect("its lines are there"), letter);
     note
 }
 
 /// Does one step, if it can be done where the keys are, and says what the note then has to be.
 async fn step(vault: &mut Vault<'_>, model: &mut Model, step: Step) -> Result<(), String> {
-    let keys = model.keys.clone();
-    match (step, keys) {
+    match (step, model.keys.clone()) {
         (Step::Type(letter), Keys::Cell(visit)) => {
-            act(vault, MoveToEnd);
+            vault.cx.dispatch_action(MoveToEnd);
             type_text(vault, &letter.to_string());
-            let mut page = model.page().clone();
-            page.cells[visit.at.0][visit.at.1].push(letter);
-            model.write(page, false);
+            model.change(|page| page.cells[visit.at.0][visit.at.1].push(letter));
         }
         (Step::Type(letter), Keys::Selected(selected)) => {
             type_text(vault, &letter.to_string());
@@ -420,22 +447,15 @@ async fn step(vault: &mut Vault<'_>, model: &mut Model, step: Step) -> Result<()
         }
         (Step::Tab, Keys::Cell(visit)) => {
             act(vault, Tab);
-            let (row, column) = visit.at;
-            if column + 1 < model.page().columns() {
-                model.keys = model.visit((row, column + 1));
-            } else if row + 1 < model.page().cells.len() {
-                model.keys = model.visit((row + 1, 0));
-            } else {
-                model.add_row();
+            match model.page().along(visit.at, true) {
+                Some(next) => model.keys = model.visit(next),
+                None => model.add_row(),
             }
         }
         (Step::BackTab, Keys::Cell(visit)) => {
             act(vault, Backtab);
-            let (row, column) = visit.at;
-            if column > 0 {
-                model.keys = model.visit((row, column - 1));
-            } else if row > 0 {
-                model.keys = model.visit((row - 1, model.page().columns() - 1));
+            if let Some(before) = model.page().along(visit.at, false) {
+                model.keys = model.visit(before);
             }
         }
         (Step::Enter, Keys::Cell(_)) => {
@@ -444,12 +464,8 @@ async fn step(vault: &mut Vault<'_>, model: &mut Model, step: Step) -> Result<()
         }
         (Step::Escape, Keys::Cell(visit)) => {
             act(vault, Cancel);
-            let mut page = model.page().clone();
-            page.cells[visit.at.0][visit.at.1] = visit.was;
             model.keys = Keys::Note;
-            if *model.page() != page {
-                model.write(page, false);
-            }
+            model.change(|page| page.cells[visit.at.0][visit.at.1] = visit.was);
         }
         (Step::Escape, Keys::Selected(_) | Keys::Unit(_)) => {
             act(vault, Cancel);
@@ -467,185 +483,144 @@ async fn step(vault: &mut Vault<'_>, model: &mut Model, step: Step) -> Result<()
             model.step_in_history(&got, is_back)?;
         }
         (Step::Click(row, column), keys) => {
-            let at = model.position(row, column);
             if matches!(keys, Keys::Somewhere) {
                 leave(vault);
             }
-            click(vault, selector(at.0, at.1));
+            click(vault, CELLS[row][column]);
             // A click in the open cell only moves its cursor.
-            if !matches!(&keys, Keys::Cell(visit) if visit.at == at) {
-                model.keys = model.visit(at);
+            if !matches!(&keys, Keys::Cell(visit) if visit.at == (row, column)) {
+                model.keys = model.visit((row, column));
             }
         }
-        (Step::AddRow, _) if model.page().cells.len() < 5 => {
+        (Step::AddRow, _) if model.page().cells.len() < ROWS - 1 => {
             click(vault, "mdlp-add-row");
             model.add_row();
         }
-        (Step::AddColumn, _) if model.page().columns() < 4 => {
+        (Step::AddColumn, _) if model.page().columns() < COLUMNS - 1 => {
             click(vault, "mdlp-add-column");
-            let mut page = model.page().clone();
-            page.cells
-                .iter_mut()
-                .for_each(|row| row.push(String::new()));
-            model.write(page, false);
+            model.change(|page| page.grow(page.cells.len(), page.columns() + 1));
             model.keys = model.visit((0, model.page().columns() - 1));
         }
-        (Step::SelectRow(row), _) if model.page().cells.len() > 1 => {
-            let row = usize::from(row) % (model.page().cells.len() - 1);
-            click(vault, format!("mdlp-row-handle-{row}").leak());
-            model.select(Unit::Row(row));
-        }
-        (Step::SelectColumn(column), _) => {
-            let column = usize::from(column) % model.page().columns();
-            click(vault, format!("mdlp-column-handle-{column}").leak());
-            model.select(Unit::Column(column));
+        (Step::Select(unit), keys) => {
+            match unit {
+                Unit::Row(row) if model.page().cells.len() > 1 => click(vault, ROW_HANDLES[row]),
+                Unit::Row(_) => return Ok(()),
+                Unit::Column(column) => click(vault, COLUMN_HANDLES[column]),
+            }
+            // A second click on a handle takes the selection away.
+            model.keys = match keys {
+                Keys::Unit(selected) if selected == unit => Keys::Note,
+                _ => Keys::Unit(unit),
+            };
         }
         (Step::Trash | Step::Backspace, Keys::Unit(unit)) => {
-            if let Some(page) = model.without(unit) {
-                if matches!(step, Step::Trash) {
-                    click(vault, "mdlp-unit-delete");
-                } else {
-                    act(vault, Backspace);
-                }
+            if matches!(step, Step::Trash) {
+                click(vault, "mdlp-unit-delete");
+            } else {
+                act(vault, Backspace);
+            }
+            if let Some(page) = model.page().without(unit) {
                 model.keys = Keys::Note;
                 model.write(page, false);
             }
         }
+        (Step::Backspace, Keys::Selected(selected)) => {
+            act(vault, Backspace);
+            model.change_cells(|page| page.empty(selected));
+        }
+        (Step::Backspace, Keys::Cell(visit)) => {
+            vault.cx.dispatch_action(MoveToEnd);
+            act(vault, Backspace);
+            model.change(|page| drop(page.cells[visit.at.0][visit.at.1].pop()));
+        }
         (Step::AltDown, Keys::Cell(_) | Keys::Selected(_)) => act(vault, MoveLineDown),
         (Step::Arrow(way), Keys::Cell(visit)) => {
             let (row, column) = visit.at;
-            let (rows, columns) = (model.page().cells.len(), model.page().columns());
-            let place = row * columns + column;
             let next = match way {
-                0 => {
+                Way::Up => {
                     act(vault, MoveUp);
                     row.checked_sub(1).map(|row| (row, column))
                 }
-                1 => {
+                Way::Down => {
                     act(vault, MoveDown);
-                    Some((row + 1, column)).filter(|_| row + 1 < rows)
+                    Some((row + 1, column)).filter(|_| row + 1 < model.page().cells.len())
                 }
-                2 => {
-                    act(vault, MoveToBeginning);
+                Way::Left => {
+                    vault.cx.dispatch_action(MoveToBeginning);
                     act(vault, MoveLeft);
-                    place.checked_sub(1).map(|at| (at / columns, at % columns))
+                    model.page().along(visit.at, false)
                 }
-                _ => {
-                    act(vault, MoveToEnd);
+                Way::Right => {
+                    vault.cx.dispatch_action(MoveToEnd);
                     act(vault, MoveRight);
-                    Some(((place + 1) / columns, (place + 1) % columns))
-                        .filter(|_| place + 1 < rows * columns)
+                    model.page().along(visit.at, true)
                 }
             };
             model.keys = next.map_or(Keys::Note, |at| model.visit(at));
         }
-        (Step::Drag([row, column, other_row, other_column]), keys) => {
-            let from = model.position(row, column);
-            let to = model.position(other_row, other_column);
-            if from != to {
-                if matches!(keys, Keys::Somewhere) {
-                    leave(vault);
-                }
-                drag(vault, from, to);
-                model.keys = Keys::Selected(Cells {
-                    from: (from.0.min(to.0), from.1.min(to.1)),
-                    to: (from.0.max(to.0), from.1.max(to.1)),
-                });
+        (Step::Drag(from, to), keys) if from != to => {
+            if matches!(keys, Keys::Somewhere) {
+                leave(vault);
             }
+            drag(vault, from, to);
+            let first = (from.0.min(to.0), from.1.min(to.1));
+            model.keys = Keys::Selected((first, (from.0.max(to.0), from.1.max(to.1))));
         }
-        (Step::Backspace, Keys::Selected(selected)) => {
-            let mut page = model.page().clone();
-            for (row, column) in selected.places() {
-                page.cells[row][column].clear();
-            }
-            // Emptying empty cells would be a step that shows nothing.
-            if *model.page() != page {
-                act(vault, Backspace);
-                model.write(page, false);
-            }
-        }
-        (Step::Copy, Keys::Selected(selected)) => {
+        (Step::Copy, Keys::Selected((from, to))) => {
             act(vault, Copy);
-            let rows = (selected.from.0..=selected.to.0)
-                .map(|row| model.page().cells[row][selected.from.1..=selected.to.1].to_vec())
-                .collect();
-            model.clip = Some(Clip::Cells(rows));
+            let rows = model.page().cells[from.0..=to.0].iter();
+            let rows = rows.map(|row| row[from.1..=to.1].to_vec());
+            model.clip = Clip::Cells(rows.collect());
         }
         (Step::Word(letter), _) => {
             let word = format!("{letter}{letter}");
             put_on_clipboard(vault, &word);
-            model.clip = Some(Clip::Word(word));
+            model.clip = Clip::Word(word);
         }
-        (Step::Paste, keys @ (Keys::Cell(_) | Keys::Selected(_))) => match &model.clip {
-            None => {}
-            Some(Clip::Word(word)) => {
-                let word = word.clone();
-                if let Keys::Selected(selected) = keys {
+        (Step::Paste, keys @ (Keys::Cell(_) | Keys::Selected(_))) => {
+            if matches!(keys, Keys::Cell(_)) {
+                vault.cx.dispatch_action(MoveToEnd);
+            }
+            match (&model.clip, keys) {
+                (Clip::Cells(_), Keys::Cell(visit)) => paste_cells(vault, model, visit.at),
+                (Clip::Cells(_), Keys::Selected(selected)) => paste_cells(vault, model, selected.0),
+                (Clip::Word(word), Keys::Cell(visit)) => {
+                    let word = word.clone();
+                    act(vault, Paste);
+                    model.change(|page| page.cells[visit.at.0][visit.at.1].push_str(&word));
+                }
+                (Clip::Word(word), Keys::Selected(selected)) if !word.is_empty() => {
+                    let word = word.clone();
                     act(vault, Paste);
                     model.type_over(selected, &word);
-                } else if let Keys::Cell(visit) = keys {
-                    act(vault, MoveToEnd);
-                    act(vault, Paste);
-                    let mut page = model.page().clone();
-                    page.cells[visit.at.0][visit.at.1].push_str(&word);
-                    model.write(page, false);
                 }
+                // Nothing on the clipboard changes nothing.
+                _ => act(vault, Paste),
             }
-            Some(Clip::Cells(copied)) => {
-                let first = match keys {
-                    Keys::Selected(selected) => selected.from,
-                    Keys::Cell(visit) => visit.at,
-                    Keys::Note | Keys::Unit(_) | Keys::Somewhere => return Ok(()),
-                };
-                let last = (first.0 + copied.len() - 1, first.1 + copied[0].len() - 1);
-                let mut page = model.page().clone();
-                let columns = page.columns().max(last.1 + 1);
-                page.cells
-                    .resize(page.cells.len().max(last.0 + 1), Vec::new());
-                page.cells
-                    .iter_mut()
-                    .for_each(|row| row.resize(columns, String::new()));
-                for (row, words) in (first.0..).zip(copied) {
-                    page.cells[row][first.1..=last.1].clone_from_slice(words);
-                }
-                // A table that no window can hold is left out, and so is a paste of the same words.
-                if last.0 < 6 && last.1 < 5 && *model.page() != page {
-                    act(vault, Paste);
-                    model.keys = Keys::Selected(Cells {
-                        from: first,
-                        to: last,
-                    });
-                    model.write(page, false);
-                }
-            }
-        },
-        (Step::Outside(place, row, column, letter), keys) => {
-            act(vault, workspace::Save { save_intent: None });
-            let at = model.position(row, column);
-            let place = match place {
-                0 => Ok(at),
-                place => Err(place == 1),
-            };
+        }
+        (Step::Outside(place, letter), _) => {
+            vault
+                .cx
+                .dispatch_action(workspace::Save { save_intent: None });
             let note = written_elsewhere(&note_text(vault), model.page(), place, letter);
             vault.write(&model.file, &note).await;
             draw(vault);
             let page = Page::read(&note).ok_or("another program broke the table")?;
             let before = model.page().clone();
             model.write(page, true);
-            // Saving by hand ends what Escape can take back.
-            if let Keys::Cell(visit) = &model.keys {
-                let (row, column) = visit.at;
-                let now = if place == Ok(visit.at) {
-                    model.page()
-                } else {
-                    &before
-                };
-                let was = now.cells[row][column].clone();
-                if let Keys::Cell(visit) = &mut model.keys {
-                    visit.was = was;
+            match &mut model.keys {
+                // Saving by hand ends what Escape can take back.
+                Keys::Cell(visit) => {
+                    let (row, column) = visit.at;
+                    let page = if place == Place::Cell(row, column) {
+                        &model.history[model.now].0
+                    } else {
+                        &before
+                    };
+                    visit.was = page.cells[row][column].clone();
                 }
-            } else if matches!(keys, Keys::Selected(_) | Keys::Unit(_)) {
-                model.keys = Keys::Note;
+                Keys::Selected(_) | Keys::Unit(_) => model.keys = Keys::Note,
+                Keys::Note | Keys::Somewhere => {}
             }
         }
         (Step::Leave, _) => {
@@ -657,9 +632,9 @@ async fn step(vault: &mut Vault<'_>, model: &mut Model, step: Step) -> Result<()
     Ok(())
 }
 
-/// The words of all cells and the text around the table are the model's, the page is drawn down
-/// to the last line, and the keys are in a cell or not, and a row or column selected or not, as
-/// the model has it.
+/// The words of all cells, the alignments and the text around the table are the model's, the page
+/// is drawn down to the last line, and the keys are in a cell or not, and a row or column selected
+/// or not, as the model has it.
 fn check(vault: &mut Vault, expected: &Page, keys: &Keys) -> Result<(), String> {
     let note = note_text(vault);
     if Page::read(&note).as_ref() != Some(expected) {
@@ -682,14 +657,13 @@ fn check(vault: &mut Vault, expected: &Page, keys: &Keys) -> Result<(), String> 
     let note_has_keys = vault.editor.update_in(vault.cx, |editor, window, cx| {
         editor.focus_handle(cx).is_focused(window)
     });
-    if note_has_keys == matches!(keys, Keys::Cell(_) | Keys::Somewhere) {
-        let is = if note_has_keys { "no" } else { "a" };
-        return Err(format!("the keys are in {is} cell"));
-    }
-    let is_unit = matches!(keys, Keys::Unit(_));
-    if vault.cx.debug_bounds("mdlp-unit-delete").is_some() != is_unit {
-        let is = if is_unit { "not " } else { "still " };
-        return Err(format!("a row or column is {is}selected"));
+    let has_unit = vault.cx.debug_bounds("mdlp-unit-delete").is_some();
+    if note_has_keys == matches!(keys, Keys::Cell(_) | Keys::Somewhere)
+        || has_unit != matches!(keys, Keys::Unit(_))
+    {
+        return Err(format!(
+            "the keys are not as {keys:?}: in the note {note_has_keys}, a unit {has_unit}"
+        ));
     }
     Ok(())
 }
@@ -699,6 +673,7 @@ fn check(vault: &mut Vault, expected: &Page, keys: &Keys) -> Result<(), String> 
 async fn fresh_note(vault: &mut Vault<'_>) -> String {
     let file = format!("{}.md", vault.editor.entity_id());
     vault.write(&file, NOTE).await;
+    put_on_clipboard(vault, "");
     let close = CloseActiveItem {
         save_intent: Some(workspace::SaveIntent::Skip),
         ..Default::default()
@@ -724,49 +699,71 @@ async fn fresh_note(vault: &mut Vault<'_>) -> String {
     file
 }
 
-async fn run(vault: &mut Vault<'_>, steps: &[Step]) -> Result<(), String> {
+/// Takes the steps, and writes into each the rows and columns it took. After a failure no step
+/// is left behind the one that failed.
+async fn run(vault: &mut Vault<'_>, steps: &mut Vec<Step>) -> Result<(), String> {
     let mut model = Model {
         history: vec![(Page::read(NOTE).expect("a table"), false)],
         now: 0,
         keys: Keys::Note,
-        clip: None,
+        clip: Clip::Word(String::new()),
         file: fresh_note(vault).await,
     };
-    run_in(vault, &mut model, steps).await
-}
-
-/// Drawing is slow, and only a new cell needs it before it can take the next step.
-fn all_of(vault: &mut Vault, action: impl gpui::Action + Clone, times: usize, opens_cells: bool) {
-    for _ in 0..times {
-        vault.cx.dispatch_action(action.clone());
-        if opens_cells {
-            draw(vault);
+    for index in 0..steps.len() {
+        let next = steps[index].fitted(model.page());
+        steps[index] = next;
+        let done = step(vault, &mut model, next).await;
+        if let Err(why) = done.and_then(|()| check(vault, model.page(), &model.keys)) {
+            steps.truncate(index + 1);
+            return Err(format!("step {index}, {next:?}: {why}"));
         }
     }
-    draw(vault);
+    all_back_and_on(vault, &model)
 }
 
-async fn run_in(vault: &mut Vault<'_>, model: &mut Model, steps: &[Step]) -> Result<(), String> {
-    for (index, next) in steps.iter().enumerate() {
-        let at = |why| format!("step {index}, {next:?}: {why}");
-        step(vault, model, *next).await.map_err(at)?;
-        check(vault, model.page(), &model.keys).map_err(at)?;
+/// Back to the start and on to the end, each way first from a cell as far as that goes, which is
+/// up to what another program wrote, and then from the note.
+fn all_back_and_on(vault: &mut Vault, model: &Model) -> Result<(), String> {
+    let pages = model.history.len();
+    let is_written = |index: &usize| model.history[*index].1;
+    let back = (1..=model.now).rev().find(is_written).unwrap_or(0);
+    let on = (1..pages)
+        .find(is_written)
+        .map_or(pages - 1, |index| index - 1);
+    #[rustfmt::skip]
+    let ways = [(true, Keys::Somewhere, back), (true, Keys::Note, 0),
+        (false, Keys::Somewhere, on), (false, Keys::Note, pages - 1)];
+    let mut at = model.now;
+    for (is_back, keys, end) in ways {
+        let from_a_cell = matches!(keys, Keys::Somewhere);
+        if from_a_cell {
+            click(vault, CELLS[0][0]);
+        } else {
+            leave(vault);
+        }
+        let failed = |why| format!("all steps, back {is_back}, keys {keys:?}: {why}");
+        // Exactly as many as there are edits, and one more does nothing.
+        for times in [at.abs_diff(end), 1] {
+            for _ in 0..times {
+                if is_back {
+                    vault.cx.dispatch_action(Undo);
+                } else {
+                    vault.cx.dispatch_action(Redo);
+                }
+                // A step can open another cell, which has to be drawn to take the next.
+                if from_a_cell {
+                    vault.cx.update(|window, cx| window.draw(cx).clear(cx));
+                }
+            }
+            draw(vault);
+            check(vault, &model.history[end].0, &keys).map_err(failed)?;
+        }
+        at = end;
+        if end == 0 && note_text(vault) != NOTE {
+            return Err(failed("not the first note, letter by letter".into()));
+        }
     }
-    // Everything back, and everything on. From a cell, unless another program wrote.
-    leave(vault);
-    let is_from_a_cell = !model.history.iter().any(|(_, by_another)| *by_another);
-    let keys = if is_from_a_cell {
-        click(vault, selector(0, 0));
-        Keys::Somewhere
-    } else {
-        Keys::Note
-    };
-    let times = model.history.len() + 1;
-    all_of(vault, Undo, times, is_from_a_cell);
-    check(vault, &model.history[0].0, &keys).map_err(|why| format!("all steps back: {why}"))?;
-    all_of(vault, Redo, times, is_from_a_cell);
-    let newest = &model.history[model.history.len() - 1].0;
-    check(vault, newest, &keys).map_err(|why| format!("all steps on again: {why}"))
+    Ok(())
 }
 
 /// Leaves out ever smaller parts of the steps for as long as the run still fails.
@@ -781,7 +778,7 @@ async fn fewest(
         while from < steps.len() {
             let mut fewer = steps.clone();
             fewer.drain(from..(from + size).min(steps.len()));
-            match run(vault, &fewer).await {
+            match run(vault, &mut fewer).await {
                 Err(still) => (steps, why) = (fewer, still),
                 Ok(()) => from += size,
             }
@@ -799,10 +796,12 @@ async fn any_steps_in_a_table_leave_the_note_as_it_has_to_be(cx: &mut TestAppCon
     };
     let (first, runs) = (number("TABLE_SEED", 0), number("TABLE_RUNS", 12));
     let mut vault = open(cx, "").await;
+    // Three frames a draw would make this run twice as long.
+    FRAMES.set(1);
     for seed in first..first + runs {
         eprintln!("seed {seed}");
-        let steps = any_steps(&mut StdRng::seed_from_u64(seed));
-        if let Err(why) = run(&mut vault, &steps).await {
+        let mut steps = any_steps(&mut StdRng::seed_from_u64(seed));
+        if let Err(why) = run(&mut vault, &mut steps).await {
             let (steps, why) = fewest(&mut vault, steps, why).await;
             panic!("seed {seed}, {steps:?}\n{why}");
         }

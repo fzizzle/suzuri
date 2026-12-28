@@ -195,6 +195,30 @@ pub(super) enum DrawnKind {
     Cell(usize, usize),
 }
 
+macro_rules! row {
+    ($row:literal) => {
+        row!($row 0 1 2 3 4 5 6 7)
+    };
+    ($row:literal $($column:literal)*) => {
+        [$(concat!("mdlp-cell-", $row, "-", $column)),*]
+    };
+}
+
+/// The selector of each cell, by row and column. The first row is the header.
+pub(super) const CELLS: [[&str; 8]; 10] = [
+    row!("h"),
+    row!("0"),
+    row!("1"),
+    row!("2"),
+    row!("3"),
+    row!("4"),
+    row!("5"),
+    row!("6"),
+    row!("7"),
+    row!("8"),
+];
+
+/// Of a table, the cells in `CELLS` are looked for.
 pub(super) fn drawn(vault: &mut Vault) -> Vec<Drawn> {
     let mut drawn = vault.editor.read_with(vault.cx, |editor, _| {
         let text = editor.drawn_text().expect("the note was drawn");
@@ -212,26 +236,15 @@ pub(super) fn drawn(vault: &mut Vault) -> Vec<Drawn> {
         })
         .collect::<Vec<_>>()
     });
-    let mut cell = |row: usize, column: usize| {
-        let name = row.checked_sub(1).map_or("h".into(), |row| row.to_string());
-        let bounds = vault
-            .cx
-            .debug_bounds(format!("mdlp-cell-{name}-{column}").leak())?;
-        Some(Drawn {
-            words: String::new(),
-            top: bounds.top(),
-            bottom: bounds.bottom(),
-            kind: DrawnKind::Cell(row, column),
-        })
-    };
-    for row in 0.. {
-        let cells = (0..)
-            .map_while(|column| cell(row, column))
-            .collect::<Vec<_>>();
-        if cells.is_empty() {
-            break;
+    for (row, selectors) in CELLS.iter().enumerate() {
+        for (column, selector) in selectors.iter().enumerate() {
+            drawn.extend(vault.cx.debug_bounds(selector).map(|bounds| Drawn {
+                words: String::new(),
+                top: bounds.top(),
+                bottom: bounds.bottom(),
+                kind: DrawnKind::Cell(row, column),
+            }));
         }
-        drawn.extend(cells);
     }
     drawn
 }
