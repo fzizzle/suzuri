@@ -437,7 +437,7 @@ impl Store {
     pub async fn ask_again(&self, fs: &dyn Fs, page: &str, question: &Question) -> Result<()> {
         let _lock = self.naming(fs).await?;
         let mut question = question.clone();
-        let home = self.read_home(fs, question.home.folder.clone()).await;
+        let home = self.read_home(fs, question.home.folder.clone()).await?;
         anyhow::ensure!(!home.displaced, "The note has changed names.");
         let note = &home.name;
         let versions = self.versions(fs, note).await?;

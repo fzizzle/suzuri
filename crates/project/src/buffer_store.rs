@@ -596,7 +596,7 @@ impl LocalBufferStore {
                     let page = this.get_by_path(&ProjectPath { worktree_id, path });
                     let from = old.as_path().join(entry.path.as_std_path());
                     let to = snapshot.absolutize(&entry.path);
-                    (page.map(|p| p.entity_id()), from, to)
+                    (page.map(|p| p.entity_id()), from, to, entry.inode)
                 });
                 KeptVersions::moved(moves, cx);
             }
@@ -630,7 +630,7 @@ impl LocalBufferStore {
             let path = path.clone();
             let page = this.get_by_path(&ProjectPath { worktree_id, path });
             let to = snapshot.absolutize(&entry.path);
-            Some((page.map(|p| p.entity_id()), from, to))
+            Some((page.map(|p| p.entity_id()), from, to, entry.inode))
         });
         KeptVersions::moved(moves, cx);
         for (path, entry_id, _) in changes {

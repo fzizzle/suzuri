@@ -67,9 +67,21 @@ fn text_of(fs: &FakeFs, path: &Path) -> String {
 
 /// The page of a note has another name, and keeps it.
 async fn rename(fs: &FakeFs, store: &Store, old: &Path, new: &Path) {
-    let _lock = store.naming(fs).await.unwrap();
     let home = store.home(fs, old).await.unwrap();
-    store.bind(fs, Some(&home), new, true).await.unwrap();
+    report(store, fs, &home, new).await.unwrap();
+}
+
+async fn report(
+    store: &Store,
+    fs: &FakeFs,
+    home: &Home,
+    new: &Path,
+) -> anyhow::Result<Vec<KeptEvent>> {
+    let page = Task::ready(Some(home.clone())).shared();
+    let moves = vec![(home.name.clone(), new.to_path_buf(), 0, Some(page))];
+    let batch = Arc::new((uuid::Uuid::new_v4(), moves));
+    store.names.lock().pending.push_back(batch);
+    store.flush_names(fs).await
 }
 
 /// Of the note.
@@ -891,9 +903,9 @@ async fn a_new_note_has_nothing_of_an_earlier_one(cx: &mut TestAppContext) {
     store.remember(fs, note, OLD).await.unwrap();
     for (index, new) in texts.iter().enumerate().skip(1) {
         // A page of the same note leaves all as it is as long as the file is there.
-        assert_eq!(store.bind(fs, None, note, true).await.unwrap(), []);
+        assert_eq!(store.fresh(fs, note).await.unwrap(), []);
         crate::store::remove(fs, note).await.unwrap();
-        store.bind(fs, None, note, true).await.unwrap();
+        store.fresh(fs, note).await.unwrap();
         let kept = store.versions(fs, note).await.unwrap();
         assert!(kept.iter().all(|kept| kept.is_left), "{kept:?}");
         let mut there = kept_texts(fs);
@@ -990,7 +1002,7 @@ mod on_disk {
         std::fs::read_to_string(path).unwrap()
     }
 
-    /// Saving an open page waits for its own name, even if it is last in a large folder.
+    /// A save with its history never queues behind the other 999 notes.
     #[gpui::test]
     async fn a_save_while_a_folder_changes_its_name(cx: &mut TestAppContext) {
         let disk = Disk::new(cx);
@@ -1015,71 +1027,68 @@ mod on_disk {
             .read_with(cx, |v, _| v.pages[&id.as_u64()].clone())
             .await
             .unwrap();
-        std::fs::rename(&old, &new).unwrap();
-        let note = new.join(last);
-        std::fs::write(&note, THEIRS).unwrap();
-        let moves = paths
-            .iter()
-            .map(|name| ((name == last).then_some(id), old.join(name), new.join(name)));
-        let (send, halfway) = futures::channel::oneshot::channel();
-        let mid = new.join("499.md");
+        let last_folder = disk.folder.path().join("books");
+        let (send, done) = futures::channel::oneshot::channel();
         let _watch = cx.update(|cx| {
             let mut once = Some(send);
+            let end = last_folder.join(last);
             cx.subscribe(&keeper, move |_, event, _| {
-                if matches!(event, KeptEvent::Renamed {note, ..} if *note == mid) {
+                if matches!(event,KeptEvent::Renamed{note,..} if *note==end) {
                     once.take().unwrap().send(()).unwrap();
                 }
             })
         });
-        let start = std::time::Instant::now();
-        cx.update(|cx| KeptVersions::moved(moves, cx));
-        let check = |cx: &mut TestAppContext| {
-            keeper.update(cx, |v, cx| v.for_save(id.as_u64(), note.clone(), false, cx))
-        };
-        let (store, available, _) = check(cx).await.unwrap();
-        let wait = start.elapsed();
-        assert!(
-            available && wait < Duration::from_millis(500),
-            "first save waited {wait:?}, history available {available}"
-        );
-        let saved = save(fs, &disk.executor, &store, &note, new_text(OURS, Some(OLD))).await;
-        saved.mtime.unwrap();
-        assert!(saved.recorded);
-        assert_eq!(read(&note), OURS);
-        assert!(
-            saved
-                .kept
-                .iter()
-                .any(|k| k.path.starts_with(store.folder_of(&before)) && read(&k.path) == THEIRS)
-        );
-        halfway.await.unwrap();
-        let start = std::time::Instant::now();
-        let (again, available, _) = check(cx).await.unwrap();
-        let later = start.elapsed();
-        eprintln!("Save at start {wait:?}, halfway {later:?}");
-        assert!(
-            available && later < Duration::from_millis(500),
-            "second save waited {later:?}, history available {available}"
-        );
-        let saved = save(
-            fs,
-            &disk.executor,
-            &again,
-            &note,
-            new_text("More.", Some(OURS)),
-        )
-        .await;
-        saved.mtime.unwrap();
-        assert!(saved.recorded);
-        assert_eq!(read(&note), "More.");
-        assert_eq!(
-            disk.store
-                .seen(fs, &before, "file")
+        for (from, to) in [(&old, &new), (&new, &last_folder)] {
+            std::fs::rename(from, to).unwrap();
+            let note = to.join(last);
+            std::fs::write(&note, THEIRS).unwrap();
+            let moves = paths.iter().map(|name| {
+                (
+                    (name == last).then_some(id),
+                    from.join(name),
+                    to.join(name),
+                    0,
+                )
+            });
+            let start = std::time::Instant::now();
+            cx.update(|cx| KeptVersions::moved(moves, cx));
+            let (store, available, _) = keeper
+                .update(cx, |v, cx| v.for_save(id.as_u64(), note.clone(), false, cx))
                 .await
-                .unwrap()
-                .as_deref(),
-            Some("More.")
-        );
+                .unwrap();
+            let wait = start.elapsed();
+            eprintln!("Save after rename: {wait:?}");
+            assert!(
+                available && wait < Duration::from_millis(50),
+                "wait {wait:?}, history {available}"
+            );
+            let saved = save(fs, &disk.executor, &store, &note, new_text(OURS, Some(OLD))).await;
+            saved.mtime.unwrap();
+            assert!(saved.recorded);
+            assert_eq!(read(&note), OURS);
+            assert!(
+                store
+                    .versions(fs, &note)
+                    .await
+                    .unwrap()
+                    .iter()
+                    .any(
+                        |k| k.path.starts_with(store.folder_of(&before)) && read(&k.path) == THEIRS
+                    )
+            );
+        }
+        done.await.unwrap();
+        for number in 1..=2 {
+            let line = read(&disk.store.folder.join(format!(".names{}", number % 2)));
+            let body = line.splitn(3, ' ').nth(2).unwrap();
+            let table: serde_json::Value = serde_json::from_str(body).unwrap();
+            assert_eq!(table["number"], number);
+            assert_eq!(table["homes"].as_array().unwrap().len(), paths.len());
+        }
+        for name in paths {
+            let after = disk.store.home(fs, &last_folder.join(&name)).await.unwrap();
+            assert_eq!(after.folder, Home::first(&old.join(&name)).folder);
+        }
     }
 
     #[gpui::test]
