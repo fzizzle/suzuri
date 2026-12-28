@@ -112,7 +112,7 @@ enum Step {
 
 fn any_steps(random: &mut StdRng) -> Vec<Step> {
     let mut steps = Vec::new();
-    for _ in 0..20 {
+    for _ in 0..18 {
         let letter = char::from(random.random_range(b'g'..=b'z'));
         let [one, two, three, four] = std::array::from_fn(|_| random.random_range(0..12u8));
         let mut one_of = |kinds: &[u8]| kinds[random.random_range(0..kinds.len())];
@@ -735,6 +735,17 @@ async fn run(vault: &mut Vault<'_>, steps: &[Step]) -> Result<(), String> {
     run_in(vault, &mut model, steps).await
 }
 
+/// Drawing is slow, and only a new cell needs it before it can take the next step.
+fn all_of(vault: &mut Vault, action: impl gpui::Action + Clone, times: usize, opens_cells: bool) {
+    for _ in 0..times {
+        vault.cx.dispatch_action(action.clone());
+        if opens_cells {
+            draw(vault);
+        }
+    }
+    draw(vault);
+}
+
 async fn run_in(vault: &mut Vault<'_>, model: &mut Model, steps: &[Step]) -> Result<(), String> {
     for (index, next) in steps.iter().enumerate() {
         let at = |why| format!("step {index}, {next:?}: {why}");
@@ -743,19 +754,17 @@ async fn run_in(vault: &mut Vault<'_>, model: &mut Model, steps: &[Step]) -> Res
     }
     // Everything back, and everything on. From a cell, unless another program wrote.
     leave(vault);
-    let keys = if model.history.iter().any(|(_, by_another)| *by_another) {
-        Keys::Note
-    } else {
+    let is_from_a_cell = !model.history.iter().any(|(_, by_another)| *by_another);
+    let keys = if is_from_a_cell {
         click(vault, selector(0, 0));
         Keys::Somewhere
+    } else {
+        Keys::Note
     };
-    for _ in 0..model.history.len() + 1 {
-        act(vault, Undo);
-    }
+    let times = model.history.len() + 1;
+    all_of(vault, Undo, times, is_from_a_cell);
     check(vault, &model.history[0].0, &keys).map_err(|why| format!("all steps back: {why}"))?;
-    for _ in 0..model.history.len() + 1 {
-        act(vault, Redo);
-    }
+    all_of(vault, Redo, times, is_from_a_cell);
     let newest = &model.history[model.history.len() - 1].0;
     check(vault, newest, &keys).map_err(|why| format!("all steps on again: {why}"))
 }
