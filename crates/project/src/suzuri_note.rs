@@ -6,10 +6,7 @@ use fs::MTime;
 use futures::channel::oneshot;
 use gpui::{App, AppContext as _, Entity, Task};
 use language::{Buffer, DiskState};
-use std::{
-    path::Path,
-    sync::Arc,
-};
+use std::{path::Path, sync::Arc};
 use suzuri_kept::{Expected, Format, KeptVersions, NewText};
 use util::rel_path::RelPath;
 use worktree::{File, Worktree};
