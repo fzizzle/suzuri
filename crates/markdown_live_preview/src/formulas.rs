@@ -711,7 +711,7 @@ pub(super) fn render_math_block(
         {
             return drawing;
         }
-        let room = TextRoom::of(&editor, indent_columns, block_cx);
+        let room = TextRoom::of(indent_columns, block_cx);
         let text_width = room.width.max(block_cx.em_width);
         let horizontal_padding = block_cx.em_width;
         let available_width = text_width - horizontal_padding * 2.0;

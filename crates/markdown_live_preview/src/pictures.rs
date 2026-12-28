@@ -214,7 +214,7 @@ pub(super) fn render_image_block(
         // hugs the image instead of leaving a gap beneath it.
         style.height_is_multiple_of_line_height = true;
         let start = range.start;
-        let room = TextRoom::of(&editor, indent_columns, block_cx);
+        let room = TextRoom::of(indent_columns, block_cx);
         let max_width = room.width;
         // Images render at their explicit width, or capped at two thirds of
         // the pane so screenshots do not dominate the note. A column is narrow

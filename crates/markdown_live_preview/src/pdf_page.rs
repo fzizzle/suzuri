@@ -133,9 +133,9 @@ pub(crate) struct TextMetrics {
 }
 
 impl TextMetrics {
-    pub(crate) fn of(editor: &WeakEntity<Editor>, block_cx: &BlockContext) -> Self {
+    pub(crate) fn of(block_cx: &BlockContext) -> Self {
         Self {
-            text_width: f32::from(TextRoom::of(editor, 0, block_cx).width),
+            text_width: f32::from(TextRoom::of(0, block_cx).width),
             em_width: f32::from(block_cx.em_width),
             line_height: f32::from(block_cx.line_height),
         }
@@ -799,8 +799,8 @@ pub(crate) fn render_page_block(
     indent_columns: u32,
 ) -> RenderBlock {
     Arc::new(move |block_cx| {
-        let metrics = TextMetrics::of(&editor, block_cx);
-        let room = TextRoom::of(&editor, indent_columns, block_cx);
+        let metrics = TextMetrics::of(block_cx);
+        let room = TextRoom::of(indent_columns, block_cx);
         let content = match &block {
             Some(block) => render_page(&store, block, &editor, metrics, block_cx),
             None => {

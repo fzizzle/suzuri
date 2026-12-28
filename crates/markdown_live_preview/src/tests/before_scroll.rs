@@ -117,7 +117,6 @@ End of embed."#,
                 );
             }
             assert_eq!(shown, expected);
-            vault.cx.update(|_, cx| check_offsets(&note, cx));
             assert_eq!(
                 super::slider_page::bounds(&mut vault, "mdlp-page-move"),
                 diagram
@@ -125,30 +124,6 @@ End of embed."#,
             frames(&mut vault);
             assert_eq!(vault.cx.update(|_, cx| geometry(&note, cx)), expected);
         }
-    }
-}
-
-/// A quote gets half the spare room of a rounded row above it. The offset
-/// required by a hold inside the body must include that space before drawing.
-fn check_offsets(note: &Entity<Editor>, cx: &mut App) {
-    for pair in drawn_editors(note, cx).windows(2) {
-        let (top, predicted) = pair[0].update(cx, |parent, cx| {
-            let addon = parent.addon::<LivePreviewAddon>().expect("a note");
-            let id = addon.applied_blocks[0].block_id;
-            let predicted = addon.heights.body_offset(id).expect("prepared body");
-            let row = parent.row_for_block(id, cx).expect("container on the page");
-            let top = parent
-                .drawn_text()
-                .expect("parent")
-                .height_of_row(row)
-                .start;
-            (top, predicted)
-        });
-        let actual = pair[1].read(cx).drawn_text().expect("child").bounds().top() - top;
-        assert!(
-            (actual - predicted).abs() <= px(0.5),
-            "{actual:?} vs {predicted:?}"
-        );
     }
 }
 

@@ -53,7 +53,6 @@ struct Body {
     /// A settled box can leave the reserve without losing its total.
     reusable: bool,
     _wrap: Option<Subscription>,
-    top: Pixels,
 }
 
 pub(super) struct Measured {
@@ -70,7 +69,7 @@ impl Measured {
         resource: Option<Status>,
         cx: &mut App,
     ) -> Self {
-        let body = size.body.and_then(|(editor, top)| {
+        let body = size.body.and_then(|editor| {
             let child = editor.upgrade()?;
             let child = child.read(cx);
             let map = child.display_map.clone();
@@ -108,7 +107,6 @@ impl Measured {
             });
             Some(Body {
                 editor,
-                top,
                 revision: version.revision.get(),
                 reusable: reusable && wrap.is_none(),
                 _wrap: wrap,
@@ -126,7 +124,6 @@ impl Measured {
             return false;
         }
         self.body.as_ref().is_none_or(|body| {
-            debug_assert!(f32::from(body.top).is_finite());
             body.editor.upgrade().map_or(body.reusable, |editor| {
                 editor
                     .read(cx)
@@ -344,10 +341,5 @@ pub(super) fn prepare(
 impl Heights {
     pub(crate) fn measured_rows(&self, id: CustomBlockId) -> Option<u32> {
         Some(self.measured.get(&id)?.rows.ceil() as u32)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn body_offset(&self, id: CustomBlockId) -> Option<Pixels> {
-        Some(self.measured.get(&id)?.body.as_ref()?.top)
     }
 }

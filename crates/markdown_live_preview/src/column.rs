@@ -58,11 +58,7 @@ pub(crate) struct TextRoom {
 }
 
 impl TextRoom {
-    pub(crate) fn of(
-        _editor: &WeakEntity<Editor>,
-        indent_columns: u32,
-        block_cx: &BlockContext,
-    ) -> Self {
+    pub(crate) fn of(indent_columns: u32, block_cx: &BlockContext) -> Self {
         let margins = block_cx.margins;
         let left = margins.gutter.full_width() + block_cx.em_width * indent_columns as f32;
         // `max_width` grows with the longest line that is not wrapped, which would put what is

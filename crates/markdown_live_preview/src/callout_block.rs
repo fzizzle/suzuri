@@ -808,9 +808,7 @@ impl gpui::Element for CalloutBodyElement {
         if let Some(outer) = self.outer.upgrade()
             && outer.read(cx).is_measuring_ahead()
         {
-            outer.update(cx, |outer, _| {
-                outer.measuring_body(self.editor.downgrade(), layout)
-            });
+            outer.update(cx, |outer, _| outer.measuring_body(self.editor.downgrade()));
         }
         (layout, ())
     }

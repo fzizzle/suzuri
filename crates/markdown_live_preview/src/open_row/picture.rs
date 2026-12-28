@@ -328,7 +328,7 @@ pub(crate) fn draw(
     let entity = note.upgrade()?;
     let is_in_callout = note != *editor;
     let range = &place.range;
-    let room = TextRoom::of(editor, indent_columns, block_cx);
+    let room = TextRoom::of(indent_columns, block_cx);
     let line_height = block_cx.line_height;
     let padding = block_cx.em_width;
     let block_id = block_cx.block_id;

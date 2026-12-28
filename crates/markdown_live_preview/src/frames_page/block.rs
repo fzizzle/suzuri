@@ -721,9 +721,9 @@ pub(crate) fn render_page_block(
     let name = SharedString::from(name.clone());
     let view = OnceLock::new();
     Arc::new(move |block_cx| {
-        let metrics = TextMetrics::of(&editor, block_cx);
+        let metrics = TextMetrics::of(block_cx);
         let line_height = block_cx.line_height;
-        let room = TextRoom::of(&editor, indent_columns, block_cx);
+        let room = TextRoom::of(indent_columns, block_cx);
         let (content, height): (AnyElement, Pixels) = match &block {
             Some(block) => {
                 let diagram_size = diagrams.update(block_cx.app, |diagrams, cx| {

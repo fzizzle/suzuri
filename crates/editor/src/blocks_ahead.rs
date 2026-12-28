@@ -10,8 +10,8 @@ use crate::{
 };
 use collections::HashMap;
 use gpui::{
-    AnyElement, App, AvailableSpace, Context, Entity, IntoElement, LayoutId, ParentElement as _,
-    Pixels, Size, Styled as _, TextStyleRefinement, WeakEntity, Window, div, size,
+    AnyElement, App, AvailableSpace, Context, Entity, IntoElement, ParentElement as _, Pixels,
+    Size, Styled as _, TextStyleRefinement, WeakEntity, Window, div, size,
 };
 use multi_buffer::Anchor;
 use std::{any::TypeId, ops::Range};
@@ -153,14 +153,13 @@ impl BlockSpace<'_> {
 #[derive(Default)]
 pub(crate) struct BlocksAhead {
     is_measuring: bool,
-    /// Taken before the measuring element is dropped. A layout id lasts only for this frame.
-    body: Option<(WeakEntity<Editor>, LayoutId)>,
+    body: Option<WeakEntity<Editor>>,
 }
 
-/// The height in rows and, for a container, the body and its offset from the top.
+/// The height in rows and, for a container, the editor that measured its contents.
 pub struct BlockSize {
     pub rows: f64,
-    pub body: Option<(WeakEntity<Editor>, Pixels)>,
+    pub body: Option<WeakEntity<Editor>>,
 }
 
 impl DisplaySnapshot {
@@ -211,16 +210,10 @@ impl BlockSpace<'_> {
             )
             .height
         });
-        let body = editor
-            .update(cx, |editor, _| {
-                editor.blocks_ahead.is_measuring = false;
-                editor.blocks_ahead.body.take()
-            })
-            .map(|(editor, id)| {
-                let top =
-                    window.layout_bounds(id).top() - window.pixel_snap(window.element_offset().y);
-                (editor, top)
-            });
+        let body = editor.update(cx, |editor, _| {
+            editor.blocks_ahead.is_measuring = false;
+            editor.blocks_ahead.body.take()
+        });
         Some(BlockSize {
             rows: f64::from(height / self.line_height).max(0.001),
             body,
@@ -282,10 +275,10 @@ impl Editor {
             .then(|| f64::from(anchor.to_display_point(map).row().0))
     }
 
-    /// The child records its layout during the measurement of its containing block.
-    pub fn measuring_body(&mut self, body: WeakEntity<Editor>, layout: LayoutId) {
+    /// The child identifies itself while its containing block is measured.
+    pub fn measuring_body(&mut self, body: WeakEntity<Editor>) {
         if self.blocks_ahead.is_measuring {
-            self.blocks_ahead.body = Some((body, layout));
+            self.blocks_ahead.body = Some(body);
         }
     }
 

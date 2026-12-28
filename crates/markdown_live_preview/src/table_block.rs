@@ -682,7 +682,7 @@ pub(super) fn render_table_block(
         // A table wider than the text scrolls inside the block: replace
         // blocks never extend the editor's own scroll range, so content past
         // the viewport would be unreachable.
-        let room = TextRoom::of(&editor, indent_columns, block_cx);
+        let room = TextRoom::of(indent_columns, block_cx);
         let editable = !look.is_reading()
             && editor.upgrade().is_some_and(|editor| {
                 refusal(editor.read(block_cx.app), Asks::Control, block_cx.app).is_none()
