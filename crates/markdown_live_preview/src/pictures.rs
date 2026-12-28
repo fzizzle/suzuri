@@ -117,7 +117,7 @@ fn press_image(editor: &mut Editor, range: &Range<Anchor>, cx: &App) {
     let snapshot = editor.buffer().read(cx).snapshot(cx);
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
         let source = snapshot.text_for_range(range.clone()).collect();
-        addon.image_press = Some((before, source));
+        addon.image_press = Some((before, source, snapshot.edit_count()));
     }
 }
 
@@ -782,7 +782,7 @@ fn finish_image_move(editor: &mut Editor, image: &Range<Anchor>, cx: &mut Contex
     {
         return;
     }
-    let Some((_, source)) = addon.image_press.take() else {
+    let Some((_, source, _)) = addon.image_press.take() else {
         return;
     };
     let resize = addon.image_resize.take();

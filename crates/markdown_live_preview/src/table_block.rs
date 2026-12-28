@@ -1139,13 +1139,14 @@ pub(super) fn render_table_block(
                             if event.button != MouseButton::Left {
                                 return;
                             }
-                            weak.update(cx, |editor, _| {
+                            weak.update(cx, |editor, cx| {
+                                let edits = editor.buffer().read(cx).read(cx).edit_count();
                                 let selection = editor.selections.newest_anchor();
                                 let cursor = (keys::in_note(editor)
                                     && !keys::at_end(editor)
                                     && editor.selections.count() == 1
                                     && selection.start == selection.end)
-                                    .then(|| selection.head());
+                                    .then(|| (selection.head(), edits));
                                 if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
                                     addon.cell_press =
                                         Some((cell_table_range.start, position, cursor));

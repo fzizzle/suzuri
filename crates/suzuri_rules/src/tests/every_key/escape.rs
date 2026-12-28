@@ -308,3 +308,45 @@ async fn a_drag_outlives_its_drawing(cx: &mut TestAppContext) {
     }
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
+
+#[gpui::test]
+async fn escape_after_an_outside_edit_keeps_the_page_still(cx: &mut TestAppContext) {
+    init(false, cx);
+    let mut faults = Vec::new();
+    let tail = "\n\nLine.".repeat(80);
+    for (control, note, changed) in [
+        (Picture, IMAGE, IMAGE.replace("Top.\n\n", "")),
+        (CellPress, TABLE, TABLE.replace("Top.", "![Other](b.png)")),
+    ] {
+        let mut desk = open_note(&format!("{note}{tail}"), cx, Desk::settle).await;
+        desk.select(&[3..3]);
+        let at = try_control(control, &mut desk).unwrap();
+        let changed = changed + &tail;
+        desk.comes_in(&changed).await;
+        desk.settle(400);
+        let before = desk.seen();
+        assert_eq!(before.text, changed);
+        desk.one_key("escape");
+        desk.cx.simulate_mouse_up(at, Left, Default::default());
+        desk.settle(500);
+        let after = desk.seen();
+        desk.one_key("q");
+        desk.settle(500);
+        let typed = desk.seen();
+        let end = changed.len();
+        if after.text != changed
+            || after.field.is_some()
+            || after.selections != [end..end]
+            || after.scroll != before.scroll
+            || typed.text != format!("{changed}q")
+            || typed.scroll <= after.scroll
+        {
+            faults.push(format!(
+                "{control:?} left {:?}, then {:?}, scroll {} to {} to {}",
+                after.selections, typed.selections, before.scroll, after.scroll, typed.scroll
+            ));
+        }
+        desk.cx.update(|window, _| window.remove_window());
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
