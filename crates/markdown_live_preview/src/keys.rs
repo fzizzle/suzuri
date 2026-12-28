@@ -294,6 +294,7 @@ fn end_drag(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) 
             editor.clear_row_highlights::<crate::pictures::ImageDropTarget>();
         }
         if let Some((before, _, edits)) = press
+            && field_source::refusal(editor, Asks::Control, cx).is_none()
             && can_return(editor, edits, window, cx)
         {
             let effects = editor::SelectionEffects::no_scroll();
