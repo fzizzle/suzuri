@@ -425,6 +425,23 @@ mod the_page_stays_where_i_was {
     }
 
     #[test]
+    fn turning_a_page_moves_only_in_layout() {
+        check_all(vec![Row {
+            what: "turning a page with the keys".into(),
+            seed: 0,
+            note: "A line on the page.\n\n".repeat(90),
+            steps: vec![
+                (Step::Reading, Stays::Nothing),
+                (Step::Key("down"), Stays::Glides),
+                (Step::Key("pagedown"), Stays::Glides),
+                (Step::Key("pageup"), Stays::Glides),
+            ],
+            parses_late: false,
+            writes: "",
+        }]);
+    }
+
+    #[test]
     fn where_it_once_moved() {
         let mut rows = once::rows(once::SHORT);
         rows.extend([true, false].map(once::undone_after_another_program));

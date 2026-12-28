@@ -292,7 +292,7 @@ pub(super) fn ask_for_frame(editor: &mut Editor, window: &mut Window, cx: &mut C
             if state(editor).is_none() {
                 return;
             }
-            let is_on_its_way = journey::advance(editor, window, cx);
+            let is_on_its_way = journey::advance(editor, cx);
             let is_shining = light::shine(editor, cx);
             let now = cx.background_executor().now();
             if is_on_its_way

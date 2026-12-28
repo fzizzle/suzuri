@@ -529,7 +529,29 @@ fn set_out(
         home: None,
         movement,
     });
-    if advance(editor, window, cx) {
+    editor.hold_measured::<Journey>(to.line, cx, move |editor, page, cx| {
+        let reading = &editor.addon::<LivePreviewAddon>()?.reading;
+        if reading.movements != movement {
+            return None;
+        }
+        let end = to.y(page.map);
+        let Some(journey) = &reading.edge.travel.journey else {
+            return Some(end);
+        };
+        let elapsed = cx
+            .background_executor()
+            .now()
+            .saturating_duration_since(journey.began);
+        if elapsed >= journey.takes {
+            return Some(end);
+        }
+        let from = journey.from.y(page.map);
+        let share = journey
+            .pace
+            .way(elapsed.as_secs_f64() / journey.takes.as_secs_f64());
+        Some(from + (end - from) * share)
+    });
+    if advance(editor, cx) {
         edge::ask_for_frame(editor, window, cx);
     }
     cx.notify();
@@ -545,10 +567,9 @@ pub(super) fn set_home(editor: &mut Editor, home: Spot) {
     }
 }
 
-/// Moves the page on by a frame. Returns whether it is still on its way.
-pub(super) fn advance(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) -> bool {
+/// Keep the edge moving until the page reaches its destination.
+pub(super) fn advance(editor: &mut Editor, cx: &mut Context<Editor>) -> bool {
     let now = cx.background_executor().now();
-    let map = editor.display_snapshot(cx);
     let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
         return false;
     };
@@ -563,28 +584,16 @@ pub(super) fn advance(editor: &mut Editor, window: &mut Window, cx: &mut Context
         travel.halt();
         return false;
     }
-    let elapsed = now.saturating_duration_since(journey.began).as_secs_f64();
-    let takes = journey.takes.as_secs_f64();
-    let to = journey.to.y(&map);
-    let is_there = elapsed >= takes;
-    let y = if is_there {
-        to
-    } else {
-        let from = journey.from.y(&map);
-        from + (to - from) * journey.pace.way(elapsed / takes)
-    };
-    if is_there {
-        travel.journey = None;
-        if let Some(mut cover) = travel.ahead.take() {
-            cover.share = 1.;
-            cover.still = STILL;
-            cover.open = OPEN;
-            edge.stands_on = Some(cover.at);
-            travel.left = Some(cover);
-        }
+    if now.saturating_duration_since(journey.began) < journey.takes {
+        return true;
     }
-    let mut position = editor.scroll_position(cx);
-    position.y = map.row_for_visual_y(y.max(0.));
-    editor.set_scroll_position(position, window, cx);
-    !is_there
+    travel.journey = None;
+    if let Some(mut cover) = travel.ahead.take() {
+        cover.share = 1.;
+        cover.still = STILL;
+        cover.open = OPEN;
+        edge.stands_on = Some(cover.at);
+        travel.left = Some(cover);
+    }
+    false
 }
