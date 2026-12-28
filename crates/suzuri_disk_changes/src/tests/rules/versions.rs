@@ -1796,7 +1796,12 @@ mod a_link_to_a_note {
                     Top("Alpha:"),
                 ];
                 if held {
-                    steps.extend([HoldNews(true), NamesLocked(true)]);
+                    steps.extend([
+                        HoldNews(true),
+                        SameTime(N),
+                        Writes(NEW, other),
+                        NamesLocked(true),
+                    ]);
                 }
                 steps.extend([
                     Links(LINK, NEW),
@@ -1805,6 +1810,7 @@ mod a_link_to_a_note {
                     File(NEW, other),
                     File(N, NOTE),
                     ShowsAnywhere(STRIP),
+                    ShowsAnywhere("suzuri-answer-Save As"),
                     Unasked(NEW),
                     NothingPutAside(NEW),
                 ]);
