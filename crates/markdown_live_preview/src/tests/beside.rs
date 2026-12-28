@@ -715,6 +715,20 @@ pub(super) fn drawn(vault: &mut Vault) -> (Bounds<Pixels>, Bounds<Pixels>) {
     found.expect("the drawing is on the screen")
 }
 
+/// How many drawings stand in the note and in each box of it.
+fn drawings(vault: &mut Vault) -> Vec<usize> {
+    drawn_editors(vault)
+        .iter()
+        .map(|editor| {
+            editor.read_with(vault.cx, |editor, _| {
+                let addon = editor.addon::<LivePreviewAddon>().expect("it is a note");
+                let blocks = addon.applied_blocks.iter();
+                blocks.filter(|block| !block.below).count()
+            })
+        })
+        .collect()
+}
+
 pub(super) fn drag(vault: &mut Vault, from: Point<Pixels>, to: Point<Pixels>) {
     let button = MouseButton::Left;
     vault
@@ -758,6 +772,7 @@ async fn press_by_each_drawing(holder: Holder, cx: &mut TestAppContext) {
         if drawing.source.starts_with("---") && holder != Holder::Page {
             continue;
         }
+        let mut after_left = None;
         for press in PRESSES {
             if is_diagram && matches!(press, Press::Near(_) | Press::MenuNear(_)) {
                 continue;
@@ -782,7 +797,8 @@ async fn press_by_each_drawing(holder: Holder, cx: &mut TestAppContext) {
             });
             // The last row of a table, else the middle.
             let y = ink.top() + ink.size.height * if is_table { 0.8 } else { 0.5 };
-            let on = point(ink.center().x, y);
+            // Not on the very middle of a sign, where a rounding decides which side of it is meant.
+            let on = point(ink.center().x + px(3.), y);
             let at = match press {
                 Press::Margin(Left) | Press::Menu(Left) => point(page.left() + px(20.), y),
                 Press::Margin(Right) | Press::Menu(Right) => point(page.right() - px(40.), y),
@@ -815,7 +831,14 @@ async fn press_by_each_drawing(holder: Holder, cx: &mut TestAppContext) {
                     middle_click(&mut vault, at);
                 }
                 Press::Menu(_) | Press::MenuNear(_) | Press::MenuOn | Press::MenuBelow => {
+                    let before = drawings(&mut vault);
                     right_click(&mut vault, at);
+                    let under_menu = drawings(&mut vault);
+                    if under_menu != before {
+                        wrong.push(format!(
+                            "{press:?} of {note:?}: {before:?} drawn, {under_menu:?} under the menu"
+                        ));
+                    }
                     // A box shows the menu of a picture or a formula in it itself.
                     let has_menu = drawn_editors(&mut vault).iter().any(|editor| {
                         editor.read_with(vault.cx, |editor, _| editor.has_mouse_context_menu())
@@ -841,6 +864,19 @@ async fn press_by_each_drawing(holder: Holder, cx: &mut TestAppContext) {
                     wrong.push(format!("{press:?} of {note:?}: {after:?}"));
                 }
                 continue;
+            }
+
+            // Once its menu is closed, the right button leaves the cursor where the left one does.
+            // Beside a table of the page it stays outside, and opens no cell that was not open.
+            if matches!(press, Press::On) {
+                after_left = Some(after.clone());
+            } else if matches!(press, Press::MenuOn)
+                && !(is_table && holder == Holder::Page)
+                && after_left.as_ref() != Some(&after)
+            {
+                wrong.push(format!(
+                    "{press:?} of {note:?}: {after:?}, and with the left button {after_left:?}"
+                ));
             }
 
             let side = match press {
