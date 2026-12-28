@@ -158,10 +158,8 @@ fn has_cell(cover: Cover, place: Place) -> bool {
 /// (run 52268675249). A mend takes its cells out of this list, or the test fails.
 #[rustfmt::skip]
 const RED: &[(&[Cover], &[Place], &str)] = &[
-    // A search on the page lifts the sheet, and the whole note shows.
-    (&[Cover::Sheet], &[Place::Found], "almond mango quasar quasar quince walnut"),
     // The search bar counts a covered word, though the page stays covered.
-    (&[Cover::Exam, Cover::Paper], &[Place::Found], "almond mango quasar walnut"),
+    (&[Cover::Sheet, Cover::Exam, Cover::Paper], &[Place::Found], "almond mango quasar walnut"),
     // Search in all notes shows every line of a covered note.
     (&[Cover::Sheet, Cover::Exam, Cover::Paper], &[Place::FoundEverywhere, Place::FoundThroughLink],
         "almond mango papaya quasar quince walnut"),

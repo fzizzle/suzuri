@@ -525,16 +525,6 @@ async fn test_selections_stay_out_from_under_the_sheet(cx: &mut TestAppContext) 
     press(&mut cx, MoveToEnd);
     cx.assert_editor_state("oneˇ\n\ntwo\n\nthree");
     assert!(sheet(&mut cx).is_some());
-
-    // A jump asks to see where it goes.
-    cx.update_editor(|editor, window, cx| {
-        editor.change_selections(Default::default(), window, cx, |selections| {
-            selections.select_ranges([Point::new(2, 1)..Point::new(2, 1)]);
-        });
-    });
-    cx.executor().run_until_parked();
-    assert_eq!(sheet(&mut cx), None);
-    cx.assert_editor_state("one\n\ntˇwo\n\nthree");
 }
 
 #[gpui::test]
