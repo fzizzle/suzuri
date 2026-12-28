@@ -161,7 +161,10 @@ fn build_at(
     // With the cursor in it a drawing is shown as it is written, which can be a lot longer, and
     // the page would move away from the mouse.
     let is_drawn = is_widget || !is_read && drawn.is_some();
-    let place = map.buffer_snapshot().anchor_before(offset);
+    let snapshot = map.buffer_snapshot();
+    // The start of a line goes along when another is written above it.
+    let is_start = snapshot.offset_to_point(offset).column == 0;
+    let place = snapshot.anchor_at(offset, if is_start { Bias::Right } else { Bias::Left });
     // The text of a callout is a copy, whose cursor and selection are the note's. So is its menu.
     if is_body && (is_selected || is_widget || matches!(thing, Thing::Line)) {
         open_in_note(place, window, cx);
@@ -207,14 +210,18 @@ fn build_at(
     let at = match &thing {
         Thing::Formula {
             block: Some(block), ..
-        } if !is_selected => Some(block.clone()),
-        _ if is_drawn && !is_widget => Some(offset..offset),
+        } if !is_selected => {
+            Some(snapshot.anchor_after(block.start)..snapshot.anchor_before(block.end))
+        }
+        _ if is_drawn && !is_widget => Some(place..place),
         _ => None,
     }
     .filter(|_| !is_body && !is_read)
     .map(|range| {
-        let text = map.buffer_snapshot().text_for_range(range.clone());
-        (range, text.collect::<String>())
+        (
+            range.clone(),
+            snapshot.text_for_range(range).collect::<String>(),
+        )
     });
     let place = match thing {
         Thing::Widget(start) => start,
@@ -300,12 +307,7 @@ pub(crate) fn go_on_escape(
     cx: &mut Context<Editor>,
 ) {
     on_escape(editor, menu, cx, move |note, window, cx| {
-        note.update(cx, |editor, cx| {
-            keys::set(editor, KeysAt::Note, cx);
-            editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
-                selections.select_ranges([place..place]);
-            });
-        });
+        note.update(cx, |editor, cx| select(editor, place..place, window, cx));
         if let Some(line) = line.clone() {
             beside::open_field(note, line, window, cx);
         }
@@ -322,9 +324,21 @@ fn has_cursor_in(editor: &Editor, range: &Range<MultiBufferOffset>, cx: &mut App
         .any(|selection| selection.start <= range.end && range.start <= selection.end)
 }
 
-/// Does `action` in the note as if `range` were selected in it.
+fn select(
+    editor: &mut Editor,
+    range: Range<Anchor>,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    keys::set(editor, KeysAt::Note, cx);
+    editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
+        selections.select_ranges([range]);
+    });
+}
+
+/// Does `action` in the note as if `range` were selected in it, unless its text has gone meanwhile.
 fn act_on(
-    range: Range<MultiBufferOffset>,
+    range: Range<Anchor>,
     action: Box<dyn Action>,
     editor: &WeakEntity<Editor>,
     focus_handle: &FocusHandle,
@@ -332,16 +346,15 @@ fn act_on(
     let editor = editor.clone();
     let focus_handle = focus_handle.clone();
     move |window, cx| {
-        editor
-            .update(cx, |editor, cx| {
-                let effects = SelectionEffects::no_scroll();
-                editor.change_selections(effects, window, cx, |selections| {
-                    selections.select_ranges([range.clone()]);
-                });
-            })
-            .log_err();
+        let Some(editor) = editor.upgrade() else {
+            return;
+        };
         window.focus(&focus_handle, cx);
-        window.dispatch_action(action.boxed_clone(), cx);
+        let snapshot = editor.read(cx).buffer().read(cx).snapshot(cx);
+        if range.start.is_valid(&snapshot) && range.end.is_valid(&snapshot) {
+            editor.update(cx, |editor, cx| select(editor, range.clone(), window, cx));
+            window.dispatch_action(action.boxed_clone(), cx);
+        }
     }
 }
 

@@ -438,6 +438,61 @@ async fn test_the_menu_of_the_text_of_a_callout_works_in_the_note(cx: &mut TestA
     }
 }
 
+/// Another program or the other window can write in the note while its menu is open.
+#[gpui::test]
+async fn test_cut_takes_the_words_that_were_pressed_after_a_change(cx: &mut TestAppContext) {
+    let callout = "top\n\n> [!note] Box\n> one\n> two\n";
+    let rule = "top\n\n---\n\nend\n";
+    let formula = "top\n\n$$\na = b\n$$\n\nend\n";
+    let mut cx = open("ˇ", cx).await;
+    let mut wrong = Vec::new();
+    // The line that is written above others, or the lines that are taken out, and what Cut leaves.
+    for (note, added, others, left) in [
+        (
+            callout,
+            "new\n",
+            "top\n",
+            "new\ntop\n\n> [!note] Box\n> two\n",
+        ),
+        (
+            callout,
+            "> new\n",
+            "> one\n",
+            "top\n\n> [!note] Box\n> new\n> two\n",
+        ),
+        (callout, "", "> one\n", "top\n\n> [!note] Box\n> two\n"),
+        (rule, "new\n", "---\n", "top\n\nnew\n\nend\n"),
+        (formula, "new\n", "$$\na", "top\n\nnew\n\n\nend\n"),
+        (formula, "", "$$\na = b\n$$\n", "top\n\n\nend\n"),
+    ] {
+        cx.set_state(&format!("ˇ{note}"));
+        draw(&mut cx.cx);
+        let at = if note == callout {
+            place_of("one", &only_callout_body(&mut cx), &mut cx.cx)
+        } else {
+            let name = if note == rule {
+                "mdlp-rule"
+            } else {
+                "mdlp-math"
+            };
+            cx.debug_bounds(name).expect("it is drawn").center()
+        };
+        click(at, MouseButton::Right, &mut cx.cx);
+        cx.update_buffer(|buffer, cx| {
+            let start = note.find(others).unwrap();
+            let taken_out = if added.is_empty() { others.len() } else { 0 };
+            buffer.edit([(start..start + taken_out, added)], None, cx);
+        });
+        draw(&mut cx.cx);
+        choose("MENU_ITEM-Cut", &mut cx.cx);
+        let after = cx.buffer_text();
+        if after != left {
+            wrong.push(format!("{added:?} at {others:?} of {note:?}: {after:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 #[gpui::test]
 async fn test_only_what_has_something_below_is_covered(cx: &mut TestAppContext) {
     let mut cx = open("ˇtop\n\nend\n", cx).await;
