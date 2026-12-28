@@ -30,7 +30,7 @@ use text::Bias;
 use crate::{
     LivePreviewAddon,
     blocks::AppliedBlock,
-    callout_block::CalloutParent,
+    callout_block::{CalloutParent, toggle_callout},
     callout_text::{
         CalloutSyntax, callout_body, plain_quote_body, quarto_callout_body, quote_line_prefix_len,
     },
@@ -314,6 +314,30 @@ pub fn drawn_in(editor: &Entity<Editor>, at: Anchor, cx: &App) -> (Entity<Editor
         Some((body, at)) => drawn_in(&body, at, cx),
         None => (editor.clone(), at),
     }
+}
+
+/// Does what a click at `position` does in the note if the title of a callout is there, for a layer
+/// that has the clicks of the page. `None` if there is no title that opens or closes one.
+pub fn toggle_callout_at(
+    editor: &Entity<Editor>,
+    position: Point<Pixels>,
+    window: &Window,
+    cx: &mut App,
+) -> Option<()> {
+    let page = Page::new(editor, cx)?;
+    let is_there = |place: &BlockPlace| place.whole.is_some_and(|it| it.contains(&position));
+    let (block, _) = page.drawn_blocks().find(|(_, place)| is_there(place))?;
+    if let Some(Body { page: body, .. }) = page.body_around(&page.offsets(&block.range))
+        && body.drawn.as_ref()?.bounds().top() <= position.y
+    {
+        return toggle_callout_at(&body.drawn_by?.upgrade()?, position, window, cx);
+    }
+    if !matches!(block.kind, BlockRenderKind::Callout { collapse, .. } if collapse.is_some()) {
+        return None;
+    }
+    let (range, collapsed) = (block.range.clone(), block.collapsed);
+    toggle_callout(&editor.downgrade(), &range, collapsed, window, cx);
+    Some(())
 }
 
 /// A step of a derivation set like a book, as it was drawn last.

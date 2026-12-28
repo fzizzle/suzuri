@@ -263,9 +263,9 @@ Files: `crates/markdown_live_preview/src/column.rs` (who has a column; `TextRoom
 
 ## What the exam asks live preview
 
-What the exam asks live preview: to keep a part of a note off the page, also inside a callout, while the text and what is saved stay as they are, and how the question strip reads a note. `test_a_layer_can_keep_a_part_of_the_note_off_the_page` fails if a merge drops it. The reader's own sheet that an exam or the covers of a paper lift is put aside, stays remembered with the note and is laid again when they end (`put_sheet_aside`, `lay_sheet_again` in `sheet.rs`); `test_a_note_left_during_an_exam_keeps_the_readers_sheet` (suzuri_clock) fails if a merge drops it
+What the exam asks live preview: to keep a part of a note off the page, also inside a callout, while the text and what is saved stay as they are, and how the question strip reads a note. `test_a_layer_can_keep_a_part_of_the_note_off_the_page` fails if a merge drops it. The exam has the clicks of the page, and hands the one on the title of a box back to the note (`toggle_callout_at`), so that given values can be read there; `a_box_opens_at_its_title_in_an_exam` (suzuri_clock) fails if a merge drops it. The reader's own sheet that an exam or the covers of a paper lift is put aside, stays remembered with the note and is laid again when they end (`put_sheet_aside`, `lay_sheet_again` in `sheet.rs`); `test_a_note_left_during_an_exam_keeps_the_readers_sheet` (suzuri_clock) fails if a merge drops it
 
-Files: `crates/markdown_live_preview/src/covered.rs` (`lay_cover`), `page_layer.rs` (`OffPage`), `markdown_live_preview.rs` (`question_text`), `blocks.rs` (`apply_decorations`) and `highlights.rs` (`apply_heading_line_styles`), which both ask `OffPage`, `reading/page.rs` (`Plan::new`), `sheet.rs` (`show_and_cover_below`), `ask_again.rs` (`LineMark`), `reading.rs` (`read`)
+Files: `crates/markdown_live_preview/src/covered.rs` (`lay_cover`), `page_layer.rs` (`OffPage`), `page.rs` (`toggle_callout_at`), `markdown_live_preview.rs` (`question_text`), `blocks.rs` (`apply_decorations`) and `highlights.rs` (`apply_heading_line_styles`), which both ask `OffPage`, `reading/page.rs` (`Plan::new`), `sheet.rs` (`show_and_cover_below`), `ask_again.rs` (`LineMark`), `reading.rs` (`read`)
 
 ## One place says what is covered
 
