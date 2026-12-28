@@ -1629,10 +1629,9 @@ mod review53 {
         let question = "Why does it cool?";
         if agreed {
             // The reload finishes while the links are still being looked up.
-            desk.change(
-                "The air is still.",
-                "See [[Note]], [[Lab]] and [[Results]].",
-            );
+            // The page changes while the linked notes are still being gathered.
+            let links: String = (0..32).map(|i| format!("See [[Note {i}]]. ")).collect();
+            desk.change("The air is still.", &links);
         } else {
             desk.write(question);
             assert!(desk.notice().is_some());
@@ -1703,10 +1702,9 @@ mod review53 {
             }
             desk.start_aloud();
             let page = desk.note.clone();
-            desk.change(
-                "The air is still.",
-                "See [[Note]], [[Lab]] and [[Results]].",
-            );
+            // The page changes while the linked notes are still being gathered.
+            let links: String = (0..32).map(|i| format!("See [[Note {i}]]. ")).collect();
+            desk.change("The air is still.", &links);
             desk.redirect_link().await;
             let buffer = page.read_with(desk.cx, |note, cx| {
                 note.buffer().read(cx).as_singleton().unwrap()

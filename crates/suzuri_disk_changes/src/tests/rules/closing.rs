@@ -772,6 +772,54 @@ fn changed_link(table: &mut Table) {
         has_text(&app, "other.md", OTHER)?;
         has_text(&app, "note.md", &mine)
     });
+    table.row("news of the rename comes after the save", |cx| {
+        let mut app = folder(after_a_delay(), cx);
+        app.other_program(Change::Link("link.md", "note.md"));
+        app.start(Start::Folder);
+        app.open("link.md");
+        type_mine(&mut app)?;
+        app.wait(SETTLED);
+        app.hold_news(true);
+        app.other_program(Change::Rename("note.md", "new.md"));
+        app.other_program(Change::Link("link.md", "new.md"));
+        let later = format!("{MINE}{LATER}{NOTE}");
+        type_on(&mut app, LATER, &later)?;
+        app.wait(SETTLED);
+        app.hold_news(false);
+        app.wait(SETTLED);
+        app.press(keys::SAVE);
+        app.wait(SETTLED);
+        not_asked(&mut app)?;
+        has_text(&app, "new.md", &later)
+    });
+    table.row(
+        "the link to a folder moves, the ordinary note stays",
+        |cx| {
+            let notes = json!({"first":{"note.md":NOTE}, "other.md":OTHER});
+            let mut app = App::new(notes, after_a_delay(), cx);
+            app.other_program(Change::Link("here", "first"));
+            let name = "first/note.md";
+            app.keep_older(name, THIRD);
+            app.start(Start::Folder);
+            app.open("other.md");
+            app.wait(SETTLED);
+            app.other_program(Change::Rename("here", "there"));
+            app.wait(SETTLED);
+            let versions = app.put_aside(name);
+            ensure!(
+                versions
+                    .iter()
+                    .any(|(left, _, text)| !left && text == THIRD),
+                "{versions:?}"
+            );
+            app.open(name);
+            app.wait(Duration::from_secs(25));
+            app.press(super::steps::keys::LAST);
+            app.wait(SETTLED);
+            ensure!(app.page() == THIRD, "earlier version not found");
+            Ok(())
+        },
+    );
     for way in ["Save", "Save All", "Tab", "Quit"] {
         table.row(format!("a link changes before {way}"), |cx| {
             let mut app = folder(AutosaveSetting::Off, cx);

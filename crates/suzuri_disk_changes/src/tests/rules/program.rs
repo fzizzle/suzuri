@@ -1080,6 +1080,14 @@ impl App {
         files
     }
 
+    pub(super) fn keep_older(&self, name: &str, text: &str) {
+        let store = suzuri_kept::Store::new(path!("/kept").into());
+        let note = Path::new(NOTES).join(name);
+        let why = suzuri_kept::Why::GaveWay;
+        let keep = store.keep(self.fs.as_ref(), &note, text.as_bytes(), None, why);
+        self.disk.foreground_executor.block_test(keep).unwrap();
+    }
+
     /// What was put aside of this file, running or not: whether of an earlier note, why, and what.
     pub(super) fn put_aside(&self, name: &str) -> Vec<(bool, Option<suzuri_kept::Why>, String)> {
         let store = suzuri_kept::Store::new(path!("/kept").into());
