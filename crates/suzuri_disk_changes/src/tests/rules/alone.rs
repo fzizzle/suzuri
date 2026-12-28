@@ -402,20 +402,6 @@ async fn real_files_are_followed_too(cx: &mut TestAppContext) {
         DeleteAndPutBack,
     }
 
-    async fn until(
-        cx: &mut VisualTestContext,
-        is_so: impl Fn(&mut VisualTestContext) -> bool,
-    ) -> bool {
-        for _ in 0..200 {
-            wait(Duration::from_millis(100), cx);
-            if is_so(cx) {
-                return true;
-            }
-            pass_time(cx).await;
-        }
-        false
-    }
-
     init_test(cx);
     cx.executor().allow_parking();
     let folder = TempTree::new(json!({ ".Trash-1000": { "files": {} } }));
@@ -443,7 +429,7 @@ async fn real_files_are_followed_too(cx: &mut TestAppContext) {
                 let words = format!("Beam {save}");
                 write(&editor, &last, &words, cx);
                 // The file has the words a moment before the page knows of it.
-                let is_saved = until(cx, |cx| {
+                let is_saved = until(cx, &row, || {
                     let is_unsaved = editor.read_with(cx, |editor, cx| editor.is_dirty(cx));
                     !is_unsaved && fs::read_to_string(&note).unwrap().contains(&words)
                 });
@@ -473,7 +459,7 @@ async fn real_files_are_followed_too(cx: &mut TestAppContext) {
                     write(&editor, &last, "Later", cx);
                 }
             }
-            let is_right = until(cx, |cx| match does {
+            let is_right = until(cx, &row, || match does {
                 Does::Rename => {
                     let page = page(&editor, cx);
                     page.contains("Later") && fs::read_to_string(&new).unwrap() == page

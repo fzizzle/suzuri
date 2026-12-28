@@ -505,62 +505,75 @@ fn half_written_notes_and_copies_do_no_harm() {
     }
 }
 
-/// 300 formulas with 300 rows in the file. The bound is far above what an
-/// optimised build takes, since tests are built without optimisation.
-#[test]
-fn a_long_note_is_read_quickly() {
-    let mut note = String::new();
-    let mut rows = Vec::new();
-    for number in 0..150 {
-        note.push_str(&format!(
-            "Some words about part {number}, with a sign $q$.\n\n$$M_{number} = \\frac{{q L^2}}{{8}} - {number} x$$\nSolve.\n$$q = \\frac{{8 M_{number}}}{{L^2}}$$\n\n"
-        ));
-        rows.push(entry(
-            &format!("@a{{M_{number}}} = \\frac{{q L^2}}{{8}} - {number} x"),
-            "",
-        ));
-        rows.push(entry(
-            &format!("q = \\frac{{8 @a{{M_{number}}}}}{{L^2}}"),
-            r#", "why": "Solve.""#,
-        ));
-    }
-    let file = file(
-        &["q  load", "L  length", "x  place"],
-        &rows.iter().map(String::as_str).collect::<Vec<_>>(),
-    );
-    // The quickest of three: another program can hold up a single one.
-    let mut took = std::time::Duration::MAX;
+/// Reads a note and its file at two sizes. Four times as much may take at most eight times as long,
+/// so that no search goes through all of the note for each of its parts. A busy computer slows both
+/// alike.
+#[track_caller]
+fn read_in_step(count: usize, written: impl Fn(usize) -> (String, String, [usize; 2])) {
+    let sizes = [written(count), written(4 * count)];
+    let mut quickest = [std::time::Duration::MAX; 2];
+    // In turn, and the quickest of three: another program can hold up a single one.
     for _ in 0..3 {
-        let started = std::time::Instant::now();
-        let study = read(&note, &file);
-        took = took.min(started.elapsed());
-        assert_eq!(study.formulas.len(), 450);
-        assert_eq!(study.steps.len(), 150);
+        for ((note, file, [formulas, steps]), quickest) in sizes.iter().zip(&mut quickest) {
+            let started = std::time::Instant::now();
+            let study = read(note, file);
+            *quickest = started.elapsed().min(*quickest);
+            assert_eq!(study.formulas.len(), *formulas);
+            assert_eq!(study.steps.len(), *steps);
+        }
     }
-    println!("read {} bytes in {took:?}", note.len());
-    assert!(took.as_millis() < 200, "{took:?}");
+    let [short, long] = quickest;
+    println!("read in {short:?}, and four times as much in {long:?}");
+    assert!(
+        long < short * 8,
+        "{short:?}, and {long:?} for four times as much"
+    );
+}
+
+/// Two formulas with a row in the file, and one without, in every part.
+#[test]
+fn a_long_note_is_read_in_step_with_its_length() {
+    read_in_step(100, |parts| {
+        let mut note = String::new();
+        let mut rows = Vec::new();
+        for number in 0..parts {
+            note.push_str(&format!(
+                "Some words about part {number}, with a sign $q$.\n\n$$M_{number} = \\frac{{q L^2}}{{8}} - {number} x$$\nSolve.\n$$q = \\frac{{8 M_{number}}}{{L^2}}$$\n\n"
+            ));
+            rows.push(entry(
+                &format!("@a{{M_{number}}} = \\frac{{q L^2}}{{8}} - {number} x"),
+                "",
+            ));
+            rows.push(entry(
+                &format!("q = \\frac{{8 @a{{M_{number}}}}}{{L^2}}"),
+                r#", "why": "Solve.""#,
+            ));
+        }
+        let file = file(
+            &["q  load", "L  length", "x  place"],
+            &rows.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
+        (note, file, [3 * parts, parts])
+    });
 }
 
 /// Every row is the same as every other: no search may go through all of them
 /// for each.
 #[test]
-fn many_rows_that_read_the_same_are_read_quickly() {
-    let note = "$$x = 0$$\nAgain.\n".repeat(3000);
-    let rows = (1..=3000)
-        .map(|nth| {
-            entry(
-                "@k{x} = 0",
-                &format!(r#", "why": "Again.", "nth": [{nth}, 3000]"#),
-            )
-        })
-        .collect::<Vec<_>>();
-    let file = file(&[], &rows.iter().map(String::as_str).collect::<Vec<_>>());
-    let started = std::time::Instant::now();
-    let study = read(&note, &file);
-    let took = started.elapsed();
-    assert_eq!(study.steps.len(), 2999);
-    println!("read 3000 rows that are the same in {took:?}");
-    assert!(took.as_millis() < 1000, "{took:?}");
+fn many_rows_that_read_the_same_are_read_in_step_with_their_number() {
+    read_in_step(750, |count| {
+        let note = "$$x = 0$$\nAgain.\n".repeat(count);
+        let rows = (1..=count)
+            .map(|nth| {
+                entry(
+                    "@k{x} = 0",
+                    &format!(r#", "why": "Again.", "nth": [{nth}, {count}]"#),
+                )
+            })
+            .collect::<Vec<_>>();
+        let file = file(&[], &rows.iter().map(String::as_str).collect::<Vec<_>>());
+        (note, file, [count, count - 1])
+    });
 }
 
 /// The words that lead to the last formula of a note.
