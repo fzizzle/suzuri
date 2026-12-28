@@ -487,7 +487,7 @@ pub(super) fn watch(
             block.range.start.to_offset(snapshot) <= offset
                 && offset <= block.range.end.to_offset(snapshot)
         })?;
-        let Some(field) = addon.heights.table_row(block.block_id, None) else {
+        let Some(field) = addon.heights.measured_row(block.block_id, None) else {
             return Some(page.scrolled);
         };
         let row = block.range.start.to_display_point(page.map).row();

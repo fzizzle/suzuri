@@ -394,7 +394,7 @@ pub(crate) fn measured_text(
             }
             BlockRenderKind::Table(_) => addon
                 .heights
-                .table_row(block.block_id, Some(line.saturating_sub(1))),
+                .measured_row(block.block_id, Some(line.saturating_sub(1))),
             BlockRenderKind::Markdown => {
                 lines_of_code(block, Look::of(editor), window, cx).map(|(above, height)| {
                     let y = above + height * line.saturating_sub(1) as f32;

@@ -5,7 +5,7 @@
 
 use std::{cell::Cell, ops::Range, rc::Rc, time::Instant};
 
-use editor::{Editor, SelectionEffects, display_map::BlockContext, scroll::Autoscroll};
+use editor::{Editor, SelectionEffects, display_map::BlockContext};
 use gpui::{
     AnyElement, App, Bounds, Context, CursorStyle, Focusable as _, MouseButton, MouseDownEvent,
     MouseMoveEvent, Pixels, Point, ShapedLine, SharedString, Svg, TextAlign, TextRun, WeakEntity,
@@ -54,8 +54,6 @@ pub(super) struct Motion {
     pub(super) cursor: Option<Bounds<Pixels>>,
     /// How far to the right it is in the text of the page.
     pub(super) cursor_in_text: Option<Pixels>,
-    /// The cursor was moved without the page following it, which it can once it is drawn.
-    pub(super) scrolls_to_cursor: bool,
     /// It was closed, and the picture of the whole is where the rows are.
     pub(super) is_done: bool,
     source_came: Instant,
@@ -77,7 +75,6 @@ impl Motion {
         Self {
             cursor: None,
             cursor_in_text: None,
-            scrolls_to_cursor: false,
             is_done: false,
             source_came: now,
             caret: None,
@@ -356,11 +353,8 @@ pub(crate) fn draw(
         is_running: false,
     };
     let cx = &*cx;
-    let formula = entity
-        .read(cx)
-        .addon::<LivePreviewAddon>()?
-        .open_row
-        .at(start, &snapshot)?;
+    let addon = entity.read(cx).addon::<LivePreviewAddon>()?;
+    let formula = addon.open_row.at(start, &snapshot)?;
     let look = Look::of_weak(editor, cx);
     let page = Page {
         em: look.text_size(cx) * look.formula_scale(cx),
@@ -373,7 +367,8 @@ pub(crate) fn draw(
         is_cursor_shown,
         snapshot: &snapshot,
     };
-    let drawing = formula.draw(&page, &mut clock, measuring, window, cx);
+    let measure = measuring.then_some(&addon.heights);
+    let drawing = formula.draw(&page, &mut clock, measure, window, cx);
     if measuring {
         let (_, height) = drawing?;
         return Some(div().h(height).into_any_element());
@@ -407,23 +402,15 @@ pub(crate) fn draw(
     if !thrown_away.is_empty() {
         window.drop_svgs(&thrown_away);
     }
-    let is_scrolling = std::mem::take(&mut motion.scrolls_to_cursor);
-    if (clock.is_running || is_scrolling) && !motion.is_frame_asked_for.replace(true) {
+    if clock.is_running && !motion.is_frame_asked_for.replace(true) {
         let is_asked_for = motion.is_frame_asked_for.clone();
         let note = note.clone();
         window.on_next_frame(move |_, cx| {
             is_asked_for.set(false);
-            note.update(cx, |editor, cx| {
-                if is_scrolling {
-                    editor.request_autoscroll(Autoscroll::fit(), cx);
-                }
-                cx.notify();
-            })
-            // The note was closed.
-            .ok();
+            if let Some(editor) = note.upgrade() {
+                cx.notify(editor.entity_id());
+            }
         });
-    } else if is_scrolling {
-        motion.scrolls_to_cursor = true;
     }
 
     let bounds = motion.bounds.clone();
@@ -499,7 +486,7 @@ impl OpenFormula {
         &self,
         page: &Page,
         clock: &mut Clock,
-        measuring: bool,
+        measure: Option<&crate::heights::Heights>,
         window: &mut Window,
         cx: &App,
     ) -> Option<(Vec<AnyElement>, Pixels)> {
@@ -580,7 +567,31 @@ impl OpenFormula {
             _ => height,
         };
 
-        if measuring {
+        let open_row = self.rows.get(self.open)?;
+        // Only rows below the open one move to make room.
+        let target = closed_tops[self.open] - reaches[self.open].top;
+        let reach = reaches[self.open];
+        let caret = open_row
+            .certain_drawing()
+            .and_then(|drawing| drawing.caret(self.head));
+        // Where the row is going, or the cursor would follow it later than the row itself.
+        let caret_target = caret.map(|caret| {
+            let baseline = target;
+            [
+                open_row.x_em + caret.x_em,
+                baseline + caret.top_em,
+                baseline + caret.bottom_em,
+            ]
+        });
+        let row_start = |baseline: f32| {
+            let ink = baseline + reach.ink_top;
+            top + em * caret_target.map_or(ink, |[_, caret_top, _]| caret_top.min(ink))
+        };
+        if let Some(measure) = measure {
+            if is_open {
+                let end = top + em * (target + reach.source_top()) + source_height;
+                measure.open_row.set(Some(row_start(target)..end));
+            }
             return Some((Vec::new(), height));
         }
         let old_tops = std::mem::take(&mut motion.tops);
@@ -657,7 +668,6 @@ impl OpenFormula {
         let unwritten = self.unwritten_row(page.snapshot);
         let is_selected = self.tail != self.head;
         let selected = self.tail.min(self.head)..self.tail.max(self.head);
-        let open_row = self.rows.get(self.open)?;
         let lit = (is_open && !is_selected && unwritten != Some(self.open))
             .then(|| open_row.certain_drawing()?.sign_before(self.head))
             .flatten();
@@ -785,19 +795,6 @@ impl OpenFormula {
         }));
 
         let (_, _, baseline) = *placed_rows.get(self.open)?;
-        let reach = reaches[self.open];
-        let caret = open_row
-            .certain_drawing()
-            .and_then(|drawing| drawing.caret(self.head));
-        // Where the row is going, or the cursor would follow it later than the row itself.
-        let caret_target = caret.map(|caret| {
-            let baseline = motion.tops[self.open].1.to[0] - reach.top;
-            [
-                open_row.x_em + caret.x_em,
-                baseline + caret.top_em,
-                baseline + caret.bottom_em,
-            ]
-        });
         if is_open && let Some(target) = caret_target {
             match &mut motion.caret {
                 Some(glide) => glide.turn_to(target, CURSOR_GLIDES, clock),
@@ -892,9 +889,7 @@ impl OpenFormula {
                     );
                 }
                 // All of the row, so that what is put up beside the cursor does not cover it.
-                let row_top = baseline + reach.ink_top;
-                let cursor_top = top
-                    + em * caret_target.map_or(row_top, |[_, caret_top, _]| caret_top.min(row_top));
+                let cursor_top = row_start(baseline);
                 motion.cursor_in_text = Some(page.indent + caret_x);
                 motion.cursor = Some(Bounds::new(
                     point(page.block_left + caret_x, cursor_top),

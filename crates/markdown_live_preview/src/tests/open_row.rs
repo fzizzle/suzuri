@@ -1095,9 +1095,12 @@ async fn test_the_page_follows_the_cursor_through_a_long_derivation(cx: &mut Tes
     go_behind("= 0", 0, &mut cx);
     editor::page_counts::take();
     for row in 1..40 {
+        cx.executor().advance_clock(Duration::from_millis(16));
         editor::page_counts::input_begins();
         cx.dispatch_action(MoveDown);
         editor::page_counts::first_frame_begins();
+        draw(&mut cx);
+        cx.update(|window, cx| window.simulate_next_frame(cx));
         draw(&mut cx);
         let counts = editor::page_counts::take();
         assert_eq!(counts[&cx.editor.entity_id()].late_moves, 0, "row {row}");

@@ -103,6 +103,8 @@ pub(crate) struct Heights {
     pub(super) has_live_inputs: bool,
     /// Set by the loader used for the current intrinsic measurement only.
     resource: std::cell::Cell<Option<Status>>,
+    /// The open row and its source, relative to the formula being measured.
+    pub(super) open_row: std::cell::Cell<Option<Range<Pixels>>>,
     pub(super) table: std::cell::RefCell<Vec<(Option<usize>, gpui::LayoutId)>>,
     cells: Vec<Subscription>,
 }
@@ -121,6 +123,9 @@ impl Heights {
         let BlockRenderKind::Math { source } = &block.kind else {
             return None;
         };
+        if let Some(row) = self.measured_row(block.block_id, None) {
+            return Some(row);
+        }
         let setting = self.setting?;
         let key = block.math_keys.first()?;
         let MathEntry::Ready {
@@ -157,7 +162,8 @@ impl Heights {
         self.version.changed();
     }
 
-    pub(crate) fn table_row(
+    /// The numbered row of a table, or the field being edited in a block.
+    pub(crate) fn measured_row(
         &self,
         block: CustomBlockId,
         index: Option<usize>,

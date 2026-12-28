@@ -194,6 +194,7 @@ impl Pass<'_> {
             let live = input.live;
             heights.resource.set(None);
             heights.table.borrow_mut().clear();
+            heights.open_row.set(None);
             let Some(size) = self.space.measure(self.editor, block, exact, window, cx) else {
                 return f64::from(block.height());
             };
@@ -204,6 +205,9 @@ impl Pass<'_> {
                 .and_then(|addon| addon.heights.resource.take());
             let mut measured = Measured::new(id, size.body, &self.version, resource, cx);
             if let Some(addon) = self.editor.read(cx).addon::<LivePreviewAddon>() {
+                if let Some(row) = addon.heights.open_row.take() {
+                    measured.rows.insert(None, row);
+                }
                 let origin = window.pixel_snap(window.element_offset().y);
                 for (index, layout) in addon.heights.table.borrow_mut().drain(..) {
                     let bounds = window.layout_bounds(layout);
