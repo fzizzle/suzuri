@@ -287,7 +287,7 @@ Files: `crates/markdown_live_preview/src/covered.rs` (`text_is_covered`), `other
 
 ## The helper for links quotes nothing while a note is covered
 
-The helper for links reads the files itself and does not say which notes its words are from. So while any note of the project is partly covered, its suggestions and the list of symbols keep only the names of notes, without the text beside them, and a link says nothing under the mouse. The list of the words of a note (Ctrl+Shift+Space) stays shut in a covered one. `what_is_covered_shows_nowhere` (suzuri_rules, "Suggested", "Hovered", "Symbols", "OwnWordsLaid") fails if a merge drops it
+The helper for links reads the files itself and does not say which notes its words are from. So while any note of the project is partly covered, its suggestions and the list of symbols keep only the names of notes, without the text beside them, and a link says nothing under the mouse. The list of the words of a note (Ctrl+Shift+Space) stays shut in a covered one. Known gap: such a list that is already open when a cover is laid keeps its words until it closes; only the pop-up search lets go at once. `what_is_covered_shows_nowhere` (suzuri_rules, "Suggested", "Hovered", "Symbols", "OwnWordsLaid") fails if a merge drops it
 
 Files: `crates/citations/src/bibliography.rs` (`is_a_note_covered`, `is_a_name`), `crates/project_symbols/src/project_symbols.rs` (`update_matches`), `crates/editor/src/completions.rs` (`load_word_completions`)
 
