@@ -2428,17 +2428,21 @@ async fn test_a_step_is_arrived_at_with_its_heading(cx: &mut TestAppContext) {
     let (small, tall) = (picture(420), picture(900));
     // A part of the step, with a heading that says what was typed as well.
     let part = format!("{small}### Step 9 a\n\n");
-    // What the step begins with, what is typed, and whether the note is read or written.
+    // What the step begins with, what is typed, whether the note is read or written, and whether
+    // it is opened beside.
     let rows = [
-        ("Ash", small.as_str(), "step 1", true),
-        ("Beech", small.as_str(), "step 2", false),
-        ("Cedar", tall.as_str(), "step 3", true),
-        ("Elm", tall.as_str(), "step 4", false),
-        ("Fir", "", "step 5", true),
-        ("Holly", "", "hollywort", true),
-        ("Larch", "", "step 7", false),
-        ("Maple", "", "maplewort", false),
-        ("Nettle", part.as_str(), "step 9", true),
+        ("Ash", small.as_str(), "step 1", true, false),
+        ("Beech", small.as_str(), "step 2", false, false),
+        ("Cedar", tall.as_str(), "step 3", true, false),
+        ("Elm", tall.as_str(), "step 4", false, false),
+        ("Fir", "", "step 5", true, false),
+        ("Holly", "", "hollywort", true, false),
+        ("Larch", "", "step 7", false, false),
+        ("Maple", "", "maplewort", false, false),
+        ("Nettle", part.as_str(), "step 9", true, false),
+        ("Oak", small.as_str(), "step 10", false, true),
+        ("Pine", "", "step 11", false, true),
+        ("Rowan", "", "rowanwort", false, true),
     ];
     let lines = "A line.\n\n".repeat(60);
     for (number, (name, begins, ..)) in rows.iter().enumerate() {
@@ -2450,7 +2454,7 @@ async fn test_a_step_is_arrived_at_with_its_heading(cx: &mut TestAppContext) {
     }
     wait(3000, cx);
     let (mut landed, mut wrong) = (Vec::new(), Vec::new());
-    for (name, begins, typed, is_read) in rows {
+    for (name, begins, typed, is_read, is_beside) in rows {
         let path = Path::new(path!("/course")).join(format!("{name}.md"));
         let note = open_at(&desk, path.to_str().expect("a way"), cx).await;
         if is_read {
@@ -2458,8 +2462,24 @@ async fn test_a_step_is_arrived_at_with_its_heading(cx: &mut TestAppContext) {
             wait(300, cx);
         }
         ask(&desk, typed, cx);
-        press("enter", cx);
+        press(
+            if is_beside {
+                "secondary-enter"
+            } else {
+                "enter"
+            },
+            cx,
+        );
         wait(3000, cx);
+        let note = if is_beside {
+            desk.workspace.read_with(cx, |workspace, cx| {
+                let beside = workspace.active_item_as::<Editor>(cx).expect("a page");
+                assert_ne!(beside, note, "{name}");
+                beside
+            })
+        } else {
+            note
+        };
         let water = format!("{name}wort water.");
         let words = between(&note, &water, &water, cx).start;
         let heading = between(&note, "## Step", "## Step", cx).start;
@@ -2495,14 +2515,39 @@ async fn test_a_step_is_arrived_at_with_its_heading(cx: &mut TestAppContext) {
                 landed.push(words_at);
             }
         });
+        if is_beside {
+            // The next one has the whole width again.
+            desk.workspace
+                .update_in(cx, |workspace, window, cx| {
+                    workspace.active_pane().update(cx, |pane, cx| {
+                        pane.close_items(window, cx, workspace::SaveIntent::Skip, &|_| true)
+                    })
+                })
+                .await
+                .expect("it closes");
+            wait(300, cx);
+        }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     // A step that begins with words lands where its words do when they were asked for. The rows
     // of the two lists are not of one height, hence the few pixels.
-    let [step, own, written_step, written_own] = landed[..] else {
-        panic!("four jumps to words: {landed:?}");
+    let [
+        step,
+        own,
+        written_step,
+        written_own,
+        beside_step,
+        beside_own,
+    ] = landed[..]
+    else {
+        panic!("six jumps to words: {landed:?}");
     };
-    for (step, own) in [(step, own), (written_step, written_own)] {
+    let pairs = [
+        (step, own),
+        (written_step, written_own),
+        (beside_step, beside_own),
+    ];
+    for (step, own) in pairs {
         let (step, own) = (step.expect("in sight"), own.expect("in sight"));
         assert!((step - own).abs() < px(10.), "{step:?} {own:?}");
     }

@@ -1523,11 +1523,18 @@ impl TheLine {
                     return;
                 };
                 cx.update(|window, cx| match target {
-                    Target::Place { source, start, .. } => {
+                    Target::Place {
+                        source,
+                        start,
+                        under,
+                        ..
+                    } => {
                         let place = go_to(&text, &source, start, false, window, cx);
+                        let heading = under.map(|back| before(&text, place.start, back, cx));
                         shine(&text, place, &asked, window, cx);
-                        text.update(cx, |text, cx| {
-                            text.request_autoscroll(Autoscroll::center(), cx)
+                        text.update(cx, |text, cx| match heading {
+                            Some(heading) => text.show_heading(heading, cx),
+                            None => text.request_autoscroll(Autoscroll::center(), cx),
                         });
                     }
                     Target::File {
