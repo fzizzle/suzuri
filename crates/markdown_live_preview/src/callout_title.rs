@@ -244,14 +244,13 @@ impl CalloutTitle {
         cx: &App,
     ) -> AnyElement {
         let piece_id = SharedString::from(format!("{}-piece-{index}", self.selector));
-        let is_link = piece.link.is_some();
         let mut formula_bounds = None;
         let content = match &piece.content {
             TitleContent::Text { text, runs } => {
                 let runs = style.runs(runs, piece.link.is_some());
                 let fonts = runs.iter().map(|run| run.font.clone()).collect::<Vec<_>>();
                 let styled = StyledText::new(text.clone()).with_runs(runs);
-                drawn.add_text(text.clone(), styled.layout().clone(), is_link);
+                drawn.add_text(text.clone(), styled.layout().clone());
                 level_text::on_baseline(
                     styled.into_any_element(),
                     text,
@@ -265,7 +264,7 @@ impl CalloutTitle {
             // Going through the table cell's drawing keeps a formula the same
             // in both. It has no text, so nothing asks for the Markdown.
             TitleContent::Math { key, marked } => {
-                formula_bounds = Some(drawn.add_formula(key.source.clone(), is_link));
+                formula_bounds = Some(drawn.add_formula(key.source.clone()));
                 div()
                     .text_size(style.font_size * scale)
                     .child(render_cell_pieces(
