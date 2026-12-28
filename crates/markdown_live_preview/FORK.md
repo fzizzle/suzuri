@@ -165,9 +165,10 @@ When Escape changes the note, it makes one edit of its own, so Undo brings the w
 
 Use `begin` to open another field and `retire` to return to the note. `put_beside` finds a place
 beside the table or properties and keeps the page still for a command. Undo and a new paragraph
-use `put_cursor` to bring their destination into view. Once a field's own undo history runs out,
-`cell_steps` can undo a note step only if this view owns the whole step. This applies to cells,
-property values and new property names. The note itself has the shared buffer's history.
+use `put_cursor` to bring their destination into view.
+The note groups uninterrupted typing into one step, in prose and in fields alike. Undo and Redo
+in a cell, property value or new property name follow the note's history. `cell_steps` checks
+that this view owns the whole step. Only words that have yet to reach the note use local Undo.
 `undo_takes_back_my_last_step_and_only_that` checks the whole text after Undo and Redo.
 
 ## Tests

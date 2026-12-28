@@ -306,11 +306,7 @@ pub(super) fn begin(note: &Entity<Editor>, at: Anchor, cx: &mut App) -> bool {
         {
             return false;
         }
-        if refusal(editor, Asks::Field, cx).is_some() || leave(editor, Exit::Move, cx).is_none() {
-            return false;
-        }
-        editor.finalize_last_transaction(cx);
-        true
+        refusal(editor, Asks::Field, cx).is_none() && leave(editor, Exit::Move, cx).is_some()
     })
 }
 
