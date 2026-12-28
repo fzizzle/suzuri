@@ -408,7 +408,8 @@ fn line(output: &Output) -> String {
         }
         Output::End(ending) => {
             let mut line = format!("end: {:?}, {}", ending.reason, ending.questions);
-            if let Some(said) = &ending.not_sent {
+            if !ending.not_sent.is_empty() {
+                let said = ending.not_sent.join(" ");
                 line.push_str(&format!(" (not sent: {said})"));
             }
             line

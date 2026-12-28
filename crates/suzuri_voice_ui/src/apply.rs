@@ -233,7 +233,7 @@ impl Page {
             State::Ended => return,
         };
         self.view.update(cx, |view, cx| {
-            view.show_unsent(talk.not_sent().filter(|_| state != State::Away), cx);
+            view.show_unsent(&talk.not_sent, cx);
             view.set_status(status, cx);
             view.set_look(look, cx);
             view.set_speaking(state == State::Speaking, cx);

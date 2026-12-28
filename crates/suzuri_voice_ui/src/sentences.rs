@@ -34,6 +34,7 @@ const MEGABYTE: u64 = 1_000_000;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StripNotice {
     pub sentence: SharedString,
+    pub(crate) interrupted: Vec<String>,
     pub detail: Option<SharedString>,
     pub actions: Vec<NoticeAction>,
     /// How much of a download is done, from 0 to 1.
@@ -101,10 +102,6 @@ pub enum Condition {
 const NOT_SENT: &str = "Not sent: ";
 
 impl StripNotice {
-    pub(crate) fn unsent(&self) -> Option<&str> {
-        self.detail.as_deref()?.strip_prefix(NOT_SENT)
-    }
-
     fn new(sentence: impl Into<SharedString>) -> Self {
         Self {
             sentence: sentence.into(),
@@ -112,13 +109,13 @@ impl StripNotice {
         }
     }
 
-    pub(crate) fn interrupted(said: &str) -> Self {
-        Self::new("The talk paused while you were speaking.").not_sent(said)
-    }
-
-    fn not_sent(self, said: &str) -> Self {
-        self.detail(format!("{NOT_SENT}{said}"))
-            .offer([NoticeAction::Copy])
+    pub(crate) fn interrupted(parts: &[String]) -> Self {
+        Self {
+            interrupted: parts.to_vec(),
+            ..Self::new("Your question was interrupted.")
+                .detail(format!("{NOT_SENT}{}", parts.join(" ")))
+                .offer([NoticeAction::Copy])
+        }
     }
 
     fn detail(mut self, detail: String) -> Self {
@@ -138,9 +135,6 @@ impl StripNotice {
 
     /// For somebody who has Shift twice switched off.
     pub(crate) fn without_shift_twice(mut self) -> Self {
-        if self.unsent().is_some() {
-            return self;
-        }
         const ENTRY: &str = "hoose Talk About This Note in the Document menu";
         for text in std::iter::once(&mut self.sentence).chain(&mut self.detail) {
             let with_entry = text.replace("Press Shift twice", &format!("C{ENTRY}"));
@@ -165,11 +159,10 @@ pub fn notice(condition: &Condition, model: &ModelChoice) -> StripNotice {
                     StripNotice::new(ended(ending))
                 }
             };
-            match &ending.not_sent {
-                // It stays until it is put away, to be read and said again.
-                Some(said) => notice.not_sent(said),
-                None if ending.reason == EndReason::ClaudeUnusable => notice,
-                None => notice.leave_after(ENDING_STAYS),
+            if ending.reason == EndReason::ClaudeUnusable {
+                notice
+            } else {
+                notice.leave_after(ENDING_STAYS)
             }
         }
         Condition::WhatIsSent { to } => {
@@ -489,7 +482,7 @@ mod tests {
             reason: EndReason::Asked,
             questions,
             lasted: Duration::from_secs(seconds),
-            not_sent: None,
+            not_sent: Vec::new(),
         })
     }
 
@@ -793,7 +786,7 @@ mod tests {
             reason: EndReason::ClaudeStopped,
             questions: 1,
             lasted: Duration::from_secs(60),
-            not_sent: None,
+            not_sent: Vec::new(),
         };
         for (condition, sentence) in [
             (
@@ -876,7 +869,7 @@ mod tests {
             reason: EndReason::ClaudeStopped,
             questions: 6,
             lasted: Duration::from_secs(300),
-            not_sent: None,
+            not_sent: Vec::new(),
         };
         let stopped = notice(&Condition::Ended(ending), &CLAUDE);
         assert_eq!(
@@ -884,15 +877,7 @@ mod tests {
             "Claude Code stopped. Press Shift twice to start again."
         );
 
-        // What was said before the words that ended it stays with the sentence.
-        let ending = Ending {
-            reason: EndReason::Asked,
-            questions: 1,
-            lasted: Duration::from_secs(60),
-            not_sent: Some("The load is 10 kN.".into()),
-        };
-        let left = notice(&Condition::Ended(ending), &CLAUDE);
-        assert_eq!(left.sentence, "One question in one minute.");
+        let left = StripNotice::interrupted(&["The load is 10 kN.".into()]);
         assert_eq!(left.detail.as_deref(), Some("Not sent: The load is 10 kN."));
         assert_eq!(left.leaves_after, None);
     }
@@ -903,7 +888,7 @@ mod tests {
             reason: EndReason::ClaudeUnusable,
             questions: 0,
             lasted: Duration::from_secs(2),
-            not_sent: None,
+            not_sent: Vec::new(),
         };
         let ended = notice(&Condition::Ended(ending), &CLAUDE);
         let during_the_talk = notice(&Condition::Talk(Notice::ClaudeUnusable), &CLAUDE);

@@ -263,13 +263,10 @@ impl TalkView {
     }
 
     /// Unsent words wait under a question field or another tool until it closes.
-    fn yield_foot(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn yield_foot(&mut self, cx: &mut Context<Self>) {
         if !self.is_talking {
             self.give_question_back(cx);
-            let notice = self.notice.as_ref();
-            if notice.is_none_or(|strip| strip.notice.unsent().is_none()) {
-                self.empty_strip(cx);
-            }
+            self.empty_strip(cx);
         }
     }
 
@@ -383,7 +380,6 @@ impl TalkView {
         if self.is_talking != is_talking {
             self.is_talking = is_talking;
             self.status = None;
-            self.unsent = None;
             self.offers_changed(cx);
         }
     }
@@ -522,9 +518,9 @@ impl TalkView {
             }
         }
         self.strip_leaves = None;
-        self.give_keyboard_back(cx);
         self.show_over_cursor();
         self.notice = None;
+        self.keep_keyboard(cx);
         self.words = words;
         self.typeset_words(cx);
         self.redraw(cx);
@@ -546,17 +542,31 @@ impl TalkView {
         }
     }
 
-    pub(crate) fn show_unsent(&mut self, words: Option<String>, cx: &mut Context<Self>) {
-        if self.unsent.as_ref().and_then(|strip| strip.notice.unsent()) == words.as_deref() {
+    pub(crate) fn show_unsent(&mut self, parts: &[String], cx: &mut Context<Self>) {
+        if self
+            .unsent
+            .as_ref()
+            .map_or(&[][..], |strip| strip.notice.interrupted.as_slice())
+            == parts
+        {
             return;
         }
-        self.unsent = words.map(|text| NoticeStrip {
-            notice: StripNotice::interrupted(&text),
+        self.unsent = (!parts.is_empty()).then(|| NoticeStrip {
+            notice: StripNotice::interrupted(parts),
             scroll: Some(ScrollHandle::new()),
             fade: Fade::in_place_of(None, cx.background_executor().now()),
         });
-        self.keep_keyboard_within(self.actions().count(), cx);
+        self.keep_keyboard(cx);
         self.redraw(cx);
+    }
+
+    fn put_away_unsent(&mut self, cx: &mut Context<Self>) {
+        self.show_unsent(&[], cx);
+        if self.is_talking {
+            cx.emit(UserRequest::PutAwayUnsent);
+        } else if self.strip_fade().is_none() {
+            self.detach(cx);
+        }
     }
 
     fn actions(&self) -> impl Iterator<Item = NoticeAction> + '_ {
@@ -593,13 +603,12 @@ impl TalkView {
             self.clear_strip_after(time, cx);
         }
         self.are_words_put_away = false;
-        self.keep_keyboard_within(notice.actions.len(), cx);
-        let scroll = notice.unsent().map(|_| ScrollHandle::new());
         self.notice = Some(NoticeStrip {
             notice,
             fade,
-            scroll,
+            scroll: None,
         });
+        self.keep_keyboard(cx);
         self.redraw(cx);
     }
 
@@ -661,12 +670,10 @@ impl TalkView {
         }
         let request = match action {
             NoticeAction::Copy => {
-                let strip = self.unsent.as_ref().or(self.notice.as_ref());
-                if let Some(text) = strip.and_then(|strip| strip.notice.unsent()) {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_string()));
-                    if self.unsent.is_some() {
-                        cx.emit(UserRequest::PutAwayUnsent);
-                    }
+                if let Some(strip) = &self.unsent {
+                    let text = strip.notice.interrupted.join(" ");
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                    self.put_away_unsent(cx);
                 }
                 return;
             }
@@ -709,8 +716,8 @@ impl TalkView {
     /// Puts away what is at the foot of the page. Returns whether there was
     /// something.
     fn dismiss(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.unsent.is_some() && !self.gives_way {
-            cx.emit(UserRequest::PutAwayUnsent);
+        if self.unsent.is_some() && !self.gives_way && !self.is_speaking {
+            self.put_away_unsent(cx);
             return true;
         }
         if self.note.is_none() || self.strip_fade().is_none_or(|fade| fade.is_leaving()) {
@@ -744,7 +751,10 @@ impl TalkView {
 
     /// The action that the keyboard is on.
     pub(crate) fn chosen_action(&self, window: &Window) -> Option<usize> {
-        self.keys.chosen(window)
+        match self.keys.chosen(window)? {
+            None => Some(0),
+            Some(action) => self.actions().position(|a| a == action),
+        }
     }
 
     /// Gives the keyboard to the first thing that can be done about the notice, or
@@ -763,7 +773,8 @@ impl TalkView {
             return false;
         }
         self.show_over_cursor();
-        self.keys.choose(0, window, cx);
+        let first = self.actions().next();
+        self.keys.choose(first, window, cx);
         true
     }
 
@@ -774,11 +785,12 @@ impl TalkView {
         cx: &mut Context<Self>,
     ) {
         let count = self.actions().count();
-        if let Some(chosen) = self.keys.chosen(window)
+        if let Some(chosen) = self.chosen_action(window)
             && count > 0
         {
             let step = if forward { 1 } else { count - 1 };
-            self.keys.choose((chosen + step) % count, window, cx);
+            let next = self.actions().nth((chosen + step) % count);
+            self.keys.choose(next, window, cx);
         }
     }
 
@@ -792,7 +804,6 @@ impl TalkView {
             || self
                 .unsent
                 .as_ref()
-                .or(self.notice.as_ref())
                 .and_then(|strip| strip.scroll.as_ref())
                 .is_some_and(|scroll| {
                     let line = window.text_style().font_size.to_pixels(window.rem_size())
@@ -806,24 +817,24 @@ impl TalkView {
     }
 
     pub(crate) fn press_chosen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let action = self
-            .keys
-            .chosen(window)
-            .and_then(|chosen| self.actions().nth(chosen));
-        if let Some(action) = action {
+        if let Some(Some(action)) = self.keys.chosen(window) {
             self.press(action, window, cx);
         }
     }
 
-    /// The keyboard goes back to the note if the strip has it.
-    pub(crate) fn give_keyboard_back(&self, cx: &mut Context<Self>) {
-        self.keep_keyboard_within(0, cx);
+    pub(crate) fn give_keyboard_back(&mut self, cx: &mut Context<Self>) {
+        self.keep_keyboard_within(&[], cx);
     }
 
-    fn keep_keyboard_within(&self, actions: usize, cx: &mut Context<Self>) {
+    fn keep_keyboard(&mut self, cx: &mut Context<Self>) {
+        let actions = self.actions().collect::<Vec<_>>();
+        self.keep_keyboard_within(&actions, cx);
+    }
+
+    fn keep_keyboard_within(&mut self, actions: &[NoticeAction], cx: &mut Context<Self>) {
         if let (Some(window), Some(note)) = (self.window, self.note()) {
-            let note = note.focus_handle(cx);
-            self.keys.keep_within(actions, note, window, cx);
+            self.keys
+                .keep_within(actions, note.focus_handle(cx), window, cx);
         }
     }
 
@@ -852,7 +863,7 @@ impl TalkView {
             return;
         }
         fade.leave(now);
-        self.give_keyboard_back(cx);
+        self.keep_keyboard(cx);
         self.strip_leaves = Some(cx.spawn(async move |view, cx| {
             cx.background_executor().timer(WORDS_LEAVE).await;
             view.update(cx, |view, cx| view.empty_strip(cx)).log_err();
@@ -861,14 +872,14 @@ impl TalkView {
     }
 
     fn empty_strip(&mut self, cx: &mut Context<Self>) {
-        self.give_keyboard_back(cx);
         self.words = None;
         self.notice = None;
+        self.keep_keyboard(cx);
         self.strip_leaves = None;
         self.typeset_words(cx);
         self.redraw(cx);
         // The last thing to read has gone, and there is no talk that goes on.
-        if !self.is_talking {
+        if !self.is_talking && self.unsent.is_none() {
             self.detach(cx);
         }
     }
@@ -953,6 +964,7 @@ impl TalkView {
         self.set_talking(false, cx);
         self.set_in_writing(false);
         self.set_look(None, cx);
+        self.unsent = None;
         self.empty_strip(cx);
         self.is_download_hidden = false;
         self.answer_put_away = None;
@@ -1245,21 +1257,14 @@ impl TalkView {
         let mut elements = v_flex();
         let mut height = px(0.);
         if let Some(words) = &mut self.words {
-            let focus = self.keys.focused(window);
+            let focus = self.keys.handle(None, window);
             let (element, h) = words.draw(page, note, now, focus, window, cx);
             elements = elements.child(element);
             height += h;
         }
         let (color, view) = (voice_color(cx), cx.weak_entity());
-        let mut copy = None;
         for notice in self.notice.iter().chain(&self.unsent) {
-            let (element, h) =
-                notice.draw(page, note, now, color, &self.keys, copy, &view, window, cx);
-            copy = Some(if notice.fade.is_leaving() {
-                0
-            } else {
-                notice.notice.actions.len()
-            });
+            let (element, h) = notice.draw(page, note, now, color, &self.keys, &view, window, cx);
             elements = elements.child(element);
             height += h;
         }
@@ -1414,7 +1419,7 @@ impl PageLayer for TalkLayer {
         self.view.upgrade().is_some_and(|view| {
             let view = view.read(cx);
             // The notice that a resting talk ended waits its turn, too.
-            (view.is_talking || view.is_covered && view.notice.is_some())
+            (view.is_talking || view.unsent.is_some() || view.is_covered && view.notice.is_some())
                 && view
                     .note
                     .as_ref()

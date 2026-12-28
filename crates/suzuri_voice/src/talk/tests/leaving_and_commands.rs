@@ -162,7 +162,7 @@ fn leaving_in_the_middle_of_a_word() {
     assert_eq!(script.on(heard("is it cubed")), NOTHING);
     assert_eq!(script.on(Input::SpeechStarted), NOTHING);
     assert_eq!(script.on(Input::NoteBack), ["microphone true"]);
-    assert_eq!(script.talk.not_sent().as_deref(), Some("why is it cubed"));
+    assert_eq!(script.talk.not_sent.join(" "), "why is it cubed");
     assert_eq!(script.on(heard("is it cubed")), NOTHING);
     assert_eq!(script.talk.state(), State::Listening);
     assert_eq!(script.hear("now"), ["question: now", "ask 1: now"]);
@@ -181,7 +181,7 @@ fn leaving_keeps_only_the_new_words_of_a_longer_clip() {
             script.on(Input::NoteBack),
             ["microphone true", "question: Why is this?"]
         );
-        assert_eq!(script.talk.not_sent().as_deref(), Some("And this?"));
+        assert_eq!(script.talk.not_sent, ["And this?"]);
     }
 }
 

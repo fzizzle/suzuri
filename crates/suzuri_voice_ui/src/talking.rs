@@ -267,7 +267,13 @@ impl Talking {
             .map_or_else(Vec::new, |wanted| wanted.questions);
 
         self.handle(Input::End, cx);
-        self.view.update(cx, |view, cx| view.close(cx));
+        self.view.update(cx, |view, cx| {
+            if view.note().as_ref() != Some(note) {
+                view.close(cx);
+            } else {
+                view.yield_foot(cx);
+            }
+        });
         self.want(note, by, questions, cx);
     }
 
@@ -514,7 +520,10 @@ impl Talking {
                 ModelChoice::App { .. } => PATIENCE_WITH_OTHERS,
             },
         };
-        let (talk, outputs) = Talk::start(options, cx.background_executor().now());
+        let (mut talk, outputs) = Talk::start(options, cx.background_executor().now());
+        if let Some(strip) = &self.view.read(cx).unsent {
+            talk.not_sent.clone_from(&strip.notice.interrupted);
+        }
         self.running = Some(RunningTalk {
             talk,
             note: note.downgrade(),
@@ -747,6 +756,7 @@ impl Talking {
         let model = running.model.clone();
         drop(running);
         self.view.update(cx, |view, cx| {
+            view.show_unsent(&ending.not_sent, cx);
             view.set_level(0., cx);
             view.set_look(None, cx);
             view.set_speaking(false, cx);

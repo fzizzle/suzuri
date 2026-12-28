@@ -223,9 +223,8 @@ pub struct Ending {
     /// Without those of the earlier talk.
     pub questions: usize,
     pub lasted: Duration,
-    /// What the student said before the words that ended the talk, in the same
-    /// breath. It was not sent and is left to be read.
-    pub not_sent: Option<String>,
+    /// Words the student has yet to ask or put away.
+    pub not_sent: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -258,7 +257,7 @@ pub struct Talk {
     /// What was heard since the last question went out.
     unsent: Vec<Said>,
     /// These are for the student alone. They never go into the next question.
-    not_sent: Vec<String>,
+    pub not_sent: Vec<String>,
     /// What was understood last. A text that goes on holds it once more.
     last_text: String,
     /// It is part of the question, and neither an echo nor a command.
@@ -621,7 +620,7 @@ impl Talk {
             }
             Input::End => {
                 self.keep_unsent();
-                self.end(EndReason::Asked, None, now, outputs);
+                self.end(EndReason::Asked, now, outputs);
             }
             Input::SpeechReady => {
                 if !self.speech {
@@ -745,7 +744,8 @@ impl Talk {
     fn time_passes(&mut self, now: Instant, outputs: &mut Vec<Output>) {
         let (ends_at, reason) = self.ends_at();
         if now >= ends_at {
-            self.end(reason, None, now, outputs);
+            self.keep_unsent();
+            self.end(reason, now, outputs);
             return;
         }
         if self.answer_comes_back_at().is_some_and(|at| now >= at) {
@@ -761,24 +761,17 @@ impl Talk {
         }
     }
 
-    fn end(
-        &mut self,
-        reason: EndReason,
-        not_sent: Option<String>,
-        now: Instant,
-        outputs: &mut Vec<Output>,
-    ) {
+    fn end(&mut self, reason: EndReason, now: Instant, outputs: &mut Vec<Output>) {
         self.interrupt(outputs);
         if let Some(answer) = self.answer.take() {
             self.keep_heard_part(answer, outputs);
         }
         self.ended = true;
-        self.not_sent.extend(not_sent);
         outputs.push(Output::End(Ending {
             reason,
             questions: self.turns.len() - self.earlier_turns,
             lasted: now.duration_since(self.started),
-            not_sent: self.not_sent(),
+            not_sent: mem::take(&mut self.not_sent),
         }));
     }
 
@@ -816,10 +809,6 @@ impl Talk {
             Some(answer) => Some(Show::Question(answer.question.text.clone())),
             None => self.written.clone().map(Show::Answer),
         }
-    }
-
-    pub fn not_sent(&self) -> Option<String> {
-        (!self.not_sent.is_empty()).then(|| self.not_sent.join(" "))
     }
 
     fn keep_words(&mut self, words: &str) {
@@ -1082,8 +1071,10 @@ impl Talk {
                 }
                 _ => before.to_string(),
             };
-            let not_sent = holds_words(&left).then_some(left);
-            self.end(EndReason::Asked, not_sent, now, outputs);
+            if holds_words(&left) {
+                self.not_sent.push(left);
+            }
+            self.end(EndReason::Asked, now, outputs);
             return;
         }
         let command = match restated {
@@ -1193,16 +1184,12 @@ impl Talk {
             && answer.turn == turn
         {
             answer.is_known = true;
-            for part in &answer.said {
-                if self.not_sent.is_empty() {
-                    break;
-                }
-                let sent = letters_and_digits(&part.text);
-                if sent == letters_and_digits(&self.not_sent.join(" ")) {
-                    self.not_sent.clear();
-                }
-                self.not_sent
-                    .retain(|part| letters_and_digits(part) != sent);
+            if !self.not_sent.is_empty() {
+                let sent = words(&answer.question.text);
+                self.not_sent.retain(|part| {
+                    let part = words(part);
+                    part.is_empty() || !sent.windows(part.len()).any(|said| said == part)
+                });
             }
         }
     }
@@ -1451,7 +1438,8 @@ impl Talk {
                     EndReason::ClaudeUnusable
                 };
                 self.notify(notice, outputs);
-                self.end(reason, None, now, outputs);
+                self.keep_unsent();
+                self.end(reason, now, outputs);
                 return;
             }
             Problem::Busy | Problem::Limit { .. } | Problem::TooLong | Problem::Other(_) => {

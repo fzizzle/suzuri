@@ -681,10 +681,10 @@ async fn test_a_download_finds_the_note_in_another_pane(cx: &mut TestAppContext)
 }
 
 #[derive(Clone, Default)]
-struct Call(Arc<AtomicBool>);
+pub(super) struct Call(Arc<AtomicBool>);
 
 impl Call {
-    fn set(&self, is_running: bool) {
+    pub(super) fn set(&self, is_running: bool) {
         self.0.store(is_running, Ordering::SeqCst);
     }
 }
@@ -805,7 +805,7 @@ impl AnyActiveCall for Calls {
 }
 
 impl Desk<'_> {
-    fn have_calls(&mut self) -> Call {
+    pub(super) fn have_calls(&mut self) -> Call {
         let call = Call::default();
         self.cx.update(|_, cx| {
             let calls = Calls {

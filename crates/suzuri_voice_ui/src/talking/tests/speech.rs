@@ -1831,7 +1831,119 @@ async fn only_the_words_that_never_reached_the_partner_are_left(cx: &mut TestApp
         assert_eq!(desk.questions(), previous + usize::from(sent));
         assert!(!desk.is_talking());
         assert_eq!(desk.detail().as_deref(), left, "{more}");
+        if left.is_some() {
+            desk.press(NoticeAction::Copy);
+        }
     }
+}
+
+impl Desk<'_> {
+    fn half(&mut self, text: &str) {
+        use suzuri_voice::talk::Input;
+        self.driver().update(self.cx, |talk, cx| {
+            talk.handle(Input::SpeechStarted, cx);
+            talk.handle(Input::SpeechStarted, cx);
+            talk.handle(
+                Input::Heard {
+                    text: text.into(),
+                    language: Language::English,
+                    goes_on: false,
+                },
+                cx,
+            );
+        });
+        draw(self.cx);
+        assert!(self.last_question().ends_with(text));
+    }
+
+    fn interrupt(&mut self) {
+        self.half("Why is this?");
+        super::place::stand(self, true);
+        super::place::stand(self, false);
+        self.wait_a_moment();
+    }
+}
+
+#[gpui::test]
+async fn escape_silences_the_voice_before_putting_away_unsent_words(cx: &mut TestAppContext) {
+    let mut desk = Desk::aloud(cx).await;
+    desk.start_aloud();
+    desk.write("Where does heat go?");
+    desk.answer("It leaves there.\nThe air takes it.\nThat is all of it.\n");
+    desk.listen_until_shown("It leaves there.");
+    desk.interrupt();
+    desk.listen_until_shown("The air takes it.");
+    desk.escape();
+    assert_ne!(desk.talk_state(), Some(State::Speaking));
+    assert_eq!(desk.detail().as_deref(), Some("Not sent: Why is this?"));
+    desk.escape();
+    assert_eq!(desk.detail(), None);
+}
+
+#[gpui::test]
+async fn copy_keeps_the_keyboard_when_another_notice_comes_or_goes(cx: &mut TestAppContext) {
+    for change in ["quiet", "refused", "gone"] {
+        let mut desk = Desk::aloud(cx).await;
+        desk.cx.update(|_, cx| {
+            let keys = settings::KeymapFile::load_asset_allow_partial_failure(
+                settings::DEFAULT_KEYMAP_PATH,
+                cx,
+            );
+            cx.bind_keys(keys.expect("the keymap is read"));
+        });
+        let note = desk.note.clone();
+        let text = |desk: &mut Desk| note.read_with(desk.cx, |note, cx| note.text(cx));
+        let before = text(&mut desk);
+        desk.start_aloud();
+        desk.interrupt();
+        if change == "gone" {
+            desk.ask_for(UserRequest::Quiet(true));
+        }
+        desk.cx
+            .update(|window, cx| window.focus(&note.focus_handle(cx), cx));
+        draw(desk.cx);
+        desk.cx.simulate_keystrokes("f6");
+        match change {
+            "refused" => {
+                let devices = desk.devices();
+                *lock(&devices.0.refused) = true;
+                let mut lost = lock(&devices.0.lose_microphone).take().unwrap();
+                lost(SoundProblem::NoMicrophone);
+                desk.until("the other button appears", |desk| {
+                    desk.cx.debug_bounds("Write instead").is_some()
+                });
+            }
+            "quiet" => desk.ask_for(UserRequest::Quiet(true)),
+            _ => desk.wait(9),
+        }
+        draw(desk.cx);
+        desk.cx.simulate_keystrokes("enter");
+        desk.wait_a_moment();
+        assert_eq!(text(&mut desk), before, "{change}");
+        assert!(desk.cx.debug_bounds(FIELD).is_none());
+        assert_eq!(
+            desk.cx
+                .read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some("Why is this?"),
+            "{change}"
+        );
+        assert!(desk.cx.debug_bounds("unsent-text").is_none());
+        desk.cx.update(|window, _| window.remove_window());
+    }
+}
+
+#[gpui::test]
+async fn unsent_fits_in_a_narrow_column(cx: &mut TestAppContext) {
+    let mut desk = Desk::aloud(cx).await;
+    desk.cx
+        .simulate_resize(gpui::size(gpui::px(360.), gpui::px(500.)));
+    desk.start_aloud();
+    desk.interrupt();
+    let copy = desk.cx.debug_bounds("Copy").unwrap();
+    let words = desk.cx.debug_bounds("unsent-text").unwrap();
+    assert!(copy.right() <= words.right(), "{copy:?} beside {words:?}");
 }
 
 #[gpui::test]
@@ -1853,6 +1965,13 @@ async fn what_remains_of_an_interrupted_question(cx: &mut TestAppContext) {
         EndAway,
         Timeout,
         EndBack,
+        EndCopy,
+        EndAgain,
+        Closed,
+        Disabled,
+        EndWrite,
+        Call,
+        Longer,
         EndKey,
         EndVoice,
         Late,
@@ -1861,23 +1980,6 @@ async fn what_remains_of_an_interrupted_question(cx: &mut TestAppContext) {
         Dismiss,
         Asked,
         Other,
-    }
-
-    fn half(desk: &mut Desk<'_>, text: &str) {
-        desk.driver().update(desk.cx, |talk, cx| {
-            talk.handle(Input::SpeechStarted, cx);
-            talk.handle(Input::SpeechStarted, cx);
-            talk.handle(
-                Input::Heard {
-                    text: text.into(),
-                    language: Language::English,
-                    goes_on: false,
-                },
-                cx,
-            );
-        });
-        draw(desk.cx);
-        assert!(desk.last_question().ends_with(text));
     }
 
     let mut wrong = Vec::new();
@@ -1893,6 +1995,13 @@ async fn what_remains_of_an_interrupted_question(cx: &mut TestAppContext) {
         EndAway,
         Timeout,
         EndBack,
+        EndCopy,
+        EndAgain,
+        Closed,
+        Disabled,
+        EndWrite,
+        Call,
+        Longer,
         EndKey,
         EndVoice,
         Late,
@@ -1903,6 +2012,7 @@ async fn what_remains_of_an_interrupted_question(cx: &mut TestAppContext) {
         Other,
     ] {
         let mut desk = Desk::aloud(cx).await;
+        let call = desk.have_calls();
         desk.start_aloud();
         if matches!(case, Written | AnswerWhileAway) {
             desk.ask_for(UserRequest::Quiet(true));
@@ -1924,14 +2034,11 @@ async fn what_remains_of_an_interrupted_question(cx: &mut TestAppContext) {
             desk.driver()
                 .update(desk.cx, |talk, cx| talk.handle(Input::SpeechStarted, cx));
         } else {
-            half(
-                &mut desk,
-                if case == Command {
-                    "Stop listening."
-                } else {
-                    question
-                },
-            );
+            desk.half(if case == Command {
+                "Stop listening."
+            } else {
+                question
+            });
         }
         let asked = desk.questions();
         if case == EndKey {
@@ -1968,12 +2075,37 @@ async fn what_remains_of_an_interrupted_question(cx: &mut TestAppContext) {
             Speaking => desk.listen_until_shown("The air takes it."),
             More | Again => {
                 if case == More {
-                    half(&mut desk, "And the plate?");
+                    desk.half("And the plate?");
                 }
                 stand(&mut desk, true);
                 stand(&mut desk, false);
             }
-            EndBack => desk.ask_for(UserRequest::End),
+            EndBack | EndCopy | EndAgain | EndWrite => {
+                desk.ask_for(UserRequest::End);
+                desk.wait_a_moment();
+                match case {
+                    EndCopy => desk.press(NoticeAction::Copy),
+                    EndAgain => desk.start_aloud(),
+                    EndWrite => desk.write("What is its area?"),
+                    _ => {}
+                }
+            }
+            Closed => {
+                let pane = desk.active_pane();
+                desk.close_tab(&pane).await;
+                desk.note = desk.desk.open("Cooling.md", desk.cx).await;
+            }
+            Disabled => {
+                set_user_settings(json!({ "disable_ai": true }), desk.cx);
+                desk.wait(1);
+                set_user_settings(json!({ "disable_ai": false }), desk.cx);
+            }
+            Call => {
+                call.set(true);
+                desk.wait(3);
+                call.set(false);
+            }
+            Longer => desk.write("Why is this? I mean the beam."),
             EndVoice => {
                 lock(&desk.outside.borrow().speech.understanding).text = Some("Stop listening.");
                 desk.speak_a_sentence();
@@ -1987,7 +2119,7 @@ async fn what_remains_of_an_interrupted_question(cx: &mut TestAppContext) {
         }
         desk.wait(9);
         let expected = match case {
-            Command | Copy | Dismiss | Asked => None,
+            Command | Copy | EndCopy | Dismiss | Asked | Longer | Closed | Disabled => None,
             More => Some("Not sent: Why is this? And the plate?"),
             _ => Some("Not sent: Why is this?"),
         };
@@ -1997,7 +2129,7 @@ async fn what_remains_of_an_interrupted_question(cx: &mut TestAppContext) {
             assert!(desk.notice().is_some_and(|s| s.contains("microphone")));
             assert!(desk.cx.debug_bounds("Write instead").is_some());
         }
-        if case == Copy {
+        if matches!(case, Copy | EndCopy) {
             assert_eq!(
                 desk.cx
                     .read_from_clipboard()
@@ -2012,7 +2144,7 @@ async fn what_remains_of_an_interrupted_question(cx: &mut TestAppContext) {
         if case != Offline {
             assert_eq!(
                 desk.questions(),
-                asked + usize::from(matches!(case, Asked | Other)),
+                asked + usize::from(matches!(case, Asked | Longer | EndWrite | Other)),
                 "{case:?}"
             );
         }
@@ -2091,6 +2223,7 @@ async fn test_saying_goodbye_closes_the_microphone_and_keeps_the_talk(cx: &mut T
             Some("Not sent: The load is ten. Ok,"),
             "{moment:?}"
         );
+        desk.press(NoticeAction::Copy);
         desk.everything_ends();
         let stored = desk.stored("Cooling.md").expect("the talk is kept");
         assert_eq!(stored.turns.len(), kept, "{moment:?}");
