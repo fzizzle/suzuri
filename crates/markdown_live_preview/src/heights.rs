@@ -342,6 +342,13 @@ pub(crate) fn before_layout(
     window: &mut Window,
     cx: &mut App,
 ) -> bool {
+    if editor
+        .read(cx)
+        .addon::<LivePreviewAddon>()
+        .is_some_and(|addon| addon.sheet_hint.is_some())
+    {
+        crate::page_layer::measure_hint(editor, space, window, cx);
+    }
     let note = editor.read(cx);
     let Some(addon) = note.addon::<LivePreviewAddon>() else {
         return false;

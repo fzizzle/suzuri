@@ -9388,7 +9388,10 @@ impl Element for EditorElement {
 
                     // SUZURI: begin. Install block heights before computing the scroll limit.
                     let space = blocks_ahead::BlockSpace {
-                        viewport: Some(bounds.size.height),
+                        viewport: Some(size(
+                            (text_width - gutter_dimensions.margin - right_margin).max(px(0.)),
+                            bounds.size.height,
+                        )),
                         margins: editor_margins,
                         line_height,
                         em_width,

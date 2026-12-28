@@ -315,7 +315,7 @@ pub(super) fn prepare(
         live: false,
     };
     if let Some(viewport) = space.viewport {
-        let screen = f64::from(viewport / space.line_height).max(1.);
+        let screen = f64::from(viewport.height / space.line_height).max(1.);
         pass.around(scroll, screen, window, cx);
         if let Some(at) = destination {
             pass.around(at, screen, window, cx);

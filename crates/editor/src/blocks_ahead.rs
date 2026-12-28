@@ -22,8 +22,9 @@ pub type BeforeLayout = fn(&Entity<Editor>, BlockSpace<'_>, &mut Window, &mut Ap
 
 #[derive(Clone, Copy)]
 pub struct BlockSpace<'a> {
-    /// A body grows to fit all its text and therefore has no viewport yet.
-    pub viewport: Option<Pixels>,
+    /// The visible area from the text origin to the scrollbar. A body
+    /// grows to fit all its text and therefore has no viewport yet.
+    pub viewport: Option<Size<Pixels>>,
     pub margins: EditorMargins,
     pub line_height: Pixels,
     pub em_width: Pixels,

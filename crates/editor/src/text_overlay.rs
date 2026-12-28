@@ -232,6 +232,8 @@ pub(crate) fn prepaint_text_overlay(
             .row_after_visual_offset(scroll_row, f64::from(sticky_header_height / line_height)),
         cursor_y,
     };
+    #[cfg(any(test, feature = "test-support"))]
+    let _after_layout = crate::page_counts::after_layout();
     let mut element = overlay(&context, window, cx)?;
     element.prepaint_as_root(text_bounds.origin, text_bounds.size.into(), window, cx);
     Some(element)

@@ -50,12 +50,6 @@ pub(crate) struct Sheet {
     is_lent: bool,
 }
 
-/// The words at the edge of a sheet laid by the reader or brought back with the note.
-pub(crate) struct Hint {
-    /// Whether the page was moved for them already.
-    pub has_room: bool,
-}
-
 /// The cursor as it was put on the last piece of a note when that was
 /// uncovered. Nothing is covered any more, but the piece is what the reader was
 /// waiting for, so it stays drawn like the ones before it for as long as this
@@ -309,7 +303,7 @@ pub(crate) fn toggle(
 
 fn show_hint(editor: &mut Editor) {
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-        addon.sheet_hint = Some(Hint { has_room: false });
+        addon.sheet_hint = Some(Default::default());
     }
 }
 
@@ -325,6 +319,7 @@ pub fn cover_below(
     lay_sheet(editor, below, window, cx);
     if is_laid(editor) {
         show_hint(editor);
+        hold_piece(editor, true, cx);
     }
 }
 
@@ -483,7 +478,7 @@ pub fn uncover_next(editor: &mut Editor, window: &mut Window, cx: &mut Context<E
         remember(editor, sheet.as_ref(), window, cx);
     }
     set_sheet(editor, sheet, last_piece, cx);
-    hold_piece(editor, cx);
+    hold_piece(editor, false, cx);
     true
 }
 
@@ -621,8 +616,6 @@ fn set_sheet(
     addon.sheet = sheet;
     if !is_laid {
         addon.sheet_hint = None;
-    } else if let Some(hint) = &mut addon.sheet_hint {
-        hint.has_room = false;
     }
     addon.restoring_sheet = None;
     // Whoever lays or lifts one has the last word over what waits to come back.
@@ -1307,7 +1300,7 @@ fn keep_selections_before(
 
 /// Show the piece from the cursor to the end of the page, including any
 /// change in its height while a picture loads. Leave changes above it alone.
-fn hold_piece(editor: &mut Editor, cx: &mut Context<Editor>) {
+fn hold_piece(editor: &mut Editor, laying: bool, cx: &mut Context<Editor>) {
     let cursor = editor.selections.newest_anchor().head();
     let height = std::cell::Cell::new(None::<f64>);
     editor.hold_measured::<Sheet>(cursor, cx, move |editor, page, cx| {
@@ -1319,12 +1312,6 @@ fn hold_piece(editor: &mut Editor, cx: &mut Context<Editor>) {
         let end = page
             .map
             .visual_y_for_row(f64::from(page.map.max_point().row().0) + 1.);
-        if height
-            .replace(Some(end - top))
-            .is_some_and(|was| (was - (end - top)).abs() < 0.01)
-        {
-            return Some(page.scrolled);
-        }
         let (above, below) = if reading::is_reading(editor) {
             (
                 question_strip::covered_at(editor, f64::from(row.0), page.line_height, cx),
@@ -1333,7 +1320,28 @@ fn hold_piece(editor: &mut Editor, cx: &mut Context<Editor>) {
         } else {
             Default::default()
         };
-        Some(page.fit(top..end, above, below))
+        let hint = editor
+            .addon::<LivePreviewAddon>()?
+            .sheet_hint
+            .as_ref()
+            .map(|hint| hint.get())
+            .unwrap_or_default();
+        let bottom = end + page.lines(hint);
+        if height
+            .replace(Some(bottom - top))
+            .is_some_and(|was| (was - (bottom - top)).abs() < 0.01)
+        {
+            return Some(page.scrolled);
+        }
+        // Laying the sheet can leave the cursor in a tall piece. Only make
+        // room for the words if that keeps the whole piece in sight.
+        if laying
+            && (top < page.scrolled
+                || bottom - top > page.lines(page.bounds.size.height - above - below))
+        {
+            return Some(page.scrolled);
+        }
+        Some(page.fit(top..bottom, above, below))
     });
 }
 
