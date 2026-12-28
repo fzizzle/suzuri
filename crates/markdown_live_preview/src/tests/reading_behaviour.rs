@@ -489,13 +489,23 @@ async fn test_no_source_opens_when_the_reader_goes_on_writing(cx: &mut TestAppCo
 }
 
 /// No paragraph is in view. The next letter must not turn a fence
-/// into text and expose the Markdown inside the example.
+/// into text and expose the Markdown inside the example, or land in the header of a table.
 #[gpui::test]
-async fn writing_again_beside_a_fence_taller_than_the_page(cx: &mut TestAppContext) {
-    let lines = (0..75)
-        .map(|row| format!("example {row}\n"))
-        .collect::<String>();
-    let source = format!("Title\n\n````\n{lines}");
+async fn writing_again_beside_something_taller_than_the_page(cx: &mut TestAppContext) {
+    let rows = |row: fn(usize) -> String| (0..75).map(row).collect::<String>();
+    let code = rows(|row| format!("example {row}\n"));
+    let cells = rows(|row| format!("| cell {row} | {row} |\n"));
+    let steps = rows(|row| format!("x_{{{row}}} &= {row} \\\\\n"));
+    for source in [
+        format!("Title\n\n````\n{code}"),
+        format!("Title\n\n| Name | Value |\n| --- | --- |\n{cells}"),
+        format!("Title\n\n$$\n\\begin{{aligned}}\n{steps}\\end{{aligned}}\n$$\n"),
+    ] {
+        writing_again_beside(source, &mut cx.new_app()).await;
+    }
+}
+
+async fn writing_again_beside(source: String, cx: &mut TestAppContext) {
     let mut vault = read(cx, &[("Note.md", &source)], "Note.md").await;
     put_cursor(&mut vault, 1);
     switch(&mut vault);
@@ -521,7 +531,7 @@ async fn writing_again_beside_a_fence_taller_than_the_page(cx: &mut TestAppConte
     let after = line(&mut vault, first);
     assert!(
         (after - before).abs() <= px(1.5),
-        "{first} at {before:?} to {after:?}"
+        "{first} at {before:?} to {after:?} in {source:.20}"
     );
     press(&mut vault, "g");
     assert_cursor_in_view(&mut vault);
