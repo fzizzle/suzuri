@@ -504,6 +504,9 @@ async fn quitting_while_typing_writes_the_words_to_the_database(cx: &mut TestApp
         workspace::init(state, cx);
         db::AppDatabase::global(cx).clone()
     });
+    // A window of the app has a place in the database, and quitting waits for what goes there.
+    desk.workspace
+        .update(cx, |workspace, _| workspace.set_random_database_id());
     write_words(&desk, cx);
     drop(desk);
     app.quit();

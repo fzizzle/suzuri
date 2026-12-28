@@ -177,6 +177,7 @@ struct UpdateVisibleEntriesTask {
     _visible_entries_task: Task<()>,
     focus_filename_editor: bool,
     autoscroll: bool,
+    new_selected_entry: Option<(WorktreeId, ProjectEntryId)>, // SUZURI
 }
 
 #[derive(Debug)]
@@ -191,6 +192,7 @@ impl Default for UpdateVisibleEntriesTask {
             _visible_entries_task: Task::ready(()),
             focus_filename_editor: Default::default(),
             autoscroll: Default::default(),
+            new_selected_entry: None, // SUZURI
         }
     }
 }
@@ -5181,7 +5183,10 @@ impl ProjectPanel {
                 .await;
             this.update_in(cx, |this, window, cx| {
                 this.state = new_state;
-                if let Some((worktree_id, entry_id)) = new_selected_entry {
+                // SUZURI
+                if let Some((worktree_id, entry_id)) =
+                    this.update_visible_entries_task.new_selected_entry.take()
+                {
                     this.selection = Some(SelectedEntry {
                         worktree_id,
                         entry_id,
@@ -5221,6 +5226,9 @@ impl ProjectPanel {
             focus_filename_editor: focus_filename_editor
                 || self.update_visible_entries_task.focus_filename_editor,
             autoscroll: autoscroll || self.update_visible_entries_task.autoscroll,
+            // SUZURI: A later update takes this one's place, perhaps before it has chosen.
+            new_selected_entry: new_selected_entry
+                .or(self.update_visible_entries_task.new_selected_entry),
         };
     }
 
