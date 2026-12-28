@@ -1,3 +1,5 @@
+//! Reads and selects figures for a look. Interaction stays in look.rs.
+
 use super::*;
 
 /// A figure that is read when first it is in sight of a look, and kept while the note stays as it

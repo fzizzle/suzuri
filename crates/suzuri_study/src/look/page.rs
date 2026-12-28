@@ -1,3 +1,5 @@
+//! Finds rows and stops on the page. Interaction stays in look.rs.
+
 use super::*;
 use multi_buffer::ToOffset as _;
 

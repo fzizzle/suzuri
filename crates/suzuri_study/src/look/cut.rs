@@ -1,3 +1,5 @@
+//! Cuts formulas and maps their parts onto the page. Interaction stays in look.rs.
+
 use super::*;
 
 pub(super) struct Cutting {

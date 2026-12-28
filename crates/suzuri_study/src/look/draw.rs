@@ -1,3 +1,5 @@
+//! Draws the study layer over the note. Interaction stays in look.rs.
+
 use super::*;
 use gpui::{IntoElement as _, ParentElement as _, Styled as _};
 use theme::ActiveTheme as _;
