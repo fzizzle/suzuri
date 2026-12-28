@@ -677,16 +677,6 @@ fn move_list_items(
     };
     let text = snapshot.text();
     let selection = selection.start.0..selection.end.0;
-    let line_start = carry_line::line_at(&text, selection.start).start;
-    let is_in_code = snapshot
-        .point_to_buffer_offset(MultiBufferOffset(line_start))
-        .and_then(|(buffer, offset)| enclosing_block(buffer, offset.0))
-        == Some("fenced_code_block");
-    // A row of a formula can begin with a minus.
-    let is_in_formula = text[..line_start].matches("$$").count() % 2 == 1;
-    if is_in_code || is_in_formula {
-        return false;
-    }
     match list_depth::move_items(&text, selection, is_deeper) {
         Some(Moved::Items(change)) => {
             editor.finalize_last_transaction(cx);
