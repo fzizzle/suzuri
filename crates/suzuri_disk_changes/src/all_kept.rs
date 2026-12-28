@@ -68,7 +68,11 @@ fn words(kept: &Kept) -> (String, String) {
             name.to_string_lossy().into_owned()
         }
     };
-    let whose = if kept.is_left { "earlier note, " } else { "" };
+    let whose = if kept.is_left {
+        "possibly an earlier note, "
+    } else {
+        ""
+    };
     let why = kept.why().map_or("", Why::words);
     (when, format!("{whose}{why}"))
 }

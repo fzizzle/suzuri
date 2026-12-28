@@ -138,6 +138,12 @@ impl Lines {
                 &kept_versions,
                 window,
                 |keeper, _, event, window, cx| match event {
+                    KeptEvent::Swapped(_) => {}
+                    KeptEvent::Unavailable => keeper.say(
+                        cx.entity_id(),
+                        "Versions cannot be kept at the moment.".into(),
+                        cx,
+                    ),
                     KeptEvent::Kept(kept) => keeper.look_at_line(kept.clone(), cx),
                     KeptEvent::NotTakenIn { note, error } => keeper.not_taken_in(note, error, cx),
                     KeptEvent::Told(told) => {
@@ -496,7 +502,7 @@ impl Keeper {
                 "This note was deleted somewhere else. Its text is still on this page.".to_string()
             }
             _ if first.is_left => {
-                format!("Versions of an earlier note are kept under the name of {name}.")
+                format!("Versions kept under the name of {name} may belong to an earlier note.")
             }
             (1, Some(why)) => message(why, &name),
             (1, None) => format!("Another version of {name} is kept."),

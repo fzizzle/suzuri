@@ -322,7 +322,7 @@ async fn rename_all(names: &[(&Path, &Path)], fs: &FakeFs, store: &Store) {
         pages.push((store.home(fs, old).await.unwrap(), new));
     }
     for (home, new) in pages {
-        store.bind(fs, Some(&home), new).await.unwrap();
+        store.bind(fs, Some(&home), new, true).await.unwrap();
     }
 }
 
@@ -490,30 +490,30 @@ async fn the_last_words_stay_with_the_note(cx: &mut TestAppContext) {
         } else {
             fs.rename(a, dest, Default::default()).await.unwrap();
         }
-        store.bind(fs, Some(&first), dest).await.unwrap();
+        store.bind(fs, Some(&first), dest, true).await.unwrap();
         save_at(dest, fs, &cx.executor(), &store, unique, BASE).await;
         let second = store.home(fs, dest).await.unwrap();
         match change {
             Returned | SecondWindow | SecondProgram => {
                 clean(fs, &again, |_| false).await.unwrap();
                 fs.insert_file(a, BASE.as_bytes().to_vec()).await;
-                store.bind(fs, Some(&second), a).await.unwrap();
+                store.bind(fs, Some(&second), a, true).await.unwrap();
                 if matches!(change, SecondWindow) {
                     fs.rename(b, c, Default::default()).await.unwrap();
-                    store.bind(fs, Some(&second), c).await.unwrap();
+                    store.bind(fs, Some(&second), c, true).await.unwrap();
                 } else if matches!(change, SecondProgram) {
-                    again.bind(fs, Some(&late), b).await.unwrap();
+                    again.bind(fs, Some(&late), b, true).await.unwrap();
                 }
                 dest = a;
             }
             LaterName => {
                 fs.rename(b, c, Default::default()).await.unwrap();
-                store.bind(fs, Some(&second), c).await.unwrap();
-                again.bind(fs, Some(&late), b).await.unwrap();
+                store.bind(fs, Some(&second), c, true).await.unwrap();
+                again.bind(fs, Some(&late), b, true).await.unwrap();
                 dest = c;
             }
             SlowPage | Reused => {
-                store.bind(fs, None, a).await.unwrap();
+                store.bind(fs, None, a, true).await.unwrap();
                 save(
                     fs,
                     &cx.executor(),
@@ -527,7 +527,7 @@ async fn the_last_words_stay_with_the_note(cx: &mut TestAppContext) {
                 if matches!(change, SlowPage) {
                     cx.executor()
                         .advance_clock(std::time::Duration::from_secs(5));
-                    again.bind(fs, Some(&late), b).await.unwrap();
+                    again.bind(fs, Some(&late), b, true).await.unwrap();
                 }
                 assert_ne!(again.home(fs, a).await.unwrap().folder, first.folder);
             }
@@ -571,7 +571,7 @@ async fn a_late_program_cannot_give_a_stranger_a_question(cx: &mut TestAppContex
         fs.rename(from, to, Default::default()).await.unwrap();
         rename(fs, &one, from, to).await;
     }
-    two.bind(fs, Some(&stale), b).await.unwrap();
+    two.bind(fs, Some(&stale), b, true).await.unwrap();
     let store = Store::new(STORE.into());
     assert!(store.versions(fs, b).await.unwrap().is_empty());
     let other = "Different note, nothing in common.\n";
@@ -590,7 +590,7 @@ async fn an_earlier_note_is_safe_even_before_a_new_file_is_written(cx: &mut Test
     let store = Store::new(STORE.into());
     store.remember(fs, a, OLD).await.unwrap();
     fs.remove_file(a, Default::default()).await.unwrap();
-    store.bind(fs, None, a).await.unwrap();
+    store.bind(fs, None, a, true).await.unwrap();
     let store = Store::new(STORE.into());
     clean(fs, &store, |_| false).await.unwrap();
     let kept = store.versions(fs, a).await.unwrap();
@@ -742,7 +742,7 @@ async fn the_page_that_watches_only_one_file(cx: &mut TestAppContext) {
         });
         cx.run_until_parked();
         fs.rename(a, b, Default::default()).await.unwrap();
-        cx.update(|cx| KeptVersions::renamed(one.entity_id(), a, b, cx));
+        cx.update(|cx| KeptVersions::moved([(Some(one.entity_id()), a.into(), b.into())], cx));
         cx.run_until_parked();
         let first = one.entity_id().as_u64();
         let second = two.entity_id().as_u64();
@@ -757,7 +757,7 @@ async fn the_page_that_watches_only_one_file(cx: &mut TestAppContext) {
             assert_eq!(open_at(fs, NEW).await, [mine.asked]);
         } else {
             fs.rename(b, c, Default::default()).await.unwrap();
-            cx.update(|cx| KeptVersions::renamed(one.entity_id(), b, c, cx));
+            cx.update(|cx| KeptVersions::moved([(Some(one.entity_id()), b.into(), c.into())], cx));
             drop(
                 keeper
                     .update(cx, |v, cx| v.for_save(first, c.into(), false, cx))
@@ -766,7 +766,7 @@ async fn the_page_that_watches_only_one_file(cx: &mut TestAppContext) {
             );
             fs.insert_file(b, OLD.as_bytes().to_vec()).await;
             cx.executor().advance_clock(Duration::from_secs(5));
-            cx.update(|cx| KeptVersions::renamed(two.entity_id(), a, b, cx));
+            cx.update(|cx| KeptVersions::moved([(Some(two.entity_id()), a.into(), b.into())], cx));
             assert!(
                 keeper
                     .update(cx, |v, cx| v.for_save(second, b.into(), false, cx))
@@ -777,4 +777,61 @@ async fn the_page_that_watches_only_one_file(cx: &mut TestAppContext) {
             assert_eq!(open_at(fs, ASIDE).await, [mine.asked]);
         }
     }
+}
+
+/// An editor can write a fresh file under the same name. Only a surviving
+/// sibling with the old identity and text casts doubt on the history.
+#[gpui::test]
+async fn the_old_file_may_still_be_there_after_a_restart(cx: &mut TestAppContext) {
+    for case in ["replaced", "copy", "moved", "moved and edited"] {
+        let d = disk(cx, BASE).await;
+        let fs = d.as_ref();
+        let store = Store::new(STORE.into());
+        let (a, b) = (Path::new(NOTE), Path::new(NEW));
+        store.opened(fs, a, BASE, BASE).await.unwrap();
+        let old = store
+            .keep(fs, a, OLD.as_bytes(), None, Why::GaveWay)
+            .await
+            .unwrap();
+        if case.starts_with("moved") {
+            fs.rename(a, b, Default::default()).await.unwrap();
+            if case == "moved and edited" {
+                fs.write(b, b"A change.").await.unwrap();
+            }
+        } else {
+            fs.remove_file(a, Default::default()).await.unwrap();
+            if case == "copy" {
+                fs.insert_file(b, BASE.as_bytes().to_vec()).await;
+            }
+        }
+        fs.insert_file(a, THEIRS.as_bytes().to_vec()).await;
+        let restart = Store::new(STORE.into());
+        restart.opened(fs, a, THEIRS, THEIRS).await.unwrap();
+        let versions = restart.versions(fs, a).await.unwrap();
+        let found = versions.iter().find(|k| k.path == old.path).unwrap();
+        assert_eq!(found.is_left, case == "moved", "{case}");
+    }
+}
+
+#[gpui::test]
+async fn one_save_does_not_hold_a_second_notes_name(cx: &mut TestAppContext) {
+    let fs = disk(cx, OLD).await;
+    let keeper = cx.update(|cx| {
+        KeptVersions::init(STORE.into(), fs.clone(), cx);
+        KeptVersions::global(cx).unwrap()
+    });
+    let (_store, ready, _) = keeper
+        .update(cx, |v, cx| v.for_save(1, NOTE.into(), false, cx))
+        .await
+        .unwrap();
+    assert!(ready);
+    assert!(
+        fs.try_lock_file(
+            Path::new(STORE).join(".naming").as_path(),
+            fs::FileLockKind::Exclusive
+        )
+        .await
+        .unwrap()
+        .is_some()
+    );
 }

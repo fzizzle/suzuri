@@ -42,13 +42,13 @@ impl Home {
 
 impl Store {
     pub(crate) async fn naming(&self, fs: &dyn Fs) -> Result<FileLock> {
-        fs.create_private_dir(self.folder()).await?;
-        fs.lock_file(&self.folder().join(".naming"), FileLockKind::Exclusive)
+        fs.create_private_dir(&self.folder).await?;
+        fs.lock_file(&self.folder.join(".naming"), FileLockKind::Exclusive)
             .await
     }
 
     pub(crate) async fn read_home(&self, fs: &dyn Fs, folder: String) -> Home {
-        let path = self.folder().join(&folder).join(OF_NOTE);
+        let path = self.folder.join(&folder).join(OF_NOTE);
         let bytes = fs.load_bytes(&path).await.unwrap_or_default();
         let mut home = serde_json::from_slice::<Home>(&bytes).unwrap_or_default();
         // Preview c stored the absolute path alone.
@@ -66,8 +66,8 @@ impl Store {
 
     pub(crate) async fn all_homes(&self, fs: &dyn Fs) -> Result<Vec<Home>> {
         let mut homes = Vec::new();
-        for folder in names_in(fs, self.folder()).await? {
-            if folder.contains(' ') && fs.is_dir(&self.folder().join(&folder)).await {
+        for folder in names_in(fs, &self.folder).await? {
+            if folder.contains(' ') && fs.is_dir(&self.folder.join(&folder)).await {
                 let home = self.read_home(fs, folder).await;
                 // The disk can fill between creating the folder and writing its first file.
                 if !home.name.as_os_str().is_empty()
@@ -112,32 +112,69 @@ impl Store {
         let folder = path
             .parent()
             .and_then(Path::file_name)
-            .context("a kept version has a folder")?;
-        let home = self
-            .read_home(fs, folder.to_string_lossy().into_owned())
-            .await;
+            .context("missing folder")?;
+        let folder = folder.to_string_lossy().into_owned();
+        let home = self.read_home(fs, folder).await;
         anyhow::ensure!(!home.name.as_os_str().is_empty(), "damaged name");
         Ok(home.name)
     }
 
-    /// Hold the naming lock until the page has its new binding.
+    pub(crate) async fn identify(&self, fs: &dyn Fs, home: &Home, note: &Path) -> Result<()> {
+        if let Some(file) = fs.metadata(note).await? {
+            fs.atomic_write(self.seen_path(home, "inode"), file.inode.to_string())
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// A sync can replace the file. Only suspect a different note when the old
+    /// file itself survives under another note name, with the text we last saw.
+    async fn moved_away(&self, fs: &dyn Fs, home: &Home) -> Result<bool> {
+        let name = &home.name;
+        let inode = self.seen(fs, home, "inode").await?.unwrap_or_default();
+        let id = inode.parse::<u64>().unwrap_or_default();
+        if id == 0 || fs.metadata(name).await?.is_none_or(|m| m.inode == id) {
+            return Ok(false);
+        }
+        let folder = name.parent().context("missing folder")?;
+        for file in names_in(fs, folder).await? {
+            let path = name.with_file_name(file);
+            if crate::is_note(&path)
+                && fs.metadata(&path).await?.is_some_and(|m| m.inode == id)
+                && let Some(old) = self.seen(fs, home, "file").await?
+                && crate::save::text_in(fs, &path).await.as_ref() == Some(&old)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    pub(crate) async fn on_open(&self, fs: &dyn Fs, note: &Path) -> Result<Vec<Home>> {
+        if fs.is_file(note).await {
+            self.bind(fs, None, note, true).await?;
+        }
+        self.homes(fs, note).await
+    }
+
+    /// Read all sources under the naming lock before rebinding any destination.
     pub(crate) async fn bind(
         &self,
         fs: &dyn Fs,
         from: Option<&Home>,
         name: &Path,
+        displace: bool,
     ) -> Result<Vec<Kept>> {
-        if let Some(from) = from {
-            if from.number > 0 || fs.is_file(&self.folder_of(from).join(OF_NOTE)).await {
-                let now = self.read_home(fs, from.folder.clone()).await;
-                if now.number != from.number || now.name != from.name {
-                    return Ok(Vec::new());
-                }
-            }
-        } else if fs.is_file(name).await {
+        if let Some(from) = from
+            && (from.number > 0 || fs.is_file(&self.folder_of(from).join(OF_NOTE)).await)
+            && self.read_home(fs, from.folder.clone()).await != *from
+        {
             return Ok(Vec::new());
         }
         let mut left = self.home(fs, name).await?;
+        if from.is_none() && fs.is_file(name).await && !self.moved_away(fs, &left).await? {
+            return Ok(Vec::new());
+        }
         if from.is_some_and(|home| home.folder == left.folder) {
             return Ok(Vec::new());
         }
@@ -146,7 +183,7 @@ impl Store {
             occupied = occupied || fs.is_file(&self.seen_path(&left, kind)).await;
         }
         let mut kept = Vec::new();
-        if occupied {
+        if displace && occupied {
             kept = self.keep_what_went(fs, name, &left, ["", ""]).await?;
             left.displaced = true;
             left.write(fs, self).await?;
@@ -160,6 +197,7 @@ impl Store {
             home.name = name.into();
             home.displaced = false;
             home.write(fs, self).await?;
+            self.identify(fs, &home, name).await.ok();
         }
         Ok(kept)
     }

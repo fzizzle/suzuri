@@ -4,7 +4,7 @@
 use anyhow::Result;
 use fs::MTime;
 use futures::channel::oneshot;
-use gpui::{App, AppContext as _, Entity, EntityId, Task};
+use gpui::{App, AppContext as _, Entity, Task};
 use language::{Buffer, DiskState};
 use std::{
     path::{Path, PathBuf},
@@ -12,7 +12,7 @@ use std::{
 };
 use suzuri_kept::{Expected, Format, KeptVersions, NewText};
 use util::rel_path::RelPath;
-use worktree::{Entry, File, ProjectEntryId, Snapshot, Worktree};
+use worktree::{File, Worktree};
 
 /// The study list beside a Markdown note, whether or not it exists yet.
 pub fn study_file_for(note: &Path) -> Option<PathBuf> {
@@ -81,7 +81,7 @@ pub(crate) fn save(
             versions.for_save(page, note.clone(), is_new_note, cx)
         });
         let write = cx.background_spawn(async move {
-            let (store, _guard, mut kept) = check.await?;
+            let (store, available, mut kept) = check.await?;
             let new = NewText {
                 page,
                 expected: saved_version.map_or(Expected::NoFile, |version| {
@@ -93,28 +93,23 @@ pub(crate) fn save(
             let saved = suzuri_kept::save(fs.as_ref(), &executor, &store, &note, new).await;
             // Nobody waits for it if the page has gone. It is told of at the next start then.
             kept.extend(saved.kept);
-            tell.send(kept).ok();
+            tell.send((kept, available && saved.recorded)).ok();
             saved.mtime
         });
         Some(worktree.write_with(path, write, cx))
     })?;
     Some(cx.spawn(async move |cx| {
         let saved = saved.await;
-        for kept in told.await.unwrap_or_default() {
+        let (kept, available) = told.await.unwrap_or_default();
+        if !available && saved.is_ok() {
+            cx.update(KeptVersions::unavailable);
+        }
+        for kept in kept {
             cx.update(|cx| KeptVersions::tell(kept, cx));
         }
         let (file, mtime) = saved?;
         Ok((file, Some(mtime)))
     }))
-}
-
-/// The page of a note goes along with its file to another name.
-pub(crate) fn renamed(page: EntityId, old: &File, new: &File, cx: &mut App) {
-    if old.worktree == new.worktree && old.path != new.path {
-        let worktree = old.worktree.read(cx);
-        let [old, new] = [old, new].map(|file| worktree.absolutize(&file.path));
-        KeptVersions::renamed(page, &old, &new, cx);
-    }
 }
 
 /// The page has another name because it was saved under it. If its file is still there, that is one
@@ -126,26 +121,11 @@ pub(crate) fn saved_as(page: &Entity<Buffer>, old: Option<&dyn language::File>, 
             .and_then(|f| f.as_local())
             .filter(|f| f.disk_state().is_deleted())
         {
-            KeptVersions::renamed(page.entity_id(), &old.abs_path(cx), &name, cx);
+            KeptVersions::moved([(Some(page.entity_id()), old.abs_path(cx), name)], cx);
         } else {
             KeptVersions::observe(page, name, cx);
         }
     }
-}
-
-/// The file that has the name of a note whose own file is somewhere else now. One that another page
-/// has is none: the two have swapped their names.
-pub(crate) fn in_its_place<'a>(
-    old_file: &File,
-    entry: &Entry,
-    snapshot: &'a Snapshot,
-    is_of_a_page: impl Fn(ProjectEntryId) -> bool,
-) -> Option<&'a Entry> {
-    if entry.path == old_file.path || !suzuri_kept::is_note(&snapshot.absolutize(&old_file.path)) {
-        return None;
-    }
-    let other = snapshot.entry_for_path(&old_file.path)?;
-    (other.is_file() && !is_of_a_page(other.id)).then_some(other)
 }
 
 /// Whoever waits for a note to be saved may stop doing so, as when its file changes under the page.
@@ -208,5 +188,68 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    /// What is kept has no place, for one reason or another. The note is still saved.
+    #[gpui::test]
+    async fn a_note_is_saved_without_a_store(cx: &mut gpui::TestAppContext) {
+        let mut faults = Vec::new();
+        for why in ["a file is there", "it cannot be written", "locked"] {
+            let mut lock = None;
+            let fs = FakeFs::new(cx.executor());
+            if why == "a file is there" {
+                fs.insert_file(path!("/kept"), b"in the way".to_vec()).await;
+            } else {
+                fs.create_dir(Path::new(path!("/kept"))).await.unwrap();
+                if why == "locked" {
+                    lock = Some(
+                        fs.lock_file(
+                            Path::new(path!("/kept/.naming")),
+                            fs::FileLockKind::Exclusive,
+                        )
+                        .await
+                        .unwrap(),
+                    );
+                } else {
+                    fs.set_read_only_path(Path::new(path!("/kept")));
+                }
+            }
+            cx.update(|cx| {
+                let settings = SettingsStore::test(cx);
+                cx.set_global(settings);
+                KeptVersions::init(path!("/kept").into(), fs.clone(), cx);
+            });
+            let path = Path::new(path!("/notes/Beam.md"));
+            fs.create_dir(path.parent().unwrap()).await.unwrap();
+            fs.write(path, b"Before.").await.unwrap();
+            let project = crate::Project::test(fs.clone(), [path], cx).await;
+            let buffer = project
+                .update(cx, |project, cx| project.open_local_buffer(path, cx))
+                .await
+                .unwrap();
+            let told = std::rc::Rc::new(std::cell::Cell::new(0));
+            let _watch = cx.update(|cx| {
+                let count = told.clone();
+                cx.subscribe(&KeptVersions::global(cx).unwrap(), move |_, event, _| {
+                    if matches!(event, suzuri_kept::KeptEvent::Unavailable) {
+                        count.set(count.get() + 1);
+                    }
+                })
+            });
+            buffer.update(cx, |buffer, cx| buffer.set_text("Here.", cx));
+            let saved = project.update(cx, |project, cx| project.save_buffer(buffer, cx));
+            cx.run_until_parked();
+            cx.executor()
+                .advance_clock(std::time::Duration::from_secs(2));
+            cx.run_until_parked();
+            let saved = saved.await;
+            drop(lock);
+            assert_eq!(told.get(), 1, "{why}");
+            let file = fs.load(path).await.unwrap();
+            if saved.is_err() || file != "Here." {
+                faults.push(format!("{why}: {saved:?}, the file has {file:?}"));
+            }
+        }
+        assert!(faults.is_empty(), "{faults:#?}");
     }
 }

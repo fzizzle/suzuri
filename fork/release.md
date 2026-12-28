@@ -1,5 +1,7 @@
 # Releases
 
+After renaming notes, avoid going back to Preview c. It looks up history and questions by the old name and can attach them to a different note or replace the last text kept there.
+
 ## Cutting a release
 
 This is how the original Suzuri (harrywang/suzuri) publishes. The apps of this fork are built on

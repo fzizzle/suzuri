@@ -178,7 +178,7 @@ fn time_in(name: &str) -> Option<NaiveDateTime> {
 pub struct Store {
     /// A single operation uses the homes it found at its start.
     pub(crate) homes: Option<Vec<Home>>,
-    folder: PathBuf,
+    pub(crate) folder: PathBuf,
     /// Tells what this run of the program has begun from what an earlier one left.
     pub(crate) run: Uuid,
     /// The folders that are noted down in this run of the program.
@@ -282,10 +282,6 @@ impl Store {
         Ok(text.is_some_and(|text| text == read).then_some(last_saved))
     }
 
-    pub(crate) fn folder(&self) -> &Path {
-        &self.folder
-    }
-
     pub(crate) fn folder_of(&self, home: &Home) -> PathBuf {
         self.folder.join(&home.folder)
     }
@@ -354,9 +350,9 @@ impl Store {
         is_told: bool,
     ) -> Result<Kept> {
         let folder = self.make_folder(fs, note).await?;
-        let _reading = fs
-            .lock_file(&folder.join(".reading"), fs::FileLockKind::Shared)
-            .await?;
+        let path = folder.join(".reading");
+        let lock = fs.try_lock_file(&path, fs::FileLockKind::Shared);
+        let _reading = lock.await?.context("The store is busy")?;
         let versions = self.versions(fs, note).await?;
         for kept in versions
             .iter()
@@ -423,24 +419,22 @@ impl Store {
     /// The newest first, also of what another note has left under this name.
     pub async fn versions(&self, fs: &dyn Fs, note: &Path) -> Result<Vec<Kept>> {
         let mut versions = Vec::new();
-        for (index, home) in self.homes(fs, note).await?.iter().enumerate() {
+        for (i, home) in self.homes(fs, note).await?.iter().enumerate() {
             let folder = self.folder_of(home);
-            let mut names = names_in(fs, &folder).await?;
-            names.retain(|name| !name.starts_with('.'));
-            versions.extend(names.into_iter().map(|name| {
-                let kept = Kept {
-                    note: note.to_path_buf(),
-                    path: folder.join(&name),
-                    is_left: index > 0 || home.displaced,
-                };
-                (time_in(&name), name, kept)
-            }));
+            for name in names_in(fs, &folder)
+                .await?
+                .into_iter()
+                .filter(|n| !n.starts_with('.'))
+            {
+                versions.push(Kept {
+                    note: note.into(),
+                    path: folder.join(name),
+                    is_left: i > 0 || home.displaced,
+                });
+            }
         }
-        // The note can have had another name in between.
-        versions.sort_by(|(one, one_name, _), (other, other_name, _)| {
-            (other, other_name).cmp(&(one, one_name))
-        });
-        Ok(versions.into_iter().map(|(.., kept)| kept).collect())
+        versions.sort_by_cached_key(|k| std::cmp::Reverse((k.when(), k.path.clone())));
+        Ok(versions)
     }
 
     fn untold_mark(kept: &Kept) -> PathBuf {
@@ -531,8 +525,10 @@ impl Store {
 
     /// Notes down what the file has. Not flushed, as it is done with every saving.
     pub async fn remember(&self, fs: &dyn Fs, note: &Path, text: &str) -> Result<()> {
-        let path = self.seen_path(&self.home(fs, note).await?, "file");
+        let home = self.home(fs, note).await?;
+        let path = self.seen_path(&home, "file");
         self.make_folder_of_seen(fs).await?;
+        self.identify(fs, &home, note).await?;
         fs.atomic_write(path, text.to_string()).await
     }
 
@@ -596,7 +592,11 @@ impl Store {
         page: &str,
     ) -> Result<Vec<Kept>> {
         let _lock = self.naming(fs).await?;
-        let homes = self.homes(fs, note).await?;
+        let homes = if text_in(fs, note).await.as_deref() == Some(file) {
+            self.on_open(fs, note).await?
+        } else {
+            self.homes(fs, note).await?
+        };
         let home = &homes[0];
         for earlier in homes.iter().filter(|h| h.name.as_os_str().is_empty()) {
             let mark = self.folder_of(earlier).join(".damaged");
@@ -707,13 +707,8 @@ impl Store {
                 break;
             }
             // Another program can have opened a comparison or asked about it since the scan.
-            let Some(_unused) = fs
-                .try_lock_file(
-                    &kept.path.with_file_name(".reading"),
-                    fs::FileLockKind::Exclusive,
-                )
-                .await?
-            else {
+            let lock = kept.path.with_file_name(".reading");
+            let Some(_unused) = fs.try_lock_file(&lock, fs::FileLockKind::Exclusive).await? else {
                 continue;
             };
             if fs.is_file(&Self::untold_mark(&kept)).await || self.is_asked_about(fs, &kept).await?
@@ -728,12 +723,8 @@ impl Store {
         for name in names_in(fs, &seen).await? {
             let path = seen.join(name);
             // The last file and an unanswered change can each be the only copy.
-            if is_of_questions(&path)
-                || matches!(
-                    path.extension().and_then(|e| e.to_str()),
-                    Some("file" | "asked")
-                )
-            {
+            let kind = path.extension().and_then(|e| e.to_str());
+            if is_of_questions(&path) || matches!(kind, Some("file" | "asked" | "inode")) {
                 continue;
             }
             let written = fs.metadata(&path).await?.map(|file| file.mtime);
@@ -768,9 +759,11 @@ impl Store {
         let folder = self.make_folder(fs, note).await?;
         // A second program can start before the first byte changes. Hold this until
         // the file is safe again. The system releases it if the program stops.
+        let lock = folder.join(WRITING);
         let writing = fs
-            .lock_file(&folder.join(WRITING), fs::FileLockKind::Exclusive)
-            .await?;
+            .try_lock_file(&lock, fs::FileLockKind::Exclusive)
+            .await?
+            .context("The store is busy")?;
         let path = folder.join(format!("{WRITTEN_OVER}{}", hash(text)));
         if !fs.is_file(&path).await {
             write_new(fs, &path, text).await?;

@@ -1774,7 +1774,19 @@ mod a_note_takes_everything_along_to_a_new_name {
             ("in a moment", None, Wait(300), Wait(0)),
             ("one by one", None, Wait(4000), Wait(0)),
         ] {
-            for is_restarted in [false, true] {
+            for (pages, close) in [
+                ("both", &[][..]),
+                ("one", &[Open(NEW), Press(keys::TAB), Wait(AT_REST)][..]),
+                (
+                    "none",
+                    &[Open(NEW), Press(keys::TAB), Press(keys::TAB), Wait(AT_REST)][..],
+                ),
+                (
+                    "two windows",
+                    &[Press(keys::TAB), NewWindow(N), Wait(AT_REST)][..],
+                ),
+                ("restart", &[][..]),
+            ] {
                 let mut steps = vec![Writes(NEW, THIRD_NOTE), Start(Start::Folder)];
                 steps.extend(both_open);
                 steps.extend([Top("Alpha:"), Press(keys::SAVE), Wait(AT_REST)]);
@@ -1783,25 +1795,92 @@ mod a_note_takes_everything_along_to_a_new_name {
                     PutAside(N, Why::GaveWay, "Alpha:"),
                     PutAside(NEW, Why::GaveWay, "Gamma:"),
                 ]);
+                steps.extend(close);
                 steps.extend(before);
                 steps.extend([Renames(N, ASIDE), between, Renames(NEW, N), between]);
                 steps.extend([Renames(ASIDE, NEW), after]);
-                if is_restarted {
+                if pages == "restart" {
                     steps.extend([Wait(500), Crash, Start(Start::Folder)]);
                     steps.extend([Open(N), Open(NEW)]);
                 }
+                steps.push(Wait(4000));
+                if pages == "none" {
+                    steps.push(Open(NEW));
+                }
+                if matches!(pages, "none" | "one") {
+                    steps.push(Open(N));
+                }
                 steps.extend([
-                    Wait(4000),
                     Page(NEW, NOTE),
                     Page(N, THIRD_NOTE),
                     PutAside(NEW, Why::GaveWay, "Alpha:"),
                     PutAside(N, Why::GaveWay, "Gamma:"),
                 ]);
-                let end = if is_restarted { ", then a crash" } else { "" };
-                let name = format!("two notes swap their names {how}{end}");
+
+                let name = format!("two notes swap their names {how}, {pages}");
                 table.row(name, json!({ N: NOTE }), Saves::ByItself, &steps);
             }
         }
+        table.done();
+    }
+
+    #[gpui::test]
+    fn when_a_note_is_closed(cx: &mut TestAppContext) {
+        let mut table = Table::new(cx, KNOWN);
+        for (how, before, after) in [
+            ("program closed", &[Quit][..], &[Start(Start::Folder)][..]),
+            (
+                "note closed",
+                &[Press(keys::TAB), Wait(AT_REST)][..],
+                &[][..],
+            ),
+        ] {
+            let mut steps = OPEN.to_vec();
+            steps.extend([Top("Alpha:"), Wait(AT_REST), Writes(N, NOTE), Wait(AT_REST)]);
+            steps.extend(before);
+            steps.extend([
+                Renames(N, NEW),
+                Wait(4000),
+                Writes(N, "Rain.\n"),
+                Wait(4000),
+            ]);
+            steps.extend(after);
+            steps.extend([Open(NEW), Wait(AT_REST), Open(N), Wait(AT_REST)]);
+            if after.is_empty() {
+                steps.extend([PutAside(NEW, Why::GaveWay, "Alpha:"), NothingPutAside(N)]);
+            } else {
+                steps.extend([
+                    LeftAside(N, Why::GaveWay, "Alpha:"),
+                    Wait(30_000),
+                    Press(keys::LAST),
+                    Press("e a r l i e r space c h a n g e enter"),
+                    Wait(AT_REST),
+                    Front(MINE),
+                ]);
+            }
+            table.row(how.into(), json!({ N: NOTE }), Saves::ByItself, &steps);
+        }
+        let mut steps = OPEN.to_vec();
+        steps.extend([
+            Top("Alpha:"),
+            Wait(AT_REST),
+            FilesFull(true),
+            Renames(N, NEW),
+            Wait(AT_REST),
+        ]);
+        steps.extend([
+            FilesFull(false),
+            Top("Beta:"),
+            Press(keys::SAVE),
+            Wait(AT_REST),
+            Saved(NEW),
+        ]);
+        table.row(
+            "rename while full".into(),
+            json!({ N: NOTE }),
+            Saves::ByItself,
+            &steps,
+        );
         table.done();
     }
 }

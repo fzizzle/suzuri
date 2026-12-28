@@ -69,7 +69,7 @@ fn text_of(fs: &FakeFs, path: &Path) -> String {
 async fn rename(fs: &FakeFs, store: &Store, old: &Path, new: &Path) {
     let _lock = store.naming(fs).await.unwrap();
     let home = store.home(fs, old).await.unwrap();
-    store.bind(fs, Some(&home), new).await.unwrap();
+    store.bind(fs, Some(&home), new, true).await.unwrap();
 }
 
 /// Of the note.
@@ -891,9 +891,9 @@ async fn a_new_note_has_nothing_of_an_earlier_one(cx: &mut TestAppContext) {
     store.remember(fs, note, OLD).await.unwrap();
     for (index, new) in texts.iter().enumerate().skip(1) {
         // A page of the same note leaves all as it is as long as the file is there.
-        assert_eq!(store.bind(fs, None, note).await.unwrap(), []);
+        assert_eq!(store.bind(fs, None, note, true).await.unwrap(), []);
         crate::store::remove(fs, note).await.unwrap();
-        store.bind(fs, None, note).await.unwrap();
+        store.bind(fs, None, note, true).await.unwrap();
         let kept = store.versions(fs, note).await.unwrap();
         assert!(kept.iter().all(|kept| kept.is_left), "{kept:?}");
         let mut there = kept_texts(fs);
@@ -1286,13 +1286,43 @@ async fn last_look_cleanup_is_not_a_failed_save(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn last_look_no_room_for_the_backup_leaves_the_file_alone(cx: &mut TestAppContext) {
-    let fs = disk(cx, OLD).await;
-    fs.set_cannot_change_places(true);
-    fs.set_read_only_path(STORE.as_ref());
-    let saved = save_page(&fs, &cx.executor(), Some(OLD)).await;
-    assert!(saved.is_err());
-    assert_eq!(text_of(&fs, NOTE.as_ref()), OLD);
+async fn backup_beside_the_note_when_the_store_cannot_be_written(cx: &mut TestAppContext) {
+    for (before, busy) in [(OLD, false), (THEIRS, false), (THEIRS, true)] {
+        for in_place in [true, false] {
+            let fs = disk(cx, before).await;
+            fs.set_cannot_change_places(in_place);
+            let mut locks = Vec::new();
+            if busy {
+                let store = Store::new(STORE.into());
+                let kept = store
+                    .keep(
+                        fs.as_ref(),
+                        NOTE.as_ref(),
+                        OLD.as_bytes(),
+                        None,
+                        Why::GaveWay,
+                    )
+                    .await
+                    .unwrap();
+                let folder = kept.path.parent().unwrap();
+                for lock in [".reading", crate::store::WRITING] {
+                    locks.push(
+                        fs.lock_file(&folder.join(lock), fs::FileLockKind::Exclusive)
+                            .await
+                            .unwrap(),
+                    );
+                }
+            } else {
+                fs.set_read_only_path(STORE.as_ref());
+            }
+            let saved = save_page(&fs, &cx.executor(), Some(OLD)).await.unwrap();
+            assert_eq!(text_of(&fs, NOTE.as_ref()), OURS);
+            if before == THEIRS {
+                assert_eq!(text_of(&fs, &saved.kept.unwrap().path), THEIRS);
+            }
+            assert_eq!(files_beside(&fs), usize::from(before == THEIRS));
+        }
+    }
 }
 
 #[gpui::test]
