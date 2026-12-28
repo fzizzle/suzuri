@@ -268,11 +268,12 @@ impl Talking {
 
         self.handle(Input::End, cx);
         self.view.update(cx, |view, cx| {
-            if view.note().as_ref() != Some(note) {
-                view.close(cx);
-            } else {
-                view.yield_foot(cx);
-            }
+            let unsent = view
+                .unsent
+                .take()
+                .filter(|_| view.note().as_ref() == Some(note));
+            view.close(cx);
+            view.unsent = unsent;
         });
         self.want(note, by, questions, cx);
     }

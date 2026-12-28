@@ -263,7 +263,7 @@ impl TalkView {
     }
 
     /// Unsent words wait under a question field or another tool until it closes.
-    pub(crate) fn yield_foot(&mut self, cx: &mut Context<Self>) {
+    fn yield_foot(&mut self, cx: &mut Context<Self>) {
         if !self.is_talking {
             self.give_question_back(cx);
             self.empty_strip(cx);
