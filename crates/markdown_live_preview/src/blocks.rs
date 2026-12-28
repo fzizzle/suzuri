@@ -278,10 +278,7 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     // the lines come back the moment the editor is focused for editing. The
     // body of a callout, a quote or an embed is part of a page, and keeps its
     // lines as the paragraphs beside it do.
-    let joins_lines = !reveals_source
-        && editor
-            .addon::<LivePreviewAddon>()
-            .is_some_and(|addon| addon.callout.is_none());
+    let joins_lines = !reveals_source && editor.mode().is_full();
     let selection_rows = if still_page::selections_open_source(editor) {
         selection_row_ranges(editor, &snapshot)
     } else {

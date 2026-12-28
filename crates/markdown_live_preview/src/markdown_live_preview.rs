@@ -909,7 +909,7 @@ struct LivePreviewAddon {
     /// source only while `focused`, so the editor reads as a rendered
     /// document until it is clicked into.
     reveal_requires_focus: bool,
-    /// The note that this editor shows an older version of. See [`show_version_of`].
+    /// The source note for an excerpt or an older version. See [`show_version_of`].
     version_of: Option<PathBuf>,
     /// Tracked from the editor's focus events, and only while
     /// `reveal_requires_focus` is set.
@@ -1139,7 +1139,7 @@ pub fn reveal_source_only_while_focused(
     });
 }
 
-/// Draws an older version of `note` as the note is drawn, in an editor that takes no writing.
+/// Draws an excerpt or an older version of `note` in a read-only editor.
 /// Its pictures and links are those of the note, and no source opens at the cursor.
 pub fn show_version_of(editor: &mut Editor, note: PathBuf, cx: &mut Context<Editor>) {
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {

@@ -650,12 +650,13 @@ impl CalloutBodyEditor {
 }
 
 /// A stretch of a page with its own layout, independent of the window's reading mode.
-pub struct PageExcerpt(Entity<Editor>);
+pub struct PageExcerpt(pub(crate) Entity<Editor>);
 
 impl PageExcerpt {
     /// Call during layout of the preceding page, before the excerpt comes into view.
     pub fn prepare(
         note: &Entity<Editor>,
+        path: &std::path::Path,
         source: SharedString,
         width: Pixels,
         window: &mut Window,
@@ -665,7 +666,9 @@ impl PageExcerpt {
         let language = buffer.read(cx).language().cloned()?;
         let registry = buffer.read(cx).language_registry();
         let editor = body_editor(source, Some(language), registry, None, None, window, cx);
-        editor.update(cx, recompute);
+        editor.update(cx, |editor, cx| {
+            crate::show_version_of(editor, path.to_owned(), cx)
+        });
         editor::BlockSpace::prepare_body(&editor, width, window, cx);
         Some(Self(editor))
     }

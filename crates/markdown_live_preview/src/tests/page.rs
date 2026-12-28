@@ -1397,7 +1397,7 @@ async fn test_the_figures_of_a_page_are_the_svg_pictures(cx: &mut TestAppContext
 
 #[gpui::test]
 async fn a_page_beside_the_note_has_its_own_width_and_takes_no_presses(cx: &mut TestAppContext) {
-    const SOURCE: &str = "| Wall | Area | Heat |\n| --- | ---: | ---: |\n| Stone | 18 | 240 |\n| Wool | 4 | 35 |\n\n> [!note]+ Heat and area\n> Each row belongs to one wall.";
+    const SOURCE: &str = "The beam holds\nwith two bolts.\n\n| Wall | Area | Heat |\n| --- | ---: | ---: |\n| Stone | 18 | 240 |\n| Wool | 4 | 35 |\n\n> [!note]+ Heat and area\n> Each row belongs to one wall.\n\n::: {.callout-note}\n## Work\nCheck units.\n:::\n";
     struct Beside {
         excerpt: std::cell::OnceCell<crate::PageExcerpt>,
         width: Cell<Pixels>,
@@ -1416,8 +1416,15 @@ async fn a_page_beside_the_note_has_its_own_width_and_takes_no_presses(cx: &mut 
             let part = self
                 .excerpt
                 .get_or_init(|| {
-                    crate::PageExcerpt::prepare(note, SOURCE.into(), width, window, cx)
-                        .expect("a Markdown note")
+                    crate::PageExcerpt::prepare(
+                        note,
+                        std::path::Path::new("course/walls.qmd"),
+                        SOURCE.into(),
+                        width,
+                        window,
+                        cx,
+                    )
+                    .expect("a Markdown note")
                 })
                 .draw(width, window, cx);
             LayerElements {
@@ -1443,6 +1450,19 @@ async fn a_page_beside_the_note_has_its_own_width_and_takes_no_presses(cx: &mut 
         set_page_layer(editor, LayerOwner::Voice, Some(layer.clone()), cx)
     });
     draw(&mut cx);
+    let body = &layer.excerpt.get().unwrap().0;
+    cx.cx.update(|_, cx| {
+        body.update(cx, |editor, cx| {
+            let map = editor.display_snapshot(cx);
+            let text = map.text_chunks(DisplayRow(0)).collect::<String>();
+            assert!(text.contains("The beam holds\nwith two bolts."), "{text:?}");
+            assert_eq!(
+                crate::links::buffer_base_directory(editor, cx),
+                Some(std::path::PathBuf::from("course"))
+            );
+        })
+    });
+    assert!(cx.cx.debug_bounds("mdlp-callout-title-Work").is_some());
     let at_rest = layer.frames.get();
     cx.executor().advance_clock(Duration::from_millis(300));
     assert_eq!(

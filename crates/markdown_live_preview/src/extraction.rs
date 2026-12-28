@@ -35,11 +35,13 @@ pub(super) fn is_quarto_path(path: &Path) -> bool {
 }
 
 pub(super) fn is_quarto_editor(editor: &Editor, cx: &App) -> bool {
-    if let Some(parent) = editor
-        .addon::<LivePreviewAddon>()
-        .and_then(|addon| addon.callout.as_ref())
-    {
-        return parent.quarto;
+    if let Some(addon) = editor.addon::<LivePreviewAddon>() {
+        if let Some(parent) = &addon.callout {
+            return parent.quarto;
+        }
+        if let Some(path) = &addon.version_of {
+            return is_quarto_path(path);
+        }
     }
     editor
         .buffer()
@@ -47,11 +49,7 @@ pub(super) fn is_quarto_editor(editor: &Editor, cx: &App) -> bool {
         .as_singleton()
         .and_then(|buffer| buffer.read(cx).file().cloned())
         // By its name: the path in the project of a note opened by itself is empty.
-        .is_some_and(|file| {
-            Path::new(file.file_name(cx))
-                .extension()
-                .is_some_and(|extension| extension == QUARTO_EXTENSION)
-        })
+        .is_some_and(|file| is_quarto_path(Path::new(file.file_name(cx))))
 }
 
 pub(super) const QUARTO_EXTENSION: &str = "qmd";

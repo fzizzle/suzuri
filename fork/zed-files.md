@@ -45,6 +45,12 @@ Files: `crates/command_palette/src/everyday_words.rs`, `crates/command_palette/s
 
 ## editor
 
+### No code actions without a provider
+
+An editor without a provider skips the delayed request for code actions. Otherwise an excerpt and each box inside it redraw the window a quarter of a second into the slide.
+
+Files: `crates/editor/src/code_actions.rs` (`refresh_code_actions_for_selection`)
+
 ### Lists of results are for looking
 
 Lists of results are for looking: a folder search, references, diagnostics, bookmarks, git changes and an agent's changes show the files themselves, and typing over them changed notes unnoticed. They are read only unless `edit_in_results` is on (Settings → Suzuri). Typing or pasting over a folder search starts the next search, Enter opens the note with one cursor and nothing selected, and the replace row, undo and restoring a git change work as before because they ask `is_locked` instead of `read_only` (saving asks `capability`, as for a page of reading mode, which `is_locked` counts as locked). A quick fix chosen from its menu works there too. Undo in a list takes back only the list's own last change, not what was written in the notes since. The inline assistant does not open in a read-only editor. Enter held down stays with what had the focus when it was pressed, because its repeats put line breaks into the note it had opened. Dragging selected text, `editor::InsertSnippet` and composing a completion now respect a read-only editor, which upstream's do not. A new view of several files calls `set_is_results_list`
