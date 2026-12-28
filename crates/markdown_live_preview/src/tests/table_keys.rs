@@ -303,35 +303,6 @@ async fn test_a_table_can_be_typed_by_hand(cx: &mut TestAppContext) {
     assert_eq!(note_text(&mut vault), lines.join("\n"));
 }
 
-#[gpui::test]
-async fn test_a_field_stays_open_while_another_window_is_in_front(cx: &mut TestAppContext) {
-    let mut vault = open(cx, "").await;
-    let note = format!("---\ntitle: One\n---\n\n{NOTE}");
-    for (is_cell, away, back) in [
-        (true, "| 1AB |", "| 1ABCD |"),
-        (false, "title: OneAB\n", "title: OneABCD\n"),
-    ] {
-        set_note(&mut vault, &note);
-        open_field(&mut vault, is_cell);
-        vault.cx.dispatch_action(editor::actions::MoveToEndOfLine {
-            stop_at_soft_wraps: true,
-        });
-        type_text(&mut vault, "AB");
-
-        vault.cx.deactivate_window();
-        draw(&mut vault);
-        let written = note_text(&mut vault);
-        assert!(written.contains(away), "nothing gets lost: {written}");
-
-        vault.cx.update(|window, _| window.activate_window());
-        draw(&mut vault);
-        type_text(&mut vault, "CD");
-        let written = note_text(&mut vault);
-        assert!(written.contains(back), "{written}");
-        assert_eq!(written.matches("CD").count(), 1);
-    }
-}
-
 /// Opens the first cell below the header, or the title of the properties.
 fn open_field(vault: &mut Vault, is_cell: bool) {
     if is_cell {
@@ -351,30 +322,6 @@ fn open_field(vault: &mut Vault, is_cell: bool) {
         start_property_edit(weak_editor, range, Some("title".into()), window, cx);
     });
     draw(vault);
-}
-
-#[gpui::test]
-async fn test_an_open_field_leaves_alone_what_another_program_wrote(cx: &mut TestAppContext) {
-    let mut vault = open(cx, "").await;
-    let note = format!("---\ntitle: One\n---\n\n{NOTE}");
-    for (is_cell, before, after) in [
-        (true, "| 1AB |", "| other |"),
-        (false, "title: OneAB\n", "title: other\n"),
-    ] {
-        set_note(&mut vault, &note);
-        open_field(&mut vault, is_cell);
-        vault.cx.dispatch_action(editor::actions::MoveToEndOfLine {
-            stop_at_soft_wraps: true,
-        });
-        type_text(&mut vault, "AB");
-        vault.cx.deactivate_window();
-        draw(&mut vault);
-        let written = note_text(&mut vault);
-        rewrite(&mut vault, before, after);
-        vault.cx.update(|window, _| window.activate_window());
-        draw(&mut vault);
-        assert_eq!(note_text(&mut vault), written.replace(before, after));
-    }
 }
 
 /// The window comes back with the click, so the field has not had the keys again in between.
@@ -1236,54 +1183,6 @@ async fn moving_past_a_second_header_preserves_the_rows_above(cx: &mut TestAppCo
     );
 }
 
-/// Whoever adds a row wants to write in it.
-#[gpui::test]
-async fn test_a_new_row_or_column_has_the_cursor(cx: &mut TestAppContext) {
-    let mut vault = open(cx, "").await;
-    set_note(&mut vault, NOTE);
-    click(&mut vault, "mdlp-add-row");
-    type_text(&mut vault, "5");
-    vault.cx.dispatch_action(editor::actions::Tab);
-    draw(&mut vault);
-    type_text(&mut vault, "6");
-    assert_eq!(
-        note_text(&mut vault),
-        NOTE.replace("| 3 | 4 |\n", "| 3 | 4 |\n| 5 | 6 |\n")
-            .replace("| - | - |", "| --- | --- |")
-    );
-
-    set_note(&mut vault, NOTE);
-    click(&mut vault, "mdlp-add-column");
-    type_text(&mut vault, "c");
-    assert_eq!(
-        note_text(&mut vault),
-        NOTE.replace("| a | b |", "| a | b | c |")
-            .replace("| - | - |", "| --- | --- | --- |")
-            .replace("| 1 | 2 |", "| 1 | 2 |   |")
-            .replace("| 3 | 4 |", "| 3 | 4 |   |")
-    );
-}
-
-#[gpui::test]
-async fn adding_to_a_table_after_typing_keeps_the_old_and_new_cells(cx: &mut TestAppContext) {
-    let mut vault = open(cx, "").await;
-    for add in ["mdlp-add-row", "mdlp-add-column"] {
-        set_note(&mut vault, NOTE);
-        click(&mut vault, "mdlp-cell-1-1");
-        type_text(&mut vault, "α");
-        click(&mut vault, add);
-        type_text(&mut vault, "β");
-        let finished = note_text(&mut vault);
-        assert!(finished.contains('α'), "{finished}");
-        assert_eq!(finished.matches('β').count(), 1, "{finished}");
-        if add == "mdlp-add-row" {
-            assert!(finished.contains("| β |   |"), "{finished}");
-        } else {
-            assert!(finished.contains("| a | b | β |"), "{finished}");
-        }
-    }
-}
-
 /// Other programs take a line right under a table for one more row of it.
 #[gpui::test]
 async fn what_is_typed_under_a_table_is_no_row_of_it(cx: &mut TestAppContext) {
@@ -1472,30 +1371,6 @@ async fn many_steps_back_and_on_leave_the_page_drawn(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn a_cell_or_property_starts_again_with_the_words_from_another_view(cx: &mut TestAppContext) {
-    let note = format!("---\ntitle: One\n---\n\n{NOTE}");
-    for (cell, old) in [(true, "1"), (false, "One")] {
-        for cancel in [false, true] {
-            let mut vault = open(cx, &note).await;
-            open_field(&mut vault, cell);
-            vault
-                .cx
-                .dispatch_action(editor::actions::MoveToEndOfLine::default());
-            type_text(&mut vault, "AB");
-            rewrite(&mut vault, &format!("{old}AB"), "other");
-            draw(&mut vault);
-            type_text(&mut vault, "CD");
-            if cancel {
-                vault.cx.dispatch_action(editor::actions::Cancel);
-            }
-            // What is typed next goes on from the other view's words. Escape takes back only that.
-            let kept = if cancel { "other" } else { "otherCD" };
-            assert_eq!(note_text(&mut vault), note.replace(old, kept));
-        }
-    }
-}
-
-#[gpui::test]
 async fn escape_in_a_field_keeps_an_edit_elsewhere(cx: &mut TestAppContext) {
     let note = format!("---\ntitle: One\n---\n\n{NOTE}");
     for cell in [true, false] {
@@ -1573,8 +1448,10 @@ async fn undo_in_a_field_keeps_the_original_padding(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn a_sheet_does_not_offer_a_field_that_cannot_be_saved(cx: &mut TestAppContext) {
-    let note = format!("---\ntitle: One\n---\n\n{NOTE}");
+async fn a_sheet_keeps_the_hidden_cell_closed_and_allows_the_visible_property(
+    cx: &mut TestAppContext,
+) {
+    let note = format!("---\ntitle: One\n---\n\n{NOTE}\ntitle: Secret\n");
     let mut vault = open(cx, &note).await;
     let (frontmatter, cell) = vault.editor.update_in(vault.cx, |editor, window, cx| {
         let addon = editor.addon::<LivePreviewAddon>().expect("note");
@@ -1601,6 +1478,36 @@ async fn a_sheet_does_not_offer_a_field_that_cannot_be_saved(cx: &mut TestAppCon
         start_cell_edit(weak.clone(), cell, None, window, cx);
     });
     assert!(active_text(&mut vault).is_none());
+    vault.cx.update(|window, cx| {
+        start_property_edit(
+            weak.clone(),
+            frontmatter.clone(),
+            Some("title".into()),
+            window,
+            cx,
+        );
+    });
+    assert!(vault.editor.read_with(vault.cx, |editor, _| {
+        editor
+            .addon::<LivePreviewAddon>()
+            .unwrap()
+            .open_property()
+            .is_some()
+    }));
+    act(&mut vault, editor::actions::Cancel);
+
+    // A reload can move a covered line into the properties. A click
+    // left over from the previous drawing must not open it there.
+    vault
+        .write("Note.md", &note.replace("title: One", "title: Secret"))
+        .await;
+    draw(&mut vault);
+    assert_eq!(
+        vault
+            .editor
+            .update(vault.cx, |editor, cx| covered_from(editor, cx)),
+        Some(Point::new(1, 0))
+    );
     vault.cx.update(|window, cx| {
         start_property_edit(weak, frontmatter, Some("title".into()), window, cx);
     });

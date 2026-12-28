@@ -38,6 +38,7 @@ sha2.workspace = true
 similar.workspace = true
 smol.workspace = true
 suzuri_claude.workspace = true
+suzuri_note_text.workspace = true
 suzuri_voice_helper.workspace = true
 util.workspace = true
 uuid.workspace = true

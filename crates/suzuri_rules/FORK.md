@@ -33,7 +33,9 @@ It is not compiled on a Mac, whose keys are others.
 `src/tests/page_stays.rs` is the table of the page: the everyday notes with what happens to a note, and
 each way in which the page once moved. After each step it asks that the text one looks at stood in one
 place in every frame until the page came to rest, five seconds later at the latest; that what is around
-it is where it was before the step; and that a page at rest is laid out once for a frame. `STILL_MOVES`
+it is where it was before the step; and that a page at rest is laid out once for a frame. The page may
+scroll only for a cursor whose line is not whole in sight, and only as far as shows that line: the table
+works out how far that is, and what goes beyond it is a move. `STILL_MOVES`
 holds what still moves and why, and a row that stays leaves it, or the test fails. Each step prints a
 line of what its frames took (`editor::page_counts`, built only for tests): layouts, widgets that got
 another height during one, widgets that were not yet as high in the first frame as in the last, late

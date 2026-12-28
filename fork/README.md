@@ -8,7 +8,7 @@
 | `suzuri_kept`, `suzuri_disk_changes`, `suzuri_sync` | Safe saving, changes from elsewhere, git sync |
 | `suzuri_study`, `suzuri_asked`, `suzuri_lines` | Looks at a formula, asking what a sign is, your own line first |
 | `suzuri_clock`, `suzuri_stand`, `suzuri_paper` | Practice exam, one step in large type, sheet to print |
-| `suzuri_line`, `suzuri_notes`, `suzuri_recent_files`, `note_graph` | Finding notes, exercises and commands |
+| `suzuri_line`, `suzuri_note_text`, `suzuri_notes`, `suzuri_recent_files`, `note_graph` | Finding notes, exercises and commands; reading note text |
 | `suzuri_voice`, `suzuri_voice_ui`, `suzuri_voice_helper`, `suzuri_claude` | Talking with Claude about a note |
 | `suzuri_lamp`, `suzuri_evening` | Light of the page, Good Night |
 | `pdf_viewer`, `typeset_preview`, `json_canvas` | Other files beside a note |
@@ -186,6 +186,10 @@ code; `SUZURI` marks our changes in Zed's files. When you have understood it, ad
 **`crates/suzuri_migration/FORK.md`**
 
 - Own config and data folders, separate from Zed's
+
+**`crates/suzuri_note_text/FORK.md`**
+
+- Properties at the head of a note
 
 **`crates/suzuri_notes/FORK.md`**
 

@@ -105,6 +105,7 @@ enum Way {
     Save,
     Blur,
     OtherWords,
+    OtherWordsEscape,
     RemoveRow,
     RemoveBlock,
     Split,
@@ -190,6 +191,7 @@ impl Way {
         match self {
             Click => false,
             DiskName => place == Field(Value),
+            OtherWordsEscape => matches!(place, Field(Cell) | EmptyCell | Field(Value)),
             DiskBefore | DiskWords | DiskRow | DiskBlock | OtherExam | OtherPaper | CloseWindow
             | Quit => true,
             EraseBelow => place == Field(Cell),
@@ -258,6 +260,16 @@ async fn tab_in_properties_keeps_the_visit_as_one_undo_step(cx: &mut TestAppCont
         let open = after.field.as_ref().map(|(text, _)| text.as_str());
         if open != to {
             faults.push(format!("{field} {key} reached {open:?}, wanted {to:?}"));
+        }
+        if to.is_none() {
+            desk.one_key("z");
+            assert_eq!(desk.see().text, wanted);
+            let notices = desk.workspace.read_with(&desk.cx, |workspace, _| {
+                workspace.notification_views().len()
+            });
+            if notices != 1 {
+                faults.push(format!("{field} {key} then z: {notices} messages"));
+            }
         }
         desk.one_key("ctrl-z");
         let undone = desk.see().text;
@@ -689,10 +701,10 @@ fn after(case: Case<'_>, expected: &str) -> String {
         TextBelow => expected.replace("\nTop.", "\nzx\n\nTop."),
         ShortRow => expected.replacen("\n\n##", "\n\n zx\n\n##", 1),
         CloseTab | CloseWindow | Quit | OtherExam | OtherPaper | Lock | FileLock | Exam | Read
-        | LateLock => expected.to_owned(),
+        | LateLock | DiskRow | RemoveRow => expected.to_owned(),
         Split => expected.replacen("---\n\nTop.", "---\nzx\n\nTop.", 1),
         MenuOnWords => expected.replace("Top.", "Top.zx"),
-        DiskRow | DiskBlock | DiskName | RemoveRow | RemoveBlock => format!("{expected}zx"),
+        DiskBlock | DiskName | RemoveBlock => format!("{expected}zx"),
         OtherField | ListClick | ListValue => {
             let target = if cell || way == ListValue {
                 "Rods"
@@ -729,7 +741,8 @@ fn after(case: Case<'_>, expected: &str) -> String {
         DiskBefore | Save | Blur | OtherSheet => expected.replacen("j", "jzx", 1),
         DiskWords | OtherWords => expected.replacen("fresh", "freshzx", 1),
         MenuCopy | F7Below | Last | ReadTwice | Ask | FocusAway | Line | MenuOnCell
-        | MenuOnPicture | ListF7 | ListF9 | ListRead | Sheet | Source | Enter | Escape => after,
+        | MenuOnPicture | ListF7 | ListF9 | ListRead | Sheet | Source | Enter | Escape
+        | OtherWordsEscape => after,
     }
 }
 
@@ -841,6 +854,20 @@ async fn check_cursor(cx: &mut TestAppContext, place: Place, note: &str, before:
                 };
                 wanted.insert_str(next, "zx");
             }
+        }
+        if way == CloseTab {
+            desk.cx.run_until_parked();
+            assert!(
+                desk.workspace.read_with(&desk.cx, |workspace, cx| {
+                    workspace.active_item(cx).is_none()
+                }),
+                "{place:?} CloseTab: tab stayed open"
+            );
+            assert_eq!(
+                file(&desk.fs).await,
+                wanted,
+                "{place:?} CloseTab: not saved before closing"
+            );
         }
         wait(SETTLED, &desk.cx);
         let saved = file(&desk.fs).await;

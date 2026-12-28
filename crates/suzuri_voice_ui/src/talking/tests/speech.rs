@@ -1632,6 +1632,119 @@ async fn test_ending_closes_everything(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn only_the_words_that_never_reached_the_partner_are_left(cx: &mut TestAppContext) {
+    use suzuri_voice::talk::Input;
+    let mut desk = Desk::aloud(cx).await;
+    for (sent, more, left) in [
+        (true, "Why is this? Stop listening.", None),
+        (
+            true,
+            "Why is this? Okay. Stop listening.",
+            Some("Not sent: Okay."),
+        ),
+        (
+            false,
+            "Why is this? Stop listening.",
+            Some("Not sent: Why is this?"),
+        ),
+        (
+            false,
+            "Why is this? And this? Stop listening.",
+            Some("Not sent: Why is this? And this?"),
+        ),
+    ] {
+        let previous = desk.questions();
+        desk.start_aloud();
+        for (text, goes_on) in [("Why is this?", false), (more, true)] {
+            desk.driver().update(desk.cx, |talk, cx| {
+                talk.handle(Input::SpeechStarted, cx);
+                talk.handle(
+                    Input::Heard {
+                        text: text.into(),
+                        language: Language::English,
+                        goes_on,
+                    },
+                    cx,
+                );
+            });
+            if sent || goes_on {
+                desk.wait(1);
+            }
+        }
+        assert_eq!(desk.questions(), previous + usize::from(sent));
+        assert!(!desk.is_talking());
+        assert_eq!(desk.detail().as_deref(), left, "{more}");
+    }
+}
+
+#[gpui::test]
+async fn test_the_question_field_leaves_the_words_that_were_not_sent(cx: &mut TestAppContext) {
+    let mut desk = Desk::aloud(cx).await;
+    let understanding = desk.outside.borrow().speech.understanding.clone();
+    desk.start_aloud();
+    lock(&understanding).text = Some("The load is ten. Stop listening.");
+    desk.speak_a_sentence();
+    desk.be_quiet_until("the talk ends", |desk| !desk.is_talking());
+    let left = desk.detail();
+    assert_eq!(left.as_deref(), Some("Not sent: The load is ten."));
+
+    desk.cx.dispatch_action(crate::WriteQuestion);
+    draw(desk.cx);
+    desk.cx.simulate_input("Why?");
+    assert_eq!(desk.draft(), "Why?");
+    assert_eq!(desk.detail(), left);
+
+    // The words are on the page again when the field has gone.
+    desk.cx.dispatch_action(menu::Cancel);
+    desk.wait_a_moment();
+    assert!(desk.cx.debug_bounds("unsent-text").is_some());
+}
+
+#[gpui::test]
+async fn test_saying_goodbye_closes_the_microphone_and_keeps_the_talk(cx: &mut TestAppContext) {
+    let mut desk = Desk::aloud(cx).await;
+    let understanding = desk.outside.borrow().speech.understanding.clone();
+    let sentence = "The heat goes through the plate and leaves on both of its faces at once.";
+    for (moment, kept) in [
+        (State::Listening, 1),
+        // Nothing of an answer was heard, so there is nothing more to keep.
+        (State::Thinking, 1),
+        (State::Speaking, 2),
+    ] {
+        lock(&understanding).text = None;
+        desk.start_aloud();
+        desk.ask_aloud();
+        match moment {
+            State::Listening => {
+                desk.answer("It leaves there.\n");
+                desk.listen_until_shown("It leaves there.");
+                desk.be_quiet_until("it listens again", |desk| {
+                    desk.talk_state() == Some(State::Listening)
+                });
+            }
+            State::Speaking => {
+                desk.answer(&format!("{sentence}\n"));
+                desk.listen_until_shown(sentence);
+            }
+            _ => {}
+        }
+        assert_eq!(desk.talk_state(), Some(moment));
+
+        lock(&understanding).text = Some("The load is ten. Ok, stop listening please.");
+        desk.speak_a_sentence();
+        desk.be_quiet_until("the talk ends", |desk| !desk.is_talking());
+        assert_eq!(
+            desk.detail().as_deref(),
+            Some("Not sent: The load is ten. Ok,"),
+            "{moment:?}"
+        );
+        desk.everything_ends();
+        let stored = desk.stored("Cooling.md").expect("the talk is kept");
+        assert_eq!(stored.turns.len(), kept, "{moment:?}");
+    }
+}
+
+#[gpui::test]
 async fn test_the_page_is_drawn_only_while_something_on_it_moves(cx: &mut TestAppContext) {
     let mut desk = Desk::aloud(cx).await;
     desk.start_aloud();

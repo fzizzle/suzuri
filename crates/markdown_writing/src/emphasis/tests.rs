@@ -50,6 +50,10 @@ fn text_becomes_bold_and_the_same_key_takes_it_off() {
         ("«one\ntwo»", "**«one\ntwo»**"),
         ("## A tiˇtle", "## A **tiˇtle**"),
         ("«`code` and text»", "**«`code` and text»**"),
+        (
+            "Intro\n\n---\na «word» here\n---\n",
+            "Intro\n\n---\na **«word»** here\n---\n",
+        ),
     ] {
         assert_eq!(bold(plain), emphasized);
         assert_eq!(bold(emphasized), plain);
@@ -168,6 +172,7 @@ fn nothing_is_written_where_it_would_not_be_bold() {
         "```\nˇ",
         "```\n«code»\n```",
         "---\ntitle: noˇte\n---\n",
+        "+++\ntitle = \"noˇte\"\n+++\n",
         "[label](http://exˇample.org)",
         "![piˇcture](a.png)",
         "![[picˇture.png]]",

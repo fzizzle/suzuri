@@ -1,7 +1,7 @@
 //! A callout or quote as it is drawn, with a body that is an editor of its own.
 
 use crate::{
-    LivePreviewAddon, aim, attach_live_preview,
+    LivePreviewAddon, aim, attach_live_preview, beside,
     callout_text::{CalloutKind, quote_line_prefix_len},
     callout_title::{self, CalloutTitle},
     clicked_in_sight, column,
@@ -14,7 +14,10 @@ use crate::{
     title_press::DrawnTitle,
 };
 use collections::HashMap;
-use editor::{Editor, EditorEvent, EditorMode, display_map::RenderBlock};
+use editor::{
+    Editor, EditorEvent, EditorMode,
+    display_map::{BlockId, RenderBlock},
+};
 use gpui::{
     App, AppContext as _, Context, ElementId, Entity, EntityId, Focusable as _, IntoElement,
     MouseButton, MouseDownEvent, RetainAllImageCache, SharedString, TextStyleRefinement,
@@ -208,6 +211,7 @@ pub(super) fn render_callout_block(
                 body.as_ref().map(|body| &body.body),
                 Some((drawn_title, range.clone())),
                 &editor,
+                block_cx.block_id,
             ))
             .pl(gutter_width)
             .w(width)
@@ -316,6 +320,7 @@ pub(super) fn render_quote_block(
                 body.as_ref().map(|body| &body.body),
                 None,
                 &editor,
+                block_cx.block_id,
             ))
             .pl(gutter_width)
             .w(max_width)
@@ -349,6 +354,7 @@ fn aim_beside(
     body: Option<&Arc<CalloutBody>>,
     title: Option<(DrawnTitle, Range<Anchor>)>,
     editor: &WeakEntity<Editor>,
+    block: BlockId,
 ) -> impl IntoElement {
     let body = body.cloned();
     let editor = editor.clone();
@@ -370,24 +376,34 @@ fn aim_beside(
                 }
                 let text = body.as_ref().and_then(|body| {
                     let state = body.state.lock();
-                    let drawn = state.editor.as_ref()?.read(cx).drawn_text()?;
-                    Some((drawn, state.parent.clone()))
+                    Some(state.editor.as_ref()?.read(cx).drawn_text()?.bounds())
                 });
                 if let Some((title, range)) = &title
-                    && text
-                        .as_ref()
-                        .is_none_or(|(drawn, _)| event.position.y < drawn.bounds().top())
+                    && text.is_none_or(|text| event.position.y < text.top())
                 {
                     return title.aim(&editor, range, event, window, cx);
                 }
-                let place = text
-                    .and_then(|(drawn, parent)| place_beside(&drawn, &parent, event.position, cx));
-                if let Some(place) = place {
-                    editor
-                        .update(cx, |editor, _| editor.aim_press(event.position, place))
-                        // The editor was closed.
-                        .ok();
-                }
+                // The text has a mouse of its own.
+                let Some(text) = text.filter(|text| !text.contains(&event.position)) else {
+                    return;
+                };
+                let BlockId::Custom(widget) = block else {
+                    return;
+                };
+                editor
+                    .update(cx, |editor, cx| {
+                        let at = event.position;
+                        let is_start = at.x < text.left();
+                        let place = beside::find_widget(editor, widget).and_then(|applied| {
+                            page::end_of_line(cx.entity_id(), editor, applied, at.y, is_start, cx)
+                        });
+                        if let Some(place) = place {
+                            let snapshot = editor.buffer().read(cx).snapshot(cx);
+                            editor.aim_press(at, snapshot.anchor_before(place));
+                        }
+                    })
+                    // The editor was closed.
+                    .ok();
             })
         },
     )
@@ -395,37 +411,6 @@ fn aim_beside(
     .top_0()
     .left_0()
     .size_full()
-}
-
-/// The start of the line beside `position`, or its end when that is on the right. `None` in the
-/// text, which has a mouse of its own.
-fn place_beside(
-    drawn: &editor::DrawnText,
-    parent: &CalloutParent,
-    position: gpui::Point<gpui::Pixels>,
-    cx: &App,
-) -> Option<Anchor> {
-    let bounds = drawn.bounds();
-    if bounds.contains(&position) {
-        return None;
-    }
-    let last_line = bounds.bottom() - gpui::px(1.);
-    let row = drawn.row_at(position.y.min(last_line).max(bounds.top()))?;
-    let map = &drawn.snapshot().display_snapshot;
-    let column = if position.x < bounds.left() {
-        0
-    } else {
-        map.line_len(row)
-    };
-    let point = editor::DisplayPoint::new(row, column).to_point(map);
-    let snapshot = parent
-        .editor
-        .upgrade()?
-        .read(cx)
-        .buffer()
-        .read(cx)
-        .snapshot(cx);
-    Some(snapshot.anchor_before(parent.position(point, &snapshot)))
 }
 
 /// How positions inside a body editor map back into the enclosing editor.

@@ -408,20 +408,10 @@ pub fn note_excerpt(source: &str, subpath: Option<&str>) -> String {
 }
 
 fn strip_frontmatter(source: &str) -> &str {
-    let Some(rest) = source
-        .strip_prefix("---\n")
-        .or_else(|| source.strip_prefix("---\r\n"))
-    else {
-        return source;
-    };
-    let mut offset = 0;
-    for line in rest.split_inclusive('\n') {
-        offset += line.len();
-        if line.trim_end() == "---" {
-            return rest[offset..].trim_start_matches(['\r', '\n']);
-        }
+    match suzuri_note_text::properties(source) {
+        Some(range) => source[range.end..].trim_start_matches(['\r', '\n']),
+        None => source,
     }
-    source
 }
 
 #[cfg(test)]

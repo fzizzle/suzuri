@@ -502,7 +502,7 @@ impl Line<'_> {
 
 impl<'a> Reader<'a> {
     fn read(&mut self) {
-        let body = without_properties(self.text);
+        let body = suzuri_note_text::without_properties(self.text);
         let mut start = self.text.len() - body.len();
         let mut lines = Vec::new();
         for line in body.split_inclusive('\n') {
@@ -742,21 +742,6 @@ fn hidden_until(line: &str) -> Option<&'static str> {
     } else {
         None
     }
-}
-
-fn without_properties(text: &str) -> &str {
-    let mut lines = text.split_inclusive('\n');
-    if lines.next().is_none_or(|line| line.trim_end() != "---") {
-        return text;
-    }
-    let mut end = text.len() - lines.clone().map(str::len).sum::<usize>();
-    for line in lines {
-        end += line.len();
-        if line.trim_end() == "---" {
-            return text.get(end..).unwrap_or_default();
-        }
-    }
-    text
 }
 
 fn heading_level(line: &str) -> Option<usize> {

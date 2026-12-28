@@ -9,7 +9,6 @@ mod sound_troubles;
 
 use super::*;
 use pretty_assertions::assert_eq;
-use rand::{Rng as _, SeedableRng as _, rngs::StdRng};
 
 /// What has to be true whatever happens. Every test looks at it.
 #[derive(Debug, Default)]
@@ -254,6 +253,7 @@ impl Script {
     fn lines(&mut self, outputs: Vec<Output>) -> Vec<String> {
         for output in &outputs {
             match output {
+                Output::Ask { turn, .. } => self.talk.sent(*turn),
                 Output::Say { id, .. } => self.to_say.push_back(*id),
                 Output::StopSound => self.to_say.clear(),
                 _ => {}
@@ -406,7 +406,13 @@ fn line(output: &Output) -> String {
             let cut = if turn.cut { " (cut)" } else { "" };
             format!("keep{cut}: {} -> {}", turn.question, all(&turn.answer))
         }
-        Output::End(ending) => format!("end: {:?}, {}", ending.reason, ending.questions),
+        Output::End(ending) => {
+            let mut line = format!("end: {:?}, {}", ending.reason, ending.questions);
+            if let Some(said) = &ending.not_sent {
+                line.push_str(&format!(" (not sent: {said})"));
+            }
+            line
+        }
     }
 }
 

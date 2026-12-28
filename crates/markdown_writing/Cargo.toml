@@ -19,6 +19,7 @@ language.workspace = true
 multi_buffer.workspace = true
 pulldown-cmark.workspace = true
 settings.workspace = true
+suzuri_note_text.workspace = true
 ui.workspace = true
 util.workspace = true
 workspace.workspace = true

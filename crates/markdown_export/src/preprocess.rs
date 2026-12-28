@@ -171,28 +171,10 @@ struct Source<'a> {
 /// block survives: an embedded note's frontmatter is metadata about that note
 /// and has no meaning in the middle of another document.
 fn split_frontmatter(text: &str) -> (Option<&str>, &str) {
-    let fence = if text.starts_with("---\n") || text.starts_with("---\r\n") {
-        "---"
-    } else if text.starts_with("+++\n") || text.starts_with("+++\r\n") {
-        "+++"
-    } else {
-        return (None, text);
-    };
-
-    let mut offset = 0;
-    let mut lines = text.split_inclusive('\n');
-    let Some(opener) = lines.next() else {
-        return (None, text);
-    };
-    offset += opener.len();
-    for line in lines {
-        let trimmed = line.trim_end();
-        offset += line.len();
-        if trimmed == fence || (fence == "---" && trimmed == "...") {
-            return (Some(&text[..offset]), &text[offset..]);
-        }
+    match suzuri_note_text::properties(text) {
+        Some(range) => (Some(&text[range.clone()]), &text[range.end..]),
+        None => (None, text),
     }
-    (None, text)
 }
 
 fn convert_body(body: &str, source: &Source, state: &mut State) -> String {

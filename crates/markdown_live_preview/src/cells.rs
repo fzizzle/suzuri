@@ -119,7 +119,7 @@ pub(super) fn start_cell_edit(
         });
         return;
     }
-    if !field_source::begin(&main_editor, cx) {
+    if !field_source::begin(&main_editor, cell_range.start, cx) {
         return;
     }
 
@@ -598,7 +598,15 @@ fn empty_cells(
     cx: &mut App,
 ) -> Option<Result<text::TransactionId, field_source::Refusal>> {
     weak_editor.upgrade()?.update(cx, |editor, cx| {
-        let (grid_rows, columns, structure) = selected_cells_in_table(editor, cx)?;
+        let Some((grid_rows, columns, structure)) = selected_cells_in_table(editor, cx) else {
+            // Reading can have taken the selection since a letter was typed.
+            if asks == Asks::Field
+                && let Some(reason) = field_source::refusal(editor, asks, cx)
+            {
+                field_source::explain(editor, reason, cx);
+            }
+            return None;
+        };
         let snapshot = editor.buffer().read(cx).snapshot(cx);
         let edits = grid_rows
             .flat_map(|grid_row| columns.clone().map(move |column| (grid_row, column)))
@@ -680,6 +688,14 @@ pub(super) fn type_over_selected_cells(
     keys::selection_changed(editor, cx);
     if keys::in_note(editor) {
         return false;
+    }
+    if matches!(keys::at(editor), KeysAt::Nowhere) && text.is_some_and(|text| !text.is_empty()) {
+        field_source::say(
+            editor,
+            Some("Click where you want to type.".into()),
+            false,
+            cx,
+        );
     }
     let first = selected_cells_in_table(editor, cx).and_then(|(rows, columns, structure)| {
         structure

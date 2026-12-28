@@ -415,6 +415,20 @@ pub(super) fn undone_after_another_program() -> Row {
     }
 }
 
+/// It once took minutes until the stand had read it.
+pub(super) fn stand_over_a_long_sentence() -> Row {
+    Row {
+        what: "the stand over a sentence with hundreds of formulas".into(),
+        seed: 18873,
+        note: "What is it?\n\n### Step 1: So\n\nFirst.\n\n### Answer\n\n".to_owned()
+            + &"a long line with $x$ and more, ".repeat(645)
+            + "\n",
+        steps: watched([Step::Stand].into_iter()),
+        parses_late: false,
+        writes: "",
+    }
+}
+
 /// This one was never made shorter.
 pub(super) fn in_a_random_run() -> Row {
     let run = run_of(5053);
