@@ -10,7 +10,7 @@ use collections::{HashMap, HashSet};
 
 use editor::{
     DisplayPoint, Editor, EditorEvent, SavedSheet, SelectionEffects, Spot,
-    display_map::{Concealment, DisplayRow, DisplaySnapshot, ToDisplayPoint as _},
+    display_map::{Concealment, DisplayRow, ToDisplayPoint as _},
     scroll::{Autoscroll, AutoscrollStrategy},
 };
 use gpui::{
@@ -75,15 +75,6 @@ impl LastPiece {
             cursor: selection.range(),
         }
     }
-}
-
-/// The piece uncovered last, as it was scrolled into view. It can grow after
-/// that: a widget has the height it was estimated at until it has been drawn,
-/// and a figure until its file has been read.
-pub(crate) struct UncoveredPiece {
-    cursor: Anchor,
-    height: f64,
-    scroll_top: f64,
 }
 
 /// Whether everything showing stays drawn, wherever the cursor is.
@@ -226,7 +217,6 @@ pub(crate) fn register(
                 }
             }
             EditorEvent::SelectionsChanged { .. } => follow_selections(editor, window, cx),
-            EditorEvent::ScrollPositionChanged { .. } => leave_piece_when_scrolled(editor, cx),
             _ => {}
         },
     ));
@@ -493,7 +483,7 @@ pub fn uncover_next(editor: &mut Editor, window: &mut Window, cx: &mut Context<E
         remember(editor, sheet.as_ref(), window, cx);
     }
     set_sheet(editor, sheet, last_piece, cx);
-    scroll_to_piece(editor, window, cx);
+    hold_piece(editor, cx);
     true
 }
 
@@ -584,9 +574,7 @@ fn put_sheet_away(editor: &mut Editor, window: &Window, cx: &mut Context<Editor>
     if lift_sheet(editor, window, cx) {
         return;
     }
-    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-        addon.uncovered_piece = None;
-    }
+    editor.release_hold::<Sheet>();
     if editor
         .addon::<LivePreviewAddon>()
         .is_some_and(|addon| addon.last_piece.is_some())
@@ -640,8 +628,8 @@ fn set_sheet(
     // Whoever lays or lifts one has the last word over what waits to come back.
     addon.sheet_aside = None;
     addon.last_piece = last_piece;
-    addon.uncovered_piece = None;
     let markers = addon.markers.clone();
+    editor.release_hold::<Sheet>();
     apply_heading_line_styles(editor, markers.as_deref(), cx);
     apply_decorations(editor, cx);
     ask_again::sheet_changed(editor, cx);
@@ -710,10 +698,10 @@ fn carry_sheet(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor
         return;
     }
     let new = editor.buffer().read(cx).snapshot(cx);
+    editor.release_hold::<Sheet>();
     let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
         return;
     };
-    addon.uncovered_piece = None;
     // A program can empty a note to write it again a moment later. All of it is covered until
     // then, and what comes next is held against the text from before.
     if new.text().trim().is_empty() {
@@ -1160,12 +1148,6 @@ fn follow_selections(editor: &mut Editor, window: &mut Window, cx: &mut Context<
         // Coming back to the last piece is not uncovering it.
         addon.last_piece = None;
     }
-    let cursor = editor.selections.newest_anchor().head();
-    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-        addon
-            .uncovered_piece
-            .take_if(|piece| piece.cursor != cursor);
-    }
     // A note that is written again puts its cursor back before the sheet has been carried over, and
     // until then its boundary is in a text that is gone. No reader has jumped.
     if is_behind(editor, cx) && is_text_from_elsewhere(editor, cx) {
@@ -1323,85 +1305,36 @@ fn keep_selections_before(
     });
 }
 
-/// Scrolls as little as it takes to show the piece the cursor starts, which
-/// is the last thing on the page. One taller than the window shows its top.
-/// On a page that is read, what lies over its edges stays there, while it gives
-/// way to the cursor of somebody who writes.
-fn scroll_to_piece(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
-    let Some(visible_rows) = editor.visible_line_count() else {
-        return;
-    };
-    let snapshot = editor.display_snapshot(cx);
-    let Range {
-        start: top,
-        end: bottom,
-    } = piece_at_cursor(editor, &snapshot);
-    let mut position = editor.scroll_position(cx);
-    let scrolled = snapshot.visual_y_for_row(position.y);
-    let (mut lowest, mut highest) = (bottom - visible_rows, top);
-    if reading::is_reading(editor) {
-        let line_height = reading::line_height(editor, window, cx);
-        let top_row = snapshot.row_for_visual_y(top);
-        let covered = question_strip::covered_at(editor, top_row, line_height, cx);
-        highest -= f64::from(covered / line_height);
-        lowest += f64::from(page_layer::covered_foot(editor) / line_height);
-    }
-    let target = scrolled.max(lowest).min(highest).max(0.);
-    if target != scrolled {
-        position.y = snapshot.row_for_visual_y(target);
-        editor.set_scroll_position(position, window, cx);
-    }
-    let piece = UncoveredPiece {
-        cursor: editor.selections.newest_anchor().head(),
-        height: bottom - top,
-        scroll_top: editor.scroll_position(cx).y,
-    };
-    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-        addon.uncovered_piece = Some(piece);
-    }
-}
-
-/// From the row of the cursor to the end of the page.
-fn piece_at_cursor(editor: &Editor, snapshot: &DisplaySnapshot) -> Range<f64> {
-    let row = editor
-        .selections
-        .newest::<Point>(snapshot)
-        .head()
-        .to_display_point(snapshot)
-        .row();
-    let bottom = snapshot.visual_y_for_row(f64::from(snapshot.max_point().row().0) + 1.0);
-    snapshot.visual_y_for_row(f64::from(row.0))..bottom
-}
-
-/// Scrolls again when the piece has another height than it had when it was
-/// scrolled into view. What is above it can change as the reader likes, as
-/// when a callout there is opened. Call it while a frame is drawn, once the widgets are
-/// measured: nothing tells of a widget that gets another height there.
-pub(crate) fn keep_piece_in_view(editor: &Entity<Editor>, window: &mut Window, cx: &mut App) {
-    editor.update(cx, |editor, cx| {
-        let height_then = editor
-            .addon::<LivePreviewAddon>()
-            .and_then(|addon| addon.uncovered_piece.as_ref())
-            .filter(|piece| editor.selections.newest_anchor().head() == piece.cursor)
-            .map(|piece| piece.height);
-        let Some(height_then) = height_then else {
-            return;
-        };
-        let piece = piece_at_cursor(editor, &editor.display_snapshot(cx));
-        if (piece.end - piece.start - height_then).abs() > 0.01 {
-            scroll_to_piece(editor, window, cx);
+/// Show the piece from the cursor to the end of the page, including any
+/// change in its height while a picture loads. Leave changes above it alone.
+fn hold_piece(editor: &mut Editor, cx: &mut Context<Editor>) {
+    let cursor = editor.selections.newest_anchor().head();
+    let height = std::cell::Cell::new(None::<f64>);
+    editor.hold_measured::<Sheet>(cursor, cx, move |editor, page, cx| {
+        if cursor != editor.selections.newest_anchor().head() {
+            return None;
         }
+        let row = cursor.to_display_point(page.map).row();
+        let top = page.map.visual_y_for_row(f64::from(row.0));
+        let end = page
+            .map
+            .visual_y_for_row(f64::from(page.map.max_point().row().0) + 1.);
+        if height
+            .replace(Some(end - top))
+            .is_some_and(|was| (was - (end - top)).abs() < 0.01)
+        {
+            return Some(page.scrolled);
+        }
+        let (above, below) = if reading::is_reading(editor) {
+            (
+                question_strip::covered_at(editor, f64::from(row.0), page.line_height, cx),
+                page_layer::covered_foot(editor),
+            )
+        } else {
+            Default::default()
+        };
+        Some(page.fit(top..end, above, below))
     });
-}
-
-/// Where the reader has scrolled to is where the page stays.
-fn leave_piece_when_scrolled(editor: &mut Editor, cx: &mut Context<Editor>) {
-    let scroll_top = editor.scroll_position(cx).y;
-    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-        addon
-            .uncovered_piece
-            .take_if(|piece| (piece.scroll_top - scroll_top).abs() > 0.01);
-    }
 }
 
 /// A display formula of several rows that can be uncovered one at a time.

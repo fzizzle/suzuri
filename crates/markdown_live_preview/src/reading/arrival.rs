@@ -9,7 +9,7 @@ use editor::Editor;
 use gpui::{App, Context, Entity, Window};
 
 use super::place;
-use crate::{LivePreviewAddon, sheet};
+use crate::LivePreviewAddon;
 
 /// A widget can be drawn from what a task has read, and is another height then.
 const FRAMES: usize = 5;
@@ -68,7 +68,6 @@ pub(crate) fn arrive_with(
 /// For `editor::Addon`: runs in every layout of a note, once it is known where all of it is drawn.
 pub(crate) fn after_layout(editor: &Entity<Editor>, window: &mut Window, cx: &mut App) {
     let drawn_at = scrolled_to(editor.read(cx), cx);
-    sheet::keep_piece_in_view(editor, window, cx);
     let act = editor.read_with(cx, |editor, _| {
         let reading = &editor.addon::<LivePreviewAddon>()?.reading;
         let movements = reading.movements;

@@ -250,7 +250,7 @@ impl Editor {
         let anchor = match self.scroll_manager.autoscroll_request {
             Some((Autoscroll::Strategy(_, Some(anchor)), _)) => anchor,
             Some(_) => self.selections.newest_anchor().head(),
-            None => self.scroll_manager.hold?.text,
+            None => self.scroll_manager.hold.as_ref()?.text,
         };
         anchor
             .is_valid(map.buffer_snapshot())

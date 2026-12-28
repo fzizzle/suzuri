@@ -1,7 +1,7 @@
 //! SUZURI: A scroll request names a line once. As the page changes around it, resolve that
 //! line against the current map and the current limits, before drawing.
 
-use std::ops::Range;
+use std::{any::TypeId, ops::Range};
 
 use gpui::{App, Bounds, Context, EntityId, Pixels, Window};
 use multi_buffer::Anchor;
@@ -13,14 +13,41 @@ use crate::{
     scroll::{ScrollAnchor, ScrollOffset, WasScrolled},
 };
 
-#[derive(Clone, Copy)]
 pub(crate) struct Hold {
     pub(crate) text: Anchor,
     goal: Goal,
 }
 
-#[derive(Clone, Copy)]
+/// Geometry for the current layout. All vertical positions are visual rows
+/// from the start of the document. Insets and line height are in pixels.
+pub struct MeasuredPage<'a> {
+    pub map: &'a DisplaySnapshot,
+    pub window: &'a Window,
+    pub bounds: Bounds<Pixels>,
+    pub line_height: Pixels,
+    pub scrolled: f64,
+}
+
+impl MeasuredPage<'_> {
+    pub fn lines(&self, distance: Pixels) -> f64 {
+        f64::from(distance / self.line_height)
+    }
+
+    pub fn fit(&self, span: Range<f64>, above: Pixels, below: Pixels) -> f64 {
+        fit(
+            self.scrolled,
+            span,
+            self.lines(above),
+            self.lines(self.bounds.size.height - below),
+        )
+    }
+}
+
+type Measure = Box<dyn Fn(&Editor, &MeasuredPage, &mut Context<Editor>) -> Option<f64>>;
+
 enum Goal {
+    /// An owner in another crate can measure its contents, but cannot scroll the editor.
+    Measured(TypeId, Measure),
     /// Text is coming in from elsewhere. Keep the line relative to the page.
     Incoming(ScrollOffset),
     /// The bars above a note can come and go.
@@ -134,6 +161,29 @@ impl Editor {
         }
     }
 
+    /// Resolve a target against each new map until the owner releases it,
+    /// its text goes away or another scroll takes its place.
+    pub fn hold_measured<T: 'static>(
+        &mut self,
+        text: Anchor,
+        cx: &mut Context<Self>,
+        measure: impl Fn(&Editor, &MeasuredPage, &mut Context<Self>) -> Option<f64> + 'static,
+    ) {
+        #[cfg(any(test, feature = "test-support"))]
+        crate::page_counts::asked_to_scroll(cx.entity_id());
+        self.hold(
+            text,
+            Goal::Measured(TypeId::of::<T>(), Box::new(measure)),
+            cx,
+        );
+    }
+
+    pub fn release_hold<T: 'static>(&mut self) {
+        self.scroll_manager.hold.take_if(
+            |hold| matches!(hold.goal, Goal::Measured(owner, _) if owner == TypeId::of::<T>()),
+        );
+    }
+
     fn hold(&mut self, text: Anchor, goal: Goal, cx: &mut Context<Self>) {
         self.scroll_manager.autoscroll_request = None;
         self.scroll_manager.hold = Some(Hold { text, goal });
@@ -160,6 +210,7 @@ impl Editor {
     pub fn has_opening_hold(&self) -> bool {
         self.scroll_manager
             .hold
+            .as_ref()
             .is_some_and(|hold| matches!(hold.goal, Goal::Opened { .. }))
     }
 
@@ -214,7 +265,18 @@ impl Editor {
             _ => None,
         };
         let text = hold.text;
+        let mut position = self.scroll_manager.scroll_position(map, cx);
         let y = match hold.goal {
+            Goal::Measured(_, ref measure) => {
+                let page = MeasuredPage {
+                    map,
+                    window,
+                    bounds,
+                    line_height,
+                    scrolled: map.visual_y_for_row(position.y),
+                };
+                map.row_for_visual_y(measure(self, &page, cx)?.max(0.))
+            }
             Goal::Opened {
                 lines,
                 is_row: true,
@@ -227,11 +289,12 @@ impl Editor {
                     top
                 }
             }
-            goal => {
+            ref goal => {
                 let top = self
                     .text_span(text, inside, map, line_height, window, cx)
                     .start;
-                let below = match goal {
+                let below = match *goal {
+                    Goal::Measured(..) => unreachable!(),
                     Goal::Incoming(lines) | Goal::Opened { lines, .. } => lines,
                     Goal::Window(y) | Goal::Page { y, .. } | Goal::Inside { y, .. } => {
                         f64::from((y - bounds.top()) / line_height).max(0.)
@@ -241,7 +304,7 @@ impl Editor {
                 if let Goal::Page {
                     cursor: Some(cursor),
                     ..
-                } = goal
+                } = *goal
                     && cursor.is_valid(map.buffer_snapshot())
                 {
                     let span = self.text_span(cursor, None, map, line_height, window, cx);
@@ -250,7 +313,6 @@ impl Editor {
                 map.row_for_visual_y(start.max(0.))
             }
         };
-        let mut position = self.scroll_manager.scroll_position(map, cx);
         let y = y.min(max_scroll_top);
         self.expect_bounds_change = None;
         let moved = if (position.y - y).abs() < 1e-3 {

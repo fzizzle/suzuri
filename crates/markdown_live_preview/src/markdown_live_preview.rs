@@ -47,7 +47,7 @@ use project::PathChange;
 use quiet_letter::QuietLetters;
 use references::attach_citation_rendering;
 use settings::{Settings, SettingsStore};
-use sheet::{LastPiece, Sheet, UncoveredPiece};
+use sheet::{LastPiece, Sheet};
 use still_page::RevealSignature;
 use table_block::TableCells;
 use tables::{TableBoundary, TableCellPosition};
@@ -737,7 +737,6 @@ fn attach_live_preview(
         sheet_text: None,
         restoring_sheet: None,
         last_piece: None,
-        uncovered_piece: None,
         concealments: Vec::new(),
         source_for_command: Default::default(),
         quiet_letters: Default::default(),
@@ -958,7 +957,6 @@ struct LivePreviewAddon {
     sheet_text: Option<MultiBufferSnapshot>,
     restoring_sheet: Option<(Anchor, Sheet)>,
     last_piece: Option<LastPiece>,
-    uncovered_piece: Option<UncoveredPiece>,
     /// What the last pass concealed.
     concealments: Vec<Concealment>,
     source_for_command: SourceForCommand,

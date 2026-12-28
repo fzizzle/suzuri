@@ -1073,6 +1073,7 @@ async fn test_a_figure_that_loads_late_is_scrolled_into_view(cx: &mut TestAppCon
         }
     };
     uncover(cx);
+    editor::page_counts::take();
     let absent = height(cx);
     vault.write("figure.svg", figure).await;
     let cx = vault.cx;
@@ -1081,6 +1082,9 @@ async fn test_a_figure_that_loads_late_is_scrolled_into_view(cx: &mut TestAppCon
     cx.run_until_parked();
     assert!(height(cx) > absent + 5, "the figure was there already");
     assert!(below_the_page(cx) < 0.1, "{} rows", below_the_page(cx));
+    let counts = editor::page_counts::take();
+    let note = counts[&editor.entity_id()];
+    assert_eq!(note.late_moves, 0, "{note:?}");
 }
 
 /// Only the piece itself growing is a reason to scroll.

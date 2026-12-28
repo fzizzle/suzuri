@@ -1795,8 +1795,8 @@ fn clear_decorations(
         addon.inline_math.clear();
         addon.concealments.clear();
         addon.last_piece = None;
-        addon.uncovered_piece = None;
     }
+    editor.release_hold::<crate::sheet::Sheet>();
     update_math_requests(editor, math_keys, cx);
     apply_math_line_styles(editor, cx);
     if !applied_blocks.is_empty() {
