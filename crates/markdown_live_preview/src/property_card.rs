@@ -309,9 +309,11 @@ pub(super) fn start_property_edit(
     window: &mut Window,
     cx: &mut App,
 ) {
+    // A reload can put the edge of a sheet inside the card. The
+    // whole card stays hidden until its last line is uncovered.
     let Some(main_editor) = weak_editor
         .upgrade()
-        .filter(|note| field_source::begin(note, cx))
+        .filter(|note| field_source::begin(note, frontmatter_range.end, cx))
     else {
         return;
     };

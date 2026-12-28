@@ -133,7 +133,7 @@ impl Beside {
     }
 }
 
-fn find_widget(editor: &Editor, widget: CustomBlockId) -> Option<&AppliedBlock> {
+pub(crate) fn find_widget(editor: &Editor, widget: CustomBlockId) -> Option<&AppliedBlock> {
     editor
         .addon::<LivePreviewAddon>()?
         .applied_blocks

@@ -1651,7 +1651,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_the_words_stand_on_the_question_asked_again(cx: &mut TestAppContext) {
+    async fn test_the_words_replace_the_question_asked_again(cx: &mut TestAppContext) {
         const ASKED: &str = "mdlp-question-strip";
         let (desk, cx) = TestDesk::new(cx).await;
         ask_about("The plate cools.", "Asked.md", cx).await;
@@ -1660,8 +1660,10 @@ mod tests {
         desk.start(&note, cx);
         show(words("Why?", "Because it bends."), &desk, cx);
         wait(160, cx);
+        assert!(cx.debug_bounds(ASKED).is_none());
+        assert_eq!(bounds(STRIP, cx).bottom(), before.bottom());
+        desk.update_view(cx, |view, _, cx| view.detach(cx));
         assert_eq!(bounds(ASKED, cx), before);
-        assert_eq!(bounds(STRIP, cx).bottom(), before.top());
     }
 
     #[gpui::test]

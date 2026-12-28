@@ -9,7 +9,6 @@ mod sound_troubles;
 
 use super::*;
 use pretty_assertions::assert_eq;
-use rand::{Rng as _, SeedableRng as _, rngs::StdRng};
 
 /// What has to be true whatever happens. Every test looks at it.
 #[derive(Debug, Default)]

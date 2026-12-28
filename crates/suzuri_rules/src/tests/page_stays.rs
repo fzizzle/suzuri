@@ -71,21 +71,6 @@ const STILL_MOVES: &[StillMoves] = &[
         why: AIR,
     },
     StillMoves {
-        row: "long.md: writing",
-        steps: &[2, 3],
-        why: COVERED,
-    },
-    StillMoves {
-        row: "properties.md: writing",
-        steps: &[2, 3],
-        why: COVERED,
-    },
-    StillMoves {
-        row: "windows.md: writing",
-        steps: &[2, 3],
-        why: COVERED,
-    },
-    StillMoves {
         row: "pictures.md, further down: writing",
         steps: &[7],
         why: COVERED,
@@ -486,6 +471,7 @@ mod the_page_stays_where_i_was {
     fn where_it_once_moved() {
         let mut rows = once::rows(once::SHORT);
         rows.push(once::undone_after_another_program());
+        rows.push(once::stand_over_a_long_sentence());
         check_all(rows);
     }
 

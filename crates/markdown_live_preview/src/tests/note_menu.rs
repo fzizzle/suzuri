@@ -1263,3 +1263,40 @@ async fn a_cell_menu_does_not_delete_a_different_row(cx: &mut TestAppContext) {
     choose("MENU_ITEM-Delete", &mut cx.cx);
     assert_eq!(cx.buffer_text(), updated);
 }
+
+#[gpui::test]
+async fn a_click_on_the_words_opens_the_row_and_column_menus(cx: &mut TestAppContext) {
+    let mut cx = open(&format!("topˇ\n\n{TABLE}\nend\n"), cx).await;
+    for (name, wait) in [("MENU_ITEM-Row", true), ("MENU_ITEM-Column", false)] {
+        right_click_on("mdlp-cell-0-0", &mut cx.cx);
+        for _ in 0..3 {
+            cx.cx.update(|window, cx| {
+                window.simulate_next_frame(cx);
+                window.draw(cx).clear(cx);
+            });
+        }
+        let bounds = cx.cx.debug_bounds(name).expect(name);
+        let at = gpui::point(bounds.left() + px(9.), bounds.center().y);
+        cx.cx.simulate_mouse_move(at, None, Modifiers::none());
+        if wait {
+            draw(&mut cx.cx);
+        }
+        click(at, MouseButton::Left, &mut cx.cx);
+        assert!(cx.cx.debug_bounds("MENU_ITEM-Delete").is_some(), "{name}");
+        choose("MENU_ITEM-Delete", &mut cx.cx);
+    }
+}
+
+#[gpui::test]
+async fn a_cell_menu_returns_the_keys_to_the_open_cell(cx: &mut TestAppContext) {
+    let mut cx = open(&format!("topˇ\n\n{TABLE}\nend\n"), cx).await;
+    let cell = cx.cx.debug_bounds("mdlp-cell-0-0").unwrap();
+    click(cell.center(), MouseButton::Left, &mut cx.cx);
+    cx.cx.simulate_input("x");
+    draw(&mut cx.cx);
+    right_click_on("mdlp-cell-0-0", &mut cx.cx);
+    close_menu(&mut cx.cx);
+    cx.cx.simulate_input("y");
+    draw(&mut cx.cx);
+    assert!(cx.buffer_text().contains("xy"), "{}", cx.buffer_text());
+}

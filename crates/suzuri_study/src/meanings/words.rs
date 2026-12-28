@@ -17,6 +17,7 @@ pub(super) const FORMULA: char = '\u{fffc}';
 pub(super) struct Paragraph {
     /// On one line, without quote marks, and with [`FORMULA`] for each formula.
     pub flat: String,
+    sentences: Vec<Range<usize>>,
     /// Where in the note the characters of `flat` are, by their bytes.
     places: Vec<(usize, usize)>,
     /// The formulas between the dollars, in their order.
@@ -222,6 +223,7 @@ impl Paragraph {
     ) -> Self {
         let mut paragraph = Self {
             flat: String::new(),
+            sentences: Vec::new(),
             places: Vec::new(),
             formulas: Vec::new(),
             begins: above.map_or(lines[0].start, |above| above.begins),
@@ -260,6 +262,7 @@ impl Paragraph {
                 at += character.len_utf8();
             }
         }
+        paragraph.sentences = Self::sentences(&paragraph.flat);
         paragraph
     }
 
@@ -314,9 +317,12 @@ impl Paragraph {
 
     /// What a clause says, both of them in the flat text.
     fn tells(&self, key: String, clause: Range<usize>, words: String) -> Said {
-        let sentences = self.sentences();
-        let sentence = sentences.iter().rfind(|it| it.start <= clause.start);
-        let start = sentence.map_or(0, |sentence| sentence.start);
+        let count = self
+            .sentences
+            .partition_point(|it| it.start <= clause.start);
+        let start = self.sentences[..count]
+            .last()
+            .map_or(0, |sentence| sentence.start);
         let is_led = self.is_led || start == 0 && leads_back(&self.flat);
         Said {
             key,
@@ -335,12 +341,11 @@ impl Paragraph {
     }
 
     /// The sentences, without the blanks between them.
-    fn sentences(&self) -> Vec<Range<usize>> {
+    fn sentences(flat: &str) -> Vec<Range<usize>> {
         const SHORTENED: &[&str] = &[
             "e.g", "i.e", "cf", "fig", "eq", "eqs", "approx", "resp", "vs", "no", "ch", "sec",
             "ex", "p", "pp", "etc", "ca", "c.-à-d",
         ];
-        let flat = &self.flat;
         let mut sentences = Vec::new();
         let mut start = 0;
         for (at, character) in flat.char_indices() {
@@ -372,7 +377,7 @@ impl Paragraph {
     /// start of a sentence, or after "where" and in the list that follows it.
     pub(super) fn said(&self, text: &str) -> Vec<Said> {
         let mut said = Vec::new();
-        for sentence in self.sentences() {
+        for sentence in &self.sentences {
             let flat = without_asides(&self.flat[sentence.clone()]);
             let flat = flat.as_str();
             // Links, code and the like are not plain words, and a question or a
@@ -497,7 +502,7 @@ impl Paragraph {
     /// The formulas that give a sign its value.
     pub(super) fn values(&self, text: &str) -> Vec<Said> {
         let mut found = Vec::new();
-        for sentence in self.sentences() {
+        for sentence in &self.sentences {
             let flat = &self.flat[sentence.clone()];
             if flat.contains('?') || !is_statement(flat) {
                 continue;

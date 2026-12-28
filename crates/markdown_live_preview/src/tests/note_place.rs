@@ -758,3 +758,23 @@ async fn test_a_backward_selection_moves_with_the_note(cx: &mut TestAppContext) 
         assert_eq!(set.tail().to_point(&text), Point::new(4, 15));
     });
 }
+
+#[gpui::test]
+async fn a_tick_forgets_my_sheet_on_reopening(cx: &mut TestAppContext) {
+    let note = "Top.\n\n- [ ] do it\n\nBelow.\n\nEnd.\n";
+    let mut vault = open(cx, &[("Note.md", note)]).await;
+    lay_after(&mut vault, "Below.");
+    assert!(first_covered(&mut vault).is_some());
+    let at = vault.cx.debug_bounds("mdlp-task-open").unwrap().center();
+    vault.cx.simulate_click(at, Modifiers::none());
+    settle(&mut vault);
+    assert!(active(&mut vault).read_with(vault.cx, |note, cx| note.text(cx).contains("[x]")));
+    assert_eq!(first_covered(&mut vault), None);
+    vault
+        .cx
+        .dispatch_action(workspace::Save { save_intent: None });
+    settle(&mut vault);
+    close(&mut vault).await;
+    open_file(&mut vault, "Note.md").await;
+    assert_eq!(first_covered(&mut vault), None);
+}

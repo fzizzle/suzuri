@@ -30,6 +30,7 @@ use util::ResultExt as _;
 
 /// Drag payload for the image resize handle; renders no preview.
 struct ImageResizeDrag {
+    owner: gpui::EntityId,
     step: Rc<Cell<Option<text::TransactionId>>>,
     range: Range<Anchor>,
     /// The middle of the image, from the left of its block.
@@ -41,6 +42,7 @@ struct ImageResizeDrag {
 /// anchors block markers to full lines, and an image only becomes a block
 /// widget when it is alone on its line.
 struct ImageMoveDrag {
+    owner: gpui::EntityId,
     range: Range<Anchor>,
 }
 
@@ -404,7 +406,10 @@ pub(super) fn render_image_block(
             .child(image_content)
             .when(editable && can_be_moved, |this| {
                 this.on_drag(
-                    ImageMoveDrag { range: move_range },
+                    ImageMoveDrag {
+                        owner: editor.entity_id(),
+                        range: move_range,
+                    },
                     move |_, grab_offset, _, cx| {
                         cx.new(|_| ImageDragPreview {
                             name: preview_name.clone(),
@@ -479,6 +484,7 @@ pub(super) fn render_image_block(
                             })
                             .on_drag(
                                 ImageResizeDrag {
+                                    owner: editor.entity_id(),
                                     step: Rc::new(Cell::new(None)),
                                     range: drag_range,
                                     middle: room.left + room.width / 2.,
@@ -544,6 +550,9 @@ pub(super) fn render_image_block(
             })
             .on_drag_move::<ImageResizeDrag>(move |event, _window, cx| {
                 let drag = event.drag(cx);
+                if drag.owner != drag_editor.entity_id() {
+                    return;
+                }
                 // It stands in the middle, so both of its sides move.
                 let from_middle = event.event.position.x - event.bounds.left() - drag.middle;
                 let width = (from_middle * 2.).min(max_width).max(gpui::px(64.));
@@ -564,7 +573,8 @@ pub(super) fn render_image_block(
                 let editor = move_editor.clone();
                 let range = move_drag_range;
                 move |event, window, cx| {
-                    if event.drag(cx).range != range {
+                    let drag = event.drag(cx);
+                    if drag.owner != editor.entity_id() || drag.range != range {
                         return;
                     }
                     let position = event.event.position;

@@ -30,6 +30,7 @@ pulldown-cmark.workspace = true
 settings.workspace = true
 sha2.workspace = true
 suzuri_ink.workspace = true
+suzuri_note_text.workspace = true
 suzuri_notes.workspace = true
 tempfile.workspace = true
 typeset_preview.workspace = true
