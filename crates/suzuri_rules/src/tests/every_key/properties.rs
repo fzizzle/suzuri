@@ -156,3 +156,122 @@ async fn the_property_i_press_is_the_only_one_that_changes(cx: &mut TestAppConte
     }
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
+
+#[gpui::test]
+async fn an_unreadable_property_name_stays_in_the_field(cx: &mut TestAppContext) {
+    fields::save_after_delay(cx);
+    let mut faults = vec![];
+    for (body, name) in [
+        (r#""title": one"#, "title"),
+        ("first: one", ",x"),
+        ("  first: one\n  second: two", "third"),
+        ("{title: one}", "third"),
+    ] {
+        let note = format!("---\n{body}\n---\nBody.\n");
+        let mut desk = open_note(&note, cx, Desk::settle).await;
+        desk.press_field("mdlp-add-property");
+        desk.cx
+            .update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string(name.into())));
+        desk.one_key("ctrl-v");
+        desk.one_key("enter");
+        desk.settle(1600);
+        let seen = desk.see();
+        let notices = desk.workspace.read_with(&desk.cx, |workspace, _| {
+            workspace.notification_views().len()
+        });
+        if seen.field.as_ref().map(|(text, _)| text.as_str()) != Some(name)
+            || notices == 0
+            || seen.text != note
+            || file(&desk.fs).await != note
+        {
+            faults.push(format!(
+                "{body:?} + {name}: {:?}, {:?}, {notices} messages",
+                seen.text, seen.field
+            ));
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+#[gpui::test]
+async fn a_property_keeps_its_kind_in_other_readers(cx: &mut TestAppContext) {
+    fields::save_after_delay(cx);
+    let mut faults = vec![];
+    for (old, input, spelling) in [
+        ("", "true", "true"),
+        ("", "12", "12"),
+        ("", "2026-05-31", "2026-05-31"),
+        ("True", "False", "False"),
+        (
+            "2026-05-31 10:30:00",
+            "2026-06-01 11:00:00",
+            "2026-06-01 11:00:00",
+        ),
+        ("'one'", "it's", "'it''s'"),
+        ("\"one\"", "two", "\"two\""),
+    ]
+    .into_iter()
+    .chain(
+        [
+            "yes",
+            "No",
+            "ON",
+            "off",
+            "y",
+            "N",
+            "1_000",
+            "2026-05-31",
+            "12:30",
+            "0b11",
+        ]
+        .map(|word| ("first", word, "quoted")),
+    ) {
+        let note = format!("---\ntitle: {old}\nother: 'kept'\n---\nBody.\n");
+        let mut desk = open_note(&note, cx, Desk::settle).await;
+        desk.press_field("mdlp-property-field-0");
+        desk.one_key("ctrl-a");
+        desk.cx.simulate_input(input);
+        desk.one_key("enter");
+        desk.settle(1600);
+        let saved = file(&desk.fs).await;
+        let raw = saved
+            .strip_prefix("---\ntitle: ")
+            .and_then(|s| s.strip_suffix("\nother: 'kept'\n---\nBody.\n"))
+            .unwrap_or_default();
+        let correct = if spelling == "quoted" {
+            raw.starts_with(['\'', '"'])
+                && serde_yaml::from_str::<Value>(raw).ok() == Some(Value::String(input.into()))
+        } else {
+            raw == spelling
+        };
+        if !correct || saved != desk.see().text {
+            faults.push(format!("{old:?} -> {input:?} saved {saved:?}"));
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+#[gpui::test]
+async fn a_last_letter_in_a_renamed_property_stays_out_of_the_new_row(cx: &mut TestAppContext) {
+    init(false, cx);
+    let note = "---\ntitle: first\n---\nBody.\n";
+    let mut desk = open_note(note, cx, Desk::settle).await;
+    desk.press_field("mdlp-property-field-0");
+    let field = desk.focused_input().unwrap();
+    // Another view renames the property between the keystroke and its notification.
+    desk.cx.update(|window, cx| {
+        field.update(cx, |field, cx| field.insert("z", window, cx));
+        desk.editor
+            .read(cx)
+            .buffer()
+            .clone()
+            .update(cx, |buffer, cx| {
+                buffer.edit(
+                    [(MultiBufferOffset(4)..MultiBufferOffset(9), "other")],
+                    None,
+                    cx,
+                )
+            });
+    });
+    assert_eq!(desk.see().text, note.replace("title", "other"));
+}
