@@ -4368,13 +4368,25 @@ impl Workspace {
                     })?;
                 }
                 let discard = Cell::new(false);
-                let result = if disconnected {
-                    Err(anyhow!("The connection to the project was lost."))
+                let lost_connection = || anyhow!("The connection to the project was lost.");
+                let mut result = if disconnected {
+                    Err(lost_connection())
                 } else {
                     let defer = quit.map(|_| &discard);
-                    Pane::save_or_discard(project.clone(), pane, &*item, item_intent, defer, cx)
+                    let from = pane.clone();
+                    Pane::save_or_discard(project.clone(), from, &*item, item_intent, defer, cx)
                         .await
                 };
+                // A disconnect during the question makes an unsaved page look clean.
+                if quit.is_some()
+                    && matches!(result, Ok(true))
+                    && !discard.get()
+                    && project.read_with(cx, |project, cx| {
+                        project.is_disconnected(cx) && pane.read(cx).at_risk(&*item, true, cx)
+                    })
+                {
+                    result = Err(lost_connection());
+                }
                 match result {
                     Ok(true) if !discard.get() => continue,
                     Ok(true) => {}
