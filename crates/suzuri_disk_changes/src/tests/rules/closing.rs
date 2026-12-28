@@ -703,6 +703,75 @@ fn typed_while_written(table: &mut Table) {
 
 fn changed_link(table: &mut Table) {
     let mine = format!("{MINE}{NOTE}");
+    for (before, other) in [(false, NOTE), (false, OTHER), (true, NOTE), (true, OTHER)] {
+        table.row(
+            format!("link changes over restart, asked {before}, other {other}"),
+            |cx| {
+                let mut app = App::new(
+                    json!({"note.md": NOTE, "other.md": other}),
+                    after_a_delay(),
+                    cx,
+                );
+                app.other_program(Change::Link("link.md", "note.md"));
+                app.start(Start::Folder);
+                app.open("link.md");
+                type_mine(&mut app)?;
+                if before {
+                    app.other_program(Change::Link("link.md", "other.md"));
+                    app.wait(SETTLED);
+                    app.quit();
+                } else {
+                    app.wait(Duration::from_millis(900));
+                    app.crash();
+                    app.other_program(Change::Link("link.md", "other.md"));
+                }
+                has_gone(&mut app)?;
+                app.start(Start::Folder);
+                app.wait(SETTLED);
+                has_page(&mut app, "link.md", &mine)?;
+                has_text(&app, "other.md", other)?;
+                app.press(keys::SAVE);
+                app.wait(SETTLED);
+                has_text(&app, "other.md", other)?;
+                asked(&mut app, "also changed somewhere else")?;
+                app.answer("Cancel");
+                has_page(&mut app, "link.md", &mine)
+            },
+        );
+    }
+    table.row("the file itself becomes a link while saving", |cx| {
+        let mut app = folder(AutosaveSetting::Off, cx);
+        app.start(Start::Folder);
+        app.open("note.md");
+        type_mine(&mut app)?;
+        app.wait(SETTLED);
+        app.names_locked(true);
+        app.hold_news(true);
+        app.press(keys::SAVE);
+        app.wait(Duration::from_millis(300));
+        app.other_program(Change::Link("note.md", "other.md"));
+        app.names_locked(false);
+        app.wait(SETTLED);
+        has_text(&app, "other.md", OTHER)?;
+        has_page(&mut app, "note.md", &mine)
+    });
+    table.row("the link returns to the note", |cx| {
+        let mut app = folder(after_a_delay(), cx);
+        app.other_program(Change::Link("link.md", "note.md"));
+        app.start(Start::Folder);
+        app.open("link.md");
+        type_mine(&mut app)?;
+        app.other_program(Change::Link("link.md", "other.md"));
+        app.wait(SETTLED);
+        ensure!(app.shows("suzuri-answer-Save As"));
+        app.other_program(Change::Link("link.md", "note.md"));
+        app.wait(SETTLED);
+        app.press(keys::SAVE);
+        app.wait(SETTLED);
+        not_asked(&mut app)?;
+        has_text(&app, "other.md", OTHER)?;
+        has_text(&app, "note.md", &mine)
+    });
     for way in ["Save", "Save All", "Tab", "Quit"] {
         table.row(format!("a link changes before {way}"), |cx| {
             let mut app = folder(AutosaveSetting::Off, cx);
