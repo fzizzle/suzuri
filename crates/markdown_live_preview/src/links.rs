@@ -149,7 +149,7 @@ pub(super) const RENDERED_WIKILINK_SCHEME: &str = "suzuri-wikilink:";
 /// Rewrite each to a markdown link labeled with the text concealment shows,
 /// which the widget can open. A target or label that markdown link syntax
 /// cannot carry falls back to the plain display text.
-pub(super) fn wikilink_link_text(text: &str) -> Cow<'_, str> {
+pub fn wikilink_link_text(text: &str) -> Cow<'_, str> {
     replace_wikilinks(text, |inner, display| {
         let target = match inner.find('|') {
             // Inside a pipe table the alias pipe is escaped as `\|`.

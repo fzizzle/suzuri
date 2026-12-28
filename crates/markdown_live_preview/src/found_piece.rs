@@ -522,7 +522,8 @@ impl PieceFormulas {
         self.show_keys(keys, cx);
     }
 
-    pub(super) fn show_keys(&mut self, keys: HashSet<MathKey>, cx: &mut App) {
+    /// Those of `keys` instead of the ones before, for pieces that are drawn elsewhere.
+    pub fn show_keys(&mut self, keys: HashSet<MathKey>, cx: &mut App) {
         if keys == self.keys {
             return;
         }
