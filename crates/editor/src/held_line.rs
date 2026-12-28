@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use gpui::{App, Bounds, Context, Pixels, Window};
+use gpui::{App, Bounds, Context, EntityId, Pixels, Window};
 use multi_buffer::Anchor;
 use text::Bias;
 
@@ -25,6 +25,14 @@ enum Goal {
     Incoming(ScrollOffset),
     /// The bars above a note can come and go.
     Window(Pixels),
+    /// Returning to writing can also require the cursor line to fit.
+    Page { y: Pixels, cursor: Option<Anchor> },
+    /// Remember the last page for the next change of height, until an edit or scroll.
+    Inside {
+        y: Pixels,
+        edits: usize,
+        body: (EntityId, Anchor),
+    },
     /// A saved place either identified the first visible text, or only
     /// the row at the top and the fraction scrolled past it.
     Opened { lines: f64, is_row: bool },
@@ -33,6 +41,11 @@ enum Goal {
 fn text_top(line: Anchor, map: &DisplaySnapshot) -> ScrollOffset {
     let row = line.to_display_point(map).row();
     map.visual_y_for_row(row.as_f64()) + ScrollOffset::from(map.row_space(row).above)
+}
+
+/// Move as little as possible, keeping the start of a line taller than the page.
+fn fit(start: f64, span: Range<f64>, above: f64, bottom: f64) -> f64 {
+    start.max(span.end - bottom).min(span.start - above)
 }
 
 impl Editor {
@@ -89,6 +102,38 @@ impl Editor {
         self.hold(text, Goal::Window(y), cx);
     }
 
+    pub fn has_scroll_goal(&self) -> bool {
+        self.scroll_manager.hold.is_some() || self.has_autoscroll_request()
+    }
+
+    pub fn hold_page_at(
+        &mut self,
+        place: Option<(Anchor, Pixels)>,
+        show_cursor: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let (text, y) = place.unwrap_or((Anchor::Min, Pixels::ZERO));
+        let cursor = show_cursor.then(|| self.selections.newest_anchor().head());
+        self.hold(text, Goal::Page { y, cursor }, cx);
+    }
+
+    /// Remember a line drawn by a body. This never requests a scroll or another frame.
+    pub fn remember_body_line(
+        &mut self,
+        text: Anchor,
+        body: (EntityId, Anchor),
+        y: Pixels,
+        cx: &App,
+    ) {
+        if !self.has_scroll_goal() {
+            let edits = self.buffer.read(cx).snapshot(cx).edit_count();
+            self.scroll_manager.hold = Some(Hold {
+                text,
+                goal: Goal::Inside { y, edits, body },
+            });
+        }
+    }
+
     fn hold(&mut self, text: Anchor, goal: Goal, cx: &mut Context<Self>) {
         self.scroll_manager.autoscroll_request = None;
         self.scroll_manager.hold = Some(Hold { text, goal });
@@ -128,6 +173,7 @@ impl Editor {
     pub fn text_span(
         &self,
         text: Anchor,
+        inside: Option<(EntityId, Anchor)>,
         map: &DisplaySnapshot,
         height: Pixels,
         window: &Window,
@@ -138,7 +184,7 @@ impl Editor {
             && let Some(span) = self
                 .addons
                 .values()
-                .find_map(|addon| addon.measured_text(self, text, map, height, window, cx))
+                .find_map(|addon| addon.measured_text(self, text, inside, map, height, window, cx))
         {
             return span;
         }
@@ -160,6 +206,13 @@ impl Editor {
         if !hold.text.is_valid(map.buffer_snapshot()) {
             return None;
         }
+        let inside = match hold.goal {
+            Goal::Inside { body, edits, .. } if edits == map.buffer_snapshot().edit_count() => {
+                Some(body)
+            }
+            Goal::Inside { .. } => return None,
+            _ => None,
+        };
         let text = hold.text;
         let y = match hold.goal {
             Goal::Opened {
@@ -175,12 +228,26 @@ impl Editor {
                 }
             }
             goal => {
-                let top = self.text_span(text, map, line_height, window, cx).start;
+                let top = self
+                    .text_span(text, inside, map, line_height, window, cx)
+                    .start;
                 let below = match goal {
                     Goal::Incoming(lines) | Goal::Opened { lines, .. } => lines,
-                    Goal::Window(y) => f64::from((y - bounds.top()) / line_height).max(0.),
+                    Goal::Window(y) | Goal::Page { y, .. } | Goal::Inside { y, .. } => {
+                        f64::from((y - bounds.top()) / line_height).max(0.)
+                    }
                 };
-                map.row_for_visual_y((top - below).max(0.))
+                let mut start = (top - below).max(0.);
+                if let Goal::Page {
+                    cursor: Some(cursor),
+                    ..
+                } = goal
+                    && cursor.is_valid(map.buffer_snapshot())
+                {
+                    let span = self.text_span(cursor, None, map, line_height, window, cx);
+                    start = fit(start, span, 0., f64::from(bounds.size.height / line_height));
+                }
+                map.row_for_visual_y(start.max(0.))
             }
         };
         let mut position = self.scroll_manager.scroll_position(map, cx);

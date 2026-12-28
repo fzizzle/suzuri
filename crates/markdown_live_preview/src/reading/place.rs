@@ -1,7 +1,7 @@
 //! Where the text of a note is on the screen, through the callouts that draw a part of it, and
 //! the way to keep it there while everything around it is drawn anew.
 
-use std::ops::Range;
+use std::{iter, ops::Range};
 
 use editor::{
     DisplayPoint, Editor, RowExt as _,
@@ -11,11 +11,7 @@ use gpui::{App, Context, Entity, EntityId, Pixels, WeakEntity, Window, WindowId,
 use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
 use text::{Bias, Point};
 
-use super::{
-    arrival::{after_frames, arrive_with},
-    book, is_reading,
-    page::Look,
-};
+use super::{arrival::arrive_with, book, is_reading, page::Look};
 use crate::{
     LivePreviewAddon,
     blocks::AppliedBlock,
@@ -26,9 +22,6 @@ use crate::{
     page::{self, Page, Thing},
     page_layer, question_strip,
 };
-
-/// How long the place is kept that a page is held at.
-const FRAMES_HELD: usize = 5;
 
 /// A text on the screen.
 #[derive(Clone)]
@@ -53,37 +46,6 @@ impl Place {
         }
         first_text(editor, Wanted::Anything, window, cx)
     }
-
-    /// Puts the text back to where it was.
-    pub(super) fn restore(
-        self,
-        editor: &mut Editor,
-        window: &mut Window,
-        cx: &mut Context<Editor>,
-    ) {
-        if let Some((line, below)) = book::line_beside(editor, &self.text, cx) {
-            editor.scroll_text_to_window_y(line, self.y - below, cx);
-            return;
-        }
-        let inside_widget = self.widget_top.and_then(|widget_top| {
-            let snapshot = editor.buffer().read(cx).snapshot(cx);
-            let point = self.text.to_point(&snapshot);
-            position_in_body(editor, point, &snapshot)?;
-            Some(screen_y(editor, self.text, window, cx)?.start - widget_top)
-        });
-        let y = self.y - inside_widget.unwrap_or_default();
-        // The editor puts nothing above its top, where the widget begins that the text is in.
-        let is_above = editor.last_bounds().is_some_and(|bounds| y < bounds.top());
-        let map = editor.display_snapshot(cx);
-        if inside_widget.is_some()
-            && is_above
-            && let Some(widget) = editor.window_y_of_text(self.text, &map, window, cx)
-        {
-            scroll_by(editor, widget.start - y, window, cx);
-            return;
-        }
-        editor.scroll_text_to_window_y(self.text, y, cx);
-    }
 }
 
 /// Makes a change to a note that nobody has asked for, as when its formulas are typeset, and has
@@ -103,23 +65,12 @@ pub(crate) fn hold_page(
         window
             .update(cx, |_, window, cx| {
                 note.update(cx, |editor, cx| {
-                    // Formulas come in batches, and the page may still be on its way back.
-                    let held = editor.addon::<LivePreviewAddon>().and_then(|addon| {
-                        let (movement, place) = addon.reading.held.as_ref()?;
-                        (*movement == addon.reading.movements).then(|| place.clone())
-                    });
-                    let place = held.or_else(|| Place::take(editor, window, cx));
-                    let rows = editor.display_snapshot(cx).rows_id();
+                    let place = Place::take(editor, window, cx);
                     if let Some(change) = change.take() {
                         change(editor, cx);
                     }
-                    if let Some(place) = place {
-                        // What is measured later is seen to by `keep`.
-                        if editor.display_snapshot(cx).rows_id() != rows {
-                            place.clone().restore(editor, window, cx);
-                        }
-                        keep(Some(place.clone()), editor, window, cx);
-                        hold(place, editor, window, cx);
+                    if place.is_some() && !editor.has_scroll_goal() {
+                        keep(place, editor, false, cx);
                     }
                 });
             })
@@ -131,67 +82,27 @@ pub(crate) fn hold_page(
     }
 }
 
-/// Until `keep` is done.
-fn hold(place: Place, editor: &mut Editor, window: &Window, cx: &mut Context<Editor>) {
-    let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
-        return;
-    };
-    let movement = addon.reading.movements;
-    addon.reading.held = Some((movement, place));
-    after_frames(FRAMES_HELD, window, cx, move |editor| {
-        if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-            addon.reading.held.take_if(|(held, _)| *held == movement);
-        }
-    });
-}
-
 /// The window of a page that stands still. The editor itself sees to a place it was opened at,
 /// which it knows from when the page was whole, and to a line it holds while text comes in.
 fn held_in(note: &Editor) -> Option<WindowId> {
     let reading = &note.addon::<LivePreviewAddon>()?.reading;
     let is_moving = reading.glide.is_some() || reading.edge.travel.purpose().is_some();
-    let is_held = note.has_opening_hold() || note.holds_line();
+    let is_held = note.has_scroll_goal();
     let stands = is_reading(note) && !is_moving && !is_held;
     reading.window.filter(|_| stands)
 }
 
-/// Goes on putting `place` back while the widgets around it are measured. `None` is the very top of
-/// the note. For someone who goes on writing the line of the cursor is in view as well: the lines
-/// are not as high as on the page, and the cursor may have been at the edge of that.
+/// Keep the same line across a change of look. A formula beside its reason
+/// takes its offset from the current step each time it is measured.
 pub(super) fn keep(
     place: Option<Place>,
     editor: &mut Editor,
-    window: &Window,
+    show_cursor: bool,
     cx: &mut Context<Editor>,
 ) {
-    arrive_with(editor, window, cx, move |editor, window, cx| {
-        // Text has come in meanwhile, and the editor sees to the page.
-        if editor.holds_line() {
-            return;
-        }
-        let Some(bounds) = editor.last_bounds().copied() else {
-            return;
-        };
-        let distance = match &place {
-            // Not under the bars that are above the editor now.
-            Some(place) => screen_y(editor, place.text, window, cx)
-                .map(|y| y.start - place.y.max(bounds.top())),
-            None => {
-                let scrolled = super::behaviour::scrolled(editor, cx);
-                Some(line_height(editor, window, cx) * -scrolled as f32)
-            }
-        };
-        let Some(mut distance) = distance else {
-            return;
-        };
-        if !is_reading(editor) {
-            let cursor = editor.selections.newest_anchor().head();
-            distance += past_edge(editor, cursor, distance, window, cx).unwrap_or_default();
-        }
-        if distance.abs() > px(1.) {
-            scroll_by(editor, distance, window, cx);
-        }
-    });
+    if !editor.holds_line() {
+        editor.hold_page_at(place.map(|place| (place.text, place.y)), show_cursor, cx);
+    }
 }
 
 pub(crate) fn scroll_by(
@@ -428,9 +339,9 @@ impl WayBack {
         Self(Place::take(editor, window, cx))
     }
 
-    pub fn follow(self, editor: &mut Editor, window: &Window, cx: &mut Context<Editor>) {
+    pub fn follow(self, editor: &mut Editor, _window: &Window, cx: &mut Context<Editor>) {
         super::chosen_row::moved_otherwise(editor);
-        keep(self.0, editor, window, cx);
+        keep(self.0, editor, !is_reading(editor), cx);
     }
 }
 
@@ -452,8 +363,9 @@ pub(crate) fn first_text_on_screen(
 
 /// Walk the boxes measured by P2, even before any of them has a hitbox.
 pub(crate) fn measured_text(
-    addon: &LivePreviewAddon,
+    editor: &Editor,
     text: Anchor,
+    inside: Option<(EntityId, Anchor)>,
     map: &DisplaySnapshot,
     height: Pixels,
     window: &Window,
@@ -461,22 +373,34 @@ pub(crate) fn measured_text(
 ) -> Option<Range<f64>> {
     let snapshot = map.buffer_snapshot();
     let position = text.to_point(snapshot);
+    let addon = editor.addon::<LivePreviewAddon>()?;
     let block = widget_at(addon, position, snapshot)?;
+    if let Some((line, offset, size)) = book::beside(editor, &block.range.start, cx) {
+        let row = line.to_display_point(map).row();
+        let top = map.visual_y_for_row(row.as_f64())
+            + f64::from(map.row_space(row).above)
+            + f64::from(offset / height);
+        return Some(top..top + f64::from((size / height).max(1.)));
+    }
     let (body, inset) = addon.heights.body(block.block_id)?;
     let parent = body
         .read(cx)
         .addon::<LivePreviewAddon>()?
         .callout
         .as_ref()?;
-    let at = parent.body_position(position, snapshot)?;
+    let local = inside.filter(|(id, _)| *id == body.entity_id());
+    let at = parent.body_position(position, snapshot);
     let row = block.range.start.to_display_point(map).row();
     let top = map.visual_y_for_row(row.as_f64()) + f64::from(inset / height);
     body.update(cx, |body, cx| {
         let map = body.display_snapshot(cx);
         let snapshot = map.buffer_snapshot();
-        let text = snapshot.anchor_after(snapshot.clip_point(at, Bias::Left));
+        let text = match local {
+            Some((_, text)) if text.is_valid(snapshot) => text,
+            _ => snapshot.anchor_after(snapshot.clip_point(at?, Bias::Left)),
+        };
         let own = line_height(body, window, cx);
-        let span = body.text_span(text, &map, own, window, cx);
+        let span = body.text_span(text, inside, &map, own, window, cx);
         let scale = f64::from(own / height);
         Some(top + span.start * scale..top + span.end * scale)
     })
@@ -712,4 +636,36 @@ pub(super) fn position_in(
     let row = position.row.checked_sub(first_row)?;
     let line_start = parent.position(Point::new(row, 0), snapshot).column;
     Some(Point::new(row, position.column.saturating_sub(line_start)))
+}
+
+/// Record what can be seen now for later changes to the height of the box.
+/// No layout or movement is requested here.
+pub(super) fn remember_top(editor: &Entity<Editor>, window: &Window, cx: &mut App) -> Option<()> {
+    let note = editor.read(cx);
+    if note.has_scroll_goal() {
+        return None;
+    }
+    let bounds = note.last_bounds()?;
+    let top = bounds.top() + question_strip::covered(note);
+    let is_at_top = |body: &&WeakEntity<Editor>| {
+        let bounds = body
+            .upgrade()
+            .and_then(|body| body.read(cx).last_bounds().copied());
+        bounds.is_some_and(|bounds| bounds.top() < top && top < bounds.bottom())
+    };
+    let bodies = crate::page::drawn_bodies(note);
+    let body_in = |outer| bodies.get(&outer)?.iter().find(is_at_top);
+    // One callout can stand in another.
+    let innermost = iter::successors(body_in(editor.entity_id()), |body| {
+        body_in(body.entity_id())
+    });
+    let body = innermost.last()?.clone();
+    let text = place::first_text_in(&body, top, window, cx)?;
+    // As it is asked for next time: a text can start lower than the widget that has it.
+    let y = place::screen_y_in(&body, text, window, cx)?;
+    let (_, range) = crate::callout_block::range_in_note(&body, text..text, cx);
+    editor.update(cx, |editor, cx| {
+        editor.remember_body_line(range.start, (body.entity_id(), text), y, cx);
+    });
+    Some(())
 }

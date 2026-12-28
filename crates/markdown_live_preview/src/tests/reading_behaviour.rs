@@ -347,6 +347,7 @@ async fn test_the_place_stays_when_switching(cx: &mut TestAppContext) {
                 }
             };
             let before = y_of_first(&mut vault);
+            editor::page_counts::take();
             switch(&mut vault);
             // The bars that come back would be over a line at the very top.
             let top = active(&mut vault).read_with(vault.cx, |editor, _| {
@@ -354,6 +355,9 @@ async fn test_the_place_stays_when_switching(cx: &mut TestAppContext) {
             });
             let before = before.max(top);
             let after = y_of_first(&mut vault);
+            let counts = editor::page_counts::take();
+            let counts = counts[&active(&mut vault).entity_id()];
+            assert_eq!(counts.late_moves, 0, "{target} {counts:?}");
             assert!(
                 (before - after).abs() <= allowed,
                 "{first} went from {before} to {after}"

@@ -1074,14 +1074,15 @@ impl Addon for LivePreviewAddon {
 
     fn measured_text(
         &self,
-        _editor: &Editor,
+        editor: &Editor,
         text: Anchor,
+        inside: Option<(gpui::EntityId, Anchor)>,
         map: &editor::display_map::DisplaySnapshot,
         height: Pixels,
         window: &Window,
         cx: &mut App,
     ) -> Option<Range<f64>> {
-        reading::measured_text(self, text, map, height, window, cx)
+        reading::measured_text(editor, text, inside, map, height, window, cx)
     }
 
     fn context_menu(&self) -> Option<editor::AddonContextMenu> {

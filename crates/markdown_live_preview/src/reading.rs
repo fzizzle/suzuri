@@ -23,7 +23,6 @@ mod place;
 mod screens;
 mod search;
 mod settling;
-mod stays;
 pub(crate) mod table;
 mod writing_pages;
 
@@ -184,10 +183,7 @@ pub(crate) struct NoteReading {
     glide: Option<behaviour::Glide>,
     /// Counts what moved the page, so that none of it goes on once something else does.
     movements: usize,
-    /// What the page is being held at while its formulas are typeset, and the movement that is.
-    held: Option<(usize, place::Place)>,
     arrival: Option<arrival::Arrival>,
-    top_inside: Option<stays::TopInside>,
     matches: search::Matches,
     page: page::PageState,
     pub(crate) book: book::Book,
@@ -435,11 +431,8 @@ fn follow(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
         behaviour::take_keys(editor, window, cx);
     }
     recompute(editor, cx);
-    if let Some(place) = place.clone() {
-        place.restore(editor, window, cx);
-    }
-    if is_in_use {
-        place::keep(place, editor, window, cx);
+    if is_in_use || place.is_some() {
+        place::keep(place, editor, is_in_use && !is_reading(editor), cx);
     }
 }
 

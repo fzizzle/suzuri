@@ -410,26 +410,30 @@ async fn test_what_grows_late_does_not_move_the_text(cx: &mut TestAppContext) {
     let first = first_visible(&mut vault);
     assert!(first.starts_with("line"));
     let y = y_of(&mut vault, &first);
-    close(&mut vault).await;
-    open_file(&mut vault, "Note.md").await;
-    let editor = active(&mut vault);
-    let (body, at) = vault.cx.update(|_, cx| {
-        let buffer = editor.read(cx).buffer().read(cx).snapshot(cx);
-        let line = buffer.anchor_after(MultiBufferOffset(note.find("line010").unwrap()));
-        crate::page::drawn_in(&editor, line, cx)
-    });
-    assert_ne!(body, editor);
-    vault
-        .cx
-        .executor()
-        .advance_clock(std::time::Duration::from_secs(8));
-    for room in [Some((at, 5.)), None] {
-        editor::page_counts::take();
-        body.update(vault.cx, |body, cx| body.set_opening(room, cx));
-        frames(&mut vault);
-        assert_at(&mut vault, &first, y);
-        let count = editor::page_counts::take()[&editor.entity_id()];
-        assert_eq!(count.late_moves, 0, "reopened true, {count:?}");
+    for reopened in [false, true] {
+        if reopened {
+            close(&mut vault).await;
+            open_file(&mut vault, "Note.md").await;
+        }
+        let editor = active(&mut vault);
+        let (body, at) = vault.cx.update(|_, cx| {
+            let buffer = editor.read(cx).buffer().read(cx).snapshot(cx);
+            let line = buffer.anchor_after(MultiBufferOffset(note.find("line010").unwrap()));
+            crate::page::drawn_in(&editor, line, cx)
+        });
+        assert_ne!(body, editor);
+        vault
+            .cx
+            .executor()
+            .advance_clock(std::time::Duration::from_secs(8));
+        for room in [Some((at, 5.)), None] {
+            editor::page_counts::take();
+            body.update(vault.cx, |body, cx| body.set_opening(room, cx));
+            frames(&mut vault);
+            assert_at(&mut vault, &first, y);
+            let count = editor::page_counts::take()[&editor.entity_id()];
+            assert_eq!(count.late_moves, 0, "reopened {reopened}, {count:?}");
+        }
     }
 }
 

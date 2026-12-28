@@ -1041,6 +1041,7 @@ pub trait Addon: 'static {
         &self,
         _editor: &Editor,
         _text: Anchor,
+        _inside: Option<(gpui::EntityId, Anchor)>,
         _map: &DisplaySnapshot,
         _line_height: Pixels,
         _window: &Window,
