@@ -860,18 +860,18 @@ async fn a_full_disk_leaves_the_old_note_and_is_told(cx: &mut TestAppContext) {
     let mut rest = fs::File::create(folder.path().join("rest")).unwrap();
     while rest.write_all(&[0; 1024]).is_ok() {}
     write(&editor, "Second.", &"Mine. ".repeat(3000), cx);
-    for _ in 0..200 {
-        wait(Duration::from_millis(100), cx);
-        pass_time(cx).await;
-    }
     let keeper = cx.read(|cx| cx.global::<Keepers>().0.last().unwrap().upgrade().unwrap());
-    // On a slow computer the save may not have failed yet.
     until(cx, "a word that it could not be saved", || {
         keeper.read_with(cx, |keeper, cx| {
             keeper.notes[&note_key(&editor, cx)].notice.is_some()
         })
     })
     .await;
+    // Whatever the program does after a failed save has its time before the disk is looked at.
+    for _ in 0..200 {
+        wait(Duration::from_millis(100), cx);
+        pass_time(cx).await;
+    }
     let left = fs::read_to_string(&path).unwrap();
     let said = keeper.read_with(cx, |keeper, cx| {
         let note = &keeper.notes[&note_key(&editor, cx)];

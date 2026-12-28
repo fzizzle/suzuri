@@ -1056,8 +1056,7 @@ mod on_disk {
                 )
             });
             cx.update(|cx| KeptVersions::moved(moves, cx));
-            let ready =
-                keeper.update(cx, |v, cx| v.for_save(id.as_u64(), note.clone(), false, cx));
+            let ready = keeper.update(cx, |v, cx| v.for_save(id.as_u64(), note.clone(), false, cx));
             let start = std::time::Instant::now();
             while !ready.is_ready() {
                 let waits = "the save waits for the folder's new name to be written down";

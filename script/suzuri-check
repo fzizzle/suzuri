@@ -97,9 +97,6 @@ WITH_ZED_DEFAULTS = {
 }
 # Another program can hold these up, so they say nothing about a change. They run each night.
 TIMED = {
-    "suzuri_line course_tests::test_a_key_in_six_hundred_notes",
-    "suzuri_study read::tests::a_long_note_is_read_quickly",
-    "suzuri_study read::tests::many_rows_that_read_the_same_are_read_quickly",
     "suzuri_rules tests::every_key::commands::every_command_acts_in_sight_or_not_at_all_cells",
     "suzuri_rules tests::every_key::commands::every_command_acts_in_sight_or_not_at_all_end_of_table",
     "suzuri_rules tests::every_key::commands::every_command_acts_in_sight_or_not_at_all_row",
