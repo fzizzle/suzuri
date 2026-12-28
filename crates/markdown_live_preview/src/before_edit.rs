@@ -644,8 +644,10 @@ pub(super) fn newline_after_pair(
             && end == at + 1usize
             && snapshot.contains_str_at(inside - 2, "](")
             && snapshot.contains_str_at(at, ")");
-        if crate::open_row::after_closers(editor, snapshot, selection.id, at, end) == end
-            && (wiki || link || in_display_formula(at, end, snapshot))
+        if wiki
+            || link
+            || (crate::open_row::after_closers(editor, snapshot, selection.id, at, end) == end
+                && in_formula(at, end, snapshot))
         {
             selection.collapse_to(end, language::SelectionGoal::None);
             moved = true;
@@ -664,7 +666,7 @@ pub(super) fn newline_after_pair(
     moved
 }
 
-fn in_display_formula(
+pub(super) fn in_formula(
     at: MultiBufferOffset,
     end: MultiBufferOffset,
     snapshot: &MultiBufferSnapshot,
@@ -679,7 +681,8 @@ fn in_display_formula(
         }
         node = here.parent();
     }
-    let mut first = at.to_point(snapshot).row;
+    let point = at.to_point(snapshot);
+    let mut first = point.row;
     while first > 0 && snapshot.line_len(MultiBufferRow(first - 1)) > 0 {
         first -= 1;
     }
@@ -687,4 +690,7 @@ fn in_display_formula(
         .text_for_range(Point::new(first, 0)..end.to_point(snapshot))
         .collect();
     !crate::unclosed_dollars(&lines).is_empty()
+        || crate::tables::cell_math_ranges(lines.rsplit('\n').next().unwrap_or_default())
+            .iter()
+            .any(|(span, _)| span.contains(&(point.column as usize)))
 }

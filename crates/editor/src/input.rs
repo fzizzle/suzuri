@@ -2947,7 +2947,7 @@ impl EntityInputHandler for Editor {
                 // incorrectly delete the character just before the cursor.
                 let should_backspace = new_selected_ranges.iter().any(|r| r.start != r.end);
                 this.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
-                    selections.select_ranges(new_selected_ranges)
+                    selections.select_input_ranges(new_selected_ranges) // SUZURI
                 });
                 if should_backspace {
                     this.backspace(&Default::default(), window, cx);
@@ -3029,7 +3029,7 @@ impl EntityInputHandler for Editor {
 
             if let Some(ranges) = ranges_to_replace {
                 this.change_selections(SelectionEffects::no_scroll(), window, cx, |s| {
-                    s.select_ranges(ranges)
+                    s.select_input_ranges(ranges) // SUZURI
                 });
             }
 
@@ -3090,7 +3090,7 @@ impl EntityInputHandler for Editor {
 
                 drop(snapshot);
                 this.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
-                    selections.select_ranges(new_selected_ranges)
+                    selections.select_input_ranges(new_selected_ranges) // SUZURI
                 });
             }
         });

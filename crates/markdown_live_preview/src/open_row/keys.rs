@@ -646,10 +646,10 @@ fn write_over_carried(
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> bool {
-    let snapshot = editor.buffer().read(cx).snapshot(cx);
     let Some(formula) = open(editor) else {
         return false;
     };
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
     let Some((row, carried)) = formula.rows.get(formula.open).zip(formula.carried.as_ref()) else {
         return false;
     };
@@ -776,9 +776,57 @@ fn replace_range(
     });
 }
 
+/// Only an automatic sign can give way to an interval end. In ]a, b[ neither sign opens a pair.
+fn interval_end(
+    editor: &Editor,
+    typed: &str,
+    snapshot: &MultiBufferSnapshot,
+) -> Option<std::ops::Range<usize>> {
+    let cursor = editor.selections.newest_anchor();
+    let at = cursor.head().to_offset(snapshot);
+    if editor.selections.count() != 1 || cursor.tail().to_offset(snapshot) != at {
+        return None;
+    }
+    let inside = editor.auto_close_start(cursor.id, at, snapshot);
+    if typed != "[" && inside.is_none() {
+        return None;
+    }
+    let point = at.to_point(snapshot);
+    let start = at - point.column as usize;
+    let before: String = snapshot.text_for_range(start..at).collect();
+    let (bounds, take) = if typed == "["
+        && let Some((prefix, bounds)) = before.rsplit_once(']')
+        && (prefix.ends_with(r"\left") || !prefix.ends_with(char::is_alphanumeric))
+        && !prefix.ends_with([']', ')', '}', '\\'])
+    {
+        (bounds, 0)
+    } else {
+        let (prefix, bounds) = before.split_at_checked(inside?.0.checked_sub(start.0)?)?;
+        let opener = if typed == "]" { '(' } else { '[' };
+        if prefix.strip_suffix(opener)?.ends_with('\\') {
+            return None;
+        }
+        (bounds, 1)
+    };
+    let (mut depth, mut commas) = (0usize, 0);
+    for token in tex_tokens(bounds) {
+        match token {
+            "(" | "[" | "{" => depth += 1,
+            ")" | "]" | "}" => depth = depth.checked_sub(1)?,
+            "," if depth == 0 => commas += 1,
+            _ => {}
+        }
+    }
+    let end = start + snapshot.line_len(MultiBufferRow(point.row)) as usize;
+    if depth != 0 || commas != 1 || bounds.trim_end().ends_with(',') {
+        return None;
+    }
+    crate::before_edit::in_formula(at, end, snapshot).then_some(at.0..at.0 + take)
+}
+
 /// See [`editor::Addon::typed_text`]. A few keys do in a formula what one means by them there. Any
 /// other is typed as it always is.
-pub(crate) fn type_in_row(
+pub(crate) fn type_in_formula(
     editor: &mut Editor,
     text: Option<&str>,
     window: &mut Window,
@@ -787,16 +835,24 @@ pub(crate) fn type_in_row(
     let Some(typed) = text else {
         return false;
     };
+    let bracket = matches!(typed, "]" | ")" | "[") && markdown_writing::is_markdown(editor, cx);
+    if !bracket && open(editor).is_none() {
+        return false;
+    }
     let write = |editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>| {
         editor.handle_input(typed, window, cx)
     };
     if write_over_carried(editor, typed, write, window, cx) {
         return true;
     }
-    if editor.marked_text_range(window, cx).is_some() {
+    if editor.read_only(cx) || editor.marked_text_range(window, cx).is_some() {
         return false;
     }
     let snapshot = editor.buffer().read(cx).snapshot(cx);
+    if bracket && let Some(range) = interval_end(editor, typed, &snapshot) {
+        replace_range(editor, range, typed, 1, window, cx);
+        return true;
+    }
     let Some(formula) = open(editor) else {
         return false;
     };
@@ -898,9 +954,6 @@ impl OpenFormula {
     /// the cursor, and the typed one beside it would be one too many: the row wrote it for that very
     /// pair, or the row has nothing left open without what is typed. Else it stays, and `typed` is
     /// written, because it is missing.
-    ///
-    /// The editor steps over only what it closed itself, and it no longer knows that after a dead
-    /// key.
     fn standing_closer(
         &self,
         typed: &str,

@@ -759,6 +759,11 @@ async fn enter_parts_a_row_only_where_it_may(cx: &mut TestAppContext) {
             if text(&mut cx) != format!("{before}\n") {
                 faults.push(format!("drawn={drawn} {keys}: the closer left the formula"));
             }
+            write("x", &mut cx);
+            act(Undo, &mut cx);
+            if text(&mut cx) != format!("{before}\n") {
+                faults.push(format!("drawn={drawn} {keys}: undo of x took Enter too"));
+            }
             act(Undo, &mut cx);
             if text(&mut cx) != before || head(&mut cx) != before.len() - 1 {
                 faults.push(format!(
@@ -767,11 +772,6 @@ async fn enter_parts_a_row_only_where_it_may(cx: &mut TestAppContext) {
                 ));
             }
             act(Redo, &mut cx);
-            write("x", &mut cx);
-            act(Undo, &mut cx);
-            if text(&mut cx) != format!("{before}\n") {
-                faults.push(format!("drawn={drawn} {keys}: undo of x took Enter too"));
-            }
             write_lines("$$\n\nBelow.", &mut cx);
             if text(&mut cx) != format!("$$\n{closed}\n$$\n\nBelow.") {
                 faults.push(format!("drawn={drawn} {keys}: got {:?}", text(&mut cx)));
@@ -2344,6 +2344,10 @@ async fn brackets_typed_in_full_stand_once_in_every_view(cx: &mut TestAppContext
             r"\left] 0, 1 \right[",
             "[α, β)",
             r"f(xˆ{2ˆ3})",
+            r"f([x, y], [a, b])",
+            r"f(]0, 1[)",
+            r"x \in ]0, 1[",
+            r"[0, \frac{3}{2})",
         ] {
             open_at("top\n\n$$\nqˇ\n$$\n\nbelow\n", &mut cx);
             act(Backspace, &mut cx);
@@ -2361,11 +2365,14 @@ async fn brackets_typed_in_full_stand_once_in_every_view(cx: &mut TestAppContext
     }
     // Neither an author's closing sign nor one for a pair around a comma is an interval end.
     for (before, keys, expected) in [
-        ("[0, 1ˇ]", ")", "[0, 1)ˇ]"),
-        ("ˇ", "[f(1, 2))", "[f(1, 2))ˇ]"),
-        ("ˇ", "[a, [", "[a, [ˇ]]"),
+        ("$$\n[0, 1ˇ]\n$$", ")", "$$\n[0, 1)ˇ]\n$$"),
+        ("$$\nˇ\n$$", "[f(1, 2))", "$$\n[f(1, 2))ˇ]\n$$"),
+        ("$$\nˇ\n$$", "[a, b, c)", "$$\n[a, b, c)ˇ]\n$$"),
+        ("$$\nˇ\n$$", "[a, [", "$$\n[a, [ˇ]]\n$$"),
+        ("A $x=ˇ + 1$.", "[0, 1)", "A $x=[0, 1)ˇ + 1$."),
+        ("A $x=ˇ + 1$.", "]0, 1[", "A $x=]0, 1[ˇ + 1$."),
+        ("A `$x=ˇ + 1$`.", "[0, 1)", "A `$x=[0, 1)ˇ] + 1$`."),
         ("ˇ", "[label](url) [", "[label](url) [ˇ]"),
-        ("ˇ", "[a, b, c)", "[a, b, c)ˇ]"),
         ("ˇ", "f(xˆ2) + (", "f(x^2) + (ˇ)"),
         ("ˇ\nˇ", "f(xˆ2)", "f(x^2)ˇ\nf(x^2)ˇ"),
         ("ˇ", "[0, 1)", "[0, 1)ˇ]"),
@@ -2375,7 +2382,10 @@ async fn brackets_typed_in_full_stand_once_in_every_view(cx: &mut TestAppContext
     ] {
         cx.set_state(before);
         type_keys(keys, &mut cx);
-        cx.assert_editor_state(expected);
+        let written = cx.editor_state();
+        if written != expected {
+            faults.push(format!("{before} {keys}: {written:?}, wanted {expected:?}"));
+        }
     }
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
