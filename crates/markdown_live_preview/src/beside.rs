@@ -4,7 +4,8 @@
 //! and so it does here. A table and the properties are written in where they are drawn, so letting
 //! go opens the first or the last cell of that line.
 //!
-//! [`place_beside`] says for every button what such a press is about, and the menu goes by that too.
+//! [`place_beside`] says for every button what a press on such a drawing or beside it is about, unless
+//! a part of the drawing has taken the press. The menu goes by that too.
 //!
 //! The keys can bring the cursor to either end of such a drawing too, and a click below the last one
 //! of a note does. What is typed there gets a line of its own.
@@ -14,6 +15,7 @@ use std::ops::Range;
 use editor::{
     Editor,
     display_map::{BlockContext, BlockId, CustomBlockId},
+    scroll::Autoscroll,
 };
 use gpui::{
     App, Context, Entity, EntityId, Hitbox, MouseButton, MouseDownEvent, MouseUpEvent, Pixels,
@@ -137,11 +139,20 @@ pub(crate) fn find_widget(editor: &Editor, widget: CustomBlockId) -> Option<&App
         .find(|applied| applied.block_id == widget && !applied.below)
 }
 
+/// Whether a block is a diagram that is written as code.
+pub(crate) fn is_diagram(applied: &AppliedBlock) -> bool {
+    matches!(applied.kind, BlockRenderKind::Markdown)
+        && crate::diagram_tab::mermaid_diagram_source(&applied.source).is_some()
+}
+
+fn is_still_drawn(editor: &Editor, widget: CustomBlockId) -> bool {
+    find_widget(editor, widget).is_some_and(|applied| applied.kind.stays_drawn_when_selected())
+}
+
 fn stays_drawn(editor: &WeakEntity<Editor>, widget: CustomBlockId, cx: &App) -> bool {
-    editor.upgrade().is_some_and(|editor| {
-        find_widget(editor.read(cx), widget)
-            .is_some_and(|applied| applied.kind.stays_drawn_when_selected())
-    })
+    editor
+        .upgrade()
+        .is_some_and(|editor| is_still_drawn(editor.read(cx), widget))
 }
 
 /// The middle button pastes where it is let go. The editor knows no place in a drawing, so it would
@@ -162,7 +173,7 @@ fn keep_from_pasting(editor: &WeakEntity<Editor>, window: &mut Window, cx: &mut 
         .ok();
 }
 
-/// Aims a press that nothing in the drawing took at the line it is beside.
+/// Aims a press that nothing in the drawing took.
 fn aim(
     editor: &mut Editor,
     widget: CustomBlockId,
@@ -175,16 +186,17 @@ fn aim(
     let is_aimed = editor
         .aimed_press()
         .is_some_and(|(aimed_at, _)| aimed_at == at);
-    if is_aimed {
-        return;
-    }
-    if let Some(place) = place_beside(editor, widget, text, event, shows_source, cx) {
+    if !is_aimed && let Some(place) = place_beside(editor, widget, text, event, shows_source, cx) {
         editor.aim_press(at, place);
+    }
+    // The source comes in place of the drawing, and can begin above the window.
+    if event.button == MouseButton::Left && shows_source && !is_still_drawn(editor, widget) {
+        editor.request_autoscroll(Autoscroll::in_sight(), cx);
     }
 }
 
-/// Where a press belongs that is beside a drawing or below it, or in a callout or a quote but not
-/// on its text. `None` leaves it to the editor.
+/// Where a press belongs that is on a drawing, beside it or below it. The text of a callout or a
+/// quote hears of a press itself. `None` leaves it to the editor.
 fn place_beside(
     editor: &Editor,
     widget: CustomBlockId,
@@ -229,12 +241,10 @@ fn place_beside(
         }
         _ => text.clone(),
     };
-    // On the others a press has a meaning of its own, but for the one that opens the menu.
-    if !applied.kind.stays_drawn_when_selected()
-        && event.button != MouseButton::Right
-        && drawing.contains(&at.x)
-    {
-        return None;
+    let has_lines = applied.kind.stays_drawn_when_selected()
+        || matches!(applied.kind, BlockRenderKind::Markdown) && !is_diagram(applied);
+    if !has_lines && drawing.contains(&at.x) {
+        return Some(applied.range.start);
     }
     let is_start = at.x < drawing.start + (drawing.end - drawing.start) / 2.;
     let place = page::end_of_line(editor_id, editor, applied, at.y, is_start, cx)?;

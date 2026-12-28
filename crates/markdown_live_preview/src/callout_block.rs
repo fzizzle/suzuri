@@ -9,13 +9,13 @@ use crate::{
     note_style::{MarkdownLivePreviewSettings, block_quote_border_color},
     page, pdf_page,
     reading::{self, page::Look},
-    recompute, reveal_source_on_mouse_down,
+    recompute,
     title_press::DrawnTitle,
 };
 use collections::HashMap;
 use editor::{Editor, EditorEvent, EditorMode, display_map::RenderBlock};
 use gpui::{
-    App, AppContext as _, Context, ElementId, Entity, Focusable as _, IntoElement, MouseButton,
+    App, AppContext as _, Context, ElementId, Entity, Focusable as _, IntoElement,
     RetainAllImageCache, SharedString, TextStyleRefinement, WeakEntity, Window, rems,
 };
 use language::{Buffer, Capability, Language, LanguageRegistry, language_settings::SoftWrap};
@@ -189,7 +189,6 @@ pub(super) fn render_callout_block(
         // block's own id is enough to keep it distinct from every other
         // callout on screen.
         let title_id = block_cx.block_id;
-        let start = range.start;
         if Look::of_weak(&editor, block_cx.app).is_reading() {
             return reading::callout::render(
                 kind,
@@ -243,10 +242,6 @@ pub(super) fn render_callout_block(
             .pl(gutter_width)
             .w(width)
             .cursor(reading::widget_cursor(&editor, block_cx.app))
-            .on_mouse_down(
-                MouseButton::Left,
-                reveal_source_on_mouse_down(editor.clone(), start),
-            )
             .child(
                 v_flex()
                     .debug_selector({
@@ -308,7 +303,6 @@ pub(super) fn render_callout_block(
 pub(super) fn render_quote_block(
     body: Option<CalloutBodyEditor>,
     editor: WeakEntity<Editor>,
-    range: Range<Anchor>,
     indent_columns: u32,
 ) -> RenderBlock {
     Arc::new(move |block_cx| {
@@ -316,7 +310,6 @@ pub(super) fn render_quote_block(
         let border_width = quote_settings.block_quote_border_width.map(gpui::px);
         let gap = quote_settings.block_quote_gap.map(gpui::px);
         let border_color = block_quote_border_color(block_cx.app);
-        let start = range.start;
         let gutter_width =
             block_cx.margins.gutter.full_width() + block_cx.em_width * indent_columns as f32;
         let max_width = crate::column::prose_width(block_cx);
@@ -335,10 +328,6 @@ pub(super) fn render_quote_block(
             .pl(gutter_width)
             .w(max_width)
             .cursor(reading::widget_cursor(&editor, block_cx.app))
-            .on_mouse_down(
-                MouseButton::Left,
-                reveal_source_on_mouse_down(editor.clone(), start),
-            )
             .child(
                 v_flex()
                     .debug_selector(|| "markdown-quote".into())
@@ -556,7 +545,16 @@ impl CalloutBodyEditor {
             ..look.text_style(cx)
         };
         let column = column::of_body(&outer_editor, cx);
+        // A plain quote is no box, and hands on what it hears.
+        let is_box = self.body.state.lock().parent.is_callout();
+        let excerpt = outer_editor
+            .upgrade()
+            .and_then(|outer| outer.read(cx).addon::<LivePreviewAddon>()?.excerpt)
+            .map(|excerpt| if is_box { excerpt.within() } else { excerpt });
         editor.update(cx, |editor, cx| {
+            if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+                addon.excerpt = excerpt;
+            }
             editor.set_text_style_refinement(text_style);
             editor.set_page_column(column, cx);
         });
@@ -576,40 +574,16 @@ impl CalloutBodyEditor {
         window: &mut Window,
         cx: &mut App,
     ) -> Entity<Editor> {
-        let buffer = cx.new(|cx| {
-            let mut buffer = Buffer::local(source.to_string(), cx);
-            if let Some(language_registry) = self.language_registry.clone() {
-                buffer.set_language_registry(language_registry);
-            }
-            buffer.set_sync_parse_timeout(frame_wait::for_a_box(cx));
-            buffer.set_language(self.language.clone(), cx);
-            buffer.set_capability(Capability::ReadOnly, cx);
-            buffer
-        });
-        let multibuffer = cx.new(|cx| MultiBuffer::singleton(buffer, cx));
-        let editor = cx.new(|cx| {
-            let mut editor = Editor::new(
-                EditorMode::AutoHeight {
-                    min_lines: 1,
-                    max_lines: None,
-                },
-                multibuffer,
-                self.project.clone(),
-                window,
-                cx,
-            );
-            editor.set_read_only(true);
-            editor.set_show_gutter(false, cx);
-            if parent.is_callout() {
-                // The default inset would put the body to the right of its
-                // title and of the paragraphs around the callout.
-                editor.set_offset_content(false, cx);
-            }
-            editor.set_use_modal_editing(false);
-            editor.set_soft_wrap_mode(SoftWrap::EditorWidth, cx);
-            editor.disable_mouse_wheel_zoom();
-            editor.disable_scrollbars_and_minimap(window, cx);
-            attach_live_preview(&mut editor, Some(parent), window, cx);
+        let editor = body_editor(
+            source,
+            self.language.clone(),
+            self.language_registry.clone(),
+            self.project.clone(),
+            Some(parent),
+            window,
+            cx,
+        );
+        editor.update(cx, |editor, _| {
             if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
                 addon.image_cache = self.image_cache.clone();
                 addon.drawing_cache = self.drawing_cache.clone();
@@ -617,7 +591,6 @@ impl CalloutBodyEditor {
                 addon.diagrams = self.diagrams.clone();
                 addon.places = self.places.clone();
             }
-            editor
         });
         // A click, or a widget's button, that would reveal source here moves
         // this editor's cursor. The source is the parent's to reveal, so the
@@ -679,9 +652,153 @@ impl CalloutBodyEditor {
                 }
             })
             .detach();
-        editor.update(cx, |editor, cx| recompute(editor, cx));
+        editor.update(cx, recompute);
         editor
     }
+}
+
+/// A break in a box keeps its ground and leaves the title with the first stretch.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Excerpt {
+    pub lit: bool,
+    /// How many boxes, counted from the outer one, began before the stretch.
+    pub open_top: usize,
+    /// How many go on after it.
+    pub open_bottom: usize,
+}
+
+impl Excerpt {
+    pub const DIMMED: f32 = 0.42;
+
+    pub fn opacity(self) -> f32 {
+        if self.lit { 1. } else { Self::DIMMED }
+    }
+
+    /// What it says of the boxes inside of a box.
+    fn within(self) -> Self {
+        Self {
+            open_top: self.open_top.saturating_sub(1),
+            open_bottom: self.open_bottom.saturating_sub(1),
+            ..self
+        }
+    }
+}
+
+/// A stretch of a page with its own layout, independent of the window's reading mode.
+pub struct PageExcerpt {
+    pub(crate) editor: Entity<Editor>,
+    measured: Arc<parking_lot::Mutex<Option<gpui::Size<Pixels>>>>,
+}
+
+impl PageExcerpt {
+    /// Call during layout of the preceding page, before the excerpt comes into view.
+    pub fn prepare(
+        note: &Entity<Editor>,
+        path: &std::path::Path,
+        source: SharedString,
+        excerpt: Excerpt,
+        width: Pixels,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Self> {
+        let buffer = note.read(cx).buffer().read(cx).as_singleton()?;
+        let language = buffer.read(cx).language().cloned()?;
+        let registry = buffer.read(cx).language_registry();
+        let editor = body_editor(source, Some(language), registry, None, None, window, cx);
+        editor.update(cx, |editor, cx| {
+            editor.addon_mut::<LivePreviewAddon>()?.excerpt = Some(excerpt);
+            crate::show_version_of(editor, path.to_owned(), cx);
+            Some(())
+        })?;
+        let size = Arc::new(parking_lot::Mutex::new(None));
+        let known = size.clone();
+        cx.observe(&editor, move |_, _| *known.lock() = None)
+            .detach();
+        let body = Self {
+            editor,
+            measured: size,
+        };
+        body.height(width, window, cx);
+        Some(body)
+    }
+
+    /// Keep a settled measurement through the slide. A rewrap or a picture arriving
+    /// invalidates it through the editor, including the limits of the book's scroll.
+    pub fn height(&self, width: Pixels, window: &mut Window, cx: &mut App) -> Pixels {
+        if let Some(size) = *self.measured.lock()
+            && size.width == width
+        {
+            return size.height;
+        }
+        editor::BlockSpace::prepare_body(&self.editor, width, window, cx);
+        let available = gpui::size(width.into(), gpui::AvailableSpace::MinContent);
+        let size = div()
+            .w(width)
+            .child(self.editor.clone())
+            .into_any_element()
+            .layout_as_root(available, window, cx);
+        if crate::heights::is_settled(self.editor.read(cx), cx) {
+            *self.measured.lock() = Some(size);
+        }
+        size.height
+    }
+
+    pub fn draw(&self, width: Pixels, window: &mut Window, cx: &mut App) -> Div {
+        page::finish_frame(&self.editor, cx);
+        self.height(width, window, cx);
+        div()
+            .relative()
+            .w(width)
+            .child(self.editor.clone())
+            .child(div().absolute().inset_0().occlude())
+    }
+}
+
+fn body_editor(
+    source: SharedString,
+    language: Option<Arc<Language>>,
+    registry: Option<Arc<LanguageRegistry>>,
+    project: Option<Entity<Project>>,
+    parent: Option<CalloutParent>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<Editor> {
+    let buffer = cx.new(|cx| {
+        let mut buffer = Buffer::local(source.to_string(), cx);
+        if let Some(language_registry) = registry {
+            buffer.set_language_registry(language_registry);
+        }
+        buffer.set_sync_parse_timeout(frame_wait::for_a_box(cx));
+        buffer.set_language(language, cx);
+        buffer.set_capability(Capability::ReadOnly, cx);
+        buffer
+    });
+    let multibuffer = cx.new(|cx| MultiBuffer::singleton(buffer, cx));
+    cx.new(|cx| {
+        let mut editor = Editor::new(
+            EditorMode::AutoHeight {
+                min_lines: 1,
+                max_lines: None,
+            },
+            multibuffer,
+            project,
+            window,
+            cx,
+        );
+        editor.set_read_only(true);
+        editor.set_show_gutter(false, cx);
+        if parent.as_ref().is_none_or(CalloutParent::is_callout) {
+            // The default inset would put the body to the right of its
+            // title and of the paragraphs around the callout.
+            editor.set_offset_content(false, cx);
+        }
+        editor.set_use_modal_editing(false);
+        editor.set_soft_wrap_mode(SoftWrap::EditorWidth, cx);
+        editor.disable_mouse_wheel_zoom();
+        editor.disable_scrollbars_and_minimap(window, cx);
+        attach_live_preview(&mut editor, parent, window, cx);
+        editor
+    })
 }
 
 /// Prepare the body before its child reports a height to the surrounding block.

@@ -278,10 +278,7 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     // the lines come back the moment the editor is focused for editing. The
     // body of a callout, a quote or an embed is part of a page, and keeps its
     // lines as the paragraphs beside it do.
-    let joins_lines = !reveals_source
-        && editor
-            .addon::<LivePreviewAddon>()
-            .is_some_and(|addon| addon.callout.is_none());
+    let joins_lines = !reveals_source && editor.mode().is_full();
     let selection_rows = if still_page::selections_open_source(editor) {
         selection_row_ranges(editor, &snapshot)
     } else {
@@ -336,7 +333,7 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             book,
             sheet.as_ref(),
             &off_page,
-            is_body,
+            editor,
             joins_lines,
             &snapshot,
             cx,
@@ -1108,12 +1105,7 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                         },
                     )
                 });
-                render_quote_block(
-                    body,
-                    weak_editor.clone(),
-                    marker.range.clone(),
-                    marker.indent_columns,
-                )
+                render_quote_block(body, weak_editor.clone(), marker.indent_columns)
             }
             BlockRenderKind::Table(structure) => {
                 let table_start = marker.range.start.to_offset(&snapshot);
@@ -1293,7 +1285,6 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 SharedString::from(target.clone()),
                 *image_file == Some(note_files::Lookup::Missing),
                 weak_editor.clone(),
-                marker.range.clone(),
                 marker.indent_columns,
             ),
             BlockRenderKind::SliderPage(line) => frames_page::render_page_block(
@@ -1310,14 +1301,9 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 marker.range.clone(),
                 marker.indent_columns,
             ),
-            BlockRenderKind::Rule => render_rule_block(
-                weak_editor.clone(),
-                marker.range.clone(),
-                marker.indent_columns,
-            ),
+            BlockRenderKind::Rule => render_rule_block(weak_editor.clone(), marker.indent_columns),
             BlockRenderKind::References { items, note } => render_references_block(
                 weak_editor.clone(),
-                marker.range.clone(),
                 plain_heading_text(source.lines().next().unwrap_or_default()),
                 items.clone(),
                 note.clone(),
@@ -1395,7 +1381,6 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     SharedString::from(label),
                     body,
                     weak_editor.clone(),
-                    marker.range.clone(),
                     marker.indent_columns,
                 )
             }

@@ -394,11 +394,103 @@ async fn test_the_keys_go_on_to_the_note_after_the_menu_of_a_callout(cx: &mut Te
     cx.simulate_input("x");
     cx.assert_editor_state("topxˇ\n\n> [!note] Box\n> with $e-f$ in it\n");
 
-    // Its text has the menu of the note, and the cursor of the note is where it was pressed.
+    // Its text has the menu of the note, and Escape puts the cursor of the note where it was pressed.
     let word = place_of("with", &body, &mut cx.cx);
     click(word, MouseButton::Right, &mut cx.cx);
+    close_menu(&mut cx.cx);
     cx.simulate_input("y");
     cx.assert_editor_state("topx\n\n> [!note] Box\n> yˇwith $e-f$ in it\n");
+}
+
+/// The box is still drawn under its menu, and the cursor is elsewhere.
+#[gpui::test]
+async fn test_the_menu_of_the_text_of_a_callout_works_in_the_note(cx: &mut TestAppContext) {
+    const NOTE: &str = "topˇ\n\n> [!note] Box\n> one\n> two\n\nend\n";
+    let mut cx = open(NOTE, cx).await;
+    for (choice, expected) in [
+        ("MENU_ITEM-Cut", "top\n\n> [!note] Box\nˇ> two\n\nend\n"),
+        (
+            "MENU_ITEM-Copy",
+            "top\n\n> [!note] Box\n> ˇone\n> two\n\nend\n",
+        ),
+        (
+            "MENU_ITEM-Paste",
+            "top\n\n> [!note] Box\n> newˇone\n> two\n\nend\n",
+        ),
+    ] {
+        cx.set_state(NOTE);
+        draw(&mut cx.cx);
+        cx.write_to_clipboard(ClipboardItem::new_string("new".into()));
+        let body = only_callout_body(&mut cx);
+        let word = place_of("one", &body, &mut cx.cx);
+        click(word, MouseButton::Right, &mut cx.cx);
+        assert!(cx.debug_bounds("mdlp-callout-title-Box").is_some());
+        cx.assert_editor_state(NOTE);
+        assert_eq!(
+            lines(&mut cx.cx),
+            ["Cut", "Copy", "Paste", "Cover the Page Below"]
+        );
+        choose(choice, &mut cx.cx);
+        cx.assert_editor_state(expected);
+        if choice != "MENU_ITEM-Paste" {
+            assert_eq!(clipboard(&mut cx.cx).as_deref(), Some("> one\n"));
+        }
+    }
+}
+
+/// Another program or the other window can write in the note while its menu is open.
+#[gpui::test]
+async fn test_cut_takes_the_words_that_were_pressed_after_a_change(cx: &mut TestAppContext) {
+    let callout = "top\n\n> [!note] Box\n> one\n> two\n";
+    let rule = "top\n\n---\n\nend\n";
+    let formula = "top\n\n$$\na = b\n$$\n\nend\n";
+    let mut cx = open("ˇ", cx).await;
+    let mut wrong = Vec::new();
+    // The line that is written above others, or the lines that are taken out, and what Cut leaves.
+    for (note, added, others, left) in [
+        (
+            callout,
+            "new\n",
+            "top\n",
+            "new\ntop\n\n> [!note] Box\n> two\n",
+        ),
+        (
+            callout,
+            "> new\n",
+            "> one\n",
+            "top\n\n> [!note] Box\n> new\n> two\n",
+        ),
+        (callout, "", "> one\n", "top\n\n> [!note] Box\n> two\n"),
+        (rule, "new\n", "---\n", "top\n\nnew\n\nend\n"),
+        (formula, "new\n", "$$\na", "top\n\nnew\n\n\nend\n"),
+        (formula, "", "$$\na = b\n$$\n", "top\n\n\nend\n"),
+    ] {
+        cx.set_state(&format!("ˇ{note}"));
+        draw(&mut cx.cx);
+        let at = if note == callout {
+            place_of("one", &only_callout_body(&mut cx), &mut cx.cx)
+        } else {
+            let name = if note == rule {
+                "mdlp-rule"
+            } else {
+                "mdlp-math"
+            };
+            cx.debug_bounds(name).expect("it is drawn").center()
+        };
+        click(at, MouseButton::Right, &mut cx.cx);
+        cx.update_buffer(|buffer, cx| {
+            let start = note.find(others).unwrap();
+            let taken_out = if added.is_empty() { others.len() } else { 0 };
+            buffer.edit([(start..start + taken_out, added)], None, cx);
+        });
+        draw(&mut cx.cx);
+        choose("MENU_ITEM-Cut", &mut cx.cx);
+        let after = cx.buffer_text();
+        if after != left {
+            wrong.push(format!("{added:?} at {others:?} of {note:?}: {after:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[gpui::test]
@@ -984,25 +1076,6 @@ async fn test_a_right_click_on_the_text_of_a_callout_opens_the_menu_of_the_note(
         assert_eq!(focused.get(), 0, "the callout has no cursor of its own");
         assert!(cx.update_editor(|editor, window, _| editor.is_focused(window)));
     }
-}
-
-#[gpui::test]
-async fn test_the_menu_of_the_text_of_a_callout_works_in_the_note(cx: &mut TestAppContext) {
-    let mut cx = open("topˇ\n\n> [!note] Box\n> with words in it\n\nend\n", cx).await;
-    cx.update(|window, _| window.activate_window());
-    draw(&mut cx.cx);
-    let body = only_callout_body(&mut cx);
-    let word = place_of("with words", &body, &mut cx.cx);
-    click(word, MouseButton::Right, &mut cx.cx);
-    assert_eq!(
-        lines(&mut cx.cx),
-        ["Cut", "Copy", "Paste", "Cover the Page Below"]
-    );
-    cx.assert_editor_state("top\n\n> [!note] Box\n> ˇwith words in it\n\nend\n");
-    cx.cx
-        .write_to_clipboard(ClipboardItem::new_string("new ".into()));
-    choose("MENU_ITEM-Paste", &mut cx.cx);
-    cx.assert_editor_state("top\n\n> [!note] Box\n> new ˇwith words in it\n\nend\n");
 }
 
 #[gpui::test]

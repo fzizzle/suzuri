@@ -96,6 +96,8 @@ jobs:
           echo "REAL_PENS_SEED=$(( $(date +%-j) * 1000 ))" >> "$GITHUB_ENV"
           echo "ANY_NOTE_RUNS=300" >> "$GITHUB_ENV"
           echo "ANY_NOTE_SEED=$(( $(date +%-j) * 1000 ))" >> "$GITHUB_ENV"
+          echo "TABLE_RUNS=500" >> "$GITHUB_ENV"
+          echo "TABLE_SEED=$(( $(date +%-j) * 1000 ))" >> "$GITHUB_ENV"
       - run: script/suzuri-check tests $SINCE --part ${{ matrix.part }}/6
       - uses: actions/upload-artifact@v6
         if: ${{ !cancelled() }}
@@ -122,18 +124,20 @@ jobs:
   # Some lines are compiled for the Mac only, and the jobs above never see them.
   mac:
     if: github.repository == 'fzizzle/suzuri'
-    runs-on: macos-26
+    # GitHub is short of Apple-chip Macs. An Intel Mac checks the code for the Apple chip too.
+    runs-on: macos-26-intel
     timeout-minutes: 120
     steps:
       - *checkout
       - name: Select Xcode 26
         run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+      - run: rustup target add aarch64-apple-darwin
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: check-mac
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo check --locked -p zed
-      - run: cargo check --locked -p suzuri_rules --tests
+      - run: cargo check --locked -p zed --target aarch64-apple-darwin
+      - run: cargo check --locked -p suzuri_rules --tests --target aarch64-apple-darwin
 
   # The tests that measure time, only when called at night.
   time:

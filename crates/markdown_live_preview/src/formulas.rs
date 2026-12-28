@@ -8,7 +8,6 @@ use crate::{
     formula_ink::FormulaInk,
     frame_wait, heights, number_check, open_row, page,
     reading::{self, measures::Measures, page::Look},
-    reveal_source_on_mouse_down,
     still_page::{self, FormulaDrawing, LastDrawing},
 };
 use collections::{HashMap, HashSet};
@@ -847,10 +846,6 @@ pub(super) fn render_math_block(
                                     .ok();
                             }
                         })
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            reveal_source_on_mouse_down(editor, start),
-                        )
                         .child(content),
                 )
                 .into_any_element();
@@ -875,8 +870,10 @@ pub(super) fn render_math_block(
             .when_some(drawn.clone(), |this, formula| {
                 let editor = editor.clone();
                 let range = range.clone();
-                this.on_mouse_down(MouseButton::Left, move |event, window, cx| {
-                    formula.aim(&editor, &range, event, window, cx)
+                this.on_any_mouse_down(move |event, window, cx| {
+                    if event.button != MouseButton::Middle {
+                        formula.aim(&editor, &range, event, window, cx)
+                    }
                 })
             })
             .when(!below, |this| {
@@ -886,16 +883,12 @@ pub(super) fn render_math_block(
                     .on_mouse_down(MouseButton::Left, {
                         let range = range.clone();
                         let source = source.clone();
-                        let reveal_source = reveal_source_on_mouse_down(editor.clone(), start);
+                        let editor = editor.clone();
                         move |event, window, cx| {
-                            let picture = drawn.as_ref().and_then(DrawnFormula::bounds);
-                            let has_opened = picture.is_some_and(|picture| {
+                            if let Some(picture) = drawn.as_ref().and_then(DrawnFormula::bounds) {
                                 open_row::press_whole(
                                     &editor, &range, &source, picture, event, window, cx,
-                                )
-                            });
-                            if !has_opened {
-                                reveal_source(event, window, cx);
+                                );
                             }
                         }
                     })

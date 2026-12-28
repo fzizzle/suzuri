@@ -6,9 +6,9 @@ slow-timeout = { period = "60s", terminate-after = 1 }
 path = "junit.xml"
 [profile.github.junit]
 path = "junit.xml"
-# A night has many random runs on each note.
+# A night has many random runs on each note, and in a table.
 [[profile.github.overrides]]
-filter = 'package(suzuri_rules) and test(any_note)'
+filter = '(package(suzuri_rules) and test(any_note)) or (package(markdown_live_preview) and test(any_steps_in_a_table))'
 slow-timeout = { period = "3600s", terminate-after = 1 }
 [[profile.github.overrides]]
 filter = 'all()'

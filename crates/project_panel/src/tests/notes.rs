@@ -11,8 +11,8 @@ use util::path;
 use workspace::MultiWorkspace;
 
 use crate::{
-    Cut, NewDirectory, NewFile, Paste, ProjectPanel, Rename, ValidationState,
-    project_panel_tests::{drag_entries_onto, init_test, select_path},
+    ContextMenuPlacement, Cut, NewDirectory, NewFile, Paste, ProjectPanel, Rename, ValidationState,
+    project_panel_tests::{drag_entries_onto, find_project_entry, init_test, select_path},
 };
 
 async fn open_panel(
@@ -385,4 +385,29 @@ fn test_the_finder_opens_from_the_other_lists(cx: &mut TestAppContext) {
             }
         }
     });
+}
+
+#[gpui::test]
+async fn test_a_wished_row_gives_way_to_a_press_and_to_a_deletion(cx: &mut TestAppContext) {
+    let (fs, panel, mut cx) = open_panel(json!({ "a.md": "", "b.md": "" }), cx).await;
+    let [a, b] =
+        ["root/a.md", "root/b.md"].map(|p| find_project_entry(&panel, p, &mut cx).unwrap());
+    // While the list is rebuilt to select b.md: a.md is pressed, then b.md is deleted.
+    for pressed in [true, false] {
+        if !pressed {
+            let gone = fs.remove_file(path!("/root/b.md").as_ref(), Default::default());
+            gone.await.unwrap();
+            cx.run_until_parked();
+        }
+        panel.update_in(&mut cx, |panel, window, cx| {
+            let worktree = panel.project.read(cx).worktree_id_for_entry(a, cx).unwrap();
+            panel.update_visible_entries(Some((worktree, b)), false, false, window, cx);
+            if pressed {
+                panel.deploy_context_menu(ContextMenuPlacement::AtEntry, a, window, cx);
+            }
+        });
+        cx.run_until_parked();
+        let selected = panel.read_with(&cx, |panel, _| panel.selection.unwrap().entry_id);
+        assert_eq!(selected, a, "pressed: {pressed}");
+    }
 }

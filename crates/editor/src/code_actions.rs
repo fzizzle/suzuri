@@ -382,6 +382,11 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // SUZURI: begin. A page excerpt has no provider to ask and no reason to redraw later.
+        if self.code_action_providers.is_empty() {
+            return;
+        }
+        // SUZURI: end
         self.code_actions_for_selection = CodeActionsForSelection::Fetching(
             cx.spawn_in(window, async move |editor, cx| {
                 cx.background_executor()

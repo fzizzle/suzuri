@@ -411,7 +411,16 @@ pub(super) fn put_beside(
     editor.change_selections(effects, window, cx, |selections| {
         selections.select_ranges([place..place]);
     });
-    let places = onward.then(|| [snapshot.anchor_after(end), snapshot.anchor_after(place)]);
+    // Escape after an outside edit may have landed at the end of plain text.
+    let beside = onward
+        && editor.addon::<LivePreviewAddon>().is_some_and(|addon| {
+            addon.applied_blocks.iter().any(|block| {
+                !block.below
+                    && crate::beside::has_ends_of_its_own(&block.kind)
+                    && block.range.end.to_point(&snapshot) == end
+            })
+        });
+    let places = beside.then(|| [snapshot.anchor_after(end), snapshot.anchor_after(place)]);
     keys::beside(editor, places, cx);
 }
 

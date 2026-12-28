@@ -800,7 +800,18 @@ impl Desk<'_> {
         let mut drawn = words.to_vec();
         drawn.retain(|words| {
             let at = self.text.find(words).expect("the note has these words");
-            let start = self.text[..at].rfind('\n').map_or(0, |end| end + 1);
+            let start = self.reach.read_with(self.cx, |reach, _| {
+                let page = reach.note.as_ref()?;
+                let run = page
+                    .above
+                    .iter()
+                    .chain(&page.below)
+                    .find(|run| run.range.contains(&at) && run.source.contains(*words))?;
+                Some(run.range.start)
+            });
+            let Some(start) = start else {
+                return false;
+            };
             let name = format!("within-reach-piece-{start}");
             self.cx.debug_bounds(name.leak()).is_some()
         });
@@ -918,6 +929,69 @@ impl Desk<'_> {
         });
         self.wait(300);
     }
+}
+
+#[gpui::test]
+async fn covering_part_of_a_run_while_the_sheet_is_up_retires_its_body(cx: &mut TestAppContext) {
+    let note = "# Exercise 3\n\nThe sheet is [[Kilns.pdf#page=2|sheet 4]].\n\nThe line itself.\n\nHere.\n\nThe answer is 42.\n";
+    let mut desk = Desk::new(note, &all_files(), 1280., cx).await;
+    assert!(desk.hold_for_the_sheet());
+    let old = desk.reach.read_with(desk.cx, |reach, _| {
+        let copy = reach.note.as_ref().unwrap();
+        assert_eq!(&*copy.below[0].source, "Here.\n\nThe answer is 42.");
+        assert!(copy.below[0].body.get().unwrap().is_some());
+        Rc::downgrade(copy)
+    });
+    let start = note.find("Here.").unwrap();
+    desk.note.update_in(desk.cx, |editor, window, cx| {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let at = snapshot.anchor_before(MultiBufferOffset(start));
+        markdown_live_preview::cover_below(editor, at, window, cx);
+    });
+    assert!(old.upgrade().is_none());
+    assert!(desk.on_the_copy(&["The answer"]).is_empty());
+    desk.let_go();
+}
+
+#[gpui::test]
+async fn the_old_copy_goes_with_its_visibility(cx: &mut TestAppContext) {
+    let mut stale = Vec::new();
+    for change in ["fold", "cover", "exam", "paper"] {
+        let mut test = cx.clone();
+        let mut desk = Desk::new(FOLDS_NOTE, &all_files(), 1280., &mut test).await;
+        if change == "fold" {
+            desk.press_title("mdlp-callout-title-Hint above");
+        }
+        desk.rest_at("The line itself");
+        let old = desk.reach.read_with(desk.cx, |reach, _| {
+            Rc::downgrade(reach.note.as_ref().expect("copy of the note"))
+        });
+        if change == "fold" {
+            let at = desk.bounds("mdlp-callout-title-Hint above").center();
+            desk.cx.simulate_click(at, Modifiers::none());
+        } else {
+            let start = FOLDS_NOTE.find("> [!hint]- Hint below").unwrap();
+            desk.note.update_in(desk.cx, |note, window, cx| {
+                let snapshot = note.buffer().read(cx).snapshot(cx);
+                let rest = snapshot.anchor_before(MultiBufferOffset(start))
+                    ..snapshot.anchor_after(snapshot.len());
+                match change {
+                    "cover" => markdown_live_preview::cover_below(note, rest.start, window, cx),
+                    "exam" => markdown_live_preview::hide_on_page(note, vec![rest], window, cx),
+                    _ => set_page_layer(
+                        note,
+                        LayerOwner::Paper,
+                        Some(Rc::new(Covers(vec![rest]))),
+                        cx,
+                    ),
+                }
+            });
+        }
+        if old.upgrade().is_some() {
+            stale.push(change);
+        }
+    }
+    assert!(stale.is_empty(), "old copy still alive after {stale:?}");
 }
 
 #[gpui::test]
@@ -1060,6 +1134,181 @@ async fn test_the_covered_rows_of_the_line_stay_covered(cx: &mut TestAppContext)
         }
     });
     assert_eq!(drawn, first.whole.drawings);
+}
+
+async fn beside_a_folded_hint(body: &str, cx: &mut TestAppContext) {
+    // The first three can be around the line, the outer one first.
+    const TITLES: [&str; 6] = [
+        "mdlp-callout-title-Rule",
+        "mdlp-callout-title-Inner",
+        "mdlp-callout-title-Deep",
+        "mdlp-callout-title-Within",
+        "mdlp-callout-title-Try",
+        "mdlp-callout-title-Out",
+    ];
+    let note = format!(
+        "# Exercise 3\n\nThe sheet is [[Kilns.pdf#page=2|sheet 4]].\n\n> [!tip] Rule\n{body}\n\nHere.\n"
+    );
+    // As many boxes are around the line as it has quote marks.
+    let start = &note[..note.find("The line itself").expect("a line")];
+    let depth = start
+        .rsplit('\n')
+        .next()
+        .map_or(0, |marks| marks.matches('>').count());
+    let mut desk = Desk::new(note.leak(), &all_files(), 1280., cx).await;
+    desk.rest_at("The line itself");
+    let line = desk.line();
+    let on_page = TITLES.map(|title| desk.cx.debug_bounds(title));
+    assert!(desk.hold_for_the_sheet());
+    assert!(
+        desk.cx.debug_bounds("markdown-quote").is_none(),
+        "a continuation of a box became a quote"
+    );
+    let mark = desk.bounds("within-reach-mark");
+    let mut text_left = px(0.);
+    for (index, (title, on_page)) in TITLES.into_iter().zip(on_page).enumerate() {
+        let Some(on_page) = on_page else {
+            continue;
+        };
+        let beside = desk.bounds(title);
+        let gap = line.center().y - on_page.center().y;
+        let seen = mark.center().y - beside.center().y;
+        assert!(
+            (seen - gap).abs() < px(1.),
+            "{title} to line {gap} on the page, {seen} beside the sheet"
+        );
+        if index + 1 == depth {
+            text_left = beside.left();
+        }
+    }
+    // The mark stands 20 px before the line, and the line where the words of its box begin.
+    let left = mark.left() + px(20.);
+    assert!(
+        depth == 0 || (left - text_left).abs() < px(1.),
+        "the line at {left}, the words of its box at {text_left}"
+    );
+    for (ground, of) in [
+        ("within-reach-box-0", "mdlp-callout-Rule"),
+        ("within-reach-box-1", "mdlp-callout-Inner"),
+        ("within-reach-box-2", "mdlp-callout-Deep"),
+    ]
+    .into_iter()
+    .take(depth)
+    {
+        let Some(of) = desk.cx.debug_bounds(of) else {
+            continue;
+        };
+        let ground = desk.bounds(ground);
+        assert_eq!(
+            (ground.left(), ground.size.width),
+            (of.left(), of.size.width)
+        );
+    }
+}
+
+#[gpui::test]
+async fn a_line_inside_two_boxes_stays_inside_both(cx: &mut TestAppContext) {
+    beside_a_folded_hint(
+        "> Over it.\n>\n> > [!note] Inner\n> > Before it.\n> >\n> > The line itself.\n> >\n> > > [!hint]- Within\n> > > Kept.\n>\n> > [!hint]- Try\n> > Kept.",
+        cx,
+    )
+    .await;
+}
+
+#[gpui::test]
+async fn a_line_inside_three_boxes_stays_inside_all(cx: &mut TestAppContext) {
+    beside_a_folded_hint(
+        "> > [!note] Inner\n> > > [!info] Deep\n> > > The line itself.\n> >\n> > > [!hint]- Within\n> > > Kept.\n>\n> > [!hint]- Try\n> > Kept.",
+        cx,
+    )
+    .await;
+}
+
+#[gpui::test]
+async fn the_boxes_that_end_with_the_line_close_under_it(cx: &mut TestAppContext) {
+    beside_a_folded_hint(
+        "> > [!note] Inner\n> > The line itself.\n\n> [!hint]- Out\n> Kept.",
+        cx,
+    )
+    .await;
+}
+
+/// A plain quote is no box, and changes nothing about the boxes in it.
+#[gpui::test]
+async fn a_box_in_a_plain_quote_stays_one_box_around_the_line(cx: &mut TestAppContext) {
+    let note = "# Exercise 3\n\nThe sheet is [[Kilns.pdf#page=2|sheet 4]].\n\n> Quoted.\n>\n> > [!note] Inner\n> > Before.\n> >\n> > The line itself.\n> >\n> > After.\n>\n> Quoted too.\n\n> [!hint]- Out\n> Kept.\n";
+    let mut desk = Desk::new(note, &all_files(), 1280., cx).await;
+    desk.rest_at("The line itself");
+    let line = desk.line();
+    let out = desk.bounds("mdlp-callout-title-Out");
+    assert!(desk.hold_for_the_sheet());
+    // Untitled, it would be named after its kind.
+    assert!(
+        desk.cx.debug_bounds("mdlp-callout-title-Note").is_none(),
+        "the box begins again below the line"
+    );
+    let gap = out.center().y - line.center().y;
+    let mark = desk.bounds("within-reach-mark");
+    let seen = desk.bounds("mdlp-callout-title-Out").center().y - mark.center().y;
+    assert!(
+        (seen - gap).abs() < px(1.),
+        "line to the box below {gap} on the page, {seen} beside the sheet"
+    );
+}
+
+#[gpui::test]
+async fn the_title_keeps_its_gap_above_the_first_line(cx: &mut TestAppContext) {
+    beside_a_folded_hint("> The line itself.\n>\n> After it.", cx).await;
+}
+
+#[gpui::test]
+async fn a_folded_hint_above_the_line_keeps_its_box(cx: &mut TestAppContext) {
+    beside_a_folded_hint(
+        "> First.\n>\n> > [!hint]- Try\n> > Kept.\n>\n> Before it.\n>\n> The line itself.",
+        cx,
+    )
+    .await;
+}
+
+#[gpui::test]
+async fn a_folded_hint_below_the_line_keeps_its_box(cx: &mut TestAppContext) {
+    beside_a_folded_hint(
+        "> Before it.\n>\n> The line itself.\n>\n> > [!hint]- Try\n> > Kept.\n>\n> After it.",
+        cx,
+    )
+    .await;
+}
+
+#[gpui::test]
+async fn a_folded_hint_away_from_the_line_keeps_its_box(cx: &mut TestAppContext) {
+    beside_a_folded_hint(
+        "> First.\n>\n> > [!hint]- Try\n> > Kept.\n>\n> After it.\n\nThe line itself.",
+        cx,
+    )
+    .await;
+}
+
+#[gpui::test]
+async fn the_book_keeps_numbers_under_their_heading_on_both_visits(cx: &mut TestAppContext) {
+    let book = BOOK.replace(
+        "Where the body stands still",
+        "| Wall | Area | Heat |\n| --- | ---: | ---: |\n| Stone | 18 | 240 |\n| Wool | 4 | 35 |\n\n> [!note] Heat and area\n> Each row belongs to one wall.\n\nWhere the body stands still",
+    );
+    let mut files = all_files();
+    files[1].1 = book.into_bytes();
+    let mut desk = Desk::new(NOTE, &files, 1280., cx).await;
+    desk.rest_at(BALANCE);
+    desk.hold();
+    for visit in 0..2 {
+        desk.turn_to(Thing::Book);
+        let heat = desk.bounds("mdlp-cell-h-2");
+        let value = desk.bounds("mdlp-cell-1-2");
+        assert!((heat.left() - value.left()).abs() < px(1.), "visit {visit}");
+        assert!(value.bottom() <= desk.bounds("mdlp-callout-title-Heat and area").top());
+        desk.press("tab");
+        desk.wait(700);
+    }
+    desk.let_go();
 }
 
 /// A hint of the formula book keeps what it says to itself.

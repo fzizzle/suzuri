@@ -1394,3 +1394,196 @@ async fn test_the_figures_of_a_page_are_the_svg_pictures(cx: &mut TestAppContext
     assert_near(only.picture.size.height, px(120.));
     assert!(only.seen.contains(&only.picture.center()));
 }
+
+struct Beside {
+    source: &'static str,
+    excerpt: std::cell::OnceCell<crate::PageExcerpt>,
+    width: Cell<Pixels>,
+    frames: Cell<usize>,
+}
+impl PageLayer for Beside {
+    fn draw(
+        &self,
+        _: &TextOverlayContext,
+        note: &Entity<Editor>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> LayerElements {
+        self.frames.set(self.frames.get() + 1);
+        let width = self.width.get();
+        let part = self
+            .excerpt
+            .get_or_init(|| {
+                crate::PageExcerpt::prepare(
+                    note,
+                    std::path::Path::new("course/walls.qmd"),
+                    self.source.into(),
+                    crate::Excerpt {
+                        lit: true,
+                        ..Default::default()
+                    },
+                    width,
+                    window,
+                    cx,
+                )
+                .expect("a Markdown note")
+            })
+            .draw(width, window, cx);
+        LayerElements {
+            over_page: Some(part.into_any_element()),
+            ..Default::default()
+        }
+    }
+    fn dismiss(&self, _: &mut Window, _: &mut App) -> bool {
+        false
+    }
+}
+
+#[gpui::test]
+async fn a_page_beside_the_note_keeps_its_wrap_and_gaps(cx: &mut TestAppContext) {
+    const SOURCE: &str = "The heat goes straight through the wall, from the fire to the hall. In the brick we begin with the whole balance.\n\n$$x = 1$$\n\nOnly one term is left.\n\n## Heat\n\nA wall\n\n| Wall | Heat |\n| --- | ---: |\n| Stone | 240 |\n\nTake care.\n\n> [!tip] Units\n> Use metres.\n\nEnd.";
+    let mut cx = open(&format!("ˇ{SOURCE}"), cx).await;
+    cx.cx.simulate_resize(size(px(1000.), px(1400.)));
+    press(&mut cx, ToggleReadingMode);
+    let width = px(394.);
+    cx.update_editor(|editor, _, cx| {
+        editor.set_page_column(
+            Some(editor::PageColumn {
+                width,
+                ..editor::PageColumn::FULL
+            }),
+            cx,
+        )
+    });
+    draw(&mut cx);
+    let measure = |note: &Entity<Editor>, cx: &mut EditorTestContext| {
+        cx.cx.update(|window, cx| {
+            let column = crate::drawn_column(note, window, cx).unwrap();
+            let snapshot = note.read(cx).buffer().read(cx).snapshot(cx);
+            let range = |words: &str| {
+                let at = SOURCE.find(words).unwrap();
+                snapshot.anchor_after(MultiBufferOffset(at))
+                    ..snapshot.anchor_before(MultiBufferOffset(at + words.len()))
+            };
+            let rows = text_on_page(note, &range(SOURCE.lines().next().unwrap()), cx);
+            let top =
+                rows[0].words.bounds.top() - note.read(cx).drawn_text().unwrap().bounds().top();
+            let widths = rows
+                .iter()
+                .map(|row| row.words.bounds.size.width)
+                .collect::<Vec<_>>();
+            let mut bottom = rows.last().unwrap().words.bounds.bottom();
+            let gaps = [
+                "x = 1",
+                "Only one",
+                "Heat",
+                "A wall",
+                "Stone",
+                "Take care",
+                "Units",
+                "End.",
+            ]
+            .map(|word| {
+                let thing = thing_containing(note, range(word), cx).expect(word);
+                let bounds = bounds_of(note, &thing, cx).expect(word);
+                let gap = bounds.top() - bottom;
+                bottom = bounds.bottom();
+                gap
+            });
+            (column.width, widths, gaps, top)
+        })
+    };
+    let plain = measure(&cx.editor.clone(), &mut cx);
+    let layer = Rc::new(Beside {
+        source: SOURCE,
+        excerpt: Default::default(),
+        width: Cell::new(width),
+        frames: Cell::new(0),
+    });
+    cx.update_editor(|editor, _, cx| {
+        set_page_layer(editor, LayerOwner::Voice, Some(layer.clone()), cx)
+    });
+    draw(&mut cx);
+    let beside = measure(&layer.excerpt.get().unwrap().editor, &mut cx);
+    assert_eq!(plain.0, width);
+    assert_eq!(beside.0, width);
+    assert_eq!(beside.1, plain.1);
+    assert_near(
+        beside.3,
+        cx.cx.update(|_, cx| Measures::new(cx).between_paragraphs()),
+    );
+    for (a, b) in plain.2.into_iter().zip(beside.2) {
+        assert_near(a, b);
+    }
+}
+
+#[gpui::test]
+async fn a_page_beside_the_note_has_its_own_width_and_takes_no_presses(cx: &mut TestAppContext) {
+    const SOURCE: &str = "The beam holds\nwith two bolts.\n\n| Wall | Area | Heat |\n| --- | ---: | ---: |\n| Stone | 18 | 240 |\n| Wool | 4 | 35 |\n\n> [!note]+ Heat and area\n> Each row belongs to one wall.\n\n::: {.callout-note}\n## Work\nCheck units.\n:::\n";
+    let mut cx = open("ˇOn the page\n\n> [!tip] Keep\n> Hello.", cx).await;
+    cx.executor().advance_clock(Duration::from_millis(500));
+    let original = place_of("Keep", &mut cx);
+    let focus = cx.cx.update(|window, cx| window.focused(cx));
+    let layer = Rc::new(Beside {
+        source: SOURCE,
+        excerpt: Default::default(),
+        width: Cell::new(px(320.)),
+        frames: Cell::new(0),
+    });
+    cx.update_editor(|editor, _, cx| {
+        set_page_layer(editor, LayerOwner::Voice, Some(layer.clone()), cx)
+    });
+    draw(&mut cx);
+    let body = &layer.excerpt.get().unwrap().editor;
+    cx.cx.update(|_, cx| {
+        body.update(cx, |editor, cx| {
+            let map = editor.display_snapshot(cx);
+            let text = map.text_chunks(DisplayRow(0)).collect::<String>();
+            assert!(text.contains("The beam holds\nwith two bolts."), "{text:?}");
+            assert_eq!(
+                crate::links::buffer_base_directory(editor, cx),
+                Some(std::path::PathBuf::from("course"))
+            );
+        })
+    });
+    assert!(cx.cx.debug_bounds("mdlp-callout-title-Work").is_some());
+    let at_rest = layer.frames.get();
+    cx.executor().advance_clock(Duration::from_millis(300));
+    assert_eq!(
+        layer.frames.get(),
+        at_rest,
+        "an idle excerpt should need no more frames"
+    );
+    let mut previous_width = px(0.);
+    for width in [320., 460.] {
+        layer.width.set(px(width));
+        draw(&mut cx);
+        let mut seen = |name| {
+            cx.cx
+                .debug_bounds(name)
+                .unwrap_or_else(|| panic!("missing {name}"))
+        };
+        let header = seen("mdlp-cell-h-2");
+        let value = seen("mdlp-cell-1-2");
+        let title = seen("mdlp-callout-title-Heat and area");
+        let card = seen("mdlp-callout-Heat and area");
+        assert_near(header.left(), value.left());
+        assert!(value.bottom() <= title.top());
+        assert!(card.size.width > previous_width && card.size.width <= px(width) + px(1.));
+        previous_width = card.size.width;
+        for at in [value.center(), title.center()] {
+            cx.cx.simulate_click(at, Modifiers::none());
+            draw(&mut cx);
+            assert_eq!(cx.cx.update(|window, cx| window.focused(cx)), focus);
+            cx.assert_editor_state("ˇOn the page\n\n> [!tip] Keep\n> Hello.");
+            assert_eq!(cx.cx.debug_bounds("mdlp-callout-Heat and area"), Some(card));
+            assert_near_bounds(place_of("Keep", &mut cx), original);
+            assert!(
+                !cx.cx.update(|window, cx| crate::reading::is_window_reading(
+                    window.window_handle().window_id(),
+                    cx
+                ))
+            );
+        }
+    }
+}

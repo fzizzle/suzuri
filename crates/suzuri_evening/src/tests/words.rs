@@ -495,6 +495,16 @@ async fn another_window_does_not_read_an_unfinished_evening(cx: &mut TestAppCont
 
 #[gpui::test]
 async fn quitting_while_typing_writes_the_words_to_the_database(cx: &mut TestAppContext) {
+    quit_while_typing(false, cx).await;
+}
+
+/// No tab is brought back then, and the note keeps its place all the same.
+#[gpui::test]
+async fn quitting_by_the_action_with_an_empty_start_writes_the_words(cx: &mut TestAppContext) {
+    quit_while_typing(true, cx).await;
+}
+
+async fn quit_while_typing(by_action_with_empty_start: bool, cx: &mut TestAppContext) {
     let app = cx.clone();
     let (desk, cx) = Desk::new(cx).await;
     let state = desk
@@ -504,7 +514,24 @@ async fn quitting_while_typing_writes_the_words_to_the_database(cx: &mut TestApp
         workspace::init(state, cx);
         db::AppDatabase::global(cx).clone()
     });
+    // A window of the app has a place in the database, and quitting waits for what goes there.
+    desk.workspace
+        .update(cx, |workspace, _| workspace.set_random_database_id());
     write_words(&desk, cx);
+    if by_action_with_empty_start {
+        cx.update_global(|store: &mut SettingsStore, cx| {
+            store.update_user_settings(cx, |settings| {
+                let empty = settings::RestoreOnStartupBehavior::EmptyTab;
+                settings.workspace.restore_on_startup = Some(empty);
+            })
+        });
+        // What the Quit action does before it closes the app.
+        let windows = [cx.update(|window, _| window.window_handle().downcast().unwrap())];
+        let ready = cx.spawn(|mut cx| async move {
+            workspace::prepare_windows_to_quit(&windows, &mut cx).await
+        });
+        assert!(ready.await);
+    }
     drop(desk);
     app.quit();
     let place = database

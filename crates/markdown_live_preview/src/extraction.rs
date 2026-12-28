@@ -32,11 +32,13 @@ pub(super) use suzuri_note_text::is_quarto as is_quarto_path;
 use text::Point;
 
 pub(super) fn is_quarto_editor(editor: &Editor, cx: &App) -> bool {
-    if let Some(parent) = editor
-        .addon::<LivePreviewAddon>()
-        .and_then(|addon| addon.callout.as_ref())
-    {
-        return parent.quarto;
+    if let Some(addon) = editor.addon::<LivePreviewAddon>() {
+        if let Some(parent) = &addon.callout {
+            return parent.quarto;
+        }
+        if let Some(path) = &addon.version_of {
+            return is_quarto_path(path);
+        }
     }
     editor
         .buffer()

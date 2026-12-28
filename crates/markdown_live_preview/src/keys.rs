@@ -222,6 +222,17 @@ pub(super) fn beside_table(
     set(editor, Nowhere, cx);
 }
 
+// Even a single cursor can become a selection when another program replaces its line.
+fn can_return(e: &mut Editor, edits: usize, window: &mut Window, cx: &mut Context<Editor>) -> bool {
+    let note = e.buffer().read(cx).snapshot(cx);
+    if note.edit_count() == edits {
+        return true;
+    }
+    let end = note.max_point().row;
+    field_source::put_beside(e, end, true, Exit::Command, window, cx);
+    false
+}
+
 /// Escape reaches the cell editor before the pointer leaves the first cell,
 /// and the note afterwards. Neither may leave a press for the next move.
 pub(super) fn cancel_cell_press(
@@ -232,7 +243,7 @@ pub(super) fn cancel_cell_press(
     let press = editor
         .addon_mut::<LivePreviewAddon>()
         .and_then(|a| a.cell_press.take());
-    let Some((_, _, Some(cursor))) = press else {
+    let Some((_, _, Some((cursor, edits)))) = press else {
         return false;
     };
     if !matches!(at(editor), Field | Cells(_))
@@ -245,7 +256,9 @@ pub(super) fn cancel_cell_press(
         field_source::leave(editor, Exit::Cancel, cx);
         crate::callout_block::refocus_main_editor(editor, window, cx);
     }
-    set(editor, Note, cx);
+    if can_return(editor, edits, window, cx) {
+        set(editor, Note, cx);
+    }
     cx.notify();
     true
 }
@@ -280,7 +293,10 @@ fn end_drag(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) 
         if addon.image_move.take().is_some() {
             editor.clear_row_highlights::<crate::pictures::ImageDropTarget>();
         }
-        if let Some((before, _)) = press {
+        if let Some((before, _, edits)) = press
+            && field_source::refusal(editor, Asks::Control, cx).is_none()
+            && can_return(editor, edits, window, cx)
+        {
             let effects = editor::SelectionEffects::no_scroll();
             editor.change_selections(effects, window, cx, |s| s.select_anchors(before.to_vec()));
         }

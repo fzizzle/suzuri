@@ -48,7 +48,7 @@ pub(crate) use behaviour::{
     body_selected, go_back_by, has_selected_text, is_selecting, leave_widget, press_widget,
     put_cursor, register as register_keys, selected_for_search,
 };
-pub use callout::{CalloutLook, callout_look};
+pub use callout::callout_fill;
 pub use chosen_row::{
     MeantBy, RowMeant, choose_row, chosen_row, default_study_row, let_go_of_row, row_for_study,
     row_meant, was_pressed_when_chosen,
@@ -168,7 +168,7 @@ fn is_or_will_be_read(editor: &Editor, window: &Window, cx: &App) -> bool {
 /// What a note knows of reading mode.
 #[derive(Default)]
 pub(crate) struct NoteReading {
-    /// `None` for the body of a callout.
+    /// `None` for the body of a callout or an excerpt.
     window: Option<WindowId>,
     pub(crate) on: bool,
     /// Whether the note was opened empty in a window that reads. There is nothing to read in it, so
@@ -444,8 +444,8 @@ fn follows_reading(addon: &LivePreviewAddon, cx: &App) -> bool {
 }
 
 fn should_read(addon: &LivePreviewAddon, cx: &App) -> bool {
-    if let Some(parent) = &addon.callout {
-        return parent.reading;
+    if addon.reading.window.is_none() {
+        return addon.callout.as_ref().is_none_or(|parent| parent.reading);
     }
     is_note(addon)
         && (page_layer::keeps_reading(addon)

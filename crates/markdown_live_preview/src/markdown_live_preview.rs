@@ -30,8 +30,8 @@ use embeds::{EmbedCache, EmbedKey, evict_embeds};
 use extraction::extract_markers;
 use formulas::{MathCache, MathKey};
 use gpui::{
-    App, Context, Entity, Focusable as _, MouseDownEvent, Resource, RetainAllImageCache,
-    SharedString, Subscription, WeakEntity, Window, actions,
+    App, Context, Entity, Focusable as _, Resource, RetainAllImageCache, SharedString,
+    Subscription, Window, actions,
 };
 use highlights::{apply_emphasis_highlights, apply_heading_line_styles, recolor_highlights};
 use keys::KeysAt;
@@ -40,7 +40,7 @@ use links::buffer_base_directory;
 use markdown::Markdown;
 use markers::{BlockRenderKind, MarkerSet};
 use missing_links::MissingLinks;
-use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _};
+use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot};
 use note_style::apply_note_font;
 use pictures::is_image_extension;
 use project::PathChange;
@@ -60,7 +60,7 @@ pub use ask_again::{AskMeLater, LineMark};
 #[cfg(any(test, feature = "test-support"))]
 pub use awaited::awaited;
 pub use book_picture::only_picture;
-pub use callout_block::folded_on_page;
+pub use callout_block::{Excerpt, PageExcerpt, folded_on_page};
 pub use callout_text::{callout_bodies, in_both};
 pub use cells::leave_note_field;
 pub use citations::{Bibliography, CitationCompletionProvider, CitationSemanticsProvider};
@@ -166,8 +166,9 @@ fn attach_live_preview(
         })
         .is_some_and(|path| suzuri_recovery::should_disable_live_preview(&path, cx));
 
+    let is_whole_note = editor.mode().is_full();
     let mut subscriptions = Vec::new();
-    if callout.is_none() {
+    if is_whole_note {
         subscriptions.extend(reading::register_keys(editor, window, cx));
         subscriptions.extend(open_row::register(editor, cx));
         subscriptions.extend(cell_steps::register_note(editor, cx));
@@ -473,7 +474,7 @@ fn attach_live_preview(
         step_past_edge_widget_on::<SelectUp>(Step::BACK.extending(), editor, cx),
     ]);
 
-    if callout.is_none() {
+    if is_whole_note {
         subscriptions.extend(before_edit::register(editor, cx));
         subscriptions.push(page_layer::register(editor, cx));
         subscriptions.push(reading::register_edge(editor, cx));
@@ -705,11 +706,9 @@ fn attach_live_preview(
             }
         }
     }));
-    if callout.is_none() {
+    if is_whole_note {
         subscriptions.push(question_strip::attach(editor, cx));
         editor.set_wheel_stops_at_end(true);
-    }
-    if callout.is_none() {
         page_layer::remember_note_editor(cx.weak_entity(), cx);
     }
     subscriptions.push(cx.observe_global::<NoteCovers>(|editor, cx| {
@@ -722,15 +721,11 @@ fn attach_live_preview(
             apply_decorations(editor, cx);
         }
     }));
-    let is_whole_note = callout.is_none();
     editor.register_addon(LivePreviewAddon {
         embed_keys: HashSet::default(),
-        enabled_override: if callout.is_some() {
-            // Drawn only where its note is in live preview.
-            Some(true)
-        } else {
-            quarantined.then_some(false)
-        },
+        enabled_override: (!is_whole_note)
+            .then_some(true)
+            .or(quarantined.then_some(false)),
         note_font_family: None,
         hidden_by_layer: Vec::new(),
         other_views: Default::default(),
@@ -795,13 +790,14 @@ fn attach_live_preview(
         inline_math: Vec::new(),
         math_keys: HashSet::default(),
         math_line_styles: BTreeMap::new(),
-        reveal_requires_focus: callout.is_some(),
+        reveal_requires_focus: !is_whole_note,
+        excerpt: None,
         version_of: None,
         focused: false,
         focus_awaits_mouse_up: false,
         question_strip: Default::default(),
         ask_again: Default::default(),
-        reading: reading::NoteReading::new(callout.is_none().then_some(window)),
+        reading: reading::NoteReading::new(is_whole_note.then_some(window)),
         places: Default::default(),
         open_row: open_row::OpenRow::new(window),
         page_layer: Default::default(),
@@ -812,10 +808,8 @@ fn attach_live_preview(
         _subscriptions: subscriptions,
     });
 
-    if editor.mode().is_full() {
-        if is_whole_note {
-            other_views::take_covers(editor, window, cx);
-        }
+    if is_whole_note {
+        other_views::take_covers(editor, window, cx);
         sheet::restore(editor, window, cx);
     }
 
@@ -823,13 +817,12 @@ fn attach_live_preview(
     // which case no `Reparsed` event will arrive; compute an initial pass.
     let weak_editor = cx.weak_entity();
     window.defer(cx, move |_window, cx| {
-        weak_editor
-            .update(cx, |editor, cx| recompute(editor, cx))
-            .ok();
+        weak_editor.update(cx, recompute).ok();
     });
 }
 
 struct LivePreviewAddon {
+    excerpt: Option<Excerpt>,
     embed_keys: HashSet<EmbedKey>,
     /// Per-editor override set by the toggle action; falls back to the setting.
     enabled_override: Option<bool>,
@@ -877,7 +870,7 @@ struct LivePreviewAddon {
     open_table_left: Rc<Cell<Option<(Anchor, Pixels)>>>,
     keys: keys::Keys,
     /// Table, cell and any note cursor to return to until mouse up.
-    cell_press: Option<(Anchor, TableCellPosition, Option<Anchor>)>,
+    cell_press: Option<(Anchor, TableCellPosition, Option<(Anchor, usize)>)>,
     /// Unit being dragged (outlined in place, Obsidian-style) and the unit
     /// the pointer is currently over (gets the insertion line). Rendered
     /// only while a drag is active.
@@ -897,7 +890,7 @@ struct LivePreviewAddon {
     /// Keep the picture selected when its new width or position reaches the note.
     last_resize_at: Option<std::time::Instant>,
     /// The selections before pressing the picture and the line the reader took hold of.
-    image_press: Option<(Arc<[language::Selection<Anchor>]>, String)>,
+    image_press: Option<(Arc<[language::Selection<Anchor>]>, String, usize)>,
     /// The image widget currently being dragged to a new position, with the
     /// row its line will land above (`None` while the pointer is outside the
     /// text area). Set from `on_drag_move`, consumed on mouse up.
@@ -922,7 +915,7 @@ struct LivePreviewAddon {
     /// source only while `focused`, so the editor reads as a rendered
     /// document until it is clicked into.
     reveal_requires_focus: bool,
-    /// The note that this editor shows an older version of. See [`show_version_of`].
+    /// The source note for an excerpt or an older version. See [`show_version_of`].
     version_of: Option<PathBuf>,
     /// Tracked from the editor's focus events, and only while
     /// `reveal_requires_focus` is set.
@@ -1164,7 +1157,7 @@ pub fn reveal_source_only_while_focused(
     });
 }
 
-/// Draws an older version of `note` as the note is drawn, in an editor that takes no writing.
+/// Draws an excerpt or an older version of `note` in a read-only editor.
 /// Its pictures and links are those of the note, and no source opens at the cursor.
 pub fn show_version_of(editor: &mut Editor, note: PathBuf, cx: &mut Context<Editor>) {
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
@@ -1190,7 +1183,7 @@ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
     // A lock may have arrived with the last letter. Keep the field on screen
     // until its words reach the note or the writer gives them up.
     let renders = addon.open.is_some()
-        || addon.callout.is_some()
+        || !editor.mode().is_full()
         || addon.version_of.is_some()
         || editor.capability(cx) != Capability::ReadOnly;
     let is_callout_body = addon.callout.is_some();
@@ -1295,38 +1288,6 @@ fn leave_formula_cursor(editor: &mut Editor, cx: &mut Context<Editor>) {
 /// its place: not at all, unless that has moved the cursor out of the window.
 fn clicked_in_sight() -> editor::SelectionEffects {
     editor::SelectionEffects::scroll(editor::scroll::Autoscroll::in_sight())
-}
-
-/// Click-to-reveal for a block widget: puts the cursor at the block's first
-/// offset, which makes `recompute` drop the widget and show the raw markdown.
-///
-/// Clicks that a child button already claimed are skipped. `ButtonLike` calls
-/// `window.prevent_default()` on left mouse down for exactly this reason, and
-/// the editor's own `mouse_left_down` honors it — without the same check here,
-/// pressing a rendered code block's copy button tore the widget down before
-/// the mouse up could complete the click, so it revealed source instead of
-/// copying.
-fn reveal_source_on_mouse_down(
-    editor: WeakEntity<Editor>,
-    start: Anchor,
-) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
-    move |_, window, cx| {
-        if window.default_prevented() {
-            return;
-        }
-        if reading::is_read(&editor, cx) {
-            return reading::press_widget(&editor, window, cx);
-        }
-        editor
-            .update(cx, |editor, cx| {
-                let snapshot = editor.buffer().read(cx).snapshot(cx);
-                let offset = start.to_offset(&snapshot);
-                editor.change_selections(clicked_in_sight(), window, cx, |selections| {
-                    selections.select_ranges([offset..offset]);
-                });
-            })
-            .log_err();
-    }
 }
 
 mod aim;

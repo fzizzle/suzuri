@@ -73,7 +73,7 @@ impl Desk<'_> {
         (0..self.sessions()).all(|session| self.is_dropped(session))
     }
 
-    fn update_workspace<R>(
+    pub(super) fn update_workspace<R>(
         &mut self,
         update: impl FnOnce(&mut Workspace, &mut Window, &mut gpui::Context<Workspace>) -> R,
     ) -> R {
@@ -520,7 +520,7 @@ async fn test_a_note_that_is_renamed_keeps_its_talk(cx: &mut TestAppContext) {
 
 impl Desk<'_> {
     /// A note without a file.
-    async fn open_unsaved(&mut self) -> (Entity<Project>, Entity<Buffer>) {
+    pub(super) async fn open_unsaved(&mut self) -> (Entity<Project>, Entity<Buffer>) {
         let project = self.update_workspace(|workspace, _, _| workspace.project().clone());
         let buffer = project
             .update(self.cx, |project, cx| {
@@ -550,6 +550,17 @@ impl Desk<'_> {
         let text = |note: &Entity<Editor>, cx: &App| note.read(cx).buffer().read(cx).as_singleton();
         self.cx
             .read(|cx| assert_ne!(text(&first, cx), text(&self.note, cx)));
+    }
+
+    pub(super) async fn redirect_link(&mut self) {
+        let fs = &self.desk.file_system;
+        let link = path!("/notes/Twin.md");
+        fs.pause_events();
+        fs.remove_file(link.as_ref(), Default::default())
+            .await
+            .unwrap();
+        fs.insert_symlink(link, path!("/notes/Other.md").into())
+            .await;
     }
 
     fn keep_draft(&mut self, draft: &str) {
@@ -1606,6 +1617,143 @@ mod review53 {
     use markdown_live_preview::{LayerOwner, has_page_layer};
     use pretty_assertions::assert_eq;
     use std::path::Path;
+
+    async fn waiting_question(cx: &mut TestAppContext, agreed: bool, same_text: bool) {
+        let mut desk = if agreed {
+            Desk::new(cx).await
+        } else {
+            Desk::first(cx).await
+        };
+        let first = desk.note.clone();
+        desk.open_link().await;
+        let question = "Why does it cool?";
+        if agreed {
+            // The reload finishes while the links are still being looked up.
+            desk.change(
+                "The air is still.",
+                "See [[Note]], [[Lab]] and [[Results]].",
+            );
+        } else {
+            desk.write(question);
+            assert!(desk.notice().is_some());
+        }
+        desk.redirect_link().await;
+        if same_text {
+            desk.desk
+                .file_system
+                .insert_file(path!("/notes/Other.md"), NOTE.as_bytes().to_vec())
+                .await;
+        }
+        let buffer = desk
+            .note
+            .read_with(desk.cx, |n, cx| n.buffer().read(cx).as_singleton().unwrap());
+        let read = buffer.update(desk.cx, |buffer, cx| buffer.reload(cx));
+        if agreed {
+            let note = desk.note.clone();
+            desk.desk
+                .view
+                .update(desk.cx, |view, cx| view.write(&note, question.into(), cx));
+        }
+        assert_eq!(desk.sessions(), 0);
+        read.await.expect("the page follows the link");
+        desk.wait(1);
+        if !agreed && desk.notice().is_some() {
+            desk.press(NoticeAction::Agree);
+        }
+        desk.wait(1);
+        assert_eq!((desk.sessions(), desk.questions()), (0, 0));
+        assert!(desk.draft().is_empty());
+        desk.note = first;
+        assert_eq!(desk.draft(), question);
+    }
+
+    #[gpui::test]
+    async fn link_changes_before_agreement(cx: &mut TestAppContext) {
+        waiting_question(cx, false, false).await;
+    }
+
+    #[gpui::test]
+    async fn link_changes_before_agreement_with_identical_text(cx: &mut TestAppContext) {
+        waiting_question(cx, false, true).await;
+    }
+
+    #[gpui::test]
+    async fn link_changes_while_gathering(cx: &mut TestAppContext) {
+        waiting_question(cx, true, false).await;
+    }
+
+    #[gpui::test]
+    async fn link_changes_after_a_spoken_question(cx: &mut TestAppContext) {
+        use suzuri_voice::talk::Input;
+        let mut failed = Vec::new();
+        for (case, expected) in [
+            ("alone", "Why is it so?"),
+            ("draft", "Half a word\nWhy is it so?"),
+            ("typed", "What is it?\nWhy is it so?"),
+            ("typed again", "W\nWhat is it?"),
+            ("twice", "Why is it so? And then what?"),
+        ] {
+            if case != "alone" {
+                cx.update(|cx| cx.remove_global::<Voice>());
+            }
+            let mut desk = Desk::aloud(cx).await;
+            let first = desk.note.clone();
+            desk.open_link().await;
+            if case == "draft" {
+                desk.keep_draft("Half a word");
+            }
+            desk.start_aloud();
+            let page = desk.note.clone();
+            // The page changes while the linked notes are still being gathered.
+            let links: String = (0..32).map(|i| format!("See [[Note {i}]]. ")).collect();
+            desk.change("The air is still.", &links);
+            desk.redirect_link().await;
+            let buffer = page.read_with(desk.cx, |note, cx| {
+                note.buffer().read(cx).as_singleton().unwrap()
+            });
+            let reload = buffer.update(desk.cx, |buffer, cx| buffer.reload(cx));
+            if case.starts_with("typed") {
+                desk.desk.view.update(desk.cx, |view, cx| {
+                    view.write(&page, "What is it?".into(), cx);
+                    if case == "typed again" {
+                        view.keep_draft(&first, "W".into(), cx);
+                    }
+                });
+            }
+            let hear = |desk: &mut Desk, words: &str| {
+                desk.driver().update(desk.cx, |talk, cx| {
+                    talk.handle(Input::SpeechStarted, cx);
+                    talk.handle(
+                        Input::Heard {
+                            text: words.into(),
+                            language: Language::English,
+                            goes_on: false,
+                        },
+                        cx,
+                    );
+                });
+            };
+            if case != "typed again" {
+                hear(&mut desk, "Why is it so?");
+            }
+            if case == "twice" {
+                hear(&mut desk, "And then what?");
+            }
+            reload.await.unwrap();
+            desk.wait(4);
+            assert_eq!((desk.sessions(), desk.questions()), (0, 0), "{case}");
+            assert!(desk.draft().is_empty(), "{case}");
+            desk.note = first;
+            if desk.draft() != expected
+                || desk.notice().as_deref() == Some("No questions in under a minute.")
+            {
+                failed.push((case, desk.draft(), desk.notice()));
+            }
+            desk.cx.update(|window, _| window.remove_window());
+            desk.cx.run_until_parked();
+        }
+        assert!(failed.is_empty(), "{failed:?}");
+    }
 
     #[gpui::test]
     async fn link_retargeted(cx: &mut TestAppContext) {

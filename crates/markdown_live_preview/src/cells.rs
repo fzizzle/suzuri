@@ -599,6 +599,13 @@ pub(super) fn clear_selected_table_cells(weak_editor: &WeakEntity<Editor>, cx: &
     replace_cells(weak_editor, None, cx).is_some()
 }
 
+/// An edit that leaves the words of its cell, which would still make a step to undo. The blanks
+/// around them differ: a table that was written anew has one more in an empty cell.
+pub(super) fn same(note: &MultiBufferSnapshot, edit: &(Range<MultiBufferOffset>, String)) -> bool {
+    let old = note.text_for_range(edit.0.clone()).collect::<String>();
+    old.trim() == edit.1.trim()
+}
+
 // A refusal still takes the key. It must not delete at the note's cursor instead.
 fn replace_cells(
     weak_editor: &WeakEntity<Editor>,
@@ -631,12 +638,7 @@ fn replace_cells(
                 let range = start..range.end.to_offset(&snapshot);
                 (range, format!("{bar} {value} "))
             })
-            .filter(|(range, value)| {
-                snapshot
-                    .bytes_in_range(range.clone())
-                    .flatten()
-                    .ne(value.as_bytes())
-            })
+            .filter(|edit| !same(&snapshot, edit))
             .collect::<Vec<_>>();
         if edits.is_empty() && field_source::refusal(editor, asks, cx).is_none() {
             return Some(Ok(Written::Already));

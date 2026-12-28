@@ -2,6 +2,7 @@
 //! be laid out in another measure.
 
 use std::{
+    cell::OnceCell,
     ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
@@ -9,7 +10,7 @@ use std::{
 
 use gpui::SharedString;
 use markdown_live_preview::{
-    FormulaOnPage, FormulaText, FoundPiece, Lights, TextPart, only_picture,
+    Excerpt, FormulaOnPage, FormulaText, FoundPiece, Lights, PageExcerpt, TextPart, only_picture,
 };
 use suzuri_study::Study;
 
@@ -25,36 +26,13 @@ pub use crate::note::is_hidden;
 const MOST_BLOCKS: usize = 16;
 const MOST_ROWS_OF_CODE: usize = 24;
 
-/// A block of a page.
+/// Consecutive visible blocks of a page with the same emphasis.
 pub struct Piece {
-    pub piece: FoundPiece,
+    pub source: SharedString,
+    pub body: OnceCell<Option<PageExcerpt>>,
     /// Where it is written.
     pub range: Range<usize>,
-    pub kind: PieceKind,
-    /// Whether it belongs to the place that is shown, and is not only around it.
-    pub is_lit: bool,
-    pub callout: Option<Callout>,
-}
-
-/// The callout that a piece stands in.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Callout {
-    /// Another number for each of a page.
-    title: usize,
-    /// Such as `abstract`.
-    pub kind: SharedString,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum PieceKind {
-    /// With the number of a chapter, which stands before its name.
-    Heading(u8, Option<SharedString>),
-    /// An item or a row, which stands close to the one above.
-    Item,
-    Formula,
-    /// Of a callout.
-    Title,
-    Text,
+    pub excerpt: Excerpt,
 }
 
 /// A line that is lit: a formula that can be broken, or anything else as it stands in its note.
@@ -67,8 +45,8 @@ pub enum Line {
 pub struct NotePage {
     pub above: Vec<Piece>,
     pub line: Line,
-    /// The callout that the line stands in.
-    pub callout: Option<Callout>,
+    /// The callouts that the line stands in, the outer one first.
+    pub callouts: Vec<SharedString>,
     pub below: Vec<Piece>,
 }
 
@@ -85,7 +63,7 @@ pub struct BookPage {
     pub picture: Option<String>,
     /// The file of that picture, once it has been found.
     pub drawing: Option<PathBuf>,
-    pub callout: Option<Callout>,
+    pub callouts: Vec<SharedString>,
     /// What the parts of the formula are called.
     pub parts: Vec<FormulaText>,
     /// The same, to have the formulas in them typeset.
@@ -120,20 +98,20 @@ impl NotePage {
         study: &Study,
         line: usize,
         drawn: Option<&FormulaOnPage>,
-        folded: &[Range<usize>],
+        hidden: &[Range<usize>],
     ) -> Option<Self> {
         let block = blocks.all.get(line)?;
         let marked = marked(study, block, drawn);
         Some(Self {
-            above: above(note, blocks, folded, 0, line, |_| false),
+            above: above(note, blocks, hidden, 0, line, |_| false),
             line: Line::new(note, block, marked.as_ref(), &[]),
-            callout: callout(blocks, block),
-            below: below(note, blocks, folded, line, |_| false),
+            callouts: callouts(blocks, block),
+            below: below(note, blocks, hidden, line, |_| false),
         })
     }
 
     pub fn pieces(&self) -> impl Iterator<Item = &FoundPiece> {
-        pieces(&self.above, &self.line, &self.below)
+        self.line.piece().into_iter()
     }
 }
 
@@ -196,7 +174,7 @@ impl BookPage {
             },
             picture,
             drawing: None,
-            callout: callout(blocks, block),
+            callouts: callouts(blocks, block),
             line: own.and_then(|own| own.typeset(&parts)),
             parts: parts.iter().map(|part| text(&part.means)).collect(),
             names: parts.iter().map(|part| words(&part.means)).collect(),
@@ -205,7 +183,7 @@ impl BookPage {
     }
 
     pub fn pieces(&self) -> impl Iterator<Item = &FoundPiece> {
-        pieces(&self.above, &self.place, &self.below).chain(&self.names)
+        self.place.piece().into_iter().chain(&self.names)
     }
 }
 
@@ -226,87 +204,190 @@ pub fn words(markdown: &str) -> FoundPiece {
     FoundPiece::new(markdown, &Lights::NONE)
 }
 
-fn pieces<'a>(
-    above: &'a [Piece],
-    line: &'a Line,
-    below: &'a [Piece],
-) -> impl Iterator<Item = &'a FoundPiece> {
-    let around = above.iter().chain(below).map(|piece| &piece.piece);
-    around.chain(line.piece())
-}
-
 fn above(
     note: &str,
     blocks: &Blocks,
-    folded: &[Range<usize>],
+    hidden: &[Range<usize>],
     first: usize,
     line: usize,
     is_lit: impl Fn(usize) -> bool,
 ) -> Vec<Piece> {
-    let near = near(blocks, folded, (first..line).rev());
-    (near.into_iter().rev())
-        .filter_map(|index| piece(note, blocks, index, is_lit(index)))
-        .collect()
+    let mut near = near(blocks, hidden, (first..line).rev());
+    near.reverse();
+    let mut pieces = Vec::new();
+    if first == 0
+        && (line == 0 || near.first() == Some(&0))
+        && let Some(range) = suzuri_note_text::properties(note)
+        && !is_hidden(hidden, &range)
+    {
+        pieces.push(Piece::new(
+            note[range.clone()].to_owned(),
+            range,
+            Excerpt::default(),
+        ));
+    }
+    pieces.extend(runs(note, blocks, hidden, &near, line, is_lit));
+    pieces
 }
 
 fn below(
     note: &str,
     blocks: &Blocks,
-    folded: &[Range<usize>],
+    hidden: &[Range<usize>],
     line: usize,
     is_lit: impl Fn(usize) -> bool,
 ) -> Vec<Piece> {
-    let near = near(blocks, folded, line + 1..blocks.all.len());
-    (near.into_iter())
-        .filter_map(|index| piece(note, blocks, index, is_lit(index)))
-        .collect()
+    let near = near(blocks, hidden, line + 1..blocks.all.len());
+    runs(note, blocks, hidden, &near, line, is_lit)
 }
 
-/// Which blocks, from beside the line and away from it, are typeset: the first that can be seen.
-fn near(blocks: &Blocks, folded: &[Range<usize>], away: impl Iterator<Item = usize>) -> Vec<usize> {
-    let seen = away.filter(|index| !is_hidden(folded, &blocks.all[*index].range));
+fn near(blocks: &Blocks, hidden: &[Range<usize>], away: impl Iterator<Item = usize>) -> Vec<usize> {
+    let seen = away.filter(|index| !is_hidden(hidden, &blocks.all[*index].range));
     seen.take(MOST_BLOCKS).collect()
 }
 
-fn piece(note: &str, blocks: &Blocks, index: usize, is_lit: bool) -> Option<Piece> {
-    let block = blocks.all.get(index)?;
-    let is_item = |block: &Block| {
-        let source = note.get(block.range.clone()).unwrap_or_default();
-        block.is_item(source)
+/// Leave out a table cut by a cover or the edge of the page. A row without
+/// its heading can put the numbers under a different name.
+fn runs(
+    note: &str,
+    blocks: &Blocks,
+    hidden: &[Range<usize>],
+    near: &[usize],
+    line: usize,
+    is_lit: impl Fn(usize) -> bool,
+) -> Vec<Piece> {
+    let all = &blocks.all;
+    let row = |i: usize| all[i].kind == Kind::Other && all[i].text.starts_with('|');
+    let between = |a: usize, b: usize| all[a].range.end..all[b].range.start;
+    let same_table = |a: usize, b: usize| {
+        b < all.len()
+            && row(a)
+            && row(b)
+            && all[a].is_beside(&all[b])
+            && note[between(a, b)].matches('\n').count() == 1
     };
-    let kind = match block.kind {
-        Kind::Heading(level) => {
-            let number = numbered(&block.text).map(|(number, _)| number.to_string().into());
-            PieceKind::Heading(level.min(6) as u8, number)
-        }
-        Kind::Formula => PieceKind::Formula,
-        Kind::Title => PieceKind::Title,
-        _ if is_item(block)
-            && index
-                .checked_sub(1)
-                .and_then(|above| blocks.all.get(above))
-                .is_some_and(is_item) =>
-        {
-            PieceKind::Item
-        }
-        _ => PieceKind::Text,
+    let together = |a: usize, b: usize| {
+        b == a + 1
+            && is_lit(a) == is_lit(b)
+            && !is_hidden(hidden, &between(a, b))
+            && note[between(a, b)]
+                .trim_matches([' ', '\n', '\t', '\r', '>'])
+                .is_empty()
     };
-    Some(Piece {
-        piece: found_piece(note, block)?,
-        range: block.range.clone(),
-        kind,
-        is_lit,
-        callout: callout(blocks, block),
-    })
+    // Only a box in pieces needs a run of its own.
+    let is_cut = |title: usize| {
+        let is_in = |i: usize| all[i].callouts.contains(&title);
+        is_in(line)
+            || !near.contains(&title)
+            || near.len() == MOST_BLOCKS && near.last().is_some_and(|&j| is_in(j))
+            || near
+                .windows(2)
+                .any(|p| is_in(p[0]) && is_in(p[1]) && !together(p[0], p[1]))
+    };
+    // A box in another one is in pieces only if that one is too.
+    let cut = |i: usize| {
+        let boxes = &all[i].callouts;
+        let count = boxes.iter().take_while(|&&title| is_cut(title)).count();
+        &boxes[..count]
+    };
+    // The quote marks of a title, and its line up to the kind: without its mark of folding.
+    let head = |title: usize| {
+        let written = &note[all[title].range.clone()];
+        let quote = &written[..written.find("[!").unwrap_or_default()];
+        (
+            quote,
+            &written[..written.find(']').map_or(0, |end| end + 1)],
+        )
+    };
+    near.chunk_by(|&a, &b| together(a, b) && cut(a) == cut(b))
+        .filter_map(|mut group| {
+            while let Some(&first) = group.first()
+                && first > 0
+                && same_table(first - 1, first)
+            {
+                group = &group[1..];
+            }
+            while let Some(&last) = group.last()
+                && same_table(last, last + 1)
+            {
+                group = &group[..group.len() - 1];
+            }
+            let (&start, &end) = (group.first()?, group.last()?);
+            let range = all[start].range.start..all[end].range.end;
+            let mut source = note[range.clone()].to_string();
+            // A rule at the start of an excerpt cannot open a properties card.
+            if source.lines().next().map(str::trim_end) == Some("---") {
+                source.replace_range(..3, "***");
+            }
+            // The marks in the file give only the initial state of a box.
+            for &i in group.iter().filter(|&&i| all[i].kind == Kind::Title) {
+                let at = all[i].range.start - range.start;
+                if let Some((header, rest)) = source[at..].split_once(']')
+                    && rest.starts_with(['+', '-'])
+                {
+                    let mark = at + header.len() + 1;
+                    let closed = all
+                        .get(i + 1)
+                        .is_some_and(|next| is_hidden(hidden, &next.range));
+                    source.replace_range(mark..mark + 1, if closed { "-" } else { "+" });
+                }
+            }
+            // How many boxes go on from one block to another, counted from the outer one.
+            let shared = |a: usize, b: usize| {
+                let other = all.get(b).filter(|other| !is_hidden(hidden, &other.range));
+                other.map_or(0, |other| {
+                    let pairs = all[a].callouts.iter().zip(&other.callouts);
+                    pairs.take_while(|(a, b)| a == b).count()
+                })
+            };
+            let next = near
+                .iter()
+                .copied()
+                .find(|&i| i > end)
+                .or((end < line).then_some(line));
+            let titles = &all[start].callouts;
+            let mut excerpt = Excerpt {
+                lit: is_lit(start),
+                open_top: titles.iter().take_while(|&&title| title < start).count(),
+                open_bottom: next.map_or(0, |i| shared(end, i)),
+            };
+            let open_above = &titles[..excerpt.open_top];
+            if near.len() == MOST_BLOCKS {
+                if end < line
+                    && near.first() == Some(&start)
+                    && let Some(&title) = open_above.last()
+                {
+                    let (quote, _) = head(title);
+                    source.insert_str(0, &format!("{quote}…\n{quote}\n"));
+                } else if start > line && near.last() == Some(&end) && shared(end, end + 1) > 0 {
+                    excerpt.open_bottom = shared(end, end + 1);
+                    let (quote, _) = head(all[end].callouts[excerpt.open_bottom - 1]);
+                    source.push_str(&format!("\n{quote}\n{quote}…"));
+                }
+            }
+            for &title in open_above.iter().rev() {
+                source.insert_str(0, &format!("{}\n", head(title).1));
+            }
+            Some(Piece::new(source, range, excerpt))
+        })
+        .collect()
 }
 
-fn callout(blocks: &Blocks, block: &Block) -> Option<Callout> {
-    let title = block.callout?;
-    let (kind, _) = blocks.all.get(title)?.title()?;
-    Some(Callout {
-        title,
-        kind: kind.to_string().into(),
-    })
+impl Piece {
+    fn new(source: String, range: Range<usize>, excerpt: Excerpt) -> Self {
+        Self {
+            body: OnceCell::new(),
+            source: source.into(),
+            range,
+            excerpt,
+        }
+    }
+}
+
+fn callouts(blocks: &Blocks, block: &Block) -> Vec<SharedString> {
+    let titles = block.callouts.iter();
+    let kinds = titles.filter_map(|&title| blocks.all.get(title)?.title());
+    kinds.map(|(kind, _)| kind.to_owned().into()).collect()
 }
 
 /// None for what cannot be drawn outside of its note, such as a picture.
@@ -379,6 +460,134 @@ impl ReadNote {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_page_beside_a_line_keeps_columns_and_never_joins_across_a_cover() {
+        let table = "| Wall | Heat |\n| --- | ---: |\n| Brick | 63 |\n| Wool | 12 |";
+        let note = format!("Line\n\n{table}\n\nUnder cover\n\n## 3. Stress\n\n- [x] Read");
+        let blocks = Blocks::read(&note);
+        let covered = note.find("cover").unwrap();
+        let hidden = [covered..covered + 1];
+        let seen = |hidden: &[Range<usize>]| {
+            below(&note, &blocks, hidden, 0, |_| false)
+                .into_iter()
+                .map(|piece| &note[piece.range])
+                .collect::<Vec<_>>()
+        };
+        let rest = "## 3. Stress\n\n- [x] Read";
+        assert_eq!(seen(&hidden), [table, rest]);
+        let heat = note.find("63").unwrap();
+        assert_eq!(seen(&[heat..heat + 1, hidden[0].clone()]), [rest]);
+    }
+
+    #[test]
+    fn the_top_of_the_note_includes_its_properties_and_keeps_the_lit_title_apart() {
+        let note = "---\nauthor: Ada\n---\n\n# 1. Heat\n\nLine";
+        let blocks = Blocks::read(note);
+        let seen = above(note, &blocks, &[], 0, 1, |_| true);
+        let words = seen
+            .iter()
+            .map(|piece| (note[piece.range.clone()].trim(), piece.excerpt.lit));
+        assert_eq!(
+            words.collect::<Vec<_>>(),
+            [("---\nauthor: Ada\n---", false), ("# 1. Heat", true)]
+        );
+    }
+
+    #[test]
+    fn a_box_beside_the_line_follows_what_the_reader_opened_and_shows_where_it_was_cut() {
+        let note = format!(
+            "Line\n\n> [!hint]- Try\n> Answer.\n{}",
+            ">\n> More.\n".repeat(18)
+        );
+        let blocks = Blocks::read(&note);
+        let open = below(&note, &blocks, &[], 0, |_| false);
+        assert!(open[0].source.starts_with("> [!hint]+ Try\n> Answer."));
+        assert!(open.last().unwrap().source.ends_with("> …"));
+        assert_eq!(open.last().unwrap().excerpt.open_bottom, 1);
+        let folded = markdown_live_preview::callout_bodies(&note).folded;
+        let closed = below(&note, &blocks, &folded, 0, |_| false);
+        assert_eq!(closed.len(), 1);
+        assert_eq!(&*closed[0].source, "> [!hint]- Try");
+    }
+
+    #[test]
+    fn only_a_box_that_surrounds_the_line_has_open_ends() {
+        let whole = "> [!note] Whole\n> One.";
+        for after in ["After.", "> [!note] Inner\n> > Inside."] {
+            let note =
+                format!("{whole}\n\n> [!tip] Outer\n> Before.\n>\n> $$x$$\n>\n> {after}\n\nEnd.");
+            let blocks = Blocks::read(&note);
+            let line = blocks.at(note.find("$$x").unwrap()).unwrap();
+            let over = above(&note, &blocks, &[], 0, line, |_| false);
+            let under = below(&note, &blocks, &[], line, |_| false);
+            assert_eq!(over.len(), 2);
+            assert_eq!(under.len(), 2);
+            assert_eq!(over[0].excerpt, Excerpt::default());
+            assert_eq!(&*over[0].source, whole);
+            assert_eq!(over[1].excerpt.open_bottom, 1);
+            assert_eq!(&*over[1].source, "> [!tip] Outer\n> Before.");
+            assert_eq!(under[0].excerpt.open_top, 1);
+            assert_eq!(&*under[0].source, format!("> [!tip]\n> {after}"));
+            assert_eq!(under[1].excerpt, Excerpt::default());
+            assert_eq!(&*under[1].source, "End.");
+        }
+    }
+
+    #[test]
+    fn one_body_lays_out_adjacent_blocks_of_the_same_shade() {
+        let table = "| Wall | Heat |\n| --- | ---: |\n| Brick | 63 |\n| Wool | 12 |";
+        let note = format!("Line\n\nIntro\n\n{table}\n\n> [!note] Box\n> Heat\n\nEnd");
+        let blocks = Blocks::read(&note);
+        let all = below(&note, &blocks, &[], 0, |_| false);
+        assert_eq!(all.len(), 1);
+        assert_eq!(&*all[0].source, &note["Line\n\n".len()..]);
+        let at = note.find("63").unwrap();
+        let hidden = [at..at + 1];
+        let parts = below(&note, &blocks, &hidden, 0, |_| false);
+        let words = parts.iter().map(|part| &*part.source).collect::<Vec<_>>();
+        assert_eq!(words, ["Intro", "> [!note] Box\n> Heat\n\nEnd"]);
+    }
+
+    #[test]
+    fn two_rules_inside_the_note_never_enclose_properties() {
+        for middle in ["Load on the beam.", "load: Beam"] {
+            let note = format!("Line\n\n---\n\n{middle}\n\n---\n\nEnd.");
+            let blocks = Blocks::read(&note);
+            let runs = below(&note, &blocks, &[], 0, |_| false);
+            let shown = &*runs[0].source;
+            assert!(suzuri_note_text::properties(shown).is_none());
+            assert!(shown.contains(middle));
+        }
+    }
+
+    #[test]
+    fn the_cut_at_the_top_of_a_box_is_above_the_words() {
+        let note = format!("> [!tip] Tall\n{}> End.\n\nLine", "> More.\n>\n".repeat(18));
+        let blocks = Blocks::read(&note);
+        let before = above(&note, &blocks, &[], 0, blocks.all.len() - 1, |_| false);
+        assert_eq!(before[0].excerpt.open_top, 1);
+        assert!(before[0].source.starts_with("> [!tip]\n> …\n"));
+        assert!(before.last().unwrap().source.ends_with("> End."));
+    }
+
+    #[test]
+    fn a_fold_a_cover_or_a_hidden_gap_never_reaches_a_run() {
+        let note = "Line\n\nA\n\nB\n\nC\n\nD";
+        let blocks = Blocks::read(note);
+        for at in ["B", "\n\nC", "D"] {
+            let start = note.find(at).unwrap();
+            let hidden = [start..start + 1];
+            for piece in below(note, &blocks, &hidden, 0, |_| false) {
+                assert!(
+                    !is_hidden(&hidden, &piece.range),
+                    "{at:?} in {:?}",
+                    piece.range
+                );
+                assert_eq!(&*piece.source, &note[piece.range]);
+            }
+        }
+    }
 
     #[test]
     fn test_the_number_of_a_chapter_is_told_from_its_name() {

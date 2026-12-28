@@ -17,7 +17,9 @@ use gpui::{
     IntoElement as _, ParentElement as _, Pixels, Point, SharedString, Size, Styled as _, Window,
     div, point, px, size,
 };
-use markdown_live_preview::{FormulaText, PieceInk, TextColumn, picture_source, text_column};
+use markdown_live_preview::{
+    FormulaText, PageExcerpt, PieceInk, TextColumn, picture_source, text_column,
+};
 use theme::ActiveTheme as _;
 use ui::prelude::FluentBuilder as _;
 
@@ -31,8 +33,6 @@ use super::{
 };
 use crate::line::hidden_in_view;
 
-/// How much of the page is left of what is only around the line.
-const DIMMED: f32 = 0.42;
 /// Narrower windows have the page under the line, and not beside it.
 const NARROW: Pixels = px(900.);
 /// Of the window, for the note beside a page.
@@ -224,7 +224,40 @@ pub fn draw(
     };
     let book_scrolled = scrolls[0];
 
+    let prepared = reach
+        .book
+        .clone()
+        .filter(|_| reach.held.contains(&Thing::Book));
+    let needs_shelf =
+        !scene.measures.is_narrow && (prepared.is_some() || reach.held.contains(&Thing::Sheet));
     let hidden = hidden_in_view(&editor, cx);
+    let path = crate::reader::path_of(&editor, cx)?;
+    let mut prepare = |piece: &Piece, path: &std::path::Path, width| {
+        piece.body.get_or_init(|| {
+            let source = piece.source.clone();
+            PageExcerpt::prepare(&editor, path, source, piece.excerpt, width, window, cx)
+        });
+    };
+    if needs_shelf {
+        for piece in note
+            .above
+            .iter()
+            .chain(&note.below)
+            .filter(|piece| !is_hidden(&hidden, &piece.range))
+        {
+            prepare(piece, &path, scene.measures.note_width);
+        }
+    }
+    if let Some(book) = prepared {
+        for piece in book
+            .above
+            .iter()
+            .filter(|piece| !scene.measures.is_narrow || piece.excerpt.lit)
+            .chain(&book.below)
+        {
+            prepare(piece, &book.path, scene.measures.page_width);
+        }
+    }
     let question = question.filter(|question| !is_hidden(&hidden, &question.range));
     let mut all = div().relative().size_full().overflow_hidden();
     let pose = scene.pose(&note, own.as_ref(), &line, window, cx);
@@ -363,7 +396,11 @@ impl Scene {
     ) -> Pose {
         let measures = self.measures;
         let aside = self.shares.aside;
-        let inset = self.inset(note.callout.as_ref().filter(|_| !measures.is_narrow), cx);
+        let inset = if measures.is_narrow {
+            px(0.)
+        } else {
+            self.inset(&note.callouts, cx)
+        };
         let width = measures.note_width - inset * 2.;
         let side_left = measures.note_left() + inset;
         let top_of = |own_middle: Pixels, height: Pixels, first_row: Pixels| {
@@ -558,18 +595,22 @@ impl Scene {
         note: &NotePage,
         hidden: &[Range<usize>],
         pose: &Pose,
-        window: &Window,
-        cx: &App,
+        window: &mut Window,
+        cx: &mut App,
     ) -> Div {
         let measures = self.measures;
         let side = pose.side;
         let column = self.in_width(measures.note_width);
-        let gap = column.text_size(cx);
-        let of_line = note.callout.as_ref();
         let is_shown = |piece: &&Piece| !is_hidden(hidden, &piece.range);
         let above = note.above.iter().filter(is_shown).collect::<Vec<_>>();
         let below = note.below.iter().filter(is_shown).collect::<Vec<_>>();
-        let (band, under) = self.band(of_line, &below, side.height, cx);
+        let (gap, band, under) = self.band(
+            &note.callouts,
+            &below,
+            side.height,
+            !pose.rows.is_empty(),
+            cx,
+        );
         div()
             .absolute()
             .left_0()
@@ -583,7 +624,7 @@ impl Scene {
                     .absolute()
                     .left(measures.note_left())
                     .bottom(measures.page.height - side.top)
-                    .child(self.stack(&above, (None, of_line), gap, column, window, cx)),
+                    .child(Self::excerpts(&above, gap, column, window, cx)),
             )
             .children(band.map(|band| {
                 band.absolute()
@@ -596,7 +637,7 @@ impl Scene {
                     .absolute()
                     .left(measures.note_left())
                     .top(side.top + under)
-                    .child(self.stack(&below, (of_line, None), px(0.), column, window, cx)),
+                    .child(Self::excerpts(&below, px(0.), column, window, cx)),
             )
             .children(self.fades(self.colors.paper, [true; 2]))
     }

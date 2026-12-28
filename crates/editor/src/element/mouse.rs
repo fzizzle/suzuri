@@ -1000,6 +1000,7 @@ impl EditorElement {
             _ => {}
         }
 
+        #[cfg_attr(target_os = "macos", allow(unused_variables))] // SUZURI
         let is_aimed = editor.settle_aim(window, cx); // SUZURI
         if end_selection {
             editor.select(SelectPhase::End, window, cx);

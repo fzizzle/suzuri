@@ -10,7 +10,7 @@ use markdown_live_preview::paint_figure;
 
 use super::{Area, EDGE, Laid, Scene, height_of, width_of};
 use crate::reach::{
-    pages::{BookPage, Line},
+    pages::{BookPage, Line, Piece},
     typeset::Typeset,
     within::Scrolled,
 };
@@ -45,8 +45,7 @@ impl Scene {
     ) -> (AnyElement, Scrolled) {
         let measures = self.measures;
         let column = self.in_width(measures.page_width);
-        let of_place = book.callout.as_ref();
-        let inset = self.inset(of_place, cx);
+        let inset = self.inset(&book.callouts, cx);
         let place_width = column.width - inset * 2.;
         let (place, over) = match (picture, &book.place) {
             (Some(picture), _) => (self.picture(picture, place_width, window, cx), px(0.)),
@@ -67,26 +66,25 @@ impl Scene {
         };
         // With little room the page begins with the name of the place.
         let above = book.above.iter();
-        let above = above.filter(|piece| piece.is_lit || !measures.is_narrow);
+        let above = above.filter(|piece| piece.excerpt.lit || !measures.is_narrow);
         let above = above.collect::<Vec<_>>();
         let below = book.below.iter().collect::<Vec<_>>();
-        let gap = column.text_size(cx) * if over > px(0.) { 0.5 } else { 0.8 };
-        let draw_above = |window: &Window, cx: &App| {
-            self.stack(&above, (None, of_place), gap, column, window, cx)
-                .into_any_element()
+        let (gap, band, under) = self.band(
+            &book.callouts,
+            &below,
+            place.height,
+            matches!(book.place, Line::Formula(_)),
+            cx,
+        );
+        let mut height = |pieces: &[&Piece]| {
+            pieces
+                .iter()
+                .filter_map(|piece| piece.body.get()?.as_ref())
+                .map(|body| body.height(column.width, window, cx))
+                .sum::<Pixels>()
         };
-        let draw_below = |window: &Window, cx: &App| {
-            self.stack(&below, (of_place, None), px(0.), column, window, cx)
-                .into_any_element()
-        };
-        let above_height = height_of(draw_above(window, cx), column.width, window, cx);
-        // It is only needed to know where the page ends, and stays the same.
-        let below_height = match scrolled.below {
-            Some((width, height)) if width == column.width => height,
-            _ => height_of(draw_below(window, cx), column.width, window, cx),
-        };
-        scrolled.below = Some((column.width, below_height));
-        let (band, under) = self.band(of_place, &below, place.height, cx);
+        let above_height = height(&above) + gap;
+        let below_height = height(&below);
 
         let page = area.size.height;
         let top = if measures.is_narrow {
@@ -125,7 +123,7 @@ impl Scene {
                     .absolute()
                     .left(left)
                     .top(top - above_height)
-                    .child(draw_above(window, cx)),
+                    .child(Self::excerpts(&above, gap, column, window, cx)),
             )
             .children(band.map(|band| band.absolute().left(left).top(top).w(column.width)))
             .child(
@@ -141,7 +139,7 @@ impl Scene {
                     .absolute()
                     .left(left)
                     .top(top + under)
-                    .child(draw_below(window, cx)),
+                    .child(Self::excerpts(&below, px(0.), column, window, cx)),
             )
             .children(self.fades(self.colors.paper, [at > first, at < last]))
             .child(whence)

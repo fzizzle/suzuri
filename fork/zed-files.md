@@ -45,6 +45,12 @@ Files: `crates/command_palette/src/everyday_words.rs`, `crates/command_palette/s
 
 ## editor
 
+### No code actions without a provider
+
+An editor without a provider skips the delayed request for code actions. Otherwise an excerpt and each box inside it redraw the window a quarter of a second into the slide.
+
+Files: `crates/editor/src/code_actions.rs` (`refresh_code_actions_for_selection`)
+
 ### Lists of results are for looking
 
 Lists of results are for looking: a folder search, references, diagnostics, bookmarks, git changes and an agent's changes show the files themselves, and typing over them changed notes unnoticed. They are read only unless `edit_in_results` is on (Settings → Suzuri). Typing or pasting over a folder search starts the next search, Enter opens the note with one cursor and nothing selected, and the replace row, undo and restoring a git change work as before because they ask `is_locked` instead of `read_only` (saving asks `capability`, as for a page of reading mode, which `is_locked` counts as locked). A quick fix chosen from its menu works there too. Undo in a list takes back only the list's own last change, not what was written in the notes since. The inline assistant does not open in a read-only editor. Enter held down stays with what had the focus when it was pressed, because its repeats put line breaks into the note it had opened. Dragging selected text, `editor::InsertSnippet` and composing a completion now respect a read-only editor, which upstream's do not. A new view of several files calls `set_is_results_list`
@@ -281,6 +287,12 @@ A window can hold a painted page and paint it again up to a level edge, so that 
 
 Files: `crates/gpui/src/scene/held_page.rs`, `crates/gpui/src/scene.rs` (module and exports), `crates/gpui/src/window.rs` (`last_held_page`, `reap_dropped_svgs`)
 
+### What a frame painted, for a test to read
+
+A test build keeps the lines of text that a frame painted (`Window::painted_text`), since what most views show can be read in no other way. A release has nothing of it. `what_is_covered_shows_nowhere` (suzuri_rules) reads it and fails if a merge drops it
+
+Files: `crates/gpui/src/window.rs`, `crates/gpui/src/text_system/line.rs`, `crates/gpui/src/scene.rs` (`is_inked`)
+
 ## grammars
 
 ### Less than in a note
@@ -495,9 +507,11 @@ Files: `crates/worktree/src/worktree.rs` (`run`, `report_root_moved_or_deleted`,
 
 ### A page knows which file it read
 
-A link can be pointed at another file while its note is open. Zed asks the name again whenever it wants the file, so a kept question moved to the new file. Now each read, the first and every reload, follows the link once, reads that file and gives its path along with the bytes. `Buffer::read_link_target` holds it, and is empty for a file that is no link. Who asks which note a page shows compares this, never the link of the moment. Writing does not ask it yet: a save still goes to where the name leads
+A link can lead to another file while a note is open or while Suzuri is closed. Each read follows the link once and returns the file it read with the text. The page and its draft keep that name. Kept versions, questions and covers use it too. When a file moves, the project looks at its old and new folders so these follow the file even through a link.
 
-Files: `crates/language/src/buffer.rs` (`Buffer::read_link_target`, `LocalFile::load_bytes_with_link_target`, `reload_impl`), `crates/worktree/src/worktree.rs` (`read_link_target`, `LoadedFile`, `load_file`), `crates/project/src/buffer_store.rs` (`open_buffer`), tagged
+Before saving, the page checks that its name still leads to that file. Only that file is written. If the link leads elsewhere or goes nowhere, the page offers Save As. When the link leads back, saving works again. The rows in `when_a_link_changes` of `suzuri_disk_changes` check this across a restart too.
+
+Files: `crates/language/src/buffer.rs` (`file_read`, `read_link_target`, `check_link`, `link_changed`, `load_bytes_with_link_target`, `reload_impl`), `crates/worktree/src/worktree.rs` (`read_link_target`, `LoadedFile`, `load_file`, root entry), `crates/project/src/buffer_store.rs` (opening, saving and following moves), `crates/project/src/suzuri_note.rs` (checking and saving), `crates/editor/src/items.rs` (`look_at_files`, `serialize`, `restore_draft`), `crates/editor/src/persistence.rs` (`file_read`), `crates/workspace/src/pane.rs` (`KeepsBoth`, `save_item`)
 
 ## zed
 
