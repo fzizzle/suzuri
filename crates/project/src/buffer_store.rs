@@ -500,13 +500,13 @@ impl LocalBufferStore {
                 });
                 cx.background_spawn(async move {
                     let (file, written_at) = save.await?;
-                    Ok((file, Some(written_at)))
+                    Ok((file, Some(written_at), None))
                 })
             }
         };
 
         let saved = cx.spawn(async move |this, cx| {
-            let (new_file, mtime) = match save.await {
+            let (new_file, mtime, target) = match save.await {
                 Ok(saved) => saved,
                 Err(error) => {
                     let half_written = error.downcast_ref::<fs::HalfWritten>();
@@ -547,6 +547,9 @@ impl LocalBufferStore {
             // has already reported a different change since the write.
             buffer_handle.update(cx, |buffer, cx| {
                 let current = buffer.file().map(|file| file.disk_state());
+                if has_changed_file {
+                    buffer.read_link_target = target;
+                }
                 if new_name
                     || (current != Some(new_file.disk_state())
                         && (current == old_disk_state
@@ -1230,8 +1233,8 @@ impl BufferStore {
         });
         let is_remote = buffer.replica_id().is_remote();
         // SUZURI: Remember the home before a delayed rename reaches this page.
-        if let Some(file) = buffer.file().and_then(|file| file.as_local()) {
-            KeptVersions::observe(&buffer_entity, file.abs_path(cx), cx);
+        if let Some(name) = buffer.file_read(cx) {
+            KeptVersions::observe(&buffer_entity, name, cx);
         }
         let open_buffer = OpenBuffer::Complete {
             buffer: buffer_entity.downgrade(),
@@ -1429,8 +1432,8 @@ impl BufferStore {
             }
             BufferEvent::Reloaded => {
                 // SUZURI: A page belongs to the note whose file it has read.
-                if let Some(file) = buffer.read(cx).file().and_then(|file| file.as_local()) {
-                    KeptVersions::observe(&buffer, file.abs_path(cx), cx);
+                if let Some(name) = buffer.read(cx).file_read(cx) {
+                    KeptVersions::observe(&buffer, name, cx);
                 }
                 let Some((downstream_client, project_id)) = self.downstream_client.as_ref() else {
                     return;

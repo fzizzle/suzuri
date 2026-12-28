@@ -194,6 +194,9 @@ impl Versions {
                 anyhow::Ok((buffer, load))
             })??;
             let other = load.await?;
+            buffer.update(cx, |buffer, cx| {
+                buffer.check_link(&other.read_link_target, cx)
+            })?;
             if let Some((store, _)) = cx.update(|_, cx| KeptVersions::store(cx))?
                 && store.was_between_versions(&other.text.to_string()).await
             {
@@ -385,7 +388,7 @@ impl Versions {
     }
 
     fn note_path(&self, cx: &App) -> Option<PathBuf> {
-        Some(self.buffer.read(cx).file()?.as_local()?.abs_path(cx))
+        self.buffer.read(cx).file_read(cx)
     }
 
     /// What the page loses by the joining is kept first, and so is a version that it was asked about

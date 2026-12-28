@@ -139,6 +139,7 @@ pub struct Buffer {
     /// Filesystem state, `None` when there is no path.
     file: Option<Arc<dyn File>>,
     pub read_link_target: Option<PathBuf>, // SUZURI
+    pub link_changed: bool,                // SUZURI
     /// The mtime of the file when this buffer was last loaded from
     /// or saved to disk.
     saved_mtime: Option<MTime>,
@@ -1199,6 +1200,7 @@ impl Buffer {
             branch_state: None,
             file,
             read_link_target: None, // SUZURI
+            link_changed: false,    // SUZURI
             capability,
             syntax_map,
             reparse: None,
@@ -1337,6 +1339,7 @@ impl Buffer {
                 content_language_detection_enabled: self.content_language_detection_enabled,
                 has_conflict: self.has_conflict,
                 read_link_target: self.read_link_target.clone(), // SUZURI
+                link_changed: self.link_changed,                 // SUZURI
                 has_unsaved_edits: Cell::new(self.has_unsaved_edits.get_mut().clone()),
                 _subscriptions: vec![cx.subscribe(&this, Self::on_base_buffer_event)],
                 ..Self::build(self.text.branch(), self.file.clone(), self.capability(), cx)
@@ -1494,6 +1497,27 @@ impl Buffer {
     pub fn file(&self) -> Option<&Arc<dyn File>> {
         self.file.as_ref()
     }
+
+    // SUZURI: begin
+    /// A link keeps the name of the file that supplied the text. An ordinary file follows renames.
+    pub fn file_read(&self, cx: &App) -> Option<PathBuf> {
+        self.read_link_target
+            .clone()
+            .or_else(|| Some(self.file()?.as_local()?.abs_path(cx)))
+    }
+
+    pub fn check_link(&mut self, target: &Option<PathBuf>, cx: &mut Context<Self>) -> Result<()> {
+        if self.read_link_target != *target {
+            if !self.link_changed {
+                self.link_changed = true;
+                self.set_conflict();
+                cx.notify();
+            }
+            anyhow::bail!("The link leads to another file. Use Save As.");
+        }
+        Ok(())
+    }
+    // SUZURI: end
 
     /// The version of the buffer that was last saved or reloaded from disk.
     pub fn saved_version(&self) -> &clock::Global {
@@ -1763,6 +1787,7 @@ impl Buffer {
         let had_conflict = self.has_conflict; // SUZURI: Only explicit conflicts were visible during the write.
         self.saved_version = version;
         self.has_conflict = false;
+        self.link_changed = false; // SUZURI
         self.saved_mtime = mtime;
         self.save_state.half_written = false; // SUZURI
         self.end_save(had_conflict, cx); // SUZURI
@@ -1870,9 +1895,8 @@ impl Buffer {
                 // What was given up is not kept. What was saved is, as ever.
                 let given_up = this.given_up.take();
                 let is_given_up = given_up.is_some_and(|version| version == this.version());
-                let file = this.file.as_ref().and_then(|file| file.as_local());
-                let keep = file.map_or(Task::ready(Ok(Vec::new())), |file| {
-                    let path = file.abs_path(cx);
+                let file = this.file_read(cx);
+                let keep = file.map_or(Task::ready(Ok(Vec::new())), |path| {
                     let page = match is_given_up {
                         true => this.rope_for_version(&this.saved_version),
                         false => this.as_rope().clone(),
@@ -1890,6 +1914,7 @@ impl Buffer {
                     let old_has_bom = this.has_bom;
                     this.apply_diff(diff, cx);
                     this.read_link_target = read_link_target; // SUZURI
+                    this.link_changed = false; // SUZURI
                     this.encoding = encoding_used;
                     this.has_bom = has_bom;
                     let transaction = this.finalize_last_transaction().cloned();

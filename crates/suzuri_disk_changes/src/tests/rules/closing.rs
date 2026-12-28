@@ -722,9 +722,14 @@ fn changed_link(table: &mut Table) {
             app.wait(SETTLED);
             has_text(&app, "other.md", OTHER)?;
             asked(&mut app, "also changed somewhere else")?;
-            app.answer("Cancel");
-            has_page(&mut app, "link.md", &mine)?;
-            app.save_as("mine.md");
+            if way == "Save" {
+                app.answer("Save As");
+                app.choose_path("mine.md");
+            } else {
+                app.answer("Cancel");
+                has_page(&mut app, "link.md", &mine)?;
+                app.save_as("mine.md");
+            }
             app.type_text("x");
             app.press(keys::SAVE);
             app.wait(SETTLED);
