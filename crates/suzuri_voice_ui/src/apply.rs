@@ -7,7 +7,7 @@ use settings::Settings as _;
 use suzuri_voice::{
     partner::ModelChoice,
     reply::{Piece, Sentence},
-    talk::{Input, Show, State},
+    talk::{Input, Show, State, Talk},
 };
 use util::ResultExt as _;
 
@@ -16,6 +16,7 @@ use crate::{
     line::LineLook,
     sentences::{BROKE_OFF, Condition, notice},
     timings::NOTICE_STAYS,
+    view::{Microphone, Status},
     words::Words,
 };
 
@@ -207,24 +208,31 @@ impl Page {
         }
     }
 
-    /// Speaking and listening can happen together. Only the device tells us if the mic is open.
-    pub(crate) fn follow(&self, state: State, microphone_is_open: bool, cx: &mut App) {
+    pub(crate) fn follow(&self, talk: &Talk, sound_is_open: bool, cx: &mut App) {
         use LineLook::*;
+        let mic = if !sound_is_open {
+            Microphone::Off
+        } else if talk.microphone_is_missing() {
+            Microphone::Missing
+        } else {
+            Microphone::On
+        };
         let written = self.has_written_answer && !self.view.read(cx).is_answer_put_away();
-        let (look, activity) = match state {
-            State::Listening if microphone_is_open => (Some(Listening), "Listening"),
-            State::Listening if written => (Some(Speaking), "Written answer"),
-            State::Listening => (None, "In writing"),
-            State::Hearing => (Some(Hearing), "Speech detected"),
-            State::Thinking => (Some(Thinking), "Thinking"),
-            State::Speaking => (Some(Speaking), "Speaking"),
-            State::CannotHear => (Some(CannotHear), "No audio"),
-            State::Away => (None, "Paused"),
-            State::Stuck => (None, "Needs attention"),
-            State::Ended => (None, "Ended"),
+        let state = talk.state();
+        let (look, status) = match state {
+            State::Listening if mic == Microphone::On => (Some(Listening), Status::Listening),
+            State::Listening if written => (Some(Speaking), Status::WrittenAnswer),
+            State::Listening => (None, Status::InWriting),
+            State::Hearing => (Some(Hearing), Status::Hearing),
+            State::Thinking => (Some(Thinking), Status::Thinking(mic)),
+            State::Speaking => (Some(Speaking), Status::Speaking(mic)),
+            State::CannotHear => (Some(CannotHear), Status::NoAudio(mic)),
+            State::Away => (None, Status::Paused),
+            State::Stuck => (None, Status::NeedsAttention),
+            State::Ended => return,
         };
         self.view.update(cx, |view, cx| {
-            view.set_status((microphone_is_open, activity), cx);
+            view.set_status(status, cx);
             view.set_look(look, cx);
             view.set_speaking(state == State::Speaking, cx);
         });

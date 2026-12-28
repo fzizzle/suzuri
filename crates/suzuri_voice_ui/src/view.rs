@@ -43,6 +43,43 @@ const VOICE_PLAYER: usize = 2;
 /// How far down the page one reads when nothing says where.
 const READING_HEIGHT: f32 = 0.4;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Microphone {
+    On,
+    Off,
+    Missing,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Status {
+    Listening,
+    Hearing,
+    Thinking(Microphone),
+    Speaking(Microphone),
+    NoAudio(Microphone),
+    InWriting,
+    WrittenAnswer,
+    Paused,
+    NeedsAttention,
+}
+
+impl Status {
+    fn labels(self) -> (Microphone, &'static str) {
+        use Microphone::{Off, On};
+        match self {
+            Self::Listening => (On, "Listening"),
+            Self::Hearing => (On, "Speech detected"),
+            Self::Thinking(mic) => (mic, "Thinking"),
+            Self::Speaking(mic) => (mic, "Speaking"),
+            Self::NoAudio(mic) => (mic, "No audio"),
+            Self::InWriting => (Off, "In writing"),
+            Self::WrittenAnswer => (Off, "Written answer"),
+            Self::Paused => (Off, "Paused"),
+            Self::NeedsAttention => (Off, "Needs attention"),
+        }
+    }
+}
+
 /// What the student did, for whoever runs the talk.
 #[derive(Clone, Debug, PartialEq)]
 pub enum UserRequest {
@@ -81,7 +118,7 @@ pub struct TalkView {
     is_in_writing: bool,
     is_speaking: bool,
     line: Line,
-    status: Option<(bool, &'static str)>,
+    status: Option<Status>,
     /// Moves the line along with the microphone, only while it bends.
     follows_level: Option<Task<()>>,
     subject: Subject,
@@ -360,7 +397,7 @@ impl TalkView {
         }
     }
 
-    pub(crate) fn set_status(&mut self, status: (bool, &'static str), cx: &mut App) {
+    pub(crate) fn set_status(&mut self, status: Status, cx: &mut App) {
         if self.status.replace(status) != Some(status) {
             self.redraw(cx);
         }
@@ -1129,10 +1166,13 @@ impl TalkView {
             foot = height;
         }
         if self.is_drawn_on(note) && !self.is_covered {
-            if let Some((open, activity)) = self.status {
-                let on = ("Mic on", IconName::Mic);
-                let off = ("Mic off", IconName::MicMute);
-                let (mic, icon) = if open { on } else { off };
+            if let Some(status) = self.status {
+                let (microphone, activity) = status.labels();
+                let (mic, icon) = match microphone {
+                    Microphone::On => ("Mic on", IconName::Mic),
+                    Microphone::Off => ("Mic off", IconName::MicMute),
+                    Microphone::Missing => ("No microphone", IconName::MicMute),
+                };
                 let label = |text: &'static str| div().debug_selector(|| text.into()).child(text);
                 let row = h_flex().h(status_height).px_2().gap_1p5().justify_end();
                 let row = row.font_ui(cx).text_ui(cx).bg(crate::words::background(cx));

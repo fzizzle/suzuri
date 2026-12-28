@@ -671,6 +671,15 @@ impl Talk {
         }
     }
 
+    /// The loudspeaker can still be open. Silence alone does not mean the
+    /// microphone is missing.
+    pub fn microphone_is_missing(&self) -> bool {
+        matches!(
+            self.deaf,
+            Some(Trouble::NoMicrophone | Trouble::MicrophoneBusy | Trouble::MicrophoneRefused)
+        )
+    }
+
     /// All that were kept, those of the earlier talk first.
     pub fn turns(&self) -> &[Turn] {
         &self.turns

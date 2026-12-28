@@ -105,7 +105,7 @@ impl Speech {
         }
     }
 
-    pub(super) fn microphone_is_open(&self) -> bool {
+    pub(super) fn sound_is_open(&self) -> bool {
         self.sound.is_some()
     }
 

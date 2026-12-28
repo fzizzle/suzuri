@@ -739,30 +739,39 @@ async fn test_a_place_in_a_callout(cx: &mut TestAppContext) {
 async fn the_page_says_whether_the_microphone_is_open_in_every_state(cx: &mut TestAppContext) {
     let mut desk = Desk::new(cx).await;
     desk.write("Which way does heat flow?");
-    let page = crate::apply::Page::new(desk.desk.view.clone(), ModelChoice::ClaudeByLength);
-    let mut missing = Vec::new();
-    for (state, closed, open) in [
-        (State::Listening, "In writing", "Listening"),
-        (State::Hearing, "Speech detected", "Speech detected"),
-        (State::Thinking, "Thinking", "Thinking"),
-        (State::Speaking, "Speaking", "Speaking"),
-        (State::CannotHear, "No audio", "No audio"),
-        (State::Away, "Paused", "Paused"),
-        (State::Stuck, "Needs attention", "Needs attention"),
-        (State::Ended, "Ended", "Ended"),
+    use crate::view::{
+        Microphone::{Off, On},
+        Status::*,
+    };
+    for (status, mic, activity) in [
+        (Listening, "Mic on", "Listening"),
+        (Hearing, "Mic on", "Speech detected"),
+        (Thinking(On), "Mic on", "Thinking"),
+        (Speaking(On), "Mic on", "Speaking"),
+        (NoAudio(On), "Mic on", "No audio"),
+        (InWriting, "Mic off", "In writing"),
+        (WrittenAnswer, "Mic off", "Written answer"),
+        (Thinking(Off), "Mic off", "Thinking"),
+        (NoAudio(Off), "Mic off", "No audio"),
+        (Paused, "Mic off", "Paused"),
+        (NeedsAttention, "Mic off", "Needs attention"),
     ] {
-        for (on, activity) in [(true, open), (false, closed)] {
-            desk.cx.update(|_, cx| page.follow(state, on, cx));
-            draw(desk.cx);
-            if desk.cx.debug_bounds("Mic on").is_some() != on
-                || desk.cx.debug_bounds("Mic off").is_some() == on
-                || desk.cx.debug_bounds(activity).is_none()
-            {
-                missing.push((state, on, activity));
-            }
+        desk.desk
+            .view
+            .update(desk.cx, |view, cx| view.set_status(status, cx));
+        draw(desk.cx);
+        for label in ["Mic on", "Mic off", "No microphone"] {
+            assert_eq!(
+                desk.cx.debug_bounds(label).is_some(),
+                mic == label,
+                "{mic} · {activity}"
+            );
         }
+        assert!(
+            desk.cx.debug_bounds(activity).is_some(),
+            "{mic} · {activity}"
+        );
     }
-    assert!(missing.is_empty(), "{missing:?}");
 }
 
 #[gpui::test]

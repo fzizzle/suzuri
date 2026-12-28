@@ -344,6 +344,7 @@ struct DevicesState {
     /// Devices that are open now.
     open: AtomicUsize,
     has_no_speaker: Mutex<bool>,
+    refused: Mutex<bool>,
 }
 
 struct OpenDevice(Arc<DevicesState>);
@@ -367,6 +368,10 @@ const FORMAT: Format = Format {
 };
 
 impl Devices for FakeDevices {
+    fn may_use_microphone(&mut self) -> bool {
+        !*lock(&self.0.refused)
+    }
+
     fn microphone(
         &mut self,
         make: Box<dyn FnOnce(Format) -> Hear>,
@@ -1507,6 +1512,50 @@ async fn test_the_microphone_is_open_only_in_front(cx: &mut TestAppContext) {
     desk.ask_for(UserRequest::Resume);
     assert_eq!(desk.talk_state(), Some(State::Away));
     assert_eq!(desk.devices().openings(), 3);
+}
+
+#[gpui::test]
+async fn when_the_microphone_is_refused_or_lost_the_sign_says_so(cx: &mut TestAppContext) {
+    let mut wrong = Vec::new();
+    for lost in [false, true] {
+        let mut desk = Desk::aloud(cx).await;
+        let devices = desk.devices();
+        if lost {
+            desk.start_aloud();
+        }
+        *lock(&devices.0.refused) = true;
+        if lost {
+            let mut lost = lock(&devices.0.lose_microphone);
+            (lost.as_mut().expect("it was open"))(SoundProblem::NoMicrophone);
+        } else {
+            desk.start(StartedBy::Voice);
+        }
+        desk.until("the microphone is unavailable", |desk| {
+            desk.notice()
+                .is_some_and(|text| text.contains("microphone"))
+        });
+        for activity in ["No audio", "Thinking"] {
+            if activity == "Thinking" {
+                desk.write("Why?");
+                draw(desk.cx);
+            }
+            if desk.cx.debug_bounds("No microphone").is_none()
+                || desk.cx.debug_bounds("Mic on").is_some()
+                || desk.cx.debug_bounds(activity).is_none()
+            {
+                wrong.push((lost, activity));
+            }
+        }
+        *lock(&devices.0.refused) = false;
+        desk.until("the microphone reopens", |desk| desk.devices().are_open());
+        desk.until("the sign follows", |desk| {
+            draw(desk.cx);
+            desk.cx.debug_bounds("Mic on").is_some()
+        });
+        assert!(desk.cx.debug_bounds("No microphone").is_none());
+        desk.cx.update(|window, _| window.remove_window());
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
 }
 
 #[gpui::test]

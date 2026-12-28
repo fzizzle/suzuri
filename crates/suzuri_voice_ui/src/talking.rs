@@ -531,7 +531,7 @@ impl Talking {
         self.carry_out_all(outputs, cx);
         if let Some(running) = &mut self.running
             && quiet
-            && running.speech.microphone_is_open()
+            && running.speech.sound_is_open()
         {
             // The talk says so only when it changes.
             running.page.tell(&Condition::Talk(Notice::Quiet), cx);
@@ -658,13 +658,13 @@ impl Talking {
         let Some(running) = &mut self.running else {
             return;
         };
-        let state = running.talk.state();
-        let microphone_is_open = running.speech.microphone_is_open();
-        running.page.follow(state, microphone_is_open, cx);
+        running
+            .page
+            .follow(&running.talk, running.speech.sound_is_open(), cx);
         let is_in_writing = !running.speech.is_on;
         self.view
             .update(cx, |view, _| view.set_in_writing(is_in_writing));
-        if state == State::Stuck {
+        if running.talk.state() == State::Stuck {
             // It opens another one when the student has done something. This one
             // would leave its program waiting until then.
             running.session = Session::default();
