@@ -224,20 +224,9 @@ fn is_on_screen(
     window: &Window,
     cx: &mut Context<Editor>,
 ) -> bool {
-    past_edge(editor, position, px(0.), window, cx).is_some_and(|distance| distance.abs() <= px(1.))
-}
-
-/// How far the page has to be scrolled for all of the line at `position` to be seen, once it has
-/// been scrolled by `scrolled`.
-fn past_edge(
-    editor: &mut Editor,
-    position: Anchor,
-    scrolled: Pixels,
-    window: &Window,
-    cx: &mut Context<Editor>,
-) -> Option<Pixels> {
-    let y = screen_y(editor, position, window, cx)?;
-    past_edge_of(editor, y, scrolled)
+    screen_y(editor, position, window, cx)
+        .and_then(|y| past_edge_of(editor, y))
+        .is_some_and(|distance| distance.abs() <= px(1.))
 }
 
 /// The same for a row that can be chosen, with all its lines.
@@ -256,14 +245,14 @@ pub(super) fn past_edge_of_row(
             first.start..last.end.max(first.end)
         }
     };
-    past_edge_of(editor, y, px(0.))
+    past_edge_of(editor, y)
 }
 
-fn past_edge_of(editor: &Editor, y: Range<Pixels>, scrolled: Pixels) -> Option<Pixels> {
+fn past_edge_of(editor: &Editor, y: Range<Pixels>) -> Option<Pixels> {
     let bounds = editor.last_bounds().copied()?;
     let top = bounds.top() + question_strip::covered(editor);
     let bottom = (bounds.bottom() - page_layer::covered_foot(editor)).max(top);
-    let start = y.start - scrolled;
+    let start = y.start;
     // The start of a row that is higher than the page.
     let end = start + (y.end - y.start).min(bottom - top);
     Some(if start < top {
@@ -494,10 +483,21 @@ pub(super) fn leave_widget(editor: &mut Editor, window: &mut Window, cx: &mut Co
         })
         .map(|point| snapshot.anchor_after(point))
         .collect::<Vec<_>>();
-    let place = beside
+    // If a single example fills the screen, the nearest line beside
+    // it may be just outside. Typing in its fence would break the example.
+    let nearest = beside
         .into_iter()
-        .find(|place| is_on_screen(editor, *place, window, cx))
-        .or_else(|| Some(first_text(editor, Wanted::Paragraph, window, cx)?.text));
+        .filter_map(|line| {
+            let span = screen_y(editor, line, window, cx)?;
+            Some((past_edge_of(editor, span)?.abs(), line))
+        })
+        .min_by_key(|(distance, _)| *distance);
+    let place = match nearest {
+        Some((distance, line)) if distance <= px(1.) => Some(line),
+        _ => first_text(editor, Wanted::Paragraph, window, cx)
+            .map(|p| p.text)
+            .or_else(|| nearest.map(|(_, line)| line)),
+    };
     if let Some(place) = place {
         super::behaviour::put_cursor(editor, place, window, cx);
     }

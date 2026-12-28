@@ -488,6 +488,21 @@ async fn test_no_source_opens_when_the_reader_goes_on_writing(cx: &mut TestAppCo
     assert!(line.starts_with("tail000"), "{line}");
 }
 
+/// No paragraph is in view. The next letter must not turn a fence
+/// into text and expose the Markdown inside the example.
+#[gpui::test]
+async fn writing_again_beside_a_fence_taller_than_the_page(cx: &mut TestAppContext) {
+    let source = format!("Title\n\n````\n{}", "example\n".repeat(75));
+    let mut vault = read(cx, &[("Note.md", &source)], "Note.md").await;
+    put_cursor(&mut vault, 1);
+    switch(&mut vault);
+    scroll_to(&mut vault, 15.);
+    switch(&mut vault);
+    assert_cursor_in_view(&mut vault);
+    press(&mut vault, "g");
+    assert_eq!(text(&mut vault), source.replacen("\n\n", "\ng\n", 1));
+}
+
 /// Only somebody who was writing in a formula finds its source open again.
 #[gpui::test]
 async fn test_a_click_on_the_page_opens_no_source(cx: &mut TestAppContext) {
