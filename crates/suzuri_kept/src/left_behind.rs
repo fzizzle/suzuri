@@ -5,7 +5,7 @@ use crate::{
     join,
     store::{Kept, Store, WRITING, Why, hash, names_in, remove},
 };
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use fs::Fs;
 use std::path::Path;
 
@@ -16,8 +16,8 @@ pub async fn clean_up(fs: &dyn Fs, store: &Store) -> Result<Vec<Kept>> {
     let folders = store.folders(fs).await?;
     let mut cleaned = Vec::new();
     for folder in folders {
-        match clean_folder(fs, store, &folder).await {
-            Ok(_) => cleaned.push(folder),
+        match clean_folder(fs, store, &folder, &mut Vec::new()).await {
+            Ok(()) => cleaned.push(folder),
             Err(error) => log::error!("could not clean up in {folder:?}: {error:#}"),
         }
     }
@@ -60,56 +60,68 @@ pub async fn clean_up(fs: &dyn Fs, store: &Store) -> Result<Vec<Kept>> {
     Ok(pending)
 }
 
-/// Resolves to what was kept, for nobody knows of it yet.
-pub(crate) async fn clean_folder(fs: &dyn Fs, store: &Store, folder: &Path) -> Result<Vec<Kept>> {
-    let mut found = Vec::new();
+/// What nobody knows of yet is added to `found`. A file that cannot be read or removed does not stop
+/// the look at the others.
+pub(crate) async fn clean_folder(
+    fs: &dyn Fs,
+    store: &Store,
+    folder: &Path,
+    found: &mut Vec<Kept>,
+) -> Result<()> {
     let names = names_in(fs, folder).await?;
+    let mut done = Ok(());
     for name in &names {
-        let mut label = fs::label_beside(name).unwrap_or_default().split('-');
-        let (Some(of_note), Some(expected)) = (label.next(), label.next()) else {
-            continue;
-        };
-        // An older version of the program did not say which run it was.
-        let mut _ended = None;
-        if let Some(run) = label.next() {
-            _ended = store.ended(fs, run).await?;
-            if _ended.is_none() {
-                continue;
-            }
-        }
-        let path = folder.join(name);
-        let note = names.iter().find(|name| hash(name.as_bytes()) == of_note);
-        if note.is_some() && hash(&fs.load_bytes(&path).await?) == expected {
-            // The text that a new one took the place of, as it was meant.
-            remove(fs, &path).await?;
-            continue;
-        }
-        // Of a note that is gone too, it can be all there is.
-        let note = note.map_or_else(|| folder.join("a note.md"), |note| folder.join(note));
-        found.extend(look_at(fs, store, &path, &note).await?);
+        let looked = look_at(fs, store, folder, &names, name, found).await;
+        done = done.and(looked.with_context(|| format!("could not clean up {name:?}")));
     }
-    Ok(found)
+    done
 }
 
-async fn look_at(fs: &dyn Fs, store: &Store, left: &Path, note: &Path) -> Result<Option<Kept>> {
-    let text = fs.load_bytes(left).await?;
-    let in_note = if fs.is_file(note).await {
-        fs.load_bytes(note).await?
-    } else {
-        Vec::new()
+async fn look_at(
+    fs: &dyn Fs,
+    store: &Store,
+    folder: &Path,
+    names: &[String],
+    left: &str,
+    found: &mut Vec<Kept>,
+) -> Result<()> {
+    let label = fs::label_beside(left).unwrap_or_default().split('-');
+    let [of_note, expected, run] = label.collect::<Vec<_>>()[..] else {
+        return Ok(());
     };
-    let missing = join::gives_way(
-        &String::from_utf8_lossy(&text),
-        &String::from_utf8_lossy(&in_note),
-    );
-    let mut kept = None;
-    // It can be there again and again, if it cannot be removed.
-    if !missing.is_empty() && !store.has_version(fs, note, &text).await? {
-        let keep = store.keep(fs, note, &text, Some(&missing), Why::LeftBehind);
-        kept = Some(keep.await?);
+    let Some(_ended) = store.ended(fs, run).await? else {
+        return Ok(());
+    };
+    let path = folder.join(left);
+    let text = fs.load_bytes(&path).await?;
+    let looked_at = hash(&[left.as_bytes(), &text].concat());
+    let looked_at = store.folder_of_seen().join(looked_at + ".left");
+    let note = names.iter().find(|name| hash(name.as_bytes()) == of_note);
+    // Else it is the text that a new one took the place of, as it was meant.
+    if !fs.is_file(&looked_at).await && (note.is_none() || hash(&text) != expected) {
+        // Of a note that is gone too, it can be all there is.
+        let note = folder.join(note.map_or("a note.md", |note| note));
+        let in_note = if fs.is_file(&note).await {
+            fs.load_bytes(&note).await?
+        } else {
+            Vec::new()
+        };
+        let missing = join::gives_way(
+            &String::from_utf8_lossy(&text),
+            &String::from_utf8_lossy(&in_note),
+        );
+        if !missing.is_empty() {
+            let keep = store.keep(fs, &note, &text, Some(&missing), Why::LeftBehind);
+            let kept = keep.await?;
+            if !found.contains(&kept) {
+                found.push(kept);
+            }
+        }
     }
-    if let Err(error) = remove(fs, left).await {
-        log::error!("could not remove the copy at {left:?}: {error:#}");
+    let removed = remove(fs, &path).await;
+    if removed.is_err() {
+        // It is there at the next opening too, and is not to be told of again.
+        fs.write(&looked_at, b"").await?;
     }
-    Ok(kept)
+    removed
 }

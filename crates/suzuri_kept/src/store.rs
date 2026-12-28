@@ -6,7 +6,7 @@ use crate::{join, names::Home, questions::is_of_questions, save::text_in, taking
 use anyhow::{Context as _, Result};
 use chrono::{DateTime, Local, NaiveDateTime, TimeDelta};
 use collections::{HashMap, HashSet};
-use fs::{Fs, MTime, RemoveOptions, RenameOptions};
+use fs::{FileLockKind, Fs, MTime, RemoveOptions, RenameOptions};
 use futures::{
     StreamExt as _,
     lock::{Mutex, OwnedMutexGuard},
@@ -175,8 +175,10 @@ pub struct Store {
     pub(crate) folder: PathBuf,
     /// Tells what this run of the program has begun from what an earlier one left.
     pub(crate) run: Uuid,
-    /// The folders that are noted down in this run of the program. The lock says that it goes on.
-    noted_folders: Arc<Mutex<HashMap<PathBuf, fs::FileLock>>>,
+    /// Held as long as this run of the program lasts, whatever else the store can be given.
+    goes_on: Arc<Mutex<Option<fs::FileLock>>>,
+    /// The folders that are noted down in this run of the program.
+    noted_folders: Arc<Mutex<HashSet<PathBuf>>>,
     /// One change of the folder at a time.
     pub(crate) changes: Arc<Mutex<()>>,
     pub(crate) names: Arc<parking_lot::Mutex<crate::names::Names>>,
@@ -243,6 +245,7 @@ impl Store {
             homes: None,
             placed: None,
             run: Uuid::new_v4(),
+            goes_on: Default::default(),
             noted_folders: Default::default(),
             changes: Default::default(),
             names: Default::default(),
@@ -323,22 +326,17 @@ impl Store {
         let (text, second) = (fs.load(note).await?, fs.load(second).await?);
         let missing = join::gives_way(&second, &text);
         let _change = self.changes.lock().await;
-        if missing.is_empty() || self.has_version(fs, note, second.as_bytes()).await? {
+        for kept in self.versions(fs, note).await? {
+            if fs.load_bytes(&kept.path).await? == second.as_bytes() {
+                return Ok(None);
+            }
+        }
+        if missing.is_empty() {
             return Ok(None);
         }
         let why = Why::SecondFile;
         let kept = self.keep_alone(fs, note, second.as_bytes(), None, why, true);
         kept.await.map(Some)
-    }
-
-    /// Whether this very text is kept. Then it was told of, or is going to be.
-    pub(crate) async fn has_version(&self, fs: &dyn Fs, note: &Path, text: &[u8]) -> Result<bool> {
-        for kept in self.versions(fs, note).await? {
-            if fs.load_bytes(&kept.path).await? == text {
-                return Ok(true);
-            }
-        }
-        Ok(false)
     }
 
     async fn keep_alone(
@@ -609,11 +607,10 @@ impl Store {
         remove(fs, &self.seen_path(home, "asked")).await?;
         let mut told = store.untold(fs, note).await?;
         // The folder can have got another name as the program ended. No save has noted that one down.
-        if let Some(folder) = note.parent() {
-            match clean_folder(fs, self, folder).await {
-                Ok(found) => told.extend(found),
-                Err(error) => log::error!("could not clean up in {folder:?}: {error:#}"),
-            }
+        if let Some(folder) = note.parent()
+            && let Err(error) = clean_folder(fs, self, folder, &mut told).await
+        {
+            log::error!("could not clean up in {folder:?}: {error:#}");
         }
         Ok(told)
     }
@@ -796,20 +793,22 @@ impl Store {
 
     /// Before anything is left there that has to be found again.
     pub(crate) async fn note_folder(&self, fs: &dyn Fs, folder: &Path) -> Result<()> {
+        let mut goes_on = self.goes_on.lock().await;
+        if goes_on.is_none() {
+            self.make_folder_of_seen(fs).await?;
+            let run = self.run_path(&self.run());
+            *goes_on = fs.try_lock_file(&run, FileLockKind::Exclusive).await?;
+        }
         let mut noted = self.noted_folders.lock().await;
-        if noted.contains_key(folder) {
+        if noted.contains(folder) {
             return Ok(());
         }
-        self.make_folder_of_seen(fs).await?;
-        let path = self.run_path(&self.run());
-        let lock = fs.try_lock_file(&path, fs::FileLockKind::Shared).await?;
-        let goes_on = lock.context("The store is busy")?;
         let mut folders = self.folders(fs).await?;
         if !folders.iter().any(|noted| noted == folder) {
             folders.push(folder.to_path_buf());
             self.write_folders(fs, &folders).await?;
         }
-        noted.insert(folder.to_path_buf(), goes_on);
+        noted.insert(folder.to_path_buf());
         Ok(())
     }
 
@@ -829,7 +828,7 @@ impl Store {
         if !fs.is_file(&path).await {
             return Ok(None);
         }
-        fs.try_lock_file(&path, fs::FileLockKind::Exclusive).await
+        fs.try_lock_file(&path, FileLockKind::Exclusive).await
     }
 
     /// The folders in which notes were saved.
@@ -846,7 +845,7 @@ impl Store {
     pub(crate) async fn forget_folders(&self, fs: &dyn Fs, folders: &[PathBuf]) -> Result<()> {
         let noted = self.noted_folders.lock().await;
         let mut left = self.folders(fs).await?;
-        left.retain(|folder| noted.contains_key(folder) || !folders.contains(folder));
+        left.retain(|folder| noted.contains(folder) || !folders.contains(folder));
         self.write_folders(fs, &left).await
     }
 
