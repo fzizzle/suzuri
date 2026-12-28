@@ -216,10 +216,12 @@ pub(crate) fn register(
         |editor, _, event: &EditorEvent, window, cx| match event {
             EditorEvent::NotePlaceOpened => restore(editor, window, cx),
             EditorEvent::BufferEdited => {
-                if is_text_from_elsewhere(editor, cx) {
+                // Both columns hear a change to their buffer. Only the one
+                // where the reader wrote may uncover the rest of the note.
+                if is_text_from_elsewhere(editor, cx) || shared_sheet(editor, cx) {
                     carry_sheet(editor, window, cx);
                 } else {
-                    put_sheet_away(editor, cx);
+                    put_sheet_away(editor, window, cx);
                     see_text(editor, cx);
                 }
             }
@@ -547,15 +549,45 @@ pub fn lay_sheet_again(editor: &mut Editor, window: &mut Window, cx: &mut Contex
     keep_selections_before(editor, from, window, cx);
 }
 
+/// A control can move focus before BufferEdited, or edit several times
+/// during a drag. Only the writer can discard its copy of the old text.
+/// The other columns need theirs to carry the boundary to the new text.
+pub(super) fn wrote_here(editor: &mut Editor) {
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
+        && addon.sheet.is_some()
+    {
+        addon.sheet_text = None;
+    }
+}
+
+fn shared_sheet(editor: &Editor, cx: &Context<Editor>) -> bool {
+    if !editor
+        .addon::<LivePreviewAddon>()
+        .is_some_and(|addon| addon.sheet.is_some() && addon.sheet_text.is_some())
+    {
+        return false;
+    }
+    let Some(buffer) = editor.buffer().read(cx).as_singleton() else {
+        return false;
+    };
+    page_layer::note_editors(cx).into_iter().any(|other| {
+        other.entity_id() != cx.entity_id()
+            && other.read(cx).buffer().read(cx).as_singleton().as_ref() == Some(&buffer)
+    })
+}
+
 /// Leaves neither a sheet nor a last piece that stays drawn.
-fn put_sheet_away(editor: &mut Editor, cx: &mut Context<Editor>) {
+fn put_sheet_away(editor: &mut Editor, window: &Window, cx: &mut Context<Editor>) {
+    if lift_sheet(editor, window, cx) {
+        return;
+    }
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
         addon.uncovered_piece = None;
     }
-    let is_away = editor
+    if editor
         .addon::<LivePreviewAddon>()
-        .is_none_or(|addon| addon.sheet.is_none() && addon.last_piece.is_none());
-    if !is_away {
+        .is_some_and(|addon| addon.last_piece.is_some())
+    {
         set_sheet(editor, None, None, cx);
     }
 }
@@ -566,8 +598,7 @@ fn put_sheet_away(editor: &mut Editor, cx: &mut Context<Editor>) {
 /// widget stands in for is on one line in the same way.
 pub(crate) fn prepare_edit(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     follow_selections(editor, window, cx);
-    lift_sheet(editor, window, cx);
-    put_sheet_away(editor, cx);
+    put_sheet_away(editor, window, cx);
 }
 
 /// Whether a sheet is covering part of this note.

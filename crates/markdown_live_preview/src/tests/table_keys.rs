@@ -1573,8 +1573,10 @@ async fn undo_in_a_field_keeps_the_original_padding(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn a_sheet_does_not_offer_a_field_that_cannot_be_saved(cx: &mut TestAppContext) {
-    let note = format!("---\ntitle: One\n---\n\n{NOTE}");
+async fn a_sheet_keeps_the_hidden_cell_closed_and_allows_the_visible_property(
+    cx: &mut TestAppContext,
+) {
+    let note = format!("---\ntitle: One\n---\n\n{NOTE}\ntitle: Secret\n");
     let mut vault = open(cx, &note).await;
     let (frontmatter, cell) = vault.editor.update_in(vault.cx, |editor, window, cx| {
         let addon = editor.addon::<LivePreviewAddon>().expect("note");
@@ -1601,6 +1603,36 @@ async fn a_sheet_does_not_offer_a_field_that_cannot_be_saved(cx: &mut TestAppCon
         start_cell_edit(weak.clone(), cell, None, window, cx);
     });
     assert!(active_text(&mut vault).is_none());
+    vault.cx.update(|window, cx| {
+        start_property_edit(
+            weak.clone(),
+            frontmatter.clone(),
+            Some("title".into()),
+            window,
+            cx,
+        );
+    });
+    assert!(vault.editor.read_with(vault.cx, |editor, _| {
+        editor
+            .addon::<LivePreviewAddon>()
+            .unwrap()
+            .open_property()
+            .is_some()
+    }));
+    act(&mut vault, editor::actions::Cancel);
+
+    // A reload can move a covered line into the properties. A click
+    // left over from the previous drawing must not open it there.
+    vault
+        .write("Note.md", &note.replace("title: One", "title: Secret"))
+        .await;
+    draw(&mut vault);
+    assert_eq!(
+        vault
+            .editor
+            .update(vault.cx, |editor, cx| covered_from(editor, cx)),
+        Some(Point::new(1, 0))
+    );
     vault.cx.update(|window, cx| {
         start_property_edit(weak, frontmatter, Some("title".into()), window, cx);
     });
