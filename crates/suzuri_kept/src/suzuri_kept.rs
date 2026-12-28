@@ -27,10 +27,11 @@ pub use unread::Unread;
 
 use anyhow::{Error, Result, bail};
 use chrono::Local;
-use collections::HashSet;
+use collections::{HashMap, HashSet};
 use fs::Fs;
 use futures::{FutureExt as _, future::Shared};
 use gpui::{App, AppContext as _, Context, Entity, EntityId, EventEmitter, Global, Task};
+use names::Home;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -38,10 +39,10 @@ use std::{
 };
 pub use text::LineEnding;
 use text::Rope;
-use uuid::Uuid;
 
 /// An agent or a sync that is at work all day changes a note again and again.
 const TIDIED_EVERY: Duration = Duration::from_secs(60 * 60);
+const REPLACED_WITHIN: Duration = Duration::from_secs(2);
 /// Two versions that git put into one file are taken apart by then if another program is at it, or
 /// never will be. Of a sync of this program it is known ([`Store::taking_apart`]).
 const TAKEN_APART: Duration = Duration::from_secs(30);
@@ -55,6 +56,8 @@ pub struct KeptVersions {
     /// The notes for which what their pages were given last was written in another window.
     followed_from_here: HashSet<PathBuf>,
     _tidying: Task<()>,
+    pages: HashMap<u64, Shared<Task<Option<Home>>>>,
+    recent: HashMap<PathBuf, (std::time::Instant, u64, PathBuf)>,
 }
 
 struct GlobalKeptVersions(Entity<KeptVersions>);
@@ -69,7 +72,7 @@ pub enum KeptEvent {
     /// The student knows of these.
     Told(Vec<Kept>),
     /// A note has another name now, or its old one again ([`Store::note_of`]).
-    Renamed,
+    Renamed { folder: PathBuf, note: PathBuf },
     /// Something else may be asked about this note now.
     Asked { note: PathBuf },
 }
@@ -93,6 +96,8 @@ impl KeptVersions {
             untold,
             followed_from_here: HashSet::default(),
             _tidying: Task::ready(()),
+            pages: Default::default(),
+            recent: Default::default(),
         });
         cx.set_global(GlobalKeptVersions(this));
     }
@@ -230,61 +235,125 @@ impl KeptVersions {
         Self::global(cx).is_some_and(|this| this.read(cx).followed_from_here.contains(note))
     }
 
-    /// The page of a note has another name now, as its file has. All that is kept of the note is its
-    /// own under that name from now on.
-    pub fn renamed(page: EntityId, old: &Path, new: &Path, cx: &mut App) {
-        Self::has_name(page, old, new, false, cx);
-    }
-
-    /// The same for a page that was saved under another name, as its file was gone. A new file at the
-    /// old name is another note.
-    pub fn saved_as(page: EntityId, old: &Path, new: &Path, cx: &mut App) {
-        Self::has_name(page, old, new, true, cx);
-    }
-
-    fn has_name(page: EntityId, old: &Path, new: &Path, is_certain: bool, cx: &mut App) {
-        if is_note(old)
-            && let Some((store, _)) = Self::store(cx)
-            && let Some(turn) = store.renamed(page.as_u64(), old, new, is_certain)
+    /// A page carries the home it saw, even when the file watcher reports late.
+    pub fn observe<T: 'static>(page: &Entity<T>, name: PathBuf, cx: &mut App) {
+        if is_note(&name)
+            && let Some(this) = Self::global(cx)
         {
-            Self::settle(turn, cx);
+            this.update(cx, |this, cx| {
+                let (store, fs) = (this.store.clone(), this.fs.clone());
+                let read = cx.background_spawn(async move {
+                    let _lock = store.naming(fs.as_ref()).await.ok()?;
+                    store.home(fs.as_ref(), &name).await.ok()
+                });
+                let id = page.entity_id().as_u64();
+                if this.pages.insert(id, read.shared()).is_none() {
+                    cx.observe_release(page, move |_, _, cx| {
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(REPLACED_WITHIN).await;
+                            this.update(cx, |this, _| this.pages.remove(&id)).ok();
+                        })
+                        .detach();
+                    })
+                    .detach();
+                }
+            });
         }
     }
 
-    /// A new file has come to `path`. If a note had this name until a moment ago, that is still the
-    /// note, as a sync program can put a file aside and lay another in its place. Gives its pages.
-    pub fn comes_back(path: &Path, cx: &mut App) -> Option<Vec<u64>> {
-        let (pages, turn) = Self::store(cx)?.0.comes_back(path)?;
-        Self::settle(turn, cx);
-        Some(pages)
+    pub fn renamed(page: EntityId, old: &Path, new: &Path, cx: &mut App) {
+        if old != new
+            && let Some(this) = Self::global(cx)
+            && this.read(cx).pages.contains_key(&page.as_u64())
+        {
+            this.update(cx, |this, cx| {
+                let now = cx.background_executor().now();
+                this.recent.retain(|_, (until, _, _)| *until > now);
+                let report = (now + REPLACED_WITHIN, page.as_u64(), new.into());
+                this.recent.entry(old.into()).or_insert(report);
+                this.follow(page.as_u64(), old.into(), new.into(), cx);
+            });
+        }
     }
 
-    fn settle(turn: Uuid, cx: &mut App) {
-        let Some((this, (store, fs))) = Self::global(cx).zip(Self::store(cx)) else {
+    pub fn comes_back(name: &Path, cx: &mut App) -> Option<u64> {
+        Self::global(cx)?.update(cx, |this, cx| {
+            let (until, page, from) = this.recent.remove(name)?;
+            if cx.background_executor().now() >= until {
+                return None;
+            }
+            this.follow(page, from, name.into(), cx);
+            Some(page)
+        })
+    }
+
+    fn follow(&mut self, page: u64, old: PathBuf, new: PathBuf, cx: &mut Context<Self>) {
+        let Some(before) = self.pages.remove(&page) else {
             return;
         };
-        this.update(cx, |_, cx| cx.emit(KeptEvent::Renamed));
-        cx.spawn(async move |cx| {
-            if let Err(error) = store.write_down_renamings(fs.as_ref()).await {
-                log::error!("the next start will not know of a new name: {error:#}");
-            }
-            cx.background_executor().timer(names::SOON).await;
-            let left = async {
-                let Some(note) = store.settle(fs.as_ref(), turn).await? else {
-                    return Ok(Vec::new());
+        let (store, fs) = (self.store.clone(), self.fs.clone());
+        let next = cx
+            .spawn(async move |this, cx| {
+                let from = before.await?;
+                if from.name != old {
+                    return Some(from);
+                }
+                let move_home = async {
+                    let fs = fs.as_ref();
+                    let _lock = store.naming(fs).await?;
+                    let kept = store.bind(fs, Some(&from), &new).await?;
+                    let home = store.home(fs, &new).await?;
+                    anyhow::Ok((kept, home))
                 };
-                store.take_over(fs.as_ref(), &note).await
-            };
-            match left.await {
-                Ok(kept) => cx.update(|cx| {
-                    for kept in kept {
-                        Self::tell(kept, cx);
+                let (kept, home) = move_home
+                    .await
+                    .map_err(|error| cx.update(|cx| Self::tell_not_taken_in(old, &error, cx)))
+                    .ok()?;
+                if home.folder != from.folder {
+                    return Some(from);
+                }
+                let folder = store.folder_of(&home);
+                this.update(cx, |_, cx| {
+                    for k in kept {
+                        cx.emit(KeptEvent::Kept(k));
                     }
-                }),
-                Err(error) => log::error!("a new name is not certain yet: {error:#}"),
+                    cx.emit(KeptEvent::Renamed { folder, note: new });
+                })
+                .ok();
+                Some(home)
+            })
+            .shared();
+        self.pages.insert(page, next.clone());
+        cx.background_spawn(next).detach();
+    }
+
+    /// Keep the binding until the file and what the page saw have both been written.
+    pub fn for_save(
+        &mut self,
+        page: u64,
+        note: PathBuf,
+        new: bool,
+        cx: &App,
+    ) -> Task<Result<(Store, fs::FileLock, Vec<Kept>)>> {
+        if new {
+            self.recent.remove(&note);
+        }
+        let seen = self.pages.get(&page).cloned();
+        let (store, fs) = (self.store.clone(), self.fs.clone());
+        cx.background_spawn(async move {
+            let seen = futures::future::OptionFuture::from(seen.filter(|_| !new)).await;
+            let fs = fs.as_ref();
+            let lock = store.naming(fs).await?;
+            let mut kept = Vec::new();
+            if new {
+                kept = store.bind(fs, None, &note).await?;
             }
+            let homes = store.homes(fs, &note).await?;
+            if seen.is_some_and(|home| home.as_ref() != homes.first()) {
+                bail!("The note has changed names. Its page has stayed as it is.");
+            }
+            Ok((store.with_homes(homes), lock, kept))
         })
-        .detach();
     }
 
     /// The marks are taken from the files, so that nobody is told again after a restart.

@@ -67,10 +67,8 @@ fn text_of(fs: &FakeFs, path: &Path) -> String {
 
 /// The page of a note has another name, and keeps it.
 async fn rename(fs: &FakeFs, store: &Store, old: &Path, new: &Path) {
-    let turn = store.renamed(1, old, new, false).unwrap();
-    store.write_down_renamings(fs).await.unwrap();
-    store.settle(fs, turn).await.unwrap();
-    store.take_over(fs, new).await.unwrap();
+    let home = store.home(fs, old).await.unwrap();
+    store.bind(fs, Some(&home), new).await.unwrap();
 }
 
 /// Of the note.
@@ -815,6 +813,73 @@ async fn the_newest_is_the_first_whatever_the_name(cx: &mut TestAppContext) {
     }
 }
 
+/// The two known limits. The words must still be there in either case.
+#[gpui::test]
+async fn known_limits_of_finding_the_latest_version(cx: &mut TestAppContext) {
+    #[derive(Debug, Clone, Copy)]
+    enum Change {
+        Closed,
+        ClockBack,
+    }
+    use Change::*;
+    let (a, b) = (Path::new(NOTE), Path::new("/notes/new.md"));
+    for (case, expected, reason) in [
+        (
+            Closed,
+            vec!["second"],
+            "Without an open page no watcher reports the rename. Look under the old name.",
+        ),
+        (
+            ClockBack,
+            vec!["first", "second"],
+            "Versions sort by the local time in the file name. A clock turned back puts the newer version second.",
+        ),
+    ] {
+        let d = disk(cx, OLD).await;
+        let fs = d.as_ref();
+        let store = Store::new(STORE.into());
+        let first = store
+            .keep(fs, a, b"first", None, Why::GaveWay)
+            .await
+            .unwrap();
+        fs.rename(a, b, Default::default()).await.unwrap();
+        if matches!(case, ClockBack) {
+            let later = first
+                .path
+                .with_file_name("note, 2099-12-01 09.30.00.000, before a change from elsewhere.md");
+            fs.rename(&first.path, &later, Default::default())
+                .await
+                .unwrap();
+            rename(fs, &store, a, b).await;
+        }
+        store
+            .keep(fs, b, b"second", None, Why::GaveWay)
+            .await
+            .unwrap();
+        let restart = Store::new(STORE.into());
+        let at = async |note: &Path| {
+            restart
+                .versions(fs, note)
+                .await
+                .unwrap()
+                .iter()
+                .map(|k| text_of(fs, &k.path))
+                .collect::<Vec<_>>()
+        };
+        let current = at(b).await;
+        assert_ne!(
+            current,
+            ["second", "first"],
+            "{case:?} works now. Remove it from the known cases."
+        );
+        assert_eq!(current, expected, "{case:?} {reason}");
+        let mut both = at(a).await;
+        both.extend(current);
+        both.sort();
+        assert_eq!(both, ["first", "second"]);
+    }
+}
+
 /// What is kept of a deleted note stays its own when another one gets the name, also twice.
 #[gpui::test]
 async fn a_new_note_has_nothing_of_an_earlier_one(cx: &mut TestAppContext) {
@@ -825,9 +890,9 @@ async fn a_new_note_has_nothing_of_an_earlier_one(cx: &mut TestAppContext) {
     store.remember(fs, note, OLD).await.unwrap();
     for (index, new) in texts.iter().enumerate().skip(1) {
         // A page of the same note leaves all as it is as long as the file is there.
-        assert_eq!(store.make_way(fs, note, new).await.unwrap(), []);
+        assert_eq!(store.bind(fs, None, note).await.unwrap(), []);
         crate::store::remove(fs, note).await.unwrap();
-        store.make_way(fs, note, new).await.unwrap();
+        store.bind(fs, None, note).await.unwrap();
         let kept = store.versions(fs, note).await.unwrap();
         assert!(kept.iter().all(|kept| kept.is_left), "{kept:?}");
         let mut there = kept_texts(fs);

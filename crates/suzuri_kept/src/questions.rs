@@ -25,6 +25,8 @@ const ATTEMPTS_AT_MOST: usize = 8;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Question {
+    #[serde(skip)]
+    home: Home,
     /// Where the paragraph is in the text of [`Questions`].
     pub place: Range<usize>,
     /// Two paragraphs can have the same replacement in the same kept file.
@@ -180,6 +182,14 @@ impl Attempt {
 }
 
 impl Noted {
+    fn at(&self, home: Home) -> Questions {
+        let mut result = self.list();
+        for q in &mut result.open {
+            q.home = home.clone();
+        }
+        result
+    }
+
     fn read(json: &str) -> serde_json::Result<Self> {
         let NotedFile { list, noted } = serde_json::from_str(json)?;
         let mut noted = noted.unwrap_or(Self {
@@ -294,7 +304,7 @@ impl Store {
     /// As it was noted down last.
     pub async fn questions(&self, fs: &dyn Fs, note: &Path) -> Result<Questions> {
         let home = self.home(fs, note).await?;
-        Ok(self.noted(fs, &home).await?.list())
+        Ok(self.noted(fs, &home).await?.at(home))
     }
 
     pub(crate) async fn noted(&self, fs: &dyn Fs, home: &Home) -> Result<Noted> {
@@ -310,11 +320,13 @@ impl Store {
     /// back.
     pub async fn ask(&self, fs: &dyn Fs, asking: Asking<'_>) -> Result<Asked> {
         let Asking { note, .. } = asking;
+        let home = self.home(fs, note).await?;
         let theirs = asking.theirs.as_bytes();
         let kept = self.keep_other_version(fs, note, theirs, None).await?;
         let _reading = kept.while_reading(fs).await?;
         let name = name_of(&kept);
         let asked = asking.apart.contested.iter().map(|contested| Question {
+            home: home.clone(),
             place: contested.place.clone(),
             original_start: Some(contested.place.start),
             theirs: contested.theirs.clone(),
@@ -335,8 +347,7 @@ impl Store {
         };
         let asked = Asked {
             attempt: attempt.id,
-            // The note can have got another name since.
-            home: self.home_with(fs, &kept).await?,
+            home,
         };
         let _asking = self.asking.lock().await;
         let mut noted = self.noted(fs, &asked.home).await?;
@@ -405,31 +416,29 @@ impl Store {
         if noted != before {
             self.write_noted(fs, &home, &noted, false).await?;
         }
-        Ok(noted.list())
+        Ok(noted.at(home))
     }
 
     /// The paragraph stays as it is.
-    pub async fn answer(&self, fs: &dyn Fs, note: &Path, question: &Question) -> Result<()> {
-        let home = self.home(fs, note).await?;
+    pub async fn answer(&self, fs: &dyn Fs, question: &Question) -> Result<()> {
+        let home = &question.home;
         let _asking = self.asking.lock().await;
-        let mut noted = self.noted(fs, &home).await?;
+        let mut noted = self.noted(fs, home).await?;
         noted.settled.open.retain(|open| !open.is(question));
         for attempt in &mut noted.attempts {
             attempt.asked.retain(|open| !open.is(question));
         }
-        self.write_noted(fs, &home, &noted, false).await
+        self.write_noted(fs, home, &noted, false).await
     }
 
     /// An answer was taken back. `page` is what is on the page now, and has the paragraph at the
     /// place of the question.
-    pub async fn ask_again(
-        &self,
-        fs: &dyn Fs,
-        note: &Path,
-        page: &str,
-        question: &Question,
-    ) -> Result<()> {
+    pub async fn ask_again(&self, fs: &dyn Fs, page: &str, question: &Question) -> Result<()> {
+        let _lock = self.naming(fs).await?;
         let mut question = question.clone();
+        let home = self.read_home(fs, question.home.folder.clone()).await;
+        anyhow::ensure!(!home.displaced, "The note has changed names.");
+        let note = &home.name;
         let versions = self.versions(fs, note).await?;
         if !versions.iter().any(|kept| name_of(kept) == question.kept) {
             let theirs = question.theirs.as_bytes();
@@ -446,7 +455,6 @@ impl Store {
             question.place = place;
             text = file;
         }
-        let home = self.home(fs, note).await?;
         let _asking = self.asking.lock().await;
         let mut noted = self.noted(fs, &home).await?;
         noted.settled.follow(&text, By::Student);
@@ -483,8 +491,7 @@ impl Store {
     }
 
     pub(crate) async fn is_asked_about(&self, fs: &dyn Fs, kept: &Kept) -> Result<bool> {
-        let noted = self.noted(fs, &self.home_with(fs, kept).await?).await?;
-        Ok(noted.kept().any(|name| name == name_of(kept)))
+        Ok(self.asked_about(fs).await?.contains(&name_of(kept)))
     }
 
     /// The names of the kept versions that a question is still about. Fails if one of them cannot

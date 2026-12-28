@@ -11,8 +11,7 @@ use std::{
     sync::Arc,
 };
 use suzuri_kept::{Expected, Format, KeptVersions, NewText};
-use text::BufferId;
-use util::{ResultExt as _, paths::SanitizedPath, rel_path::RelPath};
+use util::rel_path::RelPath;
 use worktree::{Entry, File, ProjectEntryId, Snapshot, Worktree};
 
 /// The study list beside a Markdown note, whether or not it exists yet.
@@ -55,7 +54,7 @@ pub(crate) fn save(
     path: Arc<RelPath>,
     cx: &mut App,
 ) -> Option<Task<Result<(Arc<File>, Option<MTime>)>>> {
-    let (store, _) = KeptVersions::store(cx)
+    let versions = KeptVersions::global(cx)
         .filter(|_| suzuri_kept::is_note(&worktree.read(cx).absolutize(&path)))?;
     let page = buffer.entity_id().as_u64();
     let buffer = buffer.read(cx);
@@ -78,7 +77,11 @@ pub(crate) fn save(
         let worktree = worktree.as_local()?;
         let fs = worktree.fs().clone();
         let note = worktree.absolutize(&path);
+        let check = versions.update(cx, |versions, cx| {
+            versions.for_save(page, note.clone(), is_new_note, cx)
+        });
         let write = cx.background_spawn(async move {
+            let (store, _guard, mut kept) = check.await?;
             let new = NewText {
                 page,
                 expected: saved_version.map_or(Expected::NoFile, |version| {
@@ -87,12 +90,6 @@ pub(crate) fn save(
                 text: text.text(),
                 format,
             };
-            let mut kept = Vec::new();
-            if is_new_note {
-                // That it fails is no reason not to save.
-                let left = store.make_way(fs.as_ref(), &note, &new.text).await;
-                kept.extend(left.log_err().into_iter().flatten());
-            }
             let saved = suzuri_kept::save(fs.as_ref(), &executor, &store, &note, new).await;
             // Nobody waits for it if the page has gone. It is told of at the next start then.
             kept.extend(saved.kept);
@@ -120,43 +117,20 @@ pub(crate) fn renamed(page: EntityId, old: &File, new: &File, cx: &mut App) {
     }
 }
 
-/// The same if the folder, or a note that a window has alone, was `old` until now.
-pub(crate) fn root_renamed(
-    page: &Entity<Buffer>,
-    old: &SanitizedPath,
-    path: &RelPath,
-    snapshot: &Snapshot,
-    cx: &mut App,
-) {
-    let mut old = old.as_path().to_path_buf();
-    if !path.is_empty() {
-        old.push(path.as_std_path());
-    }
-    KeptVersions::renamed(page.entity_id(), &old, &snapshot.absolutize(path), cx);
-}
-
 /// The page has another name because it was saved under it. If its file is still there, that is one
 /// more note, and the kept versions stay with the first.
-pub(crate) fn saved_as(page: &Entity<Buffer>, old: &dyn language::File, cx: &mut App) {
-    let new = page.read(cx).file().and_then(|file| file.as_local());
-    if let Some((old, new)) = old.as_local().zip(new)
-        && old.disk_state().is_deleted()
-    {
-        let [old, new] = [old, new].map(|file| file.abs_path(cx));
-        KeptVersions::saved_as(page.entity_id(), &old, &new, cx);
+pub(crate) fn saved_as(page: &Entity<Buffer>, old: Option<&dyn language::File>, cx: &mut App) {
+    if let Some(new) = page.read(cx).file().and_then(|file| file.as_local()) {
+        let name = new.abs_path(cx);
+        if let Some(old) = old
+            .and_then(|f| f.as_local())
+            .filter(|f| f.disk_state().is_deleted())
+        {
+            KeptVersions::renamed(page.entity_id(), &old.abs_path(cx), &name, cx);
+        } else {
+            KeptVersions::observe(page, name, cx);
+        }
     }
-}
-
-/// A new file has come to `path`. If a note had this name until a moment ago, this is its page.
-pub(crate) fn comes_back(
-    path: &RelPath,
-    snapshot: &Snapshot,
-    mut pages: impl Iterator<Item = Entity<Buffer>>,
-    cx: &mut App,
-) -> Option<BufferId> {
-    let of_note = KeptVersions::comes_back(&snapshot.absolutize(path), cx)?;
-    let page = pages.find(|page| of_note.contains(&page.entity_id().as_u64()))?;
-    Some(page.read(cx).remote_id())
 }
 
 /// The file that has the name of a note whose own file is somewhere else now. One that another page

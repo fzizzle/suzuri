@@ -157,10 +157,16 @@ impl Lines {
                         }
                         cx.notify();
                     }
-                    KeptEvent::Renamed => {
+                    KeptEvent::Renamed { folder, note } => {
                         // The tab does not tell of it if the window has the note alone.
                         keeper.check_all(window, cx);
-                        keeper.name_lines(cx);
+                        for line in &mut keeper.kept.kept {
+                            if line.path.starts_with(folder) {
+                                line.note.clone_from(note);
+                                line.is_left = false;
+                            }
+                        }
+                        cx.notify();
                         // Nor does a page change that stays with a name that has no questions now.
                         for note in keeper.notes.values() {
                             if let Some(versions) = &note.two_versions {
@@ -311,35 +317,6 @@ impl Keeper {
         for kept in lines.cloned().collect::<Vec<_>>() {
             self.look_at_line(kept, cx);
         }
-    }
-
-    /// Each line is about the note by the name that it has now.
-    fn name_lines(&mut self, cx: &mut Context<Self>) {
-        let Some((store, fs)) = KeptVersions::store(cx) else {
-            return;
-        };
-        let mut names = HashMap::default();
-        let lines = self.kept.kept.iter();
-        let paths = lines.map(|kept| kept.path.clone()).collect::<Vec<_>>();
-        cx.spawn(async move |keeper, cx| {
-            for path in paths {
-                if let Some(note) = store.note_of(fs.as_ref(), &path).await.log_err() {
-                    names.insert(path, note);
-                }
-            }
-            keeper
-                .update(cx, |keeper, cx| {
-                    for line in &mut keeper.kept.kept {
-                        if let Some(note) = names.remove(&line.path) {
-                            line.note = note;
-                        }
-                    }
-                    cx.notify();
-                })
-                // The window was closed.
-                .ok();
-        })
-        .detach();
     }
 
     fn look_at_questions(&mut self, path: &Path, cx: &mut Context<Self>) {
@@ -517,6 +494,9 @@ impl Keeper {
         let message = match (kept.len(), first.why()) {
             _ if deleted => {
                 "This note was deleted somewhere else. Its text is still on this page.".to_string()
+            }
+            _ if first.is_left => {
+                format!("Versions of an earlier note are kept under the name of {name}.")
             }
             (1, Some(why)) => message(why, &name),
             (1, None) => format!("Another version of {name} is kept."),

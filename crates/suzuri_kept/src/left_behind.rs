@@ -20,9 +20,6 @@ pub(crate) async fn clean(
     store: &Store,
     is_in_use: fn(&str) -> bool,
 ) -> Result<Vec<Kept>> {
-    if let Err(error) = store.settle_those_before(fs).await {
-        log::error!("the new names of notes are not certain yet: {error:#}");
-    }
     let mut pending = Vec::new();
     let folders = store.folders(fs).await?;
     let mut cleaned = Vec::new();

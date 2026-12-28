@@ -195,10 +195,7 @@ async fn what_is_asked_about_is_never_tidied_away(cx: &mut TestAppContext) {
     assert_eq!(open(&fs).await, is_open(HERE));
 
     let questions = store.questions(fs.as_ref(), note).await.unwrap();
-    store
-        .answer(fs.as_ref(), note, &questions.open[0])
-        .await
-        .unwrap();
+    store.answer(fs.as_ref(), &questions.open[0]).await.unwrap();
     assert_eq!(open(&fs).await, []);
     store.tidy(fs.as_ref(), later).await.unwrap();
     assert_eq!(kept_texts(&fs), ["newest"]);
@@ -295,9 +292,9 @@ async fn an_answer_can_be_taken_back(cx: &mut TestAppContext) {
     let question = store.questions(fs.as_ref(), note).await.unwrap().open[0].clone();
 
     // The one from here stays.
-    store.answer(fs.as_ref(), note, &question).await.unwrap();
+    store.answer(fs.as_ref(), &question).await.unwrap();
     store
-        .ask_again(fs.as_ref(), note, &joined(), &question)
+        .ask_again(fs.as_ref(), &joined(), &question)
         .await
         .unwrap();
     assert_eq!(open(&fs).await, is_open(HERE));
@@ -315,7 +312,7 @@ async fn an_answer_can_be_taken_back(cx: &mut TestAppContext) {
                 .unwrap();
         }
         store
-            .ask_again(fs.as_ref(), note, &joined(), &question)
+            .ask_again(fs.as_ref(), &joined(), &question)
             .await
             .unwrap();
         // The file as it is means nothing new.
@@ -520,7 +517,7 @@ async fn taking_back_a_question_takes_back_no_other(cx: &mut TestAppContext) {
             OlderAnswered => {
                 let questions = store.questions(fs.as_ref(), note).await.unwrap();
                 let answered = &questions.open[0];
-                store.answer(fs.as_ref(), note, answered).await.unwrap();
+                store.answer(fs.as_ref(), answered).await.unwrap();
             }
             Renamed => {
                 rename(&fs, &store, note, new).await;
@@ -533,7 +530,7 @@ async fn taking_back_a_question_takes_back_no_other(cx: &mut TestAppContext) {
         {
             if is_older_answered {
                 let questions = store.questions(fs.as_ref(), note).await.unwrap();
-                let answer = store.answer(fs.as_ref(), note, &questions.open[0]);
+                let answer = store.answer(fs.as_ref(), &questions.open[0]);
                 answer.await.unwrap();
             }
             let take_back = store.did_not_ask(fs.as_ref(), &newer.asked);
@@ -587,7 +584,7 @@ async fn taking_back_a_question_takes_back_no_other(cx: &mut TestAppContext) {
             // Asked anew and in vain: it goes.
             Decided::Answered | Decided::ChangedElsewhere => {
                 if let Decided::Answered = decided {
-                    let answer = store.answer(fs.as_ref(), note, &open[0]);
+                    let answer = store.answer(fs.as_ref(), &open[0]);
                     answer.await.unwrap();
                 } else {
                     // A paragraph that is not in the file yet cannot be changed there.
@@ -630,7 +627,7 @@ async fn taking_back_a_question_takes_back_no_other(cx: &mut TestAppContext) {
                 let take_back = store.did_not_ask(fs.as_ref(), &asked);
                 take_back.await.unwrap();
                 let (executor, page, file) = (cx.executor(), joined(), theirs());
-                let ask_again = store.ask_again(fs.as_ref(), note, &page, &open[0]);
+                let ask_again = store.ask_again(fs.as_ref(), &page, &open[0]);
                 ask_again.await.unwrap();
                 let saved = save_text(&fs, &executor, &store, &page, &file);
                 saved.await.unwrap();
@@ -815,7 +812,7 @@ async fn go(way: &Way<'_>, cx: &TestAppContext) -> Option<String> {
                 let Some(answered) = asked.iter().position(is_it) else {
                     continue;
                 };
-                let answer = store.answer(fs.as_ref(), note, question);
+                let answer = store.answer(fs.as_ref(), question);
                 answer.await.unwrap();
                 let answered = asked.remove(answered);
                 // Whoever is about to ask the very same need not do so any more.

@@ -157,10 +157,7 @@ impl World {
     async fn keep_own(&self, computer: usize) {
         let question = self.questions(computer).await.open[0].clone();
         let Computer { fs, store, .. } = &self.computers[computer];
-        store
-            .answer(fs.as_ref(), Path::new(NOTE), &question)
-            .await
-            .unwrap();
+        store.answer(fs.as_ref(), &question).await.unwrap();
     }
 
     async fn take_other(&mut self, computer: usize) {

@@ -1,5 +1,4 @@
-//! A note gets another name. For a moment its file could only have been put aside, and by the time
-//! the name is certain a page can have been saved under it.
+//! A note gets another name. Its history stays together through saves, returns and restarts.
 
 use super::*;
 
@@ -8,7 +7,7 @@ const NEW: &str = "/notes/other name.md";
 const WAITING: &str = "Waiting for an answer.\n";
 const TOLD_LATER: &str = "Nobody has read this yet.\n";
 
-/// What happens between the renaming and the moment from which on it is certain.
+/// What happens as soon as the note has its new name.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Meanwhile {
     Nothing,
@@ -107,7 +106,7 @@ async fn a_new_name_takes_everything_along(cx: &mut TestAppContext) {
             ask_about.await.unwrap();
 
             fs.rename(old, new, Default::default()).await.unwrap();
-            let turn = store.renamed(1, old, new, false).unwrap();
+            rename(&fs, &store, old, new).await;
             // What is asked in the end, and what was typed last.
             let (now, expected, typed) = match meanwhile {
                 Nothing => (file.clone(), vec![first.clone()], Some(HERE)),
@@ -161,9 +160,6 @@ async fn a_new_name_takes_everything_along(cx: &mut TestAppContext) {
                 faults.push(format!("{meanwhile:?}{before}: {fault}"));
             };
             let all_kept = kept_texts(&fs);
-            store.write_down_renamings(fs.as_ref()).await.unwrap();
-            store.settle(fs.as_ref(), turn).await.unwrap();
-            store.take_over(fs.as_ref(), new).await.unwrap();
             let found = open_at(&fs, NEW).await;
             if found != expected {
                 fault(format!("is asked {found:?} and not {expected:?}"));
@@ -321,20 +317,19 @@ fn faults_in(texts: &[String], file: Option<&str>, there: Vec<String>) -> Vec<St
 
 /// The page of each of these has another name now, and keeps it.
 async fn rename_all(names: &[(&Path, &Path)], fs: &FakeFs, store: &Store) {
-    let pages = (1..).zip(names);
-    let turns = pages.filter_map(|(page, (old, new))| store.renamed(page, old, new, false));
-    let turns = turns.collect::<Vec<_>>();
-    store.write_down_renamings(fs).await.unwrap();
-    for turn in turns {
-        let note = store.settle(fs, turn).await.unwrap().unwrap();
-        store.take_over(fs, &note).await.unwrap();
+    let mut pages = Vec::new();
+    for (old, new) in names {
+        pages.push((store.home(fs, old).await.unwrap(), new));
+    }
+    for (home, new) in pages {
+        store.bind(fs, Some(&home), new).await.unwrap();
     }
 }
 
 /// Another note had the new name before, only the capitals change, or two notes swap their names.
 /// Wherever the program ends, nothing is gone from the disk at that moment, and after the next
-/// start each note has all that is its own, once. If that was before anything of it was written
-/// down, all is as it was, under the old names.
+/// start each note has its own history. Between the two reports of a swap the second history
+/// is still there as that of an earlier note.
 #[gpui::test]
 async fn a_renaming_may_be_cut_off_anywhere(cx: &mut TestAppContext) {
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -405,29 +400,33 @@ async fn a_renaming_may_be_cut_off_anywhere(cx: &mut TestAppContext) {
                     fault(format!("not on the disk: {text:?}"));
                 }
             }
-            let is_known = fs.is_file(&Path::new(STORE).join(".names")).await;
+            let is_known = open_at(&fs, now_at.to_str().unwrap()).await == [mine.asked.clone()];
             if ended_after.is_some() && !is_known {
                 fault("nothing is written down".to_string());
             }
             let store = Store::new(STORE.into());
             clean(fs.as_ref(), &store, |_| false).await.unwrap();
-            for found in mine.faults(if is_known { now_at } else { old }, &fs).await {
+            let owner = if is_known { now_at } else { old };
+            for found in mine.faults(owner, &fs).await {
                 fault(format!("the kiln: {found}"));
             }
-            match (names, other) {
-                (Names::Swapped, Some(other)) => {
-                    for found in other.faults(if is_known { old } else { new }, &fs).await {
+            if let Some(other) = other {
+                if open_at(&fs, NOTE).await == [other.asked.clone()] {
+                    for found in other.faults(old, &fs).await {
                         fault(format!("the road: {found}"));
                     }
-                }
-                (Names::UsedBefore, Some(other)) if is_known => {
-                    let versions = store.versions(fs.as_ref(), now_at).await.unwrap();
-                    let there = versions.iter().map(|kept| text_of(&fs, &kept.path));
+                } else if open_at(&fs, NEW).await != [other.asked.clone()] {
+                    let versions = store.versions(fs.as_ref(), new).await.unwrap();
+                    let there = versions
+                        .iter()
+                        .filter(|v| v.is_left)
+                        .map(|k| text_of(&fs, &k.path));
                     for found in faults_in(&other.texts, None, there.collect()) {
                         fault(format!("the note before: {found}"));
                     }
+                } else if names == Names::Swapped && ended_after.is_some() {
+                    fault("the second page did not follow".into());
                 }
-                _ => {}
             }
             if ended_after.is_some() {
                 break;
@@ -443,69 +442,339 @@ async fn a_renaming_may_be_cut_off_anywhere(cx: &mut TestAppContext) {
     );
 }
 
-/// The list is cut off, or of another version of the program. The folders still say whose they are,
-/// also when another note has the old name by now. Nothing stops, and nobody is told of a version that
-/// is not of the note.
+/// Each page acts on what it saw, even when another program has since written a name.
 #[gpui::test]
-async fn a_list_that_cannot_be_read_is_put_aside(cx: &mut TestAppContext) {
-    let (old, new, aside) = (Path::new(NOTE), Path::new(NEW), Path::new(ASIDE));
-    let list = Path::new(STORE).join(".names");
-    let mut faults = Vec::new();
-    for damaged in [
-        &b"{\"homes\":{\"/notes/no"[..],
-        b"",
-        b"\xff\xfe",
-        b"{\"version\":2}",
+async fn the_last_words_stay_with_the_note(cx: &mut TestAppContext) {
+    #[derive(Debug, Clone, Copy)]
+    enum Change {
+        Restart,
+        Returned,
+        SecondWindow,
+        SecondProgram,
+        LaterName,
+        SlowPage,
+        Folder,
+        Capitals,
+        Reused,
+    }
+    use Change::*;
+    let (a, b, c) = (Path::new(NOTE), Path::new(NEW), Path::new(ASIDE));
+    let unique = "Saved here, after the first copy.\n";
+    for change in [
+        Restart,
+        Returned,
+        SecondWindow,
+        SecondProgram,
+        LaterName,
+        SlowPage,
+        Folder,
+        Capitals,
+        Reused,
     ] {
-        let (fs, executor) = (disk(cx, "").await, cx.executor());
-        let before = Thing::new("barn", new, &fs, &executor).await;
-        fs.remove_file(new, Default::default()).await.unwrap();
-        let mut mine = Thing::new("kiln", old, &fs, &executor).await;
-        mine.texts.extend(before.texts);
-        fs.rename(old, new, Default::default()).await.unwrap();
-        rename_all(&[(old, new)], &fs, &Store::new(STORE.into())).await;
-        let other = Thing::new("road", old, &fs, &executor).await;
-        fs.insert_file(&list, damaged.to_vec()).await;
-
-        let damage = String::from_utf8_lossy(damaged).into_owned();
-        let mut fault = |fault: String| faults.push(format!("{damage:?}: {fault}"));
+        let d = disk(cx, BASE).await;
+        let fs = d.as_ref();
         let store = Store::new(STORE.into());
-        let later = "Kept while the list is damaged.\n";
-        let keep = store.keep(fs.as_ref(), new, later.as_bytes(), None, Why::GaveWay);
-        match keep.await {
-            Ok(kept) => store.mark_told(fs.as_ref(), &kept).await.unwrap(),
-            Err(error) => {
-                fault(format!("nothing is kept any more: {error:#}"));
-                continue;
-            }
+        let again = Store::new(STORE.into());
+        store.opened(fs, a, BASE, BASE).await.unwrap();
+        let first = store.home(fs, a).await.unwrap();
+        let late = again.home(fs, a).await.unwrap();
+        let mut dest = match change {
+            Folder => Path::new("/books/note.md"),
+            Capitals => Path::new(CAPITALS),
+            _ => b,
+        };
+        if matches!(change, Folder) {
+            fs.rename(Path::new("/notes"), Path::new("/books"), Default::default())
+                .await
+                .unwrap();
+        } else {
+            fs.rename(a, dest, Default::default()).await.unwrap();
         }
-        mine.texts.push(later.to_string());
-        clean(fs.as_ref(), &store, |_| false).await.unwrap();
-        let files = fs.files().into_iter();
-        let mut files = files.map(|path| (fs.read_file_sync(&path).unwrap(), path));
-        if !files.any(|(bytes, path)| bytes == damaged && path != list) {
-            fault("the damaged list is gone".into());
-        }
-        rename_all(&[(new, aside)], &fs, &store).await;
-        for (thing, name) in [(&mine, aside), (&other, old)] {
-            for found in thing.faults(name, &fs).await {
-                fault(format!("{}: {found}", name.display()));
-            }
-            for kept in store.versions(fs.as_ref(), name).await.unwrap() {
-                let text = text_of(&fs, &kept.path);
-                if !thing.texts.contains(&text) {
-                    fault(format!(
-                        "{} has one of another note: {text:?}",
-                        name.display()
-                    ));
+        store.bind(fs, Some(&first), dest).await.unwrap();
+        save_at(dest, fs, &cx.executor(), &store, unique, BASE).await;
+        let second = store.home(fs, dest).await.unwrap();
+        match change {
+            Returned | SecondWindow | SecondProgram => {
+                clean(fs, &again, |_| false).await.unwrap();
+                fs.insert_file(a, BASE.as_bytes().to_vec()).await;
+                store.bind(fs, Some(&second), a).await.unwrap();
+                if matches!(change, SecondWindow) {
+                    fs.rename(b, c, Default::default()).await.unwrap();
+                    store.bind(fs, Some(&second), c).await.unwrap();
+                } else if matches!(change, SecondProgram) {
+                    again.bind(fs, Some(&late), b).await.unwrap();
                 }
+                dest = a;
             }
+            LaterName => {
+                fs.rename(b, c, Default::default()).await.unwrap();
+                store.bind(fs, Some(&second), c).await.unwrap();
+                again.bind(fs, Some(&late), b).await.unwrap();
+                dest = c;
+            }
+            SlowPage | Reused => {
+                store.bind(fs, None, a).await.unwrap();
+                save(
+                    fs,
+                    &cx.executor(),
+                    &store,
+                    a,
+                    new_text("An unrelated story.\n", None),
+                )
+                .await
+                .mtime
+                .unwrap();
+                if matches!(change, SlowPage) {
+                    cx.executor()
+                        .advance_clock(std::time::Duration::from_secs(5));
+                    again.bind(fs, Some(&late), b).await.unwrap();
+                }
+                assert_ne!(again.home(fs, a).await.unwrap().folder, first.folder);
+            }
+            _ => {}
+        }
+        let restart = Store::new(STORE.into());
+        clean(fs, &restart, |_| false).await.unwrap();
+        assert_eq!(
+            restart.home(fs, dest).await.unwrap().folder,
+            first.folder,
+            "{change:?}"
+        );
+        fs.insert_file(dest, BASE.as_bytes().to_vec()).await;
+        let told = restart.opened(fs, dest, BASE, BASE).await.unwrap();
+        assert!(
+            told.iter()
+                .any(|k| !k.is_left && text_of(fs, &k.path) == unique),
+            "{change:?}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn a_late_program_cannot_give_a_stranger_a_question(cx: &mut TestAppContext) {
+    let (a, b, c) = (Path::new(NOTE), Path::new(NEW), Path::new(ASIDE));
+    let d = disk(cx, "").await;
+    let fs = d.as_ref();
+    let thing = Thing::new("kiln", a, fs, &cx.executor()).await;
+    let one = Store::new(STORE.into());
+    let two = Store::new(STORE.into());
+    let stale = two.home(fs, a).await.unwrap();
+    // Preview c recorded just the path.
+    fs.insert_file(
+        one.folder_of(&stale).join(".note"),
+        NOTE.as_bytes().to_vec(),
+    )
+    .await;
+    assert_eq!(one.home(fs, a).await.unwrap(), stale);
+    let before = two.questions(fs, a).await.unwrap().open.remove(0);
+    for (from, to) in [(a, b), (b, c)] {
+        fs.rename(from, to, Default::default()).await.unwrap();
+        rename(fs, &one, from, to).await;
+    }
+    two.bind(fs, Some(&stale), b).await.unwrap();
+    let store = Store::new(STORE.into());
+    assert!(store.versions(fs, b).await.unwrap().is_empty());
+    let other = "Different note, nothing in common.\n";
+    fs.insert_file(b, other.as_bytes().to_vec()).await;
+    assert!(store.opened(fs, b, other, other).await.unwrap().is_empty());
+    assert_eq!(open_at(fs, ASIDE).await, [thing.asked]);
+    two.answer(fs, &before).await.unwrap();
+    assert!(open_at(fs, ASIDE).await.is_empty());
+}
+
+#[gpui::test]
+async fn an_earlier_note_is_safe_even_before_a_new_file_is_written(cx: &mut TestAppContext) {
+    let a = Path::new(NOTE);
+    let fs = disk(cx, OLD).await;
+    let fs = fs.as_ref();
+    let store = Store::new(STORE.into());
+    store.remember(fs, a, OLD).await.unwrap();
+    fs.remove_file(a, Default::default()).await.unwrap();
+    store.bind(fs, None, a).await.unwrap();
+    let store = Store::new(STORE.into());
+    clean(fs, &store, |_| false).await.unwrap();
+    let kept = store.versions(fs, a).await.unwrap();
+    assert!(
+        kept.iter()
+            .any(|k| k.is_left && text_of(fs, &k.path) == OLD)
+    );
+}
+
+#[gpui::test]
+async fn a_late_open_does_not_replace_an_earlier_note(cx: &mut TestAppContext) {
+    let (a, b) = (Path::new(NOTE), Path::new(NEW));
+    let other = "Unique of first note.\n";
+    for step in 0..STEPS {
+        let d = disk(cx, BASE).await;
+        let fs = d.as_ref();
+        let store = Store::new(STORE.into());
+        fs.insert_file(b, BASE.as_bytes().to_vec()).await;
+        save_at(b, fs, &cx.executor(), &store, other, BASE).await;
+        fs.remove_file(b, Default::default()).await.unwrap();
+        let mut opening = store.opened(fs, a, BASE, BASE).boxed_local();
+        let mut done = false;
+        for _ in 0..step {
+            if let std::task::Poll::Ready(result) = futures::poll!(opening.as_mut()) {
+                result.unwrap();
+                done = true;
+                break;
+            }
+        }
+        fs.rename(a, b, Default::default()).await.unwrap();
+        if !done {
+            opening.await.unwrap();
+        }
+        rename(fs, &store, a, b).await;
+        save_at(
+            b,
+            fs,
+            &cx.executor(),
+            &store,
+            "More of the new note.\n",
+            BASE,
+        )
+        .await;
+        let kept = store.versions(fs, b).await.unwrap();
+        assert!(
+            kept.iter()
+                .any(|k| k.is_left && text_of(fs, &k.path) == other),
+            "{step}"
+        );
+        if done {
+            return;
         }
     }
-    assert!(
-        faults.is_empty(),
-        "{}:\n{}",
-        faults.len(),
-        faults.join("\n")
+    panic!("more steps are needed");
+}
+
+#[gpui::test]
+async fn one_damaged_name_cannot_change_another_note(cx: &mut TestAppContext) {
+    let (a, b) = (Path::new(NOTE), Path::new(NEW));
+    for damaged in [b"".as_slice(), b"{", br#"{"version":2}"#, b"\xff"] {
+        let d = disk(cx, "").await;
+        let fs = d.as_ref();
+        let mine = Thing::new("kiln", a, fs, &cx.executor()).await;
+        let other = Thing::new("road", b, fs, &cx.executor()).await;
+        let store = Store::new(STORE.into());
+        let home = store.home(fs, a).await.unwrap();
+        let path = store.folder_of(&home).join(".note");
+        for k in store.untold(fs, a).await.unwrap() {
+            store.mark_told(fs, &k).await.unwrap();
+        }
+        fs.insert_file(&path, damaged.to_vec()).await;
+        fs.insert_file(a, BASE.as_bytes().to_vec()).await;
+        let told = store.opened(fs, a, BASE, BASE).await.unwrap();
+        assert_eq!(told.len(), 1);
+        store.mark_told(fs, &told[0]).await.unwrap();
+        assert!(store.opened(fs, a, BASE, BASE).await.unwrap().is_empty());
+        let store = Store::new(STORE.into());
+        let kept = store.versions(fs, a).await.unwrap();
+        assert!(kept.iter().all(|k| k.is_left));
+        let texts = kept.iter().map(|k| text_of(fs, &k.path)).collect();
+        assert_eq!(faults_in(&mine.texts, None, texts), Vec::<String>::new());
+        assert!(open_at(fs, NOTE).await.is_empty());
+        store
+            .keep(fs, a, b"New text.", None, Why::GaveWay)
+            .await
+            .unwrap();
+        assert_eq!(fs.load_bytes(&path).await.unwrap(), damaged);
+        assert!(other.faults(b, fs).await.is_empty());
+        assert_eq!(
+            store.seen(fs, &home, "file").await.unwrap(),
+            Some(mine.text)
+        );
+        assert_eq!(store.noted(fs, &home).await.unwrap().list().open.len(), 1);
+    }
+}
+
+#[gpui::test]
+async fn a_question_with_an_earlier_copy(cx: &mut TestAppContext) {
+    let (a, b) = (Path::new(NOTE), Path::new(NEW));
+    let d = disk(cx, "").await;
+    let fs = d.as_ref();
+    let store = Store::new(STORE.into());
+    let theirs = theirs();
+    fs.insert_file(b, theirs.as_bytes().to_vec()).await;
+    let older = store
+        .keep_other_version(fs, b, theirs.as_bytes(), None)
+        .await
+        .unwrap();
+    fs.remove_file(b, Default::default()).await.unwrap();
+    fs.insert_file(a, BASE.as_bytes().to_vec()).await;
+    store.opened(fs, a, BASE, BASE).await.unwrap();
+    fs.rename(a, b, Default::default()).await.unwrap();
+    rename(fs, &store, a, b).await;
+    fs.insert_file(b, theirs.as_bytes().to_vec()).await;
+    let attempt = attempt_at(b, fs, &store, BASE, ours(), theirs.clone()).await;
+    save_at(b, fs, &cx.executor(), &store, &attempt.text, &theirs).await;
+    let questions = open_at(fs, NEW).await;
+    assert_eq!(questions, is_open(HERE));
+    assert!(store.is_asked_about(fs, &older).await.unwrap());
+    assert_eq!(
+        store
+            .versions(fs, b)
+            .await
+            .unwrap()
+            .iter()
+            .filter(|k| text_of(fs, &k.path) == theirs)
+            .count(),
+        1
     );
+}
+
+/// A late report from the window that watches a single file must not give it the
+/// next note's questions or let it save there. A deliberate Save As is a new note.
+#[gpui::test]
+async fn the_page_that_watches_only_one_file(cx: &mut TestAppContext) {
+    let (a, b, c) = (Path::new(NOTE), Path::new(NEW), Path::new(ASIDE));
+    for intentional in [false, true] {
+        let d = disk(cx, "").await;
+        let fs = d.as_ref();
+        let mine = Thing::new("kiln", a, fs, &cx.executor()).await;
+        let (one, two, keeper) = cx.update(|cx| {
+            KeptVersions::init(STORE.into(), d.clone(), cx);
+            let one = cx.new(|_| ());
+            let two = cx.new(|_| ());
+            for page in [&one, &two] {
+                KeptVersions::observe(page, a.into(), cx);
+            }
+            (one, two, KeptVersions::global(cx).unwrap())
+        });
+        cx.run_until_parked();
+        fs.rename(a, b, Default::default()).await.unwrap();
+        cx.update(|cx| KeptVersions::renamed(one.entity_id(), a, b, cx));
+        cx.run_until_parked();
+        let first = one.entity_id().as_u64();
+        let second = two.entity_id().as_u64();
+        if intentional {
+            let file = keeper
+                .update(cx, |v, cx| v.for_save(second, a.into(), true, cx))
+                .await
+                .unwrap();
+            fs.insert_file(a, OLD.as_bytes().to_vec()).await;
+            drop(file);
+            assert_eq!(cx.update(|cx| KeptVersions::comes_back(a, cx)), None);
+            assert_eq!(open_at(fs, NEW).await, [mine.asked]);
+        } else {
+            fs.rename(b, c, Default::default()).await.unwrap();
+            cx.update(|cx| KeptVersions::renamed(one.entity_id(), b, c, cx));
+            drop(
+                keeper
+                    .update(cx, |v, cx| v.for_save(first, c.into(), false, cx))
+                    .await
+                    .unwrap(),
+            );
+            fs.insert_file(b, OLD.as_bytes().to_vec()).await;
+            cx.executor().advance_clock(Duration::from_secs(5));
+            cx.update(|cx| KeptVersions::renamed(two.entity_id(), a, b, cx));
+            assert!(
+                keeper
+                    .update(cx, |v, cx| v.for_save(second, b.into(), false, cx))
+                    .await
+                    .is_err()
+            );
+            assert!(open_at(fs, NEW).await.is_empty());
+            assert_eq!(open_at(fs, ASIDE).await, [mine.asked]);
+        }
+    }
 }

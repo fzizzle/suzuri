@@ -23,6 +23,7 @@ use rpc::{
     AnyProtoClient, ErrorCode, ErrorExt as _, TypedEnvelope,
     proto::{self, PeerId},
 };
+use suzuri_kept::KeptVersions; // SUZURI
 
 use crate::{ProjectItem as _, suzuri_note}; // SUZURI
 use settings::Settings;
@@ -555,6 +556,10 @@ impl LocalBufferStore {
             });
             // Report the new path before the save, so that observers like language servers know
             // the document by its new path when they learn about the save.
+            if old_file.is_none() && has_changed_file {
+                // SUZURI: The first save of a new file can give it a home of its own.
+                cx.update(|cx| suzuri_note::saved_as(&buffer_handle, None, cx));
+            }
             if let Some(old_file) = old_file {
                 this.update(cx, |this, cx| {
                     this.did_change_buffer_file_path(buffer_handle.clone(), old_file, cx)
@@ -589,7 +594,9 @@ impl LocalBufferStore {
                         && let Some(page) =
                             this.opened_buffers.get(page).and_then(OpenBuffer::upgrade)
                     {
-                        suzuri_note::root_renamed(&page, old, &path.path, &snapshot, cx);
+                        let from = old.as_path().join(path.path.as_std_path());
+                        let to = snapshot.absolutize(&path.path);
+                        KeptVersions::renamed(page.entity_id(), &from, &to, cx);
                     }
                 }
             }
@@ -638,8 +645,13 @@ impl LocalBufferStore {
                 .as_local_mut()
                 .is_some_and(|local| local.local_buffer_ids_by_entry_id.contains_key(&entry_id));
         let had_name = taken_again
-            .then(|| suzuri_note::comes_back(path, snapshot, this.buffers(), cx))
-            .flatten();
+            .then(|| KeptVersions::comes_back(&snapshot.absolutize(path), cx))
+            .flatten()
+            .and_then(|id| {
+                this.buffers()
+                    .find(|p| p.entity_id().as_u64() == id)
+                    .map(|p| p.read(cx).remote_id())
+            });
 
         let buffer_id = had_name
             .or_else(|| {
@@ -1197,9 +1209,7 @@ impl BufferStore {
             });
         }
         // SUZURI
-        if let Some(old_file) = &old_file {
-            suzuri_note::saved_as(&buffer, old_file.as_ref(), cx);
-        }
+        suzuri_note::saved_as(&buffer, old_file.as_deref(), cx);
         cx.emit(BufferStoreEvent::BufferChangedFilePath { buffer, old_file });
     }
 
@@ -1211,6 +1221,10 @@ impl BufferStore {
             worktree_id: file.worktree_id(cx),
         });
         let is_remote = buffer.replica_id().is_remote();
+        // SUZURI: Remember the home before a delayed rename reaches this page.
+        if let Some(file) = buffer.file().and_then(|file| file.as_local()) {
+            KeptVersions::observe(&buffer_entity, file.abs_path(cx), cx);
+        }
         let open_buffer = OpenBuffer::Complete {
             buffer: buffer_entity.downgrade(),
         };

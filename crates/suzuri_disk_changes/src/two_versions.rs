@@ -404,16 +404,11 @@ impl TwoVersions {
         let mut question = answered.open.question.clone();
         question.place = offsets(&answered.open.range, &text);
         self.write(cx, async move |this, cx| {
-            let write = cx.background_spawn({
-                let note = note.clone();
-                async move {
-                    match is_undone {
-                        true => {
-                            let page = text.text();
-                            store.ask_again(fs.as_ref(), &note, &page, &question).await
-                        }
-                        false => store.answer(fs.as_ref(), &note, &question).await,
-                    }
+            let write = cx.background_spawn(async move {
+                if is_undone {
+                    store.ask_again(fs.as_ref(), &text.text(), &question).await
+                } else {
+                    store.answer(fs.as_ref(), &question).await
                 }
             });
             // The question comes again then, or its other version is still kept.
