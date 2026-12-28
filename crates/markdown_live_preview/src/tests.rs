@@ -129,6 +129,7 @@ mod speed_page;
 mod still_page;
 mod svg_block;
 mod table_keys;
+mod table_look;
 mod table_model;
 mod table_rewrites;
 mod tables;

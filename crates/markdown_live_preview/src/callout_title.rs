@@ -10,10 +10,7 @@ use crate::{
     level_text,
     links::{open_rendered_link, wikilink_link_text},
     note_style::block_markdown_style,
-    reading::{
-        measures::{CALLOUT_TITLE_WEIGHT, TABLE_HEADER_WEIGHT},
-        page::Look,
-    },
+    reading::{measures::CALLOUT_TITLE_WEIGHT, page::Look},
     table_block::{CellPiece, render_cell_pieces, unbreakable_runs, words},
     tables::{CellAlignment, cell_math_ranges},
     title_press::DrawnTitle,
@@ -430,10 +427,7 @@ pub(crate) fn text_widths(
     window: &Window,
     cx: &App,
 ) -> TextWidths {
-    let weight = is_header.then_some(match look {
-        Look::Writing => FontWeight::BOLD,
-        Look::Reading => TABLE_HEADER_WEIGHT,
-    });
+    let weight = is_header.then_some(look.table_header_weight());
     let style = TitleStyle::new(look, weight, window, cx);
     let mut widths = TextWidths::default();
     for piece in title_pieces(source) {

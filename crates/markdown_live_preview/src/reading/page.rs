@@ -16,8 +16,8 @@ use editor::{
     },
 };
 use gpui::{
-    AnyElement, App, Context, Font, HighlightStyle, Hsla, Pixels, SharedString, StrikethroughStyle,
-    TextStyleRefinement, WeakEntity, relative,
+    AnyElement, App, Context, Font, FontWeight, HighlightStyle, Hsla, Pixels, SharedString,
+    StrikethroughStyle, TextStyleRefinement, WeakEntity, relative,
 };
 use multi_buffer::{Anchor, MultiBufferRow, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
 use settings::Settings as _;
@@ -114,6 +114,14 @@ impl Look {
     /// The size of a formula beside the text around it.
     pub(crate) fn formula_scale(self, cx: &App) -> f32 {
         measures::formula_scale(&self.font(cx), cx)
+    }
+
+    /// The weight of a table's header cells in this view.
+    pub(crate) fn table_header_weight(self) -> FontWeight {
+        match self {
+            Self::Writing => FontWeight::BOLD,
+            Self::Reading => measures::TABLE_HEADER_WEIGHT,
+        }
     }
 
     pub(crate) fn text_style(self, cx: &App) -> TextStyleRefinement {
