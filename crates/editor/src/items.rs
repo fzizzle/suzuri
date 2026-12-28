@@ -743,7 +743,15 @@ impl Item for Editor {
         }
     }
 
+    // SUZURI
+    fn given_name(&self, _: &App) -> Option<SharedString> {
+        self.breadcrumb_header.clone().map(Into::into)
+    }
+
     fn tab_tooltip_text(&self, cx: &App) -> Option<SharedString> {
+        if let Some(name) = self.given_name(cx) {
+            return Some(name); // SUZURI
+        }
         let multi_buffer = self.buffer().read(cx);
         if let Some(file) = multi_buffer
             .as_singleton()
@@ -770,7 +778,9 @@ impl Item for Editor {
     }
 
     fn tab_content_text(&self, detail: usize, cx: &App) -> SharedString {
-        if let Some(path) = path_for_buffer(&self.buffer, detail, true, cx) {
+        if let Some(name) = self.given_name(cx) {
+            name // SUZURI
+        } else if let Some(path) = path_for_buffer(&self.buffer, detail, true, cx) {
             path.to_string().into()
         } else {
             // Use the same logic as the displayed title for consistency
@@ -867,7 +877,11 @@ impl Item for Editor {
                 } else {
                     util::truncate_and_trailoff(
                         &self.title(cx),
-                        params.max_title_len.unwrap_or(MAX_TAB_TITLE_LEN),
+                        // SUZURI: A given name is short, and its end is the part one needs.
+                        params
+                            .max_title_len
+                            .or(self.breadcrumb_header.as_ref().map(String::len))
+                            .unwrap_or(MAX_TAB_TITLE_LEN),
                     )
                 })
                 .single_line()

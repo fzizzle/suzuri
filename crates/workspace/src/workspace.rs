@@ -7335,7 +7335,8 @@ impl Workspace {
 
     fn apply_window_title(&mut self, window: &mut Window, cx: &mut App) {
         let project = self.project().read(cx);
-        let active_project_path = self.active_item(cx).and_then(|item| item.project_path(cx));
+        let active_item = self.active_item(cx);
+        let active_project_path = active_item.as_ref().and_then(|item| item.project_path(cx));
         let settings = WorkspaceSettings::get_global(cx);
         let template = settings.window_title_format.as_str();
         let separator = settings.window_title_separator.as_str();
@@ -7348,8 +7349,12 @@ impl Workspace {
             self.last_window_title_settings = Some((template.to_string(), separator.to_string()));
         }
         let needs = WindowTitleNeeds::from_template(template);
-        let context =
+        let mut context =
             Self::window_title_context(&project, active_project_path.as_ref(), &needs, cx);
+        // SUZURI
+        if let Some(name) = active_item.and_then(|item| item.given_name(cx)) {
+            context.file_name = Some(name.into());
+        }
         let mut title = render_window_title_format(template, separator, &context);
         // Keep the normal title when a custom template resolves entirely to
         // empty or unknown placeholders.

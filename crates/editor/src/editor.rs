@@ -3503,6 +3503,10 @@ impl Editor {
     }
 
     pub fn title<'a>(&self, cx: &'a App) -> Cow<'a, str> {
+        // SUZURI
+        if let Some(name) = &self.breadcrumb_header {
+            return name.clone().into();
+        }
         self.buffer().read(cx).title(cx)
     }
 

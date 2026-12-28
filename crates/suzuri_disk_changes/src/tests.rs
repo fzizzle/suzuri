@@ -1687,6 +1687,30 @@ async fn older_version_after_a_change(is_read: bool, cx: &mut TestAppContext) {
     });
     let opened = opened.unwrap();
     assert_eq!(page(&opened, &desk.cx), note);
+    // Which note and when: in the tab, over its column, in the tooltip and on the window.
+    let name = opened.read_with(&desk.cx, |editor, cx| {
+        let buffer = editor.buffer().read(cx).as_singleton().unwrap();
+        let file = buffer.read(cx).file().unwrap().file_name(cx);
+        let kept = &file["note, ".len()..][.."2026-12-25 10.20".len()];
+        let kept = chrono::NaiveDateTime::parse_from_str(kept, "%Y-%m-%d %H.%M").unwrap();
+        format!("note, {}", kept.format("%-d %b %H:%M"))
+    });
+    opened.read_with(&desk.cx, |editor, cx| {
+        let header = editor
+            .breadcrumbs(cx)
+            .map(|(parts, _)| parts[0].text.clone());
+        let tooltip = editor.tab_tooltip_text(cx);
+        let said = [
+            editor.title(cx).to_string(),
+            editor.tab_content_text(0, cx).into(),
+        ];
+        assert_eq!(said, [name.clone(), name.clone()], "read: {is_read}");
+        assert_eq!(
+            [tooltip, header],
+            [Some(name.clone().into()), Some(name.clone().into())]
+        );
+    });
+    assert_eq!(desk.cx.window_title(), Some(format!("notes — {name}")));
     let formulas = desk.cx.update(|_, cx| {
         let formulas = markdown_live_preview::formulas_on_page(&opened, cx);
         formulas.len()
