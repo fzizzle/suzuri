@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent
 INDEX = ROOT / "fork/README.md"
 START = "<!-- index: written by script/check-rules --write -->\n"
 # Every agent reads CLAUDE.md before any work. It had once grown to 122,000 bytes.
-RULES_LIMIT = 7000
+RULES_LIMIT = 5500
 # An entry says how something is now, in a few sentences. The longest today has 4,700 letters.
 ENTRY_LIMIT = 5000
 
