@@ -198,7 +198,6 @@ impl Evening {
         let room = words_before.as_ref().map(|words| words.room.clone());
         let paper = Rc::new(Paper::new(&note, line, room.unwrap_or_default()));
         note.update(cx, |note, cx| {
-            paper.hold_page(note, window, cx);
             set_page_layer(note, LayerOwner::Evening, Some(paper.clone()), cx);
         });
         let id = window.window_handle();

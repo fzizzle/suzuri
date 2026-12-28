@@ -79,8 +79,8 @@ enum Goal {
     /// At this height in the window, as the bars above a note can come and go. `None` is the very
     /// top of the note.
     Window(Option<Pixels>),
-    /// So many lines under the top of the page.
-    Page(ScrollOffset),
+    /// So many lines under the top of the page, and the row that was at the top then.
+    Page(ScrollOffset, ScrollOffset),
     /// The row of the text so many lines under the top.
     Row(ScrollOffset),
     /// Leave room to read the section under a heading.
@@ -226,12 +226,13 @@ impl Editor {
         // As the page is now, which may not have been drawn yet.
         let map = self.display_snapshot(cx);
         let scroll = self.scroll_manager.native_anchor(&map, cx);
-        let scrolled = map.visual_y_for_row(self.scroll_position(cx).y);
+        let top_row = self.scroll_position(cx).y;
+        let scrolled = map.visual_y_for_row(top_row);
         let height = self.style(cx).text.line_height_in_pixels(window.rem_size());
         let below = self.text_span(line, None, &map, height, window, cx).start - scrolled;
         let is_seen = below >= 0. && below < self.visible_line_count().unwrap_or_default();
         if is_seen {
-            self.hold(line, Goal::Page(below), cx);
+            self.hold(line, Goal::Page(below, top_row), cx);
         } else {
             let lines = -scroll.offset.y;
             self.hold(scroll.anchor, Goal::Row(lines), cx);
@@ -494,7 +495,7 @@ impl Editor {
                 let below = match *goal {
                     Goal::Measured(..) | Goal::Window(None) => unreachable!(),
                     Goal::Incoming(lines)
-                    | Goal::Page(lines)
+                    | Goal::Page(lines, _)
                     | Goal::Row(lines)
                     | Goal::Opened { lines, .. } => lines,
                     Goal::Heading => {
@@ -508,7 +509,12 @@ impl Editor {
                         f64::from((y - bounds.top()) / line_height)
                     }
                 };
-                map.row_for_visual_y((top - below).max(0.))
+                let y = map.row_for_visual_y((top - below).max(0.));
+                match *goal {
+                    // Nothing has changed above the line, so do not round.
+                    Goal::Page(_, was) if (y - was).abs() < 1e-3 => was,
+                    _ => y,
+                }
             }
         };
         let mut y = y.min(max_scroll_top);

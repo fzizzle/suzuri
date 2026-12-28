@@ -264,6 +264,7 @@ pub(super) struct Paper {
     /// The line was looked for on the page as this evening shows it. What was drawn before that
     /// can have been pushed apart, as by the line in which good night was said.
     line_is_settled: Cell<bool>,
+    is_page_held: Cell<bool>,
     line_removed: Cell<bool>,
     place: Cell<Option<Placement>>,
     boxes: RefCell<Vec<TintedBox>>,
@@ -279,6 +280,7 @@ impl Paper {
             note: note.downgrade(),
             line: RefCell::new(line),
             line_is_settled: Cell::new(false),
+            is_page_held: Cell::new(false),
             line_removed: Cell::new(false),
             place: Cell::new(None),
             boxes: RefCell::default(),
@@ -318,10 +320,20 @@ impl Paper {
         }
     }
 
-    pub fn hold_page(&self, note: &mut Editor, window: &Window, cx: &mut gpui::Context<Editor>) {
-        let (line, active) = (self.line.borrow().clone(), self.active.clone());
-        self.room
-            .hold::<crate::Evening>(note, line, move || active.get(), window, cx);
+    /// Holds the page for the line and its words from the next frame on, as the page is being drawn
+    /// now.
+    fn hold_page(&self, note: &Entity<Editor>, window: &Window) {
+        let (room, line) = (self.room.clone(), self.line.borrow().clone());
+        let (note, active) = (note.downgrade(), self.active.clone());
+        window.on_next_frame(move |window, cx| {
+            if active.get() {
+                let is_wanted = move || active.get();
+                note.update(cx, |note, cx| {
+                    room.hold::<crate::Evening>(note, line, is_wanted, window, cx);
+                })
+                .ok();
+            }
+        });
     }
 
     pub fn prepaint(
@@ -458,6 +470,9 @@ impl PageLayer for Paper {
             && let Some(line) = evening_line_as_drawn(note, cx)
         {
             self.line.replace(line);
+        }
+        if !self.is_page_held.replace(true) {
+            self.hold_page(note, window);
         }
         let thing = self.line.borrow().clone();
         let line = evening_line_bounds(note, &thing, cx);

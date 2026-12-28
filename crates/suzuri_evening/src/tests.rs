@@ -1535,11 +1535,16 @@ async fn the_evening_takes_the_row_of_the_page_as_it_is_now(cx: &mut TestAppCont
         .map(|row| format!("Row {row} of the count.\n\n"))
         .collect::<String>();
     let (desk, cx) = Desk::with_note(&source, cx).await;
+    // So low that the page has to move for the words.
+    cx.simulate_resize(size(px(620.), px(300.)));
     cx.dispatch_action(ToggleReadingMode);
     frames(cx);
     cx.dispatch_action(GoodNight);
     frames(cx);
-    let (read, _) = row_and_field(&desk, cx);
+    let words = "Check each reading. ".repeat(20);
+    cx.simulate_input(&words);
+    frames(cx);
+    let read = row_and_field(&desk, cx);
     cx.simulate_keystrokes("escape");
     frames(cx);
 
@@ -1558,7 +1563,13 @@ async fn the_evening_takes_the_row_of_the_page_as_it_is_now(cx: &mut TestAppCont
         window.dispatch_action(Box::new(GoodNight), cx);
     });
     frames(cx);
-    assert_eq!(row_and_field(&desk, cx).0, read);
+    cx.simulate_input(&words);
+    frames(cx);
+    assert_eq!(row_and_field(&desk, cx), read);
+    cx.simulate_keystrokes("escape");
+    frames(cx);
+    let scrolled = desk.note.update(cx, |note, cx| note.scroll_position(cx).y);
+    assert_eq!(scrolled, 0.);
 }
 
 /// Under the field it says how to go on, and both can be clicked.
