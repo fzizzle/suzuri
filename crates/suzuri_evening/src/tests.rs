@@ -1170,6 +1170,7 @@ async fn study_keys_work_in_quarto_notes(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn the_words_stand_after_the_whole_of_a_list_item(cx: &mut TestAppContext) {
     let item = "Measure each of the intervals twice and compare the readings. ".repeat(5);
+    let item = format!("{item}Keep them\n  in the table.");
     let note = format!("# Intervals\n\nTwo checks.\n\n- {item}\n- Write the sum.\n");
     let (desk, cx) = Desk::with_note(&note, cx).await;
     desk.note.update(cx, |note, _| note.set_soft_wrap());
@@ -1379,14 +1380,24 @@ async fn the_page_is_where_it_was_after_words_at_its_foot(cx: &mut TestAppContex
     let scrolled =
         |cx: &mut VisualTestContext| desk.note.update(cx, |note, cx| note.scroll_position(cx).y);
     let before = scrolled(cx);
-    cx.dispatch_action(GoodNight);
-    frames(cx);
-    cx.simulate_input(&"Check each reading. ".repeat(20));
-    frames(cx);
-    assert!(scrolled(cx) > before);
-    cx.simulate_keystrokes("escape");
-    frames(cx);
-    assert_eq!(scrolled(cx), before);
+    // Where the reader takes the page meanwhile, it stays.
+    for taken_to in [None, Some(before + 9.)] {
+        cx.dispatch_action(GoodNight);
+        frames(cx);
+        cx.simulate_input(&"Check each reading. ".repeat(20));
+        frames(cx);
+        assert!(scrolled(cx) > before);
+        if let Some(y) = taken_to {
+            desk.note.update_in(cx, |note, window, cx| {
+                note.set_scroll_position(gpui::point(0., y), window, cx);
+            });
+            cx.simulate_input("And again.");
+            frames(cx);
+        }
+        cx.simulate_keystrokes("escape");
+        frames(cx);
+        assert_eq!(scrolled(cx), taken_to.unwrap_or(before));
+    }
 }
 
 #[gpui::test]
@@ -1533,22 +1544,27 @@ async fn the_evening_takes_the_row_of_the_page_as_it_is_now(cx: &mut TestAppCont
         .map(|row| format!("Row {row} of the count.\n\n"))
         .collect::<String>();
     let (desk, cx) = Desk::with_note(&source, cx).await;
+    // So low that the page has to move for the words.
+    cx.simulate_resize(size(px(620.), px(300.)));
     cx.dispatch_action(ToggleReadingMode);
     frames(cx);
     cx.dispatch_action(GoodNight);
     frames(cx);
-    let (read, _) = row_and_field(&desk, cx);
+    let words = "Check each reading. ".repeat(20);
+    cx.simulate_input(&words);
+    frames(cx);
+    let read = row_and_field(&desk, cx);
     cx.simulate_keystrokes("escape");
     frames(cx);
 
-    let opening = |rows: Option<f32>, cx: &mut App| {
+    let opening = |height: Option<Pixels>, cx: &mut App| {
         desk.note.update(cx, |note, cx| {
             let text = note.buffer().read(cx).snapshot(cx);
             let top = text.anchor_after(MultiBufferOffset(0));
-            note.set_opening(rows.map(|rows| (top, rows)), cx);
+            note.set_opening(height.map(|height| (top, height)), cx);
         });
     };
-    cx.update(|_, cx| opening(Some(6.), cx));
+    cx.update(|_, cx| opening(Some(px(150.)), cx));
     frames(cx);
     // The page is not drawn between the two.
     cx.update(|window, cx| {
@@ -1556,7 +1572,13 @@ async fn the_evening_takes_the_row_of_the_page_as_it_is_now(cx: &mut TestAppCont
         window.dispatch_action(Box::new(GoodNight), cx);
     });
     frames(cx);
-    assert_eq!(row_and_field(&desk, cx).0, read);
+    cx.simulate_input(&words);
+    frames(cx);
+    assert_eq!(row_and_field(&desk, cx), read);
+    cx.simulate_keystrokes("escape");
+    frames(cx);
+    let scrolled = desk.note.update(cx, |note, cx| note.scroll_position(cx).y);
+    assert_eq!(scrolled, 0.);
 }
 
 /// Under the field it says how to go on, and both can be clicked.

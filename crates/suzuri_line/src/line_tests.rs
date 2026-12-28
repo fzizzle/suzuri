@@ -1023,7 +1023,10 @@ async fn test_escape_gives_back_the_room_that_was_open(cx: &mut TestAppContext) 
     let note = desk.open_note(cx).await;
     let room = note.update(cx, |note, cx| {
         let text = note.buffer().read(cx).snapshot(cx);
-        let room = Some((text.anchor_before(MultiBufferOffset(text.len().0)), 60.));
+        let room = Some((
+            text.anchor_before(MultiBufferOffset(text.len().0)),
+            px(1500.),
+        ));
         note.set_opening(room, cx);
         room
     });

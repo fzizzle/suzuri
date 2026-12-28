@@ -31,10 +31,10 @@ pub(crate) type BlockHeights = Arc<HashMap<CustomBlockId, f64>>;
 #[derive(Default)]
 pub(super) struct RowLayout {
     spaces: RowSpaces,
-    /// Room under one line beside that of `spaces`, in rows.
-    opening: Option<(Anchor, f32)>,
-    /// Physical room requested, once the editor has its line height.
-    opening_height: Option<Pixels>,
+    /// Room under one line beside that of `spaces`.
+    opening: Option<(Anchor, Pixels)>,
+    /// That of the last layout, by which the opening has its height in rows.
+    line_height: Option<Pixels>,
     /// The blocks measured so far, while blocks have their own height.
     block_heights: Option<BlockHeights>,
     resolved: Option<Resolved>,
@@ -87,13 +87,15 @@ impl RowLayout {
             return resolved.maps.clone();
         }
         let line_style_map = LineStyleMap::new(snapshot, line_styles);
-        let spaces = rows_with_space(snapshot, &self.spaces, self.opening);
+        let opening = self.opening.zip(self.line_height);
+        let opening = opening.map(|((anchor, height), line)| (anchor, height / line));
+        let spaces = rows_with_space(snapshot, &self.spaces, opening);
         let rows = VisualRowMap::new(row_extents(
             snapshot,
             &line_style_map,
             &spaces,
             self.block_heights.as_deref(),
-            self.opening,
+            opening,
         ));
         let maps = RowMaps {
             line_styles: Arc::new(line_style_map),
@@ -246,11 +248,9 @@ impl DisplayMap {
     }
 
     /// Returns whether that changed anything. See [`Editor::set_opening`].
-    pub fn set_opening(&mut self, opening: Option<(Anchor, f32)>) -> bool {
-        let opening = opening.filter(|(_, height)| height.is_finite() && *height > 0.0);
-        // An explicit request gives rows in the current look. Six rows can
-        // now mean 144 px even when the previous six meant 138.
-        self.row_layout.opening_height = None;
+    pub fn set_opening(&mut self, opening: Option<(Anchor, Pixels)>) -> bool {
+        let opening =
+            opening.filter(|(_, height)| f32::from(*height).is_finite() && *height > Pixels::ZERO);
         if self.row_layout.opening == opening {
             return false;
         }
@@ -259,20 +259,15 @@ impl DisplayMap {
         true
     }
 
-    /// The contents of the opening stay the same size across a change of look.
-    fn resolve_opening(&mut self, line_height: Pixels) -> bool {
+    /// Returns whether the opening takes another number of rows for it.
+    pub(crate) fn set_line_height(&mut self, line_height: Pixels) -> bool {
         let layout = &mut self.row_layout;
-        let Some((_, rows)) = &mut layout.opening else {
-            return false;
-        };
-        let height = *layout.opening_height.get_or_insert(line_height * *rows);
-        let current = height / line_height;
-        if (*rows - current).abs() < 1e-6 {
-            return false;
+        let is_other = layout.line_height.replace(line_height) != Some(line_height);
+        if is_other && layout.opening.is_some() {
+            layout.resolved = None;
+            return true;
         }
-        *rows = current;
-        layout.resolved = None;
-        true
+        false
     }
 
     /// Returns whether that changed anything. See [`Editor::set_exact_block_heights`].
@@ -366,10 +361,11 @@ impl Editor {
         cx.notify();
     }
 
-    /// Opens the page under the line at an anchor, by a height in rows, for something that is drawn
-    /// there for a while. It comes on top of the room that the line has anyway, and there is one in
-    /// an editor. Where a block takes the place of the line, it opens under all of the block.
-    pub fn set_opening(&mut self, opening: Option<(Anchor, f32)>, cx: &mut Context<Self>) {
+    /// Opens the page under the line at an anchor, for something that is drawn there for a while. It
+    /// comes on top of the room that the line has anyway, and there is one in an editor. Where a
+    /// block takes the place of the line, it opens under all of the block. It keeps its height
+    /// whatever becomes of the text.
+    pub fn set_opening(&mut self, opening: Option<(Anchor, Pixels)>, cx: &mut Context<Self>) {
         if self
             .display_map
             .update(cx, |map, _| map.set_opening(opening))
@@ -381,15 +377,8 @@ impl Editor {
         }
     }
 
-    pub(crate) fn resolve_opening(&self, height: Pixels, cx: &mut App) -> bool {
-        self.opening(cx).is_some()
-            && self
-                .display_map
-                .update(cx, |map, _| map.resolve_opening(height))
-    }
-
     /// What [`Editor::set_opening`] was given last. It may be somebody else's by now.
-    pub fn opening(&self, cx: &App) -> Option<(Anchor, f32)> {
+    pub fn opening(&self, cx: &App) -> Option<(Anchor, Pixels)> {
         self.display_map.read(cx).row_layout.opening
     }
 
@@ -568,6 +557,7 @@ mod tests {
             let buffer = MultiBuffer::build_simple("one\ntwo\nthree", cx);
             Editor::new(EditorMode::full(), buffer, None, window, cx)
         });
+        let line_height = drawn(&editor, cx).line_height;
         let heights = |cx: &mut VisualTestContext| {
             let map = drawn(&editor, cx);
             [0, 1, 2].map(|row| map.snapshot.visual_line_height(DisplayRow(row), px(1.)))
@@ -580,7 +570,7 @@ mod tests {
                 below: 0.25,
             };
             editor.set_row_spaces(vec![(two.clone(), space)], cx);
-            editor.set_opening(Some((two.end, 3.5)), cx);
+            editor.set_opening(Some((two.end, line_height * 3.5)), cx);
         });
         assert_eq!(heights(cx), [px(1.), px(5.25), px(1.)]);
         // The room of the lines is set anew without closing it, and it closes without them.
@@ -611,6 +601,7 @@ mod tests {
             editor.insert_blocks([block], None, cx);
             last.end
         });
+        let room = drawn(&editor, cx).line_height * 2.5;
         let last_line = |cx: &mut VisualTestContext| {
             let map = drawn(&editor, cx);
             let last = map.snapshot.max_point().row();
@@ -622,11 +613,11 @@ mod tests {
                 editor.set_opening(None, cx);
             });
             let closed = last_line(cx);
-            editor.update(cx, |editor, cx| editor.set_opening(Some((end, 2.5)), cx));
+            editor.update(cx, |editor, cx| editor.set_opening(Some((end, room)), cx));
             assert!((last_line(cx) - closed - 2.5).abs() < 0.01, "{is_exact}");
             assert_eq!(
                 editor.read_with(cx, |editor, cx| editor.opening(cx)),
-                Some((end, 2.5))
+                Some((end, room))
             );
         }
     }

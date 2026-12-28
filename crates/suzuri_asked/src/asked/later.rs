@@ -55,9 +55,8 @@ impl NoteAsked {
 
     /// Closes the question. The agent goes on with one that it was asked.
     pub(crate) fn put_off(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let lifted = self.question.as_ref().and_then(|question| question.lifted);
         self.set_aside(cx);
-        self.go_home_from(lifted, window, cx);
+        self.go_home(window, cx);
     }
 
     fn set_aside(&mut self, cx: &mut Context<Self>) {
@@ -144,7 +143,8 @@ impl NoteAsked {
         let now = cx.background_executor().now();
         question.show = Tween::still(0., now);
         question.show.go(1., now, lasting(COME, cx), now);
-        question.lifted = None;
+        question.dim = Tween::still(0., now);
+        question.visit = None;
         question.hold = Hold::Free;
         question.top_row = None;
         question.is_enter_down = false;
@@ -152,7 +152,7 @@ impl NoteAsked {
         self.going = None;
         self.question = Some(question);
         self.take_keys(window, cx);
-        self.make_room(window, cx);
+        self.hold_page(window, cx);
         match reply {
             _ if is_stale => self.show(Stage::Silent, OLD_NOTE.into(), None, cx),
             Some(reply) => self.show_reply(reply, cx),

@@ -646,7 +646,7 @@ async fn test_what_grows_late_does_not_move_the_text(cx: &mut TestAppContext) {
             .cx
             .executor()
             .advance_clock(std::time::Duration::from_secs(8));
-        for room in [Some((at, 5.)), None] {
+        for room in [Some((at, px(120.))), None] {
             editor::page_counts::take();
             body.update(vault.cx, |body, cx| body.set_opening(room, cx));
             frames(&mut vault);

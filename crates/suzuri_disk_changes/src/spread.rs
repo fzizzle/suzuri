@@ -230,7 +230,7 @@ struct Both {
     /// How far such a reason stands in.
     stands_in: Pixels,
     /// The opening of the page as it was set last, which is there with the next frame.
-    opening: Option<(editor::Anchor, f32)>,
+    opening: Option<(editor::Anchor, Pixels)>,
     seen: Option<Seen>,
     /// Where the top of the paragraph is to be in the window while something moves.
     y: Option<Way>,
@@ -296,7 +296,10 @@ impl Both {
 }
 
 /// Whether the page is open for somebody else than whoever set `own`.
-fn is_another(current: Option<(editor::Anchor, f32)>, own: Option<(editor::Anchor, f32)>) -> bool {
+fn is_another(
+    current: Option<(editor::Anchor, Pixels)>,
+    own: Option<(editor::Anchor, Pixels)>,
+) -> bool {
     current.is_some() && current != own
 }
 
@@ -345,7 +348,8 @@ fn place_of(
                 let at = anchor.to_display_point(&map).row();
                 (row.0..row.0 + block.height()).contains(&at.0)
             });
-            y(row.0 + block.height()) - opened.map_or(0., |(_, height)| f64::from(height))
+            y(row.0 + block.height())
+                - opened.map_or(0., |(_, height)| f64::from(height / line_height))
         }
         None => y(last.0 + 1) - f64::from(map.row_space(last).below),
     };
@@ -696,7 +700,7 @@ impl Spread {
             let place = place_of(editor, range.clone(), line_height, cx)?;
             let room = both.room(place.end - place.start, line_height, now);
             if !is_over {
-                both.set_opening(range.end, room, line_height, editor, cx);
+                both.set_opening(range.end, room, editor, cx);
             } else {
                 both.opening = None;
                 editor.set_opening(None, cx);
@@ -828,7 +832,7 @@ impl Spread {
             both.stand_under(formula, origin.x + column.left, column, cx);
         }
 
-        let opened = both.opening.map_or(px(0.), |(_, rows)| line_height * rows);
+        let opened = both.opening.map_or(px(0.), |(_, height)| height);
         let wanted = both.room(height, line_height, now);
         let is_going = both.moves(now) || both.y.is_some() || both.is_over(now);
         if is_going || (wanted - opened).abs() > px(0.25) {
@@ -1224,7 +1228,7 @@ impl Both {
         self.go_home(lasts, now);
         let end = written.len();
         let room = self.room(becomes, seen.line_height, now);
-        self.set_opening(end, room, seen.line_height, editor, cx);
+        self.set_opening(end, room, editor, cx);
         true
     }
 
@@ -1232,14 +1236,12 @@ impl Both {
         &mut self,
         end: usize,
         room: Pixels,
-        line_height: Pixels,
         editor: &mut Editor,
         cx: &mut Context<Editor>,
     ) {
         let note = editor.buffer().read(cx).snapshot(cx);
         let end = MultiBufferOffset(end.min(note.len().0));
-        let rows = room / line_height;
-        self.opening = (rows > 0.).then(|| (note.anchor_before(end), rows));
+        self.opening = (room > px(0.)).then(|| (note.anchor_before(end), room));
         editor.set_opening(self.opening, cx);
     }
 }

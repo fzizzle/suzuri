@@ -245,14 +245,14 @@ pub fn evening_line_at(editor: &Entity<Editor>, at: Anchor, cx: &App) -> Option<
         return None;
     }
     let offset = at.to_offset(&page.snapshot).0;
-    let thing = if page.block_around(&(offset..offset)).is_some() {
-        page.containing(offset..offset)?
+    let row = at.to_point(&page.snapshot).row;
+    let edge = |column| text::Point::new(row, column).to_offset(&page.snapshot).0;
+    let row = edge(0)..edge(page.snapshot.line_len(MultiBufferRow(row)));
+    let is_empty = page.source(row.clone()).trim().is_empty();
+    let thing = if is_empty && page.block_around(&(offset..offset)).is_none() {
+        page.thing(row, ThingKind::Text)
     } else {
-        let row = at.to_point(&page.snapshot).row;
-        let edge = |column| text::Point::new(row, column).to_offset(&page.snapshot).0;
-        let start = edge(0);
-        let end = edge(page.snapshot.line_len(MultiBufferRow(row)));
-        page.thing(start..end, ThingKind::Text)
+        page.containing(offset..offset)?
     };
     Some(page.paragraph(thing, offset, None))
 }
@@ -282,23 +282,6 @@ pub fn evening_line_bounds(
     let mut bounds = drawn.row_bounds(row)?.intersect(&drawn.bounds());
     bounds.size.width = px(1.);
     Some(bounds)
-}
-
-/// Where the paragraph around `at` ends, in the note and in the window. `None` when that is no
-/// text, as in a heading or in a formula that is open.
-pub(crate) fn end_of_paragraph(
-    editor: &Entity<Editor>,
-    at: Anchor,
-    cx: &App,
-) -> Option<(Anchor, Pixels)> {
-    let page = Page::new(editor, cx)?;
-    let at = at.to_offset(&page.snapshot).0;
-    let text = page.containing(at..at)?;
-    if text.kind != ThingKind::Text {
-        return None;
-    }
-    let text = page.paragraph(text, at, None);
-    Some((text.range.end, page.bottom_of_text(&text)?))
 }
 
 /// The editor that draws what is at `at`, and that place in it. What is written in a callout has an
@@ -2133,22 +2116,6 @@ impl<'a> Page<'a> {
             && bounds.top() < reason.bottom()
             && reason.right() <= bounds.left();
         is_beside.then(|| reason.right())
-    }
-
-    /// From where to where a formula or a row of one is drawn, with what of it is out of sight.
-    /// `None` for a text.
-    pub(crate) fn height_of_formula(&self, row: &Thing) -> Option<Range<Pixels>> {
-        if row.kind == ThingKind::Text {
-            return None;
-        }
-        if let Some((body, row)) = self.in_body(row) {
-            return body.page.height_of_formula(&row);
-        }
-        let bounds = match row.kind {
-            ThingKind::FormulaRow { .. } => self.row_bounds(&row.range),
-            _ => self.whole_bounds(&row.range),
-        }?;
-        Some(bounds.top()..bounds.bottom())
     }
 
     fn last_line_before(&self, end: usize) -> Option<Thing> {

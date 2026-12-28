@@ -1183,21 +1183,6 @@ impl TheLine {
         let workspace = self.workspace.clone();
         let has_page = self.page.is_some();
         self.end(window, cx);
-        if deed == Deed::Command("markdown::AskMeLater")
-            && let Some(page) = &self.page
-        {
-            // The question measures the last drawing. The first frame puts the row
-            // back where it was before the line opened. Frame callbacks run before drawing.
-            let focus = page.note.focus_handle(cx);
-            window.on_next_frame(move |window, _| {
-                window.on_next_frame(move |window, cx| {
-                    if focus.is_focused(window) {
-                        window.dispatch_action(action, cx);
-                    }
-                });
-            });
-            return;
-        }
         window.defer(cx, move |window, cx| {
             // Without a note the keys may be at the side, where nobody knows the way back.
             if !has_page && let Some(workspace) = workspace.upgrade() {
@@ -1693,7 +1678,7 @@ impl TheLine {
         self.y = Glide::at(self.y.goal(), now);
         self.applied = self.height.goal();
         if let Some(page) = &self.page {
-            page.open(px(self.applied), px(self.y.goal()), window, cx);
+            page.open(px(self.applied), px(self.y.goal()), cx);
         }
     }
 
@@ -1717,7 +1702,7 @@ impl TheLine {
             Phase::Open | Phase::Leaving => {
                 if let Some(page) = &self.page {
                     let (height, y) = (self.height.value(now), self.y.value(now));
-                    page.open(px(height), px(y), window, cx);
+                    page.open(px(height), px(y), cx);
                     self.applied = height;
                 } else {
                     self.applied = self.height.goal();

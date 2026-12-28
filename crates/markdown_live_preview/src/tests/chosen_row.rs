@@ -815,7 +815,7 @@ async fn test_the_arrows_cross_a_long_text_to_the_next_row(cx: &mut TestAppConte
     }
 
     // A row that is chosen on the way ends the way.
-    vault.cx.simulate_keystrokes("down down down down down");
+    vault.cx.simulate_keystrokes("up up up up up");
     let before = lines_scrolled(&mut vault);
     click(&mut vault, "r = s");
     let further = lines_scrolled(&mut vault) - before;
