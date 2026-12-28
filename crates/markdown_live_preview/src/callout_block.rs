@@ -853,12 +853,14 @@ pub(super) fn toggle_callout(
     cx: &mut App,
 ) {
     note_editor(editor, cx)
-        .update(cx, |editor, cx| leave_formula_cursor(editor, cx))
+        .update(cx, |note, cx| {
+            // A title in a nested box takes over the whole note as well.
+            note.release_page();
+            leave_formula_cursor(note, cx);
+        })
         .log_err();
     editor
         .update(cx, |editor, cx| {
-            // The title the reader clicked stays under the pointer.
-            editor.release_hold::<crate::sheet::Sheet>();
             set_callout_collapsed(editor, range, !collapsed, cx);
         })
         .log_err();

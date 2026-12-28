@@ -16,7 +16,7 @@ fn page(vault: &mut Vault) -> Range<f32> {
 }
 
 /// Goes to the only place `words` are at, as Enter in the search does.
-fn go_to(vault: &mut Vault, words: &str) {
+pub(super) fn go_to(vault: &mut Vault, words: &str) {
     active(vault).update_in(vault.cx, |editor, window, cx| {
         let snapshot = editor.buffer().read(cx).snapshot(cx);
         let start = snapshot.text().find(words).expect("in the note");

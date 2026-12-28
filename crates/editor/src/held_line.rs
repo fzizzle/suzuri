@@ -205,6 +205,11 @@ impl Editor {
         );
     }
 
+    /// The reader has acted on another line without asking to move the page.
+    pub fn release_page(&mut self) {
+        self.scroll_manager.hold = None;
+    }
+
     pub fn release_hold<T: 'static>(&mut self) {
         self.scroll_manager.hold.take_if(
             |hold| matches!(hold.goal, Goal::Measured(owner, _) if owner == TypeId::of::<T>()),

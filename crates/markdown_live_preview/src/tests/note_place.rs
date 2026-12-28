@@ -397,6 +397,92 @@ async fn test_a_note_opens_in_its_place_below_a_bar_that_comes(cx: &mut TestAppC
     }
 }
 
+/// A click on a title takes over from whatever brought the reader there.
+/// The line below the hint must be free to leave the page when it opens.
+#[gpui::test]
+async fn the_hint_i_open_takes_over_from_the_line_below_it(cx: &mut TestAppContext) {
+    use super::reading_hits::go_to;
+    let hint = format!("> [!note]- Hint\n{}\n", "> A paragraph.\n>\n".repeat(12));
+    let note = long_note().replace("para040 ", &format!("{hint}para040 "));
+    let linked = note.replace("para041 ", "## Goal\n\npara041 ");
+    let inner = "> > [!note]- Hint\n> > one\n> >\n> > two\n> >\n> > three\n>\n";
+    let boxed = callout("Long box", 0..80).replace("> line056 ", &format!("{inner}> line056 "));
+    let nested = format!("{}{boxed}\n{}", long_note(), long_note());
+
+    for (row, source) in [
+        ("find", &note),
+        ("result", &linked),
+        ("link", &linked),
+        ("writing", &note),
+        ("nested", &nested),
+    ] {
+        let mut cx = cx.clone();
+        let other = ("Other.md", "[[Note#Goal]]\n");
+        let mut vault = open(&mut cx, &[("Note.md", source), other]).await;
+        match row {
+            "writing" => {
+                let at = note[..note.find("para044").unwrap()].matches('\n').count();
+                show(&mut vault, "para036", 60.);
+                put_cursor(&mut vault, at as u32);
+                switch(&mut vault);
+                switch(&mut vault);
+            }
+            "result" | "link" => {
+                close(&mut vault).await;
+                open_file(&mut vault, "Other.md").await;
+                switch(&mut vault);
+                if row == "link" {
+                    let from = active(&mut vault).downgrade();
+                    vault
+                        .cx
+                        .update(|window, cx| open_wikilink(&from, "Note#Goal", window, cx));
+                } else {
+                    open_result(&mut vault, "Note.md", "para042").await;
+                }
+            }
+            _ => {
+                switch(&mut vault);
+                go_to(
+                    &mut vault,
+                    if row == "nested" {
+                        "line057"
+                    } else {
+                        "para040"
+                    },
+                );
+            }
+        }
+        settle(&mut vault);
+        let title = "mdlp-callout-title-Hint";
+        let box_height = |vault: &mut Vault| {
+            vault
+                .cx
+                .debug_bounds("mdlp-callout-Hint")
+                .expect(row)
+                .size
+                .height
+        };
+        let folded = box_height(&mut vault);
+        let before = vault.cx.debug_bounds(title).expect(row).center().y;
+        for action in ["open", "close"] {
+            let at = vault.cx.debug_bounds(title).expect(row);
+            let click = gpui::point(at.left() + px(40.), at.center().y);
+            vault.cx.simulate_click(click, gpui::Modifiers::none());
+            frames(&mut vault);
+            assert_eq!(
+                box_height(&mut vault) > folded,
+                action == "open",
+                "{row} {action}"
+            );
+            let after = vault.cx.debug_bounds(title).expect(row).center().y;
+            assert!(
+                (before - after).abs() <= px(1.),
+                "{row} {action}: {before:?} to {after:?}"
+            );
+        }
+    }
+}
+
 /// Leave the screen in the middle of a box. What comes in above the visible text
 /// changes its position inside the box. Even on reopening it must stand still.
 #[gpui::test]
