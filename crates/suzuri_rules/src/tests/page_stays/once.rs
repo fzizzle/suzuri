@@ -139,6 +139,12 @@ pub(super) const WITH_TABLES: &[Once] = &[
 /// The line of Ctrl+P stands over a page that begins to be read.
 pub(super) const UNDER_THE_LINE: &[Once] = &[
     Once {
+        what: "the Line with results as the empty note begins to be read",
+        seed: 248788,
+        note: "",
+        steps: &[Step::Line, Step::Letter('c'), Step::Reading],
+    },
+    Once {
         what: "under the line, a note of one letter",
         seed: 1,
         note: "",

@@ -369,7 +369,13 @@ impl TheLine {
         for note in note_editors(cx) {
             cx.observe_in(&note, window, |this, _, window, cx| {
                 if matches!(this.phase, Phase::Open) {
-                    this.stay_under_row(window, cx);
+                    if this
+                        .page
+                        .as_ref()
+                        .is_some_and(|page| page.is_read(cx) != this.is_over_reading)
+                    {
+                        cx.notify();
+                    }
                     this.ask_anew_if_kept_off_changed(window, cx);
                 }
             })
@@ -2815,6 +2821,11 @@ impl Focusable for TheLine {
 
 impl Render for TheLine {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The results need GPUI layout. Measure a change of look here,
+        // before the editor scrolls, while requesting the modal's layout.
+        if matches!(self.phase, Phase::Open) {
+            self.stay_under_row(window, cx);
+        }
         if let Some((_, column)) = self.place(window, cx) {
             let font = column.font(cx);
             let size = column.text_size(cx) * QUESTION_SIZE;
