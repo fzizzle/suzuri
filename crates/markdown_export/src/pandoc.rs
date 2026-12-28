@@ -391,6 +391,12 @@ pub async fn convert(
         // artifact; a folder of loose assets is not.
         command.arg("--embed-resources");
     }
+    if conversion.format == Format::Pdf && conversion.pdf_engine == "typst" {
+        let header = staging.path().join("quote.typ");
+        std::fs::write(&header, "#show quote.where(block: true): it => block(width: 100%, inset: (left: 9pt, y: 3pt), stroke: (left: 1.2pt + luma(150)), it.body)\n")
+            .context("writing the PDF quote style")?;
+        command.arg("--include-in-header").arg(header);
+    }
     if conversion.format == Format::Pdf {
         match &tools.pdf_engine {
             // Pandoc recognizes Typst by the program name it is given, and
@@ -1583,15 +1589,39 @@ svg { --ink: #e4e3ec; --page: #121314; fill: none; stroke: var(--ink); }
             ))
             .expect("PDF typeset");
             let pdf = std::fs::read(output).expect("read PDF");
-            let image = pdf_viewer::render_page_image(&pdf, 0, 800)
-                .expect("render PDF")
-                .image;
-            let pixels = image.as_bytes(0).expect("page pixels");
+            let page = pdf_viewer::render_page_image(&pdf, 0, 800).expect("render PDF");
+            let glyphs = pdf_viewer::page_glyphs(&pdf, 0..1).expect("read PDF text");
+            let glyphs = &glyphs.pages[0].glyphs;
+            assert!(
+                glyphs.iter().any(|glyph| glyph.character.contains('F')),
+                "{name} lost text"
+            );
+            let text_left = glyphs
+                .iter()
+                .map(|glyph| glyph.x)
+                .fold(f32::INFINITY, f32::min)
+                * 800.0
+                / page.width;
+            let text_top = glyphs
+                .iter()
+                .map(|glyph| glyph.y)
+                .fold(f32::INFINITY, f32::min)
+                * 800.0
+                / page.width;
+            let text_bottom = glyphs
+                .iter()
+                .map(|glyph| glyph.y + glyph.font_size)
+                .fold(0.0, f32::max)
+                * 800.0
+                / page.width;
+            let pixels = page.image.as_bytes(0).expect("page pixels");
             let height = pixels.len() / (800 * 4);
             let mut longest = 0;
-            for x in 50..400 {
+            let left = (text_left as usize).saturating_sub(60);
+            let right = (text_left as usize).saturating_sub(2);
+            for x in left..right {
                 let mut run = 0;
-                for y in 0..height {
+                for y in (text_top as usize)..(text_bottom as usize).min(height) {
                     let pixel = &pixels[(y * 800 + x) * 4..][..4];
                     if pixel[0] < 230 && pixel[1] < 230 && pixel[2] < 230 {
                         run += 1;
