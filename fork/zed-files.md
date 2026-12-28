@@ -287,6 +287,12 @@ A window can hold a painted page and paint it again up to a level edge, so that 
 
 Files: `crates/gpui/src/scene/held_page.rs`, `crates/gpui/src/scene.rs` (module and exports), `crates/gpui/src/window.rs` (`last_held_page`, `reap_dropped_svgs`)
 
+### What a frame painted, for a test to read
+
+A test build keeps the lines of text that a frame painted (`Window::painted_text`), since what most views show can be read in no other way. A release has nothing of it. `what_is_covered_shows_nowhere` (suzuri_rules) reads it and fails if a merge drops it
+
+Files: `crates/gpui/src/window.rs`, `crates/gpui/src/text_system/line.rs`, `crates/gpui/src/scene.rs` (`is_inked`)
+
 ## grammars
 
 ### Less than in a note
