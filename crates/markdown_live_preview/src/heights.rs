@@ -147,17 +147,17 @@ impl Heights {
     pub(crate) fn body(&self, block: CustomBlockId) -> Option<(Entity<Editor>, Pixels)> {
         self.measured.get(&block)?.body()
     }
+
+    /// Everything is worked out as if the note were laid out for the first time.
+    pub(crate) fn forget(&mut self) {
+        self.setting = None;
+    }
 }
 
 #[cfg(test)]
 impl Heights {
     pub(crate) fn is_untouched(&self) -> bool {
         self.setting.is_none() && self.given.is_empty() && self.inputs.is_empty()
-    }
-
-    /// Everything is worked out as if the note were laid out for the first time.
-    pub(crate) fn forget(&mut self) {
-        self.setting = None;
     }
 }
 
