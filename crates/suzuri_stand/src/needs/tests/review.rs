@@ -451,7 +451,16 @@ fn lookup_in_three_thousand_lines() {
             );
         }
         let ex = exercises(&note);
-        let rows = needs_for(&note, "", &ex[0], &ex, &Default::default());
+        let Some(exercise) = ex.first() else {
+            fail(
+                "N5",
+                "lookup_in_three_thousand_lines",
+                &note,
+                "exercise",
+                "none",
+            );
+        };
+        let rows = needs_for(&note, "", exercise, &ex, &Default::default());
         if rows.len() != count {
             fail(
                 "N5",
@@ -481,6 +490,37 @@ fn lookup_in_three_thousand_lines() {
     }
 }
 
+fn check_exercise_case(
+    rule: &str,
+    name: &str,
+    note: &str,
+    worked: &[(usize, usize, &str)],
+    predicate: impl FnOnce(&[Exercise]) -> bool,
+) {
+    let exercises = exercises(note);
+    let shape_ok = exercises.len()
+        == worked
+            .iter()
+            .map(|(exercise, _, _)| exercise + 1)
+            .max()
+            .unwrap_or(0)
+        && worked.iter().all(|(exercise, step, expected)| {
+            exercises
+                .get(*exercise)
+                .and_then(|item| item.steps.get(*step))
+                .is_some_and(|step| step.worked.iter().any(|piece| piece_has(piece, expected)))
+        });
+    if !shape_ok || !predicate(&exercises) {
+        fail(
+            rule,
+            name,
+            note,
+            &format!("worked {worked:?} and case predicate"),
+            &format!("{exercises:?}"),
+        );
+    }
+}
+
 #[test]
 fn before_result_on_step() {
     for (name, note, w) in [
@@ -500,45 +540,18 @@ fn before_result_on_step() {
             "S=94",
         ),
     ] {
-        let all = exercises(note);
-        if all.len() != 1
-            || all[0].question_figure.is_some()
-            || !all[0].steps[0].worked.iter().any(|p| piece_has(p, w))
-        {
-            fail(
-                "E1",
-                name,
-                note,
-                "question_figure=None and worked",
-                &format!(
-                    "ex={}, fig={}, worked={}",
-                    all.len(),
-                    all[0].question_figure.is_some(),
-                    format!("{:?}", all[0].steps[0].worked)
-                ),
-            );
-        }
+        check_exercise_case("E1", name, note, &[(0, 0, w)], |all| {
+            all[0].question_figure.is_none()
+        });
     }
-    let clue = |name, note: &str, ex_n, w1, w2: &str| {
-        let all = exercises(note);
-        if all.len() != ex_n
-            || all[0].steps[0].clue.is_some()
-            || !all[0].steps[0].worked.iter().any(|p| piece_has(p, w1))
-            || (!w2.is_empty() && !all[1].steps[0].worked.iter().any(|p| piece_has(p, w2)))
-        {
-            fail(
-                "E2",
-                name,
-                note,
-                "clue=None and worked",
-                &format!(
-                    "ex={}, clue={}, worked={}",
-                    all.len(),
-                    all[0].steps[0].clue.is_some(),
-                    format!("{:?}", all[0].steps[0].worked)
-                ),
-            );
+    let clue = |name, note: &str, count, first, second: &str| {
+        let mut worked = vec![(0, 0, first)];
+        if count == 2 {
+            worked.push((1, 0, second));
         }
+        check_exercise_case("E2", name, note, &worked, |all| {
+            all[0].steps[0].clue.is_none()
+        });
     };
     clue(
         "e2_warning_table_own_result",
