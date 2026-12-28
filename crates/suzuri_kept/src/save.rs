@@ -172,6 +172,7 @@ pub async fn save(
             executor,
             store,
             note,
+            folder: None,
             bytes: &bytes,
             new: &new,
             last_saved: &last_saved,
@@ -209,6 +210,8 @@ struct Saving<'a> {
     executor: &'a BackgroundExecutor,
     store: &'a Store,
     note: &'a Path,
+    /// Held open, so that it is found under another name too.
+    folder: Option<Arc<dyn FileHandle>>,
     new: &'a NewText,
     bytes: &'a [u8],
     last_saved: &'a LastSaved,
@@ -248,10 +251,9 @@ impl Saving<'_> {
         }
         *self.recorded &= self.store.note_folder(self.fs, folder).await.is_ok();
         let beside = fs::path_beside(self.note, &self.label());
-        // What the note had is looked at also if the folder gets another name meanwhile.
-        let folder = self.fs.open_handle(folder).await.ok();
+        self.folder = self.fs.open_handle(folder).await.ok();
         if is_new {
-            return self.make(&beside, folder, kept).await;
+            return self.make(&beside, kept).await;
         }
         let written = self
             .fs
@@ -267,7 +269,7 @@ impl Saving<'_> {
                 if let (Some(tell), Some(file)) = (&self.store.placed, placed) {
                     tell(file.inode, mtime);
                 }
-                self.look_at_old(beside, folder, mtime, kept).await
+                self.look_at_old(beside, mtime, kept).await
             }
             Err(error) => {
                 remove(self.fs, &beside).await?;
@@ -290,15 +292,11 @@ impl Saving<'_> {
             .format
             .write(expected)
             .unwrap_or_else(|_| expected.into());
-        format!("{}-{}", hash(name.as_encoded_bytes()), hash(&expected))
+        let name = hash(name.as_encoded_bytes());
+        format!("{name}-{}-{}", hash(&expected), self.store.run())
     }
 
-    async fn make(
-        &mut self,
-        beside: &Path,
-        folder: Option<Arc<dyn FileHandle>>,
-        kept: &mut Vec<Kept>,
-    ) -> Result<MTime> {
+    async fn make(&mut self, beside: &Path, kept: &mut Vec<Kept>) -> Result<MTime> {
         let mtime = self.fs.write_beside(beside, None, self.bytes).await?;
         let mtime = mtime.context("The file could not be made")?;
         match self.fs.rename(beside, self.note, Default::default()).await {
@@ -308,7 +306,7 @@ impl Saving<'_> {
                 if is_already_there(&error)
                     && self.fs.change_places(beside, self.note).await.is_ok()
                 {
-                    return self.look_at_old(beside.into(), folder, mtime, kept).await;
+                    return self.look_at_old(beside.into(), mtime, kept).await;
                 }
                 remove(self.fs, beside).await?;
                 Err(error)
@@ -316,36 +314,41 @@ impl Saving<'_> {
         }
     }
 
+    /// The name of the file `beside` the note, if the folder of the note has another one by now.
+    fn moved_to(&self, beside: &Path) -> Option<PathBuf> {
+        let folder = self.folder.as_ref()?.current_path(self.fs).ok()?;
+        Some(folder.join(beside.file_name()?)).filter(|moved| moved != beside)
+    }
+
     /// The two have changed places, and `beside` has what was in the file until then.
     async fn look_at_old(
         &mut self,
         mut beside: PathBuf,
-        folder: Option<Arc<dyn FileHandle>>,
         mtime: MTime,
         kept: &mut Vec<Kept>,
     ) -> Result<MTime> {
-        let (fs, name) = (self.fs, beside.file_name().unwrap_or_default().to_owned());
-        let place_now = || Some(folder.as_ref()?.current_path(fs).ok()?.join(&name));
         let (mut known, mut is_done) = (None, false);
         // Another program can have it open and write on in it, here where nobody looks for it. So it
         // is removed only as it was read last, and where it was read.
         loop {
-            let moved = place_now().filter(|moved| *moved != beside);
-            if let Some(moved) = moved
-                && fs.is_file(&moved).await
-            {
-                // The program can end before it is done here.
-                let folder = moved.parent().unwrap_or(&moved);
-                *self.recorded &= self.store.note_folder(fs, folder).await.is_ok();
-                (beside, is_done) = (moved, false);
+            if let Some(moved) = self.moved_to(&beside) {
+                beside = moved;
             } else if is_done {
                 return Ok(mtime);
             }
-            let read = fs.read_with_mtime(&beside).await;
+            let read = self.fs.read_with_mtime(&beside).await;
+            if read.is_err() && self.moved_to(&beside).is_some() {
+                continue;
+            }
+            // It was removed before the folder moved.
+            if is_done && matches!(&read, Err(error) if error.kind() == io::ErrorKind::NotFound) {
+                return Ok(mtime);
+            }
             let (old, written_at) = read.map_err(|error| fs::HalfWritten {
                 at: Some(mtime),
                 error: error.into(),
             })?;
+            is_done = false;
             let unseen = self.unseen_in(&old);
             let is_known = matches!(unseen, Unseen::AsExpected) || known.as_ref() == Some(&old);
             let age = SystemTime::now().duration_since(written_at.timestamp_for_user());
