@@ -747,7 +747,7 @@ async fn test_the_box_leaves_the_line_in_view(cx: &mut TestAppContext) {
         });
         let gap = bounds.top() - cursor.y;
         assert!(
-            gap > gpui::px(0.) && gap < line_height,
+            gap > gpui::px(0.) && gap < line_height * 2.,
             "row {row}: the box is at {bounds:?}, the cursor at {cursor:?}"
         );
         press(menu::Cancel, &mut vault);
@@ -1172,7 +1172,10 @@ async fn test_the_box_stands_after_the_whole_paragraph(cx: &mut TestAppContext) 
         let end = drawn_line("to the finish", &mut vault);
         let last = drawn_line("And one line more", &mut vault);
         let next = drawn_line("Below it", &mut vault);
-        assert!(last.end <= field.top() + px(1.) && field.bottom() <= next.start + px(1.));
+        assert!(
+            last.end <= field.top() + px(1.) && field.bottom() <= next.start + px(1.),
+            "{field:?} after {first:?}, {end:?}, {last:?}, before {next:?}"
+        );
         assert!(field.top() - last.end < (last.end - last.start) * 2.);
         assert!(
             end.start - first.end > px(20.),

@@ -74,7 +74,6 @@ and `frames_page/block.rs`.
 | `reading/chosen_row.rs` | Follow the pointer and fade the mark beside a chosen row. The page stays put. | `test_the_line_comes_softly_or_at_once_with_less_motion` |
 | `suzuri_line/src/reach/draw.rs` | The pieces come to the row while the space bar is held. | `test_a_held_space_shows_each_thing_beside_its_line` |
 | `suzuri_evening` → `make_room` | Good Night chooses its paragraph after the Line closes. The words open the page under it (`room.rs`), as high as they are. The hold keeps line and room in sight, and the page goes back where it was if nothing is said. | `the_evening_takes_the_row_of_the_page_as_it_is_now`, `the_words_are_in_sight_when_the_note_opens` |
-| `suzuri_line` → `AskMeLater` only, until P3b | The question takes its position from the chosen row and any step beside it on the page with the Line closed. | `ask_me_later_follows_the_chosen_row_when_the_line_closes` |
 
 ## Which file holds what
 
