@@ -515,7 +515,7 @@ fn check_exercise_case(
             rule,
             name,
             note,
-            &format!("worked {worked:?} and case predicate"),
+            &format!("worked {worked:?}; rule {name}"),
             &format!("{exercises:?}"),
         );
     }
@@ -581,22 +581,17 @@ fn before_result_on_step() {
         "",
     );
     let lk = "## Question\n\nFind both.\n\n### Step 1: Start\n\n$$\nL=4\n$$\n\n> [!warning] Later\n>\n> | $D$ | Unit |\n> | --- | --- |\n> | 278 | mm |\n\n### Step 2: Count\n\n$$\nD=278\n$$";
-    let le = &exercises(lk)[0];
-    if !le.steps[0]
-        .worked
-        .iter()
-        .any(|p| matches!(&p.kind, PieceKind::Formula(f) if f.contains("L=4")))
-        || le.steps[0].worked.iter().any(|p| piece_has(p, "278"))
-        || !le.steps[1].worked.iter().any(|p| piece_has(p, "D=278"))
-    {
-        fail(
-            "E2",
-            "e2_warning_table_after_step1_leaks_step2",
-            lk,
-            "step1 has L=4 and hides 278",
-            &format!("{:?}", le.steps[0].worked),
-        );
-    }
+    check_exercise_case(
+        "E2",
+        "e2_warning_table_after_step1_leaks_step2",
+        lk,
+        &[(0, 0, "L=4"), (0, 1, "D=278")],
+        |all| {
+            let worked = &all[0].steps[0].worked;
+            worked.iter().any(|piece| matches!(&piece.kind, PieceKind::Formula(formula) if formula.contains("L=4")))
+                && !worked.iter().any(|piece| piece_has(piece, "278"))
+        },
+    );
     for (i, form) in [
         "| Sign | Value |\n| --- | --- |\n| $v$ | 278 |",
         "| $v$ | Unit |\n| --- | --- |\n| 278 m/s | m/s |",
@@ -607,81 +602,61 @@ fn before_result_on_step() {
         let note = format!(
             "## Question\n\nFind the speed.\n\n### Step 1: Report\n\nThe answer is $v=278$ m/s.\n\n{form}"
         );
-        let st = &exercises(&note)[0].steps[0];
-        if !st.say.is_empty()
-            || !st
-                .worked
-                .iter()
-                .any(|p| matches!(p.kind, PieceKind::Table(_)))
-            || !st.worked.iter().any(|p| piece_has(p, "278"))
-        {
-            fail(
-                "E3",
-                &format!("e3_side_by_side_result_table_{i}"),
-                &note,
-                "empty say and table with 278",
-                &format!(
-                    "say=[{}], worked=[{}]",
-                    format!("{:?}", st.say),
-                    format!("{:?}", st.worked)
-                ),
-            );
-        }
+        check_exercise_case(
+            "E3",
+            &format!("e3_side_by_side_result_table_{i}"),
+            &note,
+            &[(0, 0, "278")],
+            |all| {
+                let step = &all[0].steps[0];
+                step.say.is_empty()
+                    && step
+                        .worked
+                        .iter()
+                        .any(|piece| matches!(piece.kind, PieceKind::Table(_)))
+            },
+        );
     }
     let sm = "# Total $Z=894$\n\n**Step 1: Add.**\n\n$$\nZ = 894\n$$";
-    let ss = &exercises(sm)[0].steps[0];
-    if ss.ask.contains("894") || !ss.worked.iter().any(|p| piece_has(p, "Z = 894")) {
-        fail(
-            "E3",
-            "e3_summary_heading_not_question",
-            sm,
-            "ask hides 894 and worked Z = 894",
-            &ss.ask,
-        );
-    }
+    check_exercise_case(
+        "E3",
+        "e3_summary_heading_not_question",
+        sm,
+        &[(0, 0, "Z = 894")],
+        |all| !all[0].steps[0].ask.contains("894"),
+    );
     let pf = "## Question\n\nGiven $a = 12$, show that $b = 47$.\n\n### Step 1: Count $b = 47$\n\n> [!warning] Check $b = 47$\n\n$$\nb = 4a-1 = 47\n$$";
-    let pe = &exercises(pf)[0];
-    let ps = &pe.steps[0];
-    let proof_needs = needs(pf, "", pe, &Default::default());
-    let pb: Vec<&Need> = proof_needs[0].iter().filter(|n| !n.with_result).collect();
-    if !pe
-        .question
-        .first()
-        .is_some_and(|p| matches!(&p.kind, PieceKind::Text(t) if t.contains("$b = 47$")))
-        || !ps.ask.contains("12")
-        || ps.ask.contains("47")
-        || ps.title.contains("47")
-        || ps.clue.is_some()
-        || !pb.iter().any(|n| has_line(n, "$a = 12$", false))
-        || pb.iter().any(|n| need_has(n, "47"))
-        || !ps.worked.iter().any(|p| piece_has(p, "b = 4a-1 = 47"))
-    {
-        fail(
-            "E3",
-            "e3_proof_target_statement_only",
-            pf,
-            "47 only in question and worked",
-            &format!(
-                "ask={}, title={}, clue={}, before={}",
-                ps.ask,
-                ps.title,
-                ps.clue.is_some(),
-                format!("{pb:?}")
-            ),
-        );
-    }
+    check_exercise_case(
+        "E3",
+        "e3_proof_target_statement_only",
+        pf,
+        &[(0, 0, "b = 4a-1 = 47")],
+        |all| {
+            let exercise = &all[0];
+            let step = &exercise.steps[0];
+            let proof_needs = needs(pf, "", exercise, &Default::default());
+            exercise.question.first().is_some_and(
+                |piece| matches!(&piece.kind, PieceKind::Text(text) if text.contains("$b = 47$")),
+            ) && step.ask.contains("12")
+                && !step.ask.contains("47")
+                && !step.title.contains("47")
+                && step.clue.is_none()
+                && proof_needs.first().is_some_and(|row| {
+                    let before: Vec<_> = row.iter().filter(|need| !need.with_result).collect();
+                    before.iter().any(|need| has_line(need, "$a = 12$", false))
+                        && !before.iter().any(|need| need_has(need, "47"))
+                })
+        },
+    );
     let pl =
         "## Question\n\nGiven $w(L)=13$, find $w(x)$.\n\n### Step 1: Divide\n\n$$\nw(x)=13\n$$";
-    let pls = &exercises(pl)[0].steps[0];
-    if !pls.ask.contains("13") || !pls.worked.iter().any(|p| piece_has(p, "w(x)=13")) {
-        fail(
-            "E3",
-            "e3_given_at_different_place_kept",
-            pl,
-            "ask keeps 13 and worked w(x)=13",
-            &pls.ask,
-        );
-    }
+    check_exercise_case(
+        "E3",
+        "e3_given_at_different_place_kept",
+        pl,
+        &[(0, 0, "w(x)=13")],
+        |all| all[0].steps[0].ask.contains("13"),
+    );
 }
 
 fn run_all_new_review_tests() {
