@@ -138,6 +138,7 @@ pub use git::{
 pub(crate) use git::{DiffHunkKey, StoredReviewComment};
 use git::{DiffReviewDragState, DiffReviewOverlay, InlineBlamePopover};
 pub(crate) use git::{DisplayDiffHunk, PhantomDiffReviewIndicator};
+pub use held_line::MeasuredPage; // SUZURI
 pub use hover_popover::hover_markdown_style;
 pub use inlays::Inlay;
 pub use inline_input::InlineInputState;
@@ -151,9 +152,7 @@ pub use multi_buffer::{
     MultiBufferOffset, MultiBufferOffsetUtf16, MultiBufferSnapshot, PathKey, RowInfo, ToOffset,
     ToPoint,
 };
-pub use note_place::{
-    FirstTextOnScreen, LeftWords, NoteWork, OpenedText, SavedSheet, SettleOpenedPlace, Spot,
-}; // SUZURI
+pub use note_place::{FirstTextOnScreen, LeftWords, NoteWork, SavedSheet, Spot}; // SUZURI
 pub use page::{PageLink, RangeColors}; // SUZURI
 pub use page_column::PageColumn; // SUZURI
 pub use settled_layout::AfterLayout; // SUZURI
@@ -1027,6 +1026,9 @@ pub trait Addon: 'static {
         None
     }
 
+    // SUZURI: A gap in a box changes the height that its parent measures.
+    fn opening_changed(&self) {}
+
     // SUZURI: Once the text has a width, before even the scroll limits are known.
     fn before_layout(&self) -> Option<BeforeLayout> {
         None
@@ -1038,8 +1040,17 @@ pub trait Addon: 'static {
         None
     }
 
-    // SUZURI: Runs when a note that opens at a place in it is drawn for the first time.
-    fn settle_opened_place(&self) -> Option<SettleOpenedPlace> {
+    // SUZURI: The line inside a block, in visual rows from the start of the document.
+    fn measured_text(
+        &self,
+        _editor: &Editor,
+        _text: Anchor,
+        _inside: Option<(gpui::EntityId, Anchor)>,
+        _map: &DisplaySnapshot,
+        _line_height: Pixels,
+        _window: &Window,
+        _cx: &mut App,
+    ) -> Option<Range<f64>> {
         None
     }
 

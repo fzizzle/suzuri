@@ -19,6 +19,25 @@ const TABLES: &str = include_str!("../../../notes/everyday/tables.md");
 
 pub(super) const SHORT: &[Once] = &[
     Once {
+        what: "the end of the page as the stand comes over it",
+        seed: 248756,
+        note: LONG_NOTE,
+        steps: &[Step::Reading, Step::Key("ctrl-end"), Step::Stand],
+    },
+    Once {
+        what: "the text after an embed at the end of the note",
+        seed: 4,
+        note: "\n```mermaid\n  Stress --> Strain\n```\n\n![gone](not-there.png)\n\n![[callouts]]\n\nAfter the embed.\n",
+        steps: &[
+            Step::Letter('t'),
+            Step::Letter('m'),
+            Step::Key("end"),
+            Step::Letter('r'),
+            Step::Key("ctrl-end"),
+            Step::Letter('b'),
+        ],
+    },
+    Once {
         what: "the scroll of a page that begins to be read",
         seed: 65,
         note: "---\na: 1\na: 2\n---\na &= b \\\\\n&= c\n\\end{aligned}\n$$x$$ behind $y\n\
@@ -142,6 +161,12 @@ pub(super) const WITH_TABLES: &[Once] = &[
 
 /// The line of Ctrl+P stands over a page that begins to be read.
 pub(super) const UNDER_THE_LINE: &[Once] = &[
+    Once {
+        what: "the Line with results as the empty note begins to be read",
+        seed: 248788,
+        note: "",
+        steps: &[Step::Line, Step::Letter('c'), Step::Reading],
+    },
     Once {
         what: "under the line, a note of one letter",
         seed: 1,
@@ -426,14 +451,20 @@ pub(super) fn rows_parsed_late() -> Vec<Row> {
 }
 
 /// Its note is one long line, thousands of letters.
-pub(super) fn undone_after_another_program() -> Row {
+pub(super) fn undone_after_another_program(long: bool) -> Row {
     Row {
-        what: "the scroll to what undo gave back".into(),
+        what: if long {
+            "the scroll to what undo gave back"
+        } else {
+            "undo with room for the notice"
+        }
+        .into(),
         seed: 296,
-        note: "a long line with $x$ and more, ".repeat(200) + "\n![](gone.png)\n",
+        note: "a long line with $x$ and more, ".repeat(if long { 200 } else { 2 })
+            + "\n![](gone.png)\n",
         steps: vec![
             (Step::Outside(0, false), Stays::Nothing),
-            (Step::Undo, Stays::Nothing),
+            (Step::Undo, Stays::LastLine),
         ],
         parses_late: false,
         writes: "",

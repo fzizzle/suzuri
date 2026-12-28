@@ -163,6 +163,8 @@ pub(super) struct Run {
 pub(super) enum Stays {
     /// The page is another one now, so only its own frames are compared.
     Nothing,
+    /// Undo removed a paragraph added at the end. A notice can cover the last line.
+    LastLine,
     /// The page goes somewhere for all to see, as it does for the line of Ctrl+P. It has to come to
     /// rest, and the step after it says where.
     Glides,

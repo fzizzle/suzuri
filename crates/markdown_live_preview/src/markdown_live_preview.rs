@@ -47,7 +47,7 @@ use project::PathChange;
 use quiet_letter::QuietLetters;
 use references::attach_citation_rendering;
 use settings::{Settings, SettingsStore};
-use sheet::{LastPiece, Sheet, UncoveredPiece};
+use sheet::{LastPiece, Sheet};
 use still_page::RevealSignature;
 use table_block::TableCells;
 use tables::{TableBoundary, TableCellPosition};
@@ -735,7 +735,6 @@ fn attach_live_preview(
         sheet_text: None,
         restoring_sheet: None,
         last_piece: None,
-        uncovered_piece: None,
         concealments: Vec::new(),
         source_for_command: Default::default(),
         quiet_letters: Default::default(),
@@ -792,6 +791,7 @@ fn attach_live_preview(
         math_keys: HashSet::default(),
         math_line_styles: BTreeMap::new(),
         reveal_requires_focus: !is_whole_note,
+        in_project: editor.project().is_some(),
         excerpt: None,
         version_of: None,
         focused: false,
@@ -916,6 +916,7 @@ struct LivePreviewAddon {
     /// source only while `focused`, so the editor reads as a rendered
     /// document until it is clicked into.
     reveal_requires_focus: bool,
+    in_project: bool,
     /// The source note for an excerpt or an older version. See [`show_version_of`].
     version_of: Option<PathBuf>,
     /// Tracked from the editor's focus events, and only while
@@ -951,14 +952,13 @@ struct LivePreviewAddon {
     /// What covers the end of the note while it is being studied piece by
     /// piece. See [`sheet::lay_sheet`].
     sheet: Option<Sheet>,
-    sheet_hint: Option<sheet::Hint>,
+    sheet_hint: Option<std::cell::Cell<gpui::Pixels>>,
     /// The reader's sheet while another covers the note. See [`sheet::put_sheet_aside`].
     sheet_aside: Option<Sheet>,
     /// The text that the boundary of the sheet, laid or aside, was last found in.
     sheet_text: Option<MultiBufferSnapshot>,
     restoring_sheet: Option<(Anchor, Sheet)>,
     last_piece: Option<LastPiece>,
-    uncovered_piece: Option<UncoveredPiece>,
     /// What the last pass concealed.
     concealments: Vec<Concealment>,
     source_for_command: SourceForCommand,
@@ -1065,15 +1065,28 @@ impl Addon for LivePreviewAddon {
             .map(|_| heights::before_layout as editor::BeforeLayout)
     }
 
-    fn after_layout(&self) -> Option<editor::AfterLayout> {
-        // The body of a callout is laid out with its note.
-        self.callout
-            .is_none()
-            .then_some(reading::after_layout as editor::AfterLayout)
+    fn opening_changed(&self) {
+        self.heights.opening_changed();
     }
 
-    fn settle_opened_place(&self) -> Option<editor::SettleOpenedPlace> {
-        Some(reading::settle_opened_place)
+    fn after_layout(&self) -> Option<editor::AfterLayout> {
+        // The body of a callout is laid out with its note.
+        self.callout.is_none().then_some(|editor, window, cx| {
+            reading::remember_top(editor, window, cx);
+        })
+    }
+
+    fn measured_text(
+        &self,
+        editor: &Editor,
+        text: Anchor,
+        inside: Option<(gpui::EntityId, Anchor)>,
+        map: &editor::display_map::DisplaySnapshot,
+        height: Pixels,
+        window: &Window,
+        cx: &mut App,
+    ) -> Option<Range<f64>> {
+        reading::measured_text(editor, text, inside, map, height, window, cx)
     }
 
     fn context_menu(&self) -> Option<editor::AddonContextMenu> {

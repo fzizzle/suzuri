@@ -139,7 +139,9 @@ fn covers(cover: Cover, place: Place, desk: &mut Desk) {
         Cover::Sheet => desk.editor.update_in(&mut desk.cx, |editor, window, cx| {
             // A look goes from one row of a formula to the next, so its sheet lies inside one.
             let below = match place {
-                Place::Look | Place::LookLaid | Place::CopyLatex => "u c &=",
+                Place::Look | Place::LookLaid => "u c &=",
+                // The last row that shows.
+                Place::CopyLatex => "u + a &=",
                 _ => "## Solution",
             };
             let text = editor.buffer().read(cx).snapshot(cx);

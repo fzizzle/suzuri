@@ -6,7 +6,7 @@
 use std::{ops::Range, sync::Arc};
 
 use collections::HashMap;
-use gpui::{App, Context, Pixels, Window};
+use gpui::{App, Context, Pixels};
 use multi_buffer::{Anchor, ToPoint as _};
 use sum_tree::Bias;
 
@@ -33,8 +33,8 @@ pub(super) struct RowLayout {
     spaces: RowSpaces,
     /// Room under one line beside that of `spaces`, in rows.
     opening: Option<(Anchor, f32)>,
-    /// How high a line was when the opening was last laid out.
-    opening_line_height: Option<Pixels>,
+    /// Physical room requested, once the editor has its line height.
+    opening_height: Option<Pixels>,
     /// The blocks measured so far, while blocks have their own height.
     block_heights: Option<BlockHeights>,
     resolved: Option<Resolved>,
@@ -248,27 +248,31 @@ impl DisplayMap {
     /// Returns whether that changed anything. See [`Editor::set_opening`].
     pub fn set_opening(&mut self, opening: Option<(Anchor, f32)>) -> bool {
         let opening = opening.filter(|(_, height)| height.is_finite() && *height > 0.0);
+        // An explicit request gives rows in the current look. Six rows can
+        // now mean 144 px even when the previous six meant 138.
+        self.row_layout.opening_height = None;
         if self.row_layout.opening == opening {
             return false;
         }
         self.row_layout.opening = opening;
-        self.row_layout.opening_line_height = None;
         self.row_layout.resolved = None;
         true
     }
 
-    /// What is drawn in the opening does not grow with the text, as when the note is read instead
-    /// of written, so the opening keeps its height on the screen.
-    fn keep_opening_height(&mut self, line_height: Pixels) {
+    /// The contents of the opening stay the same size across a change of look.
+    fn resolve_opening(&mut self, line_height: Pixels) -> bool {
         let layout = &mut self.row_layout;
         let Some((_, rows)) = &mut layout.opening else {
-            return;
+            return false;
         };
-        let before = layout.opening_line_height.replace(line_height);
-        if let Some(before) = before.filter(|before| *before != line_height) {
-            *rows *= before / line_height;
-            layout.resolved = None;
+        let height = *layout.opening_height.get_or_insert(line_height * *rows);
+        let current = height / line_height;
+        if (*rows - current).abs() < 1e-6 {
+            return false;
         }
+        *rows = current;
+        layout.resolved = None;
+        true
     }
 
     /// Returns whether that changed anything. See [`Editor::set_exact_block_heights`].
@@ -370,14 +374,18 @@ impl Editor {
             .display_map
             .update(cx, |map, _| map.set_opening(opening))
         {
+            for addon in self.addons.values() {
+                addon.opening_changed();
+            }
             cx.notify();
         }
     }
 
-    pub(crate) fn keep_opening_height(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let line_height = self.style(cx).text.line_height_in_pixels(window.rem_size());
-        self.display_map
-            .update(cx, |map, _| map.keep_opening_height(line_height));
+    pub(crate) fn resolve_opening(&self, height: Pixels, cx: &mut App) -> bool {
+        self.opening(cx).is_some()
+            && self
+                .display_map
+                .update(cx, |map, _| map.resolve_opening(height))
     }
 
     /// What [`Editor::set_opening`] was given last. It may be somebody else's by now.

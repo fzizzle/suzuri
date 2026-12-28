@@ -79,13 +79,13 @@ pub(super) fn section_range(text: &str, section: &str) -> Option<Range<usize>> {
     section_range_in(text, &note_lines(text), section)
 }
 
+pub(super) fn block_id(section: &str) -> Option<&str> {
+    section.rsplit('#').next()?.trim().strip_prefix('^')
+}
+
 fn section_range_in(text: &str, lines: &[NoteLine], section: &str) -> Option<Range<usize>> {
     let section = section.trim();
-    if let Some(id) = section
-        .rsplit('#')
-        .next()
-        .and_then(|last| last.trim().strip_prefix('^'))
-    {
+    if let Some(id) = block_id(section) {
         return block_range(lines, id);
     }
     let path = section

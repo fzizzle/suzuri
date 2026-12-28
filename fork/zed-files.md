@@ -187,9 +187,9 @@ Files: `crates/editor/src/editor.rs` (`Addon::context_menu`), `crates/editor/src
 
 ### A note is shown only once its layout is right
 
-A scroll request after layout or a change to the row map by another block owner can still require a new layout. An editor with an after-layout callback can try up to eight times in a frame. When rows change it repeats the original request to scroll. All of ours that moves the page for something drawn does it in `Addon::after_layout`, by `reading::arrive` in `crates/markdown_live_preview/src/reading/arrival.rs`, and never by `on_next_frame` or `cx.defer`. Only an editor with such an addon is laid out again. What is new is waited for in the same frame, ten milliseconds in all (`frame_wait.rs`). The text at the top of a page that begins in the middle of a callout or an embedded note is held by `reading/stays.rs`, since such a widget is one line to the editor. After ten frames that did not settle it stops, in case two heights take turns
+An editor with a live preview can retry its layout when a widget has a different height as drawn. A note records the text at the top inside a box for the next change of height (`reading::remember_top`). The editor measures where that text is before scrolling (`Editor::apply_hold`). Only the editor itself applies a hold. If row geometry changes it repeats the original request within the frame. After ten frames that did not settle it stops, in case two heights take turns.
 
-Files: `crates/editor/src/settled_layout.rs`, `crates/editor/src/element.rs` (the first lines of `prepaint`, `is_settling`, the end of the prepaint depth), `crates/editor/src/scroll.rs` (`autoscroll_request`), `crates/editor/src/editor.rs` (`Addon::after_layout`, `settling`), `crates/editor/src/display_map/row_layout.rs` (`keep_opening_height`), `crates/markdown_live_preview/src/callout_block.rs` (`CalloutBodyElement`), `crates/suzuri_clock/src/exam.rs`
+Files: `crates/editor/src/settled_layout.rs`, `crates/editor/src/element.rs` (the first lines of `prepaint`, `is_settling`, the end of the prepaint depth), `crates/editor/src/scroll.rs` (`autoscroll_request`), `crates/editor/src/editor.rs` (`Addon::after_layout`, `settling`), `crates/editor/src/display_map/row_layout.rs` (`resolve_opening`), `crates/markdown_live_preview/src/callout_block.rs` (`CalloutBodyElement`), `crates/suzuri_clock/src/exam.rs`
 
 What that takes is counted for tests in `crates/editor/src/page_counts.rs`, from one tagged call each in `element.rs` (`prepaint`, and where blocks are resized), `scroll.rs` (`set_anchor`) and `scroll/autoscroll.rs` (`request_autoscroll`). None of it is built into the app. The rows of `page_stays.rs` in `suzuri_rules` fail if a merge drops the count of layouts
 
@@ -245,13 +245,13 @@ Files: `crates/editor/src/unsaved.rs`, `crates/editor/src/editor.rs`, `crates/ed
 
 The line that is written, or the one in the middle of a page that is read, stays where it is on the screen when text comes into the note from elsewhere, also while the formulas in it get their height. While a line is held, a page set like a book does not put its top back (`holds_line`, asked by `held_in` and `keep` in `reading/place.rs`). `test_a_held_line_stays_when_text_comes_in_above_it` and `the_line_in_the_middle_of_a_page_stays` fail if a merge drops it
 
-Files: `crates/editor/src/held_line.rs`, `crates/editor/src/scroll.rs` (`held_line`), `crates/editor/src/scroll/autoscroll.rs` (`keep_held_line`)
+Files: `crates/editor/src/held_line.rs`, `crates/editor/src/scroll.rs` (`hold`), `crates/editor/src/scroll/autoscroll.rs` (`apply_hold`)
 
 ### The place in a note
 
-The place in a note: a note opens at the line that was last at the top of the screen, with its cursor, after any number of restarts and also when it was closed. Zed keeps that under the number of the tab, which changes with every start, and writes it only when something moves. The line is found by its text when the note has changed, and what leads to a place of its own (a link to a heading, a search) scrolls there afterwards. It is kept in the app's database under the path (the 1000 notes used last) and under the tab, never in the note. In the middle of a callout the place goes by the text the callout draws, once it is drawn. `Editor::opened_text` is the text until somebody scrolls; new code that moves a page without scrolling it itself calls `leave_opened_place`. `test_a_note_stays_where_it_was_through_every_restart` and `test_a_note_opens_in_the_middle_of_a_callout` fail if a merge drops it A program that empties the file to write it anew does not lose the place: it is held as text until there is text again, and is what is stored meanwhile (`hold_place_while_emptied`; `test_a_note_emptied_for_a_moment_stays_at_its_place`).
+The place in a note: a note opens at the line that was last at the top of the screen, with its cursor, after any number of restarts and also when it was closed. Zed keeps that under the number of the tab, which changes with every start, and writes it only when something moves. The line is found by its text when the note has changed, and what leads to a place of its own (a link to a heading, a search) scrolls there afterwards. It is kept in the app's database under the path (the 1000 notes used last) and under the tab, never in the note. In the middle of a callout the place goes by the position of its text in the measured body. `Editor::hold_opening` keeps it until somebody scrolls. New code that moves a page without scrolling it itself calls `leave_opened_place`. `test_a_note_stays_where_it_was_through_every_restart` and `test_a_note_opens_in_the_middle_of_a_callout` fail if a merge drops it A program that empties the file to write it anew does not lose the place: it is held as text until there is text again, and is what is stored meanwhile (`hold_place_while_emptied`; `test_a_note_emptied_for_a_moment_stays_at_its_place`).
 
-Files: `crates/editor/src/note_place.rs`, `crates/editor/src/note_place/` (the database, tests), `crates/editor/src/editor.rs` (two methods of `Addon`, `read_metadata_from_db`, the subscriptions), `items.rs` (`for_project_item`, `serialize`, `cleanup`, `deactivated`), `selection.rs`, `scroll.rs` (`opened_at`, `set_visible_line_count`), `scroll/autoscroll.rs` (`hold_opened_place`), `crates/markdown_live_preview/src/reading/place.rs` (`settle_opened_place`)
+Files: `crates/editor/src/note_place.rs`, `crates/editor/src/note_place/` (the database, tests), `crates/editor/src/editor.rs` (two methods of `Addon`, `read_metadata_from_db`, the subscriptions), `items.rs` (`for_project_item`, `serialize`, `cleanup`, `deactivated`), `selection.rs`, `held_line.rs` (`hold_opening`, `text_span`), `crates/markdown_live_preview/src/reading/place.rs` (`measured_text`)
 
 ## feature_flags
 
@@ -384,6 +384,12 @@ Files: `.github/ISSUE_TEMPLATE/config.yml`, `.github/ISSUE_TEMPLATE/suzuri_*.yml
 Go to Symbol in a note is its contents list: only the headings, without the properties and the code in it, read as words and set in the interface's typeface. The tests in `crates/outline/src/outline.rs` that open `NOTE` fail if a merge drops it
 
 Files: `crates/outline/src/headings.rs`, `crates/outline/src/outline.rs` (tagged hunks)
+
+## outline_panel
+
+A jump to a heading leaves room for the section below it, as in the contents list of a note.
+
+Files: `crates/outline_panel/src/outline_panel.rs` (tagged hunk in `scroll_editor_to_entry`)
 
 ## project
 

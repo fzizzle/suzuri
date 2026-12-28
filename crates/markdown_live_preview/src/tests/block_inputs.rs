@@ -186,7 +186,7 @@ fn made_anew(happens: Happens, cx: &mut EditorTestContext) -> Vec<String> {
             let range = found.expect("the box is drawn").3.clone();
             let editor = cx.editor.downgrade();
             cx.cx
-                .update(|_, cx| toggle_callout(&editor, &range, false, cx));
+                .update(|window, cx| toggle_callout(&editor, &range, false, window, cx));
         }
     }
     let after = widgets(cx).into_iter();

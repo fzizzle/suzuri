@@ -469,7 +469,7 @@ pub(crate) fn covered(editor: &Editor) -> Pixels {
 /// could be if that question has not been drawn yet. One that is asked again stands at the foot,
 /// which `page_layer::covered_foot` measures.
 pub(crate) fn covered_at(
-    editor: &mut Editor,
+    editor: &Editor,
     top_row: f64,
     line_height: Pixels,
     cx: &mut Context<Editor>,
@@ -597,7 +597,7 @@ fn strip_height(context: &TextOverlayContext) -> Pixels {
 
 /// What the strip shows while `top_row` is the first visible row.
 fn strip_at(
-    editor: &mut Editor,
+    editor: &Editor,
     top_row: f64,
     context: Option<&TextOverlayContext>,
     cx: &mut Context<Editor>,
@@ -815,7 +815,7 @@ pub(crate) fn go_to(
     };
     window.focus(&editor.focus_handle(cx), cx);
     if matches!(strip, Strip::PinnedQuestion(_))
-        && reading::jump_to(editor, offset, true, window, cx)
+        && reading::jump_to(editor, offset, true, false, window, cx)
     {
         return;
     }

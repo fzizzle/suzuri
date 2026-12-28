@@ -1093,9 +1093,17 @@ async fn test_the_page_follows_the_cursor_through_a_long_derivation(cx: &mut Tes
     cx.simulate_window_resize(cx.window, gpui::size(px(700.), px(300.)));
     settle(&mut cx);
     go_behind("= 0", 0, &mut cx);
+    editor::page_counts::take();
     for row in 1..40 {
-        act(MoveDown, &mut cx);
+        cx.executor().advance_clock(Duration::from_millis(16));
+        editor::page_counts::input_begins();
+        cx.dispatch_action(MoveDown);
+        editor::page_counts::first_frame_begins();
         draw(&mut cx);
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        draw(&mut cx);
+        let counts = editor::page_counts::take();
+        assert_eq!(counts[&cx.editor.entity_id()].late_moves, 0, "row {row}");
         assert_eq!(now(&mut cx).map(|open| open.row), Some(row));
         let caret = cx.cx.debug_bounds("open-row-caret").expect("it is drawn");
         assert!(

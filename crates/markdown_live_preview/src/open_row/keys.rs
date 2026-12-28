@@ -171,8 +171,6 @@ fn go_to(
     } else {
         head
     };
-    // It is known only once it is drawn where on the page the cursor is.
-    formula.motion.borrow_mut().scrolls_to_cursor = true;
     move_selection(
         editor,
         tail,
@@ -181,6 +179,12 @@ fn go_to(
         window,
         cx,
     );
+    show_open_row(editor, cx);
+}
+
+fn show_open_row(editor: &mut Editor, cx: &mut Context<Editor>) {
+    let cursor = editor.selections.newest_anchor().head();
+    crate::reading::show_line(editor, cursor, None, cx);
 }
 
 /// Moves the one selection without making another of it: the editor keeps the brackets it closed
@@ -417,7 +421,7 @@ fn leave_to(
     let effects = if scroll.is_some() {
         SelectionEffects::no_scroll()
     } else {
-        SelectionEffects::default()
+        crate::clicked_in_sight()
     };
     editor.change_selections(effects, window, cx, |selections| {
         selections.select_ranges([place..place]);
@@ -512,7 +516,6 @@ fn enter_from_text(
     };
     let end = formula.rows[formula.open].text.len();
     let place = MultiBufferOffset(formula.offset_in_note(formula.open, end, snapshot));
-    formula.motion.borrow_mut().scrolls_to_cursor = true;
     let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
         return false;
     };
@@ -520,6 +523,7 @@ fn enter_from_text(
     editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
         selections.select_ranges([place..place]);
     });
+    show_open_row(editor, cx);
     true
 }
 
@@ -637,7 +641,6 @@ fn start_next_row(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edi
     else {
         return true;
     };
-    formula.motion.get_mut().scrolls_to_cursor = true;
     formula.carried = Some(Carried {
         next_row,
         text_start: snapshot.anchor_before(MultiBufferOffset(carried_at)),
@@ -645,6 +648,7 @@ fn start_next_row(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edi
         text: carried,
         scroll,
     });
+    show_open_row(editor, cx);
     true
 }
 

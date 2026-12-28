@@ -2,7 +2,9 @@
 //! nothing in it but the tick of a task.
 
 use std::{
+    cell::Cell,
     ops::Range,
+    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -18,7 +20,7 @@ use zed_actions::{
     editor::{MoveDown, MoveUp},
 };
 
-use super::{arrive_with, chosen_row, copied, edge, is_reading, journey, place};
+use super::{chosen_row, copied, edge, is_reading, journey, place};
 use crate::{
     LivePreviewAddon,
     callout_block::{note_editor, range_in_note},
@@ -36,6 +38,7 @@ const LAST_STEP: f64 = 0.04;
 pub(super) struct Glide {
     /// In lines, down the page.
     remaining: f64,
+    target: Rc<Cell<Option<f64>>>,
     last_frame: Instant,
 }
 
@@ -263,12 +266,25 @@ fn glide(editor: &mut Editor, lines: f64, window: &mut Window, cx: &mut Context<
     let is_moving = addon.reading.glide.is_some();
     let glide = addon.reading.glide.get_or_insert(Glide {
         remaining: 0.,
+        target: Rc::default(),
         last_frame: now.checked_sub(FIRST_FRAME).unwrap_or(now),
     });
     let turns_back = glide.remaining * lines < 0.;
     glide.remaining = if turns_back { 0. } else { glide.remaining } + lines;
     if !is_moving {
+        let target = glide.target.clone();
+        let at = editor.selections.newest_anchor().head();
         edge::end_movement(editor, cx);
+        editor.hold_measured::<Glide>(at, cx, move |editor, page, _| {
+            target.take().or_else(|| {
+                editor
+                    .addon::<LivePreviewAddon>()?
+                    .reading
+                    .glide
+                    .as_ref()
+                    .map(|_| page.scrolled)
+            })
+        });
         glide_on(editor, window, cx);
     }
 }
@@ -314,8 +330,14 @@ fn glide_on(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) 
     }
     glide.remaining -= lines;
     let is_there = glide.remaining == 0.;
-    let is_stuck = !scroll_by_lines(editor, lines, window, cx) && lines != 0.;
+    let target = glide.target.clone();
+    let from = target.get().unwrap_or_else(|| scrolled(editor, cx));
+    let end = end_of_page(editor, window, cx).max(from);
+    let to = (from + lines).clamp(0., end);
+    let is_stuck = to == from && lines != 0.;
     if !is_stuck {
+        target.set(Some(to));
+        cx.notify();
         edge::show(editor, window, cx);
     }
     if is_there || is_stuck {
@@ -359,13 +381,15 @@ fn go_to_start(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor
     scroll_by_lines(editor, f64::NEG_INFINITY, window, cx);
 }
 
-fn go_to_end(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+fn go_to_end(editor: &mut Editor, _window: &mut Window, cx: &mut Context<Editor>) {
     stop(editor);
     edge::end_movement(editor, cx);
-    scroll_by_lines(editor, f64::INFINITY, window, cx);
-    // The widgets there get their height when they are drawn.
-    arrive_with(editor, window, cx, |editor, window, cx| {
-        scroll_by_lines(editor, f64::INFINITY, window, cx);
+    // A layer opened later has not asked to scroll the page again.
+    let foot = page_layer::covered_foot(editor);
+    editor.hold_measured::<Glide>(multi_buffer::Anchor::Max, cx, move |_, page, _| {
+        let visible = page.lines(page.bounds.size.height - foot);
+        let end = page.map.max_scroll_row(visible, 0.);
+        Some(page.map.visual_y_for_row(end.max(0.)))
     });
 }
 

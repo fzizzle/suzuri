@@ -1712,7 +1712,11 @@ pub(crate) fn placed(
     (placed, step.scale)
 }
 
-fn beside(editor: &Editor, formula: &Anchor, cx: &App) -> Option<(Anchor, Pixels, Pixels)> {
+pub(super) fn beside(
+    editor: &Editor,
+    formula: &Anchor,
+    cx: &App,
+) -> Option<(Anchor, Pixels, Pixels)> {
     let snapshot = editor.buffer().read(cx).snapshot(cx);
     let addon = editor.addon::<LivePreviewAddon>()?;
     let step = addon.reading.book.step(formula, &snapshot)?;
@@ -1720,12 +1724,6 @@ fn beside(editor: &Editor, formula: &Anchor, cx: &App) -> Option<(Anchor, Pixels
         return None;
     };
     Some((step.reason.as_ref()?.start, top, height))
-}
-
-/// The first line of the reason that a formula stands beside, and how far below the top of that
-/// the formula begins.
-pub(super) fn line_beside(editor: &Editor, formula: &Anchor, cx: &App) -> Option<(Anchor, Pixels)> {
-    beside(editor, formula, cx).map(|(line, top, _)| (line, top))
 }
 
 /// Where a formula beside its reason is, from the top of the window. `None` for all others.
