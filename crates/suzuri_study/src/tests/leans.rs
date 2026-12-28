@@ -242,6 +242,75 @@ async fn enter_goes_there_and_escape_comes_back(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn arrival_lights_a_formula_in_a_callout(cx: &mut TestAppContext) {
+    let source = pump().replace(
+        "$$H = h + k Q^2 \\tag{1}$$",
+        "> [!note] Lift\n> $$H = h + k Q^2 \\tag{1}$$",
+    );
+    let mut desk = Desk::open(cx, &source, Some(&study())).await;
+    desk.go_to(LINE);
+    let line = desk.words(LINE)[0];
+    desk.look();
+    desk.press("tab");
+    desk.wait(600);
+    desk.down("enter", false);
+    desk.wait(100);
+    let there = desk.cx.read(|cx| {
+        formulas_on_page(&desk.editor, cx)
+            .into_iter()
+            .find(|formula| formula.written.contains(r"H = h + k Q^2"))
+            .expect("the cited formula is on the page")
+    });
+    let boxes = desk.cx.read(|cx| tinted_boxes(&desk.editor, cx));
+    assert!(boxes.iter().any(|b| b.bounds.intersects(&there.picture)));
+    assert!(there.picture.is_contained_within(&there.seen));
+    assert!(desk.words(LINE).is_empty());
+    assert!(desk.is_painted_over(there.picture));
+    desk.up("space");
+    desk.wait(1500);
+    assert!(desk.drawn().is_empty());
+    desk.press("escape");
+    desk.draw();
+    let back = desk.words(LINE)[0];
+    assert!((back.top() - line.top()).abs() <= px(1.));
+    assert!(desk.is_clear());
+}
+
+#[gpui::test]
+async fn arrival_lights_text_in_a_callout(cx: &mut TestAppContext) {
+    let target = "The track is level.";
+    let line = "The carriage stays on the track.";
+    let source = format!(
+        "> [!note] Track\n> {target}\n\n{}{line}\n\n{}",
+        "More about the rails.\n\n".repeat(36),
+        "More about the wheels.\n\n".repeat(14)
+    );
+    let study = json!({"study": 1, "uses": [{"from": target, "at": [{"at": line}]}]});
+    let mut desk = Desk::open(cx, &source, Some(&study.to_string())).await;
+    desk.go_to(line);
+    let from = desk.words(line)[0];
+    desk.look();
+    desk.down("enter", false);
+    desk.wait(100);
+    let seen = desk.cx.read(|cx| page_in_sight(&desk.editor, cx).unwrap());
+    let there = desk.words(target)[0];
+    let boxes = desk.cx.read(|cx| tinted_boxes(&desk.editor, cx));
+    assert!(boxes.iter().any(|b| b.bounds.intersects(&there)));
+    assert!(there.is_contained_within(&seen));
+    assert!(desk.words(line).is_empty());
+    assert!(desk.lit().iter().any(|lit| lit.intersects(&there)));
+    desk.up("space");
+    desk.wait(1500);
+    assert!(desk.lit().is_empty());
+    assert!(desk.drawn().is_empty());
+    desk.press("escape");
+    desk.draw();
+    let back = desk.words(line)[0];
+    assert!((back.top() - from.top()).abs() <= px(1.));
+    assert!(desk.is_clear());
+}
+
+#[gpui::test]
 async fn in_a_narrow_window_it_stands_at_the_foot_and_not_on_the_line(cx: &mut TestAppContext) {
     let mut desk = Desk::open(cx, &pump(), Some(&study())).await;
     desk.cx.simulate_resize(size(px(520.), px(420.)));
