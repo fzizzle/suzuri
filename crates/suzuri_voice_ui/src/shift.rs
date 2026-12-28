@@ -176,6 +176,7 @@ fn focused_note(window: &Window, cx: &App) -> Option<Entity<Editor>> {
 mod tests {
     use std::{cell::Cell, time::Duration};
 
+    use editor::actions::{MoveToBeginning, SelectRight};
     use fs::Fs as _;
     use gpui::{
         Bounds, Context, DismissEvent, EventEmitter, FocusHandle, Focusable, KeyBinding, Pixels,
@@ -310,6 +311,8 @@ mod tests {
         ShiftClick,
         Scroll,
         ShiftScroll,
+        /// Some of the note is selected, so the arrow did select.
+        Selected,
         NothingAskedYet,
     }
 
@@ -319,9 +322,9 @@ mod tests {
         let (desk, cx) = TestDesk::new(cx).await;
         let note = desk.open("Note.md", cx).await;
         let place = bounds(&note, cx).center();
-        let capitals = |cx: &mut VisualTestContext| {
-            note.read_with(cx, |note, cx| note.text(cx).matches('A').count())
-        };
+        cx.update(|_, cx| {
+            cx.bind_keys([KeyBinding::new("shift-right", SelectRight, None)]);
+        });
         let (capital, arrow) = (Key("shift-a"), Key("shift-right"));
         // The rule, what the hand does, and whether that asks for a talk.
         let rows: &[(&str, &[Step], bool)] = &[
@@ -371,7 +374,17 @@ mod tests {
             ("an arrow parts two taps", &[Tap, Key("right"), Tap], false),
             (
                 "selecting is no tap",
-                &[Down, arrow, Up, Down, arrow, Up, NothingAskedYet, Tap],
+                &[
+                    Down,
+                    arrow,
+                    Up,
+                    Down,
+                    arrow,
+                    Up,
+                    Selected,
+                    NothingAskedYet,
+                    Tap,
+                ],
                 false,
             ),
             (
@@ -382,7 +395,11 @@ mod tests {
         ];
         for &(rule, steps, asks) in rows {
             rest(cx);
-            let before = capitals(cx);
+            // At the start, where capitals are typed and there is text to select.
+            note.update_in(cx, |note, window, cx| {
+                note.move_to_beginning(&MoveToBeginning, window, cx);
+            });
+            let before = note.read_with(cx, |note, cx| note.text(cx));
             for &step in steps {
                 match step {
                     Tap => tap(cx),
@@ -395,6 +412,14 @@ mod tests {
                     ShiftClick => cx.simulate_click(place, Modifiers::shift()),
                     Scroll => scroll(place, Modifiers::none(), cx),
                     ShiftScroll => scroll(place, Modifiers::shift(), cx),
+                    Selected => note.update(cx, |note, cx| {
+                        let selection = note.selections.newest_anchor();
+                        let is_empty = selection
+                            .start
+                            .cmp(&selection.end, &note.buffer().read(cx).snapshot(cx))
+                            .is_eq();
+                        assert!(!is_empty, "{rule}: the arrow selects");
+                    }),
                     NothingAskedYet => assert_eq!(desk.requests(), [], "{rule}: {steps:?}"),
                 }
             }
@@ -408,7 +433,9 @@ mod tests {
                 .iter()
                 .filter(|step| matches!(step, Key("shift-a")))
                 .count();
-            assert_eq!(capitals(cx), before + typed, "{rule}: capitals are typed");
+            let after = note.read_with(cx, |note, cx| note.text(cx));
+            let expected = "A".repeat(typed) + &before;
+            assert_eq!(after, expected, "{rule}: only the capitals are typed");
 
             rest(cx);
             tap_twice(cx);
