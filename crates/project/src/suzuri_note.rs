@@ -59,9 +59,8 @@ pub fn check_note_link(page: &Entity<Buffer>, cx: &App) -> Option<Task<Result<Pa
     let file = File::from_dyn(buffer.file())?;
     let tree = file.worktree.read(cx).as_local()?;
     let name = tree.absolutize(&file.path);
-    if !suzuri_kept::is_note(&name)
-        || file.disk_state.is_deleted() && buffer.read_link_target.is_none()
-    {
+    let deleted = file.disk_state.is_deleted() && buffer.read_link_target.is_none();
+    if deleted || !suzuri_kept::is_note(&name) {
         return None;
     }
     let fs = tree.fs().clone();
@@ -100,9 +99,8 @@ pub(crate) fn save(
         has_bom: buffer.has_bom(),
     };
 
-    let checked = (!is_new_note)
-        .then(|| check_note_link(handle, cx))
-        .flatten();
+    let existing = (!is_new_note).then_some(handle);
+    let checked = existing.and_then(|page| check_note_link(page, cx));
     let executor = cx.background_executor().clone();
     let (tell, told) = oneshot::channel();
     let saved = worktree.update(cx, |worktree, cx| {

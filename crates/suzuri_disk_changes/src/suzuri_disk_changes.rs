@@ -391,7 +391,9 @@ impl Keeper {
             // While it is asked about one version, another can come.
             if let Some(Notice::Changed { at, .. }) = note.notice
                 && note.watch.is_none()
-                && buffer.is_some_and(|buffer| file_time(buffer.read(cx)) != at)
+                && let Some(buffer) = buffer.as_ref().map(|b| b.read(cx))
+                && !buffer.link_changed
+                && file_time(buffer) != at
             {
                 note.watch = Some(Self::look(key, Trouble::Changed, window, cx));
             }

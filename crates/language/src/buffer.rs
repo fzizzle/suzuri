@@ -1511,6 +1511,7 @@ impl Buffer {
             if !self.link_changed {
                 self.link_changed = true;
                 self.set_conflict();
+                cx.emit(BufferEvent::FileHandleChanged);
                 cx.notify();
             }
             anyhow::bail!("The link leads to another file. Use Save As.");
