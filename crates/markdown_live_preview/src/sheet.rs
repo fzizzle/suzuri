@@ -383,8 +383,7 @@ pub fn show_and_cover_below(
 ) {
     editor.leave_opened_place();
     let cursor = from..from;
-    let effects = SelectionEffects::no_scroll().unfold();
-    editor.change_selections(effects, window, cx, |selections| {
+    editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
         selections.select_anchor_ranges([cursor])
     });
     lay(editor, below, true, window, cx);

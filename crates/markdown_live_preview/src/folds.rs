@@ -18,7 +18,7 @@ use crate::{
     reading::{self, page::Look},
 };
 use collections::HashSet;
-use editor::{Editor, FoldPlaceholder};
+use editor::{Editor, FoldPlaceholder, display_map::DisplaySnapshot};
 use gpui::{App, Context, Empty, MouseButton, SharedString, WeakEntity};
 use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _};
 use std::{any::TypeId, ops::Range, sync::Arc};
@@ -64,23 +64,28 @@ pub(super) fn remove_stale_restored_folds(editor: &mut Editor, cx: &mut Context<
     }
 }
 
-/// Opens the folded parts that the cursors are in. To the editor such a cursor stands for all of its
-/// part, which the next letter would replace and Backspace delete.
+/// Where the folded part begins that a cursor is in. To the editor such a cursor stands for all of
+/// the part, which the next letter would replace.
+fn part_around(
+    cursor: Range<MultiBufferOffset>,
+    map: &DisplaySnapshot,
+) -> Option<MultiBufferOffset> {
+    let buffer = map.buffer_snapshot();
+    map.folds_in_range(cursor.clone())
+        .filter(|fold| cursor.is_empty() && fold.placeholder.type_tag.is_none())
+        .map(|fold| fold.range.start.to_offset(buffer)..fold.range.end.to_offset(buffer))
+        .filter(|part| part.start < cursor.start && cursor.start < part.end)
+        .map(|part| part.start)
+        .min()
+}
+
+/// Before something is written at the cursors.
 pub(super) fn open_at_cursors(editor: &mut Editor, cx: &mut Context<Editor>) {
     let map = editor.display_snapshot(cx);
-    let buffer = map.buffer_snapshot();
-    let is_in_fold = |cursor: &Range<MultiBufferOffset>| {
-        cursor.is_empty()
-            && map.folds_in_range(cursor.clone()).any(|fold| {
-                fold.placeholder.type_tag.is_none()
-                    && fold.range.start.to_offset(buffer) < cursor.start
-                    && cursor.start < fold.range.end.to_offset(buffer)
-            })
-    };
     let selections = editor.selections.disjoint_anchors().iter();
     let folded = selections
-        .map(|selection| selection.start.to_offset(buffer)..selection.end.to_offset(buffer))
-        .filter(is_in_fold)
+        .map(|selection| selection.map(|anchor| anchor.to_offset(&map)).range())
+        .filter(|cursor| part_around(cursor.clone(), &map).is_some())
         .collect::<Vec<_>>();
     if !folded.is_empty() {
         editor.unfold_ranges(&folded, true, false, cx);

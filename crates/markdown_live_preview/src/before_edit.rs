@@ -17,7 +17,7 @@ use std::{
 use collections::HashSet;
 use editor::{
     Editor, RowMotion,
-    actions::{Copy, CopyAndTrim, MoveLineDown, MoveLineUp},
+    actions::{Copy, CopyAndTrim, MoveLineDown, MoveLineUp, Redo, Undo},
     display_map::{BlockId, Concealment, CustomBlockId, DisplaySnapshot},
 };
 use gpui::{Action, Context, Subscription, Window};
@@ -94,7 +94,6 @@ pub(crate) fn prepare_edit(
     cx: &mut Context<Editor>,
 ) {
     sheet::prepare_edit(editor, window, cx);
-    folds::open_at_cursors(editor, cx);
     let Some(command) = command else {
         let reach = if editor.input_enabled() {
             Reach::Selections
@@ -105,9 +104,13 @@ pub(crate) fn prepare_edit(
         take_widgets_off(editor, &reach, cx);
         return;
     };
+    let command = command.as_any();
+    // These two can change the note at another place.
+    if !command.is::<Undo>() && !command.is::<Redo>() {
+        folds::open_at_cursors(editor, cx);
+    }
     let reach = Reach::Rows(rows_in_reach_of_selections(editor, cx));
     show_hidden_text(editor, &reach, false, cx);
-    let command = command.as_any();
     if command.is::<MoveLineUp>() || command.is::<MoveLineDown>() {
         // A line moves past all of a widget, and takes one the cursor is on
         // along. Selected lines can still end where the next widget starts.

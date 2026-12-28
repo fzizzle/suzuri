@@ -6,6 +6,7 @@ use std::path::Path;
 use gpui::Modifiers;
 use language::Point;
 use markdown_live_preview::reading::is_reading;
+use multi_buffer::MultiBufferRow;
 use outline_panel::OutlinePanel;
 use workspace::GoBack;
 
@@ -32,7 +33,7 @@ const KINDS: &[(&str, &str)] = &[
     ),
     ("a picture", "![Yttrium](rose.svg)\n\n^place"),
     ("a formula", "$$\nYttrium = 89 + x\n$$\n\n^place"),
-    ("an embedded note", "![[Yttrium]]\n\n^place"),
+    ("an embedded note", "![[other|Yttrium]]\n\n^place"),
     (FOLDED, "Yttrium is a metal. ^place"),
 ];
 
@@ -56,7 +57,7 @@ const DRAWING: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="300" hei
 fn note_with(block: &str) -> String {
     let lines = "A line of the note.\n\n".repeat(40);
     format!(
-        "# Barrel\n\nTo [[#Step 2]] here.\n\nTo [[#^place]] here.\n\n{lines}## Step 2\n\n{block}\n\n\
+        "# Barrel\n\nTo [[#Step 2]] here.\n\nTo [[#^place|the wanted block]] here.\n\n{lines}## Step 2\n\n{block}\n\n\
          ## Step 3\n\n{lines}The end.\n"
     )
 }
@@ -143,7 +144,7 @@ async fn arrive(way: &str, desk: &mut Desk, note: &str, is_folded: bool, cx: &mu
             desk.one_key("enter");
         }
         "a link to the heading" => desk.follows_link("To [[#Step 2]]"),
-        "a link to the block" => desk.follows_link("To [[#^place]]"),
+        "a link to the block" => desk.follows_link("To [[#^place"),
         "the outline" => {
             let window = desk.cx.update(|window, cx| window.to_async(cx));
             let panel = OutlinePanel::load(desk.workspace.downgrade(), window).await;
@@ -224,10 +225,7 @@ async fn one_letter_after_an_arrival_takes_nothing_away(cx: &mut TestAppContext)
             .flat_map(|way| entries.iter().map(move |key| (way, key)))
         {
             let mut desk = open_note(&note, cx, Desk::settle).await;
-            for (name, text) in [
-                ("rose.svg", DRAWING),
-                ("Yttrium.md", "What is said of it.\n"),
-            ] {
+            for (name, text) in [("rose.svg", DRAWING), ("other.md", "What is said of it.\n")] {
                 let path = Path::new(path!("/notes")).join(name);
                 desk.fs.insert_file(path, text.into()).await;
             }
@@ -286,6 +284,77 @@ async fn one_letter_after_an_arrival_takes_nothing_away(cx: &mut TestAppContext)
                 wrong.push(format!(
                     "{kind}, {way}, {key:?}: not {not:?}; marked {marked:?}"
                 ));
+            }
+            desk.closes();
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A folded part is moved and copied as the one line that it is when the cursor is at its heading,
+/// and what changes at another place leaves it closed. Nothing is marked after any of this, or the next
+/// letter would take it away.
+#[gpui::test]
+async fn a_folded_part_is_moved_as_one_line(cx: &mut TestAppContext) {
+    init(false, cx);
+    let note = note_with("Yttrium is a metal.");
+    let part = "## Step 2\n\nYttrium is a metal.\n";
+    let mut wrong = Vec::new();
+    for (is_inside, words) in [(false, "Step 2\n"), (true, WORD)] {
+        for (what, copies) in [
+            ("alt-up", 1),
+            ("alt-down", 1),
+            ("ctrl-alt-shift-up", 2),
+            ("ctrl-alt-shift-down", 2),
+            ("another program", 1),
+            ("ctrl-z", 1),
+        ] {
+            if is_inside && what.contains("alt-") {
+                continue;
+            }
+            let mut desk = open_note(&note, cx, Desk::settle).await;
+            desk.select(&[2..2]);
+            desk.cx.simulate_input("x");
+            desk.settle(300);
+            let place = note.find(words).unwrap() + 1;
+            desk.select(&[place..place]);
+            desk.comes_to_the_front();
+            if what == "another program" {
+                desk.one_key("ctrl-s");
+                desk.settle(500);
+            }
+            let text = page(&desk.editor, &desk.cx);
+            desk.folds_the_step(&text);
+            if what == "another program" {
+                let changed = text.replace("The end.", "The very end.");
+                desk.comes_in(&changed).await;
+                wait(SETTLED, &desk.cx);
+            } else {
+                desk.one_key(what);
+            }
+            desk.settle(500);
+            let (written, marked) = text_and_selections(&desk.editor.clone(), &mut desk.cx);
+            // The copy of a part is open, as anywhere in the editor.
+            let is_closed = desk.editor.update(&mut desk.cx, |editor, cx| {
+                let map = editor.display_snapshot(cx);
+                let mut rows = written.lines().zip(0..);
+                rows.any(|(line, row)| {
+                    line.contains(WORD) && map.is_line_folded(MultiBufferRow(row))
+                })
+            });
+            let checks = [
+                ("it has changed the note", written != text),
+                ("it is whole", written.matches(part).count() == copies),
+                ("it is closed", is_closed),
+                (
+                    "nothing is marked",
+                    marked.iter().all(|range| range.is_empty()),
+                ),
+            ];
+            let not = checks.iter().filter(|(_, holds)| !holds);
+            let not = not.map(|(rule, _)| *rule).collect::<Vec<_>>();
+            if !not.is_empty() {
+                wrong.push(format!("{what}, inside {is_inside}: not {not:?}"));
             }
             desk.closes();
         }
