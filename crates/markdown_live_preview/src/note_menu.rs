@@ -510,16 +510,22 @@ pub(crate) fn open_for_cell(
                 return;
             }
             let has_table_lines = !is_body && refusal(editor, Asks::Control, cx).is_none();
-            let opened = addon
+            let resume = addon
                 .open_cell()
                 .filter(|open| {
-                    open.cell_range.start.to_offset(&snapshot) == cell.start.to_offset(&snapshot)
+                    has_table_lines
+                        && matches!(place.part, PartOfTable::Cell(_))
+                        && open.cell_range.start.to_offset(&snapshot)
+                            == cell.start.to_offset(&snapshot)
                 })
                 .map(|open| {
                     let field = open.editor.read(cx);
                     let text = field.buffer().read(cx).snapshot(cx);
                     let selection = field.selections.newest_anchor();
-                    selection.tail().to_offset(&text)..selection.head().to_offset(&text)
+                    (
+                        open.cell_range.clone(),
+                        selection.tail().to_offset(&text)..selection.head().to_offset(&text),
+                    )
                 });
             let (chosen_words, moved_cursor) = if has_table_lines {
                 let Some(closed) = close_cell(editor, &place, window, cx) else {
@@ -545,12 +551,6 @@ pub(crate) fn open_for_cell(
             let unit = keys::selected_unit(editor)
                 .filter(|selected| is_of_this_table(&selected.table_range));
             let has_selected = has_cells || unit.is_some();
-            // As after a click. A place that the source leaves out has no cell to open.
-            let resume = (has_table_lines
-                && !has_selected
-                && matches!(place.part, PartOfTable::Cell(_))
-                && *cell != (place.table.start..place.table.start))
-                .then(|| cell.clone());
             // What is selected as a whole has lines for that alone.
             let table_lines = (has_table_lines && !has_cells)
                 .then(|| {
@@ -605,12 +605,10 @@ pub(crate) fn open_for_cell(
                 };
                 ways_on.lines(menu)
             });
-            if let Some(cell) = resume {
+            if let Some((cell, selection)) = resume {
                 on_escape(editor, &menu, cx, move |note, window, cx| {
                     crate::cells::start_cell_edit(note.downgrade(), cell.clone(), None, window, cx);
-                    if let Some(selection) = &opened
-                        && let Some(field) = crate::cells::active_cell_editor(note.read(cx))
-                    {
+                    if let Some(field) = crate::cells::active_cell_editor(note.read(cx)) {
                         field.update(cx, |field, cx| {
                             field.change_selections(Default::default(), window, cx, |selections| {
                                 selections.select_ranges([selection.clone()]);

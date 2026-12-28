@@ -78,6 +78,10 @@ pub(super) const SHORT: &[Once] = &[
             Step::Cover,
             Step::Cover,
             Step::Click(693, 973),
+            // To the last line of the diagram.
+            Step::Key("down"),
+            Step::Key("down"),
+            Step::Key("down"),
             Step::Letter('}'),
             Step::Key("alt-up"),
             Step::WindowClick(609, 966),
