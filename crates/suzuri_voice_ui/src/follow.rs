@@ -16,7 +16,7 @@ use crate::{can_be_talked_about, is_enabled, note_in_front};
 /// When it is dropped, nothing listens to the note any more.
 pub(crate) struct Following {
     note: WeakEntity<Editor>,
-    key: NoteKey,
+    pub(crate) key: NoteKey,
     window: AnyWindowHandle,
     workspace: WeakEntity<Workspace>,
     _subscriptions: Vec<Subscription>,
