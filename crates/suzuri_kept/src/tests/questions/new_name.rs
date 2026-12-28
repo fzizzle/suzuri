@@ -559,12 +559,9 @@ async fn a_late_program_cannot_give_a_stranger_a_question(cx: &mut TestAppContex
     let one = Store::new(STORE.into());
     let two = Store::new(STORE.into());
     let stale = two.home(fs, a).await.unwrap();
-    // Preview c recorded just the path.
-    fs.insert_file(
-        one.folder_of(&stale).join(".note"),
-        NOTE.as_bytes().to_vec(),
-    )
-    .await;
+    // Preview c takes the whole record as the name of the note.
+    let record = one.folder_of(&stale).join(".note");
+    assert_eq!(PathBuf::from(fs.load(&record).await.unwrap()), a);
     assert_eq!(one.home(fs, a).await.unwrap(), stale);
     let before = two.questions(fs, a).await.unwrap().open.remove(0);
     for (from, to) in [(a, b), (b, c)] {

@@ -3,16 +3,17 @@
 //!
 //! A row is what a person and another program do, in that order, with what has to be there written
 //! between the steps. Each row has a program of its own. After every step of every row: each word
-//! that was written and not given up is on a page, in a file or in a kept version; no file is half
-//! a note; a note that the line calls "not saved" differs from its file; and with saving by itself
-//! no page differs from its file for more than five seconds without the app saying something.
+//! that was written and not given up is on a page of its note, in its file or in a kept version of
+//! it; no file is half a note; a window whose line says "not saved" has a note that differs from
+//! its file; and with saving by itself no page differs from its file for more than five seconds
+//! without its window saying something.
 
 #![allow(dead_code, reason = "each table uses a part of the frame")]
 
 use super::super::*;
-use super::program::{App, Change, Start};
+use super::program::{App, Change, Seen, Start};
 use anyhow::{Context as _, bail, ensure};
-use collections::HashSet;
+use collections::{HashMap, HashSet};
 use suzuri_kept::Why;
 use workspace::{ActivatePaneLeft, ActivatePaneRight, ClearAllNotifications};
 
@@ -68,6 +69,7 @@ pub(super) enum Step {
     Open(&'static str),
     NewWindow(&'static str),
     Window(usize),
+    Windows(usize),
     SecondColumn,
     LeftColumn,
     RightColumn,
@@ -87,6 +89,11 @@ pub(super) enum Step {
     Click(&'static str),
     /// A lock and a letter in the same moment: the letter cannot go into the note.
     LockedAsComes(&'static str, &'static str),
+    /// The only tab of the page in front goes while the page lives on, and comes back.
+    TakeTabAway,
+    PutTabBack,
+    /// A second view of the note in front, to its right, which takes no words.
+    ReadingBeside,
     /// An answer below the page, and an answer to a question of the system.
     Button(&'static str),
     Answer(&'static str),
@@ -128,8 +135,11 @@ pub(super) enum Step {
     /// What has to be there. The page in front, and every page of a file.
     Front(&'static str),
     Page(&'static str, &'static str),
+    NoPageWith(&'static str),
     File(&'static str, &'static str),
     NoFile(&'static str),
+    /// Every page of the note has this text, and so has its file.
+    Written(&'static str, &'static str),
     PutAside(&'static str, Why, &'static str),
     /// The same, but of an earlier note with this name.
     LeftAside(&'static str, Why, &'static str),
@@ -144,9 +154,18 @@ pub(super) enum Step {
     Once(&'static str),
     /// A line says that a version is kept, for this reason.
     TellsOf(Why),
+    /// Some kept version of the note has these words.
+    Kept(&'static str, &'static str),
+    /// No question about two versions of the note is noted on the disk.
+    Unasked(&'static str),
+    /// The first and the second window wrote at once, and either may win: the file is all of one,
+    /// every page of the note as the file, and the other's words are kept and told in its window.
+    EitherStays(&'static str, [&'static str; 2], [&'static str; 2]),
     Tabs(&'static [&'static str]),
     Asks(&'static str),
+    /// The window in front says this about the note in front.
     Shows(&'static str),
+    ShowsAnywhere(&'static str),
     ShowsNot(&'static str),
     Silent,
     Gone,
@@ -158,14 +177,16 @@ pub(super) const NOT_IN_TIME: &str = "quitting does not end in time";
 
 pub(super) struct Look {
     saves: Saves,
-    /// What somebody wrote and nobody gave up.
-    written: Vec<&'static str>,
+    /// What somebody wrote into which note, and nobody gave up.
+    written: Vec<(Vec<String>, &'static str)>,
+    /// Includes old names and second files, whose words the row may ask to keep.
+    names: HashSet<String>,
     /// Every text that a page or another program has had. A file has one of these or is half.
     whole: HashSet<String>,
-    /// Every name that a file or a page has had: what is kept is looked for under these.
-    names: HashSet<String>,
-    /// For so long a page has differed from its file.
-    differed: u64,
+    /// A page of one of these can have lost its name.
+    deleted: HashSet<&'static str>,
+    /// For so long a window has had a page that differs from its file.
+    differed: HashMap<usize, u64>,
 }
 
 fn lines(text: &str) -> String {
@@ -173,14 +194,40 @@ fn lines(text: &str) -> String {
 }
 
 impl Look {
-    fn at(&mut self, app: &mut App, step: Step, differs_before: bool) -> Result<bool> {
-        let files = app.files();
-        let pages = app.all_pages();
-        for (name, text) in &pages {
-            self.whole.insert(lines(text));
-            self.names.insert(name.clone());
+    fn new(saves: Saves) -> Self {
+        Self {
+            saves,
+            written: Vec::new(),
+            names: HashSet::default(),
+            whole: HashSet::default(),
+            deleted: HashSet::default(),
+            differed: HashMap::default(),
         }
-        self.names.extend(files.iter().map(|file| file.0.clone()));
+    }
+
+    /// A page, file and kept version can learn the new name at different times.
+    fn renamed(&mut self, old: &str, new: &str) {
+        for (names, _) in &mut self.written {
+            if names.iter().any(|name| name == old) {
+                names.push(new.to_string());
+            }
+        }
+        self.names.insert(new.to_string());
+    }
+
+    fn at(&mut self, app: &mut App, step: Step, differed: &[bool]) -> Result<Vec<bool>> {
+        let files = app.files();
+        let windows = app.seen();
+        let mut pages = windows
+            .iter()
+            .flat_map(|window| window.pages.iter().cloned())
+            .collect::<Vec<_>>();
+        pages.extend(app.held_page());
+        self.names
+            .extend(pages.iter().chain(&files).map(|(name, _)| name.clone()));
+        for (_, text) in &pages {
+            self.whole.insert(lines(text));
+        }
         for (name, text) in &files {
             if name.ends_with(".md") {
                 ensure!(
@@ -190,55 +237,74 @@ impl Look {
             }
         }
         if !app.is_running() {
-            self.differed = 0;
-            return Ok(false);
+            self.differed.clear();
+            return Ok(Vec::new());
         }
 
-        for word in &self.written {
-            let has = |text: &String| text.contains(word);
-            if pages.iter().any(|(_, text)| has(text)) || files.iter().any(|(_, text)| has(text)) {
+        for (names, word) in &self.written {
+            let has = |(name, text): &(String, String)| names.contains(name) && text.contains(word);
+            let is_nameless = |(name, text): &(String, String)| {
+                name == UNTITLED
+                    && names.iter().any(|n| self.deleted.contains(n.as_str()))
+                    && text.contains(word)
+            };
+            if pages.iter().any(|page| has(page) || is_nameless(page)) || files.iter().any(has) {
                 continue;
             }
-            let is_kept = self
-                .names
-                .iter()
-                .any(|name| app.put_aside(name).iter().any(|(.., text)| has(text)));
             ensure!(
-                is_kept,
-                "\"{word}\" is on no page, in no file and in no kept version"
+                names.iter().any(|name| app
+                    .put_aside(name)
+                    .iter()
+                    .any(|(.., text)| text.contains(word))),
+                "\"{word}\" is not on a page of {}, in its file or in a kept version of it",
+                names.join(" or ")
             );
         }
 
-        let differs = pages.iter().any(|(name, text)| {
+        let differs = |(name, text): &(String, String)| {
+            // Only a note has to be written soon.
             name != UNTITLED
+                && suzuri_kept::is_note(Path::new(name))
                 && files
                     .iter()
                     .find(|file| &file.0 == name)
                     .is_none_or(|file| lines(&file.1) != lines(text))
-        });
-        if app.any_window_shows(STRIP) {
+        };
+        let now = windows
+            .iter()
+            .map(|window| window.pages.iter().any(&differs))
+            .collect::<Vec<_>>();
+        for (number, window) in windows.iter().enumerate() {
+            if let Some(of_another) = window.says_unsaved {
+                ensure!(
+                    if of_another {
+                        now[number]
+                    } else {
+                        window.front.as_ref().is_some_and(&differs)
+                    },
+                    "window {number} says \"not saved\", and its page is as its file"
+                );
+            }
+            let waited = self.differed.entry(number).or_default();
+            if let Wait(time) = step
+                && now[number]
+                && differed.get(number) == Some(&true)
+            {
+                *waited += time;
+            } else if !now[number] {
+                *waited = 0;
+            }
             ensure!(
-                differs,
-                "a line says \"not saved\", and every page is as its file"
+                self.saves != Saves::ByItself || *waited <= UNSAID_AT_MOST || says(window, app),
+                "a page has differed from its file for {waited} ms, and nothing says so"
             );
         }
-        if let Wait(time) = step
-            && differs
-            && differs_before
-        {
-            self.differed += time;
-        } else if !differs {
-            self.differed = 0;
-        }
-        if self.saves == Saves::ByItself && self.differed > UNSAID_AT_MOST {
-            ensure!(
-                says_something(app),
-                "a page has differed from its file for {} ms, and nothing says so",
-                self.differed
-            );
-        }
-        Ok(differs)
+        Ok(now)
     }
+}
+
+fn says(window: &Seen, app: &mut App) -> bool {
+    window.speaks || app.is_asked()
 }
 
 fn says_something(app: &mut App) -> bool {
@@ -268,6 +334,10 @@ pub(super) fn take(app: &mut App, look: &mut Look, step: Step) -> Result<()> {
             ensure!(app.window_count() == before + 1, "no new window opened");
         }
         Window(window) => app.window(window),
+        Windows(wanted) => {
+            let count = app.window_count();
+            ensure!(count == wanted, "{count} windows, expected {wanted}");
+        }
         SecondColumn => {
             app.press(keys::SPLIT);
             ensure!(app.columns() == 2, "there is no second column");
@@ -287,7 +357,7 @@ pub(super) fn take(app: &mut App, look: &mut Look, step: Step) -> Result<()> {
             front_has(app, word)?;
             // A single letter is in too many words to be looked for.
             if word.trim().len() > 1 {
-                look.written.push(word.trim());
+                look.written.push((vec![app.front_note()], word.trim()));
             }
         }
         InVain(word) => {
@@ -304,7 +374,13 @@ pub(super) fn take(app: &mut App, look: &mut Look, step: Step) -> Result<()> {
             let before = app.page();
             app.lock_as_a_letter_comes(letter);
             ensure!(app.page() == before, "the letter went into the locked note");
-            look.written.push(word);
+            look.written.push((vec![app.front_note()], word));
+        }
+        TakeTabAway => app.take_tab_away(),
+        PutTabBack => app.put_tab_back(),
+        ReadingBeside => {
+            app.reading_beside();
+            ensure!(app.columns() == 2, "there is no second view");
         }
         Button(label) => {
             let selector = format!("suzuri-answer-{label}").leak();
@@ -320,7 +396,10 @@ pub(super) fn take(app: &mut App, look: &mut Look, step: Step) -> Result<()> {
             take(app, look, Answer(label))?;
             take(app, look, GivesUp(word))?;
         }
-        SaveAs(name) => app.save_as(name),
+        SaveAs(name) => {
+            look.renamed(&app.front_note(), name);
+            app.save_as(name);
+        }
         Wait(time) => app.wait(Duration::from_millis(time)),
         Elsewhere(name, old, new) => {
             let text = app.file(name);
@@ -333,8 +412,14 @@ pub(super) fn take(app: &mut App, look: &mut Look, step: Step) -> Result<()> {
             look.whole.insert(lines(text));
             app.other_program(Change::Write(name, text));
         }
-        Deletes(name) => app.other_program(Change::Delete(name)),
-        Renames(old, new) => app.other_program(Change::Rename(old, new)),
+        Deletes(name) => {
+            look.deleted.insert(name);
+            app.other_program(Change::Delete(name));
+        }
+        Renames(old, new) => {
+            look.renamed(old, new);
+            app.other_program(Change::Rename(old, new));
+        }
         DeletesHere(name) => app.delete_here(name),
         SameTime(name) => app.same_time_as(name),
         HoursAgo(hours) => app.clock_back(hours),
@@ -345,10 +430,13 @@ pub(super) fn take(app: &mut App, look: &mut Look, step: Step) -> Result<()> {
         FilesFull(is_full) => app.files_full(is_full),
         ReadOnly(name) => app.read_only(name),
         NamesLocked(is_locked) => app.names_locked(is_locked),
-        Stays(word) => look.written.push(word),
+        Stays(word) => look
+            .written
+            .push((look.names.iter().cloned().collect(), word)),
         GivesUp(word) => {
-            ensure!(look.written.contains(&word), "\"{word}\" was never written");
-            look.written.retain(|written| *written != word);
+            let before = look.written.len();
+            look.written.retain(|written| written.1 != word);
+            ensure!(look.written.len() < before, "\"{word}\" was never written");
         }
         Quit => {
             in_time(|| app.quit())?;
@@ -384,10 +472,19 @@ pub(super) fn take(app: &mut App, look: &mut Look, step: Step) -> Result<()> {
                 );
             }
         }
+        NoPageWith(words) => {
+            for (note, text) in app.all_pages() {
+                ensure!(!text.contains(words), "{note} still has {words:?}");
+            }
+        }
         File(name, text) => {
             ensure!(app.has_file(name), "there is no {name}");
             let file = app.file(name);
             ensure!(file == text, "{name} has {file:?}, not {text:?}");
+        }
+        Written(name, text) => {
+            take(app, look, Page(name, text))?;
+            take(app, look, File(name, text))?;
         }
         NoFile(name) => ensure!(!app.has_file(name), "{name} is there: {:?}", app.file(name)),
         PutAside(name, why, words) => has_version(app, name, false, why, words)?,
@@ -432,15 +529,51 @@ pub(super) fn take(app: &mut App, look: &mut Look, step: Step) -> Result<()> {
                 "nothing is told of as {why:?}, only {told:?}"
             );
         }
+        Kept(name, words) => {
+            let kept = app.put_aside(name);
+            ensure!(
+                kept.iter().any(|kept| kept.2.contains(words)),
+                "of {name} no kept version has {words:?}, only {kept:?}"
+            );
+        }
+        Unasked(name) => {
+            let noted = app.noted_questions(name);
+            ensure!(noted.is_empty(), "still noted of {name}: {noted:?}");
+        }
+        EitherStays(name, texts, words) => {
+            let file = app.file(name);
+            take(app, look, Page(name, file.clone().leak()))?;
+            let loser = texts.iter().position(|text| file == *text);
+            let Some(loser) = loser.map(|winner| 1 - winner) else {
+                ensure!(
+                    words.iter().all(|word| file.contains(word)),
+                    "{name} is neither of the two and has not both: {file:?}"
+                );
+                return Ok(());
+            };
+            take(app, look, Kept(name, words[loser]))?;
+            app.window(loser);
+            take(app, look, Shows(LINE))?;
+        }
         Tabs(wanted) => {
             let tabs = app.tabs();
             ensure!(tabs == wanted, "the tabs are {tabs:?}, not {wanted:?}");
         }
         Asks(words) => asks(app, words)?,
-        Shows(selector) => ensure!(
+        ShowsAnywhere(selector) => ensure!(
             app.any_window_shows(selector),
             "\"{selector}\" is not shown"
         ),
+        Shows(selector) => {
+            ensure!(
+                app.shows(selector),
+                "\"{selector}\" is not shown in this window"
+            );
+            // These two show it when the line is about a note that is not in front.
+            let of_another = (selector == STRIP && app.shows("suzuri-answer-Show it"))
+                || (selector == LINE && app.shows("dismiss-kept"));
+            ensure!(!of_another, "\"{selector}\" is about another note");
+        }
         ShowsNot(selector) => ensure!(!app.any_window_shows(selector), "\"{selector}\" is shown"),
         Silent => {
             for selector in [STRIP, LINE, QUESTION] {
@@ -491,20 +624,14 @@ fn asks(app: &mut App, words: &str) -> Result<()> {
 
 /// Goes through the steps of one row and looks after each.
 pub(super) fn go(app: &mut App, saves: Saves, steps: &[Step]) -> Result<()> {
-    let mut look = Look {
-        saves,
-        written: Vec::new(),
-        whole: HashSet::default(),
-        names: HashSet::default(),
-        differed: 0,
-    };
+    let mut look = Look::new(saves);
     for (_, text) in app.files() {
         look.whole.insert(lines(&text));
     }
-    let mut differs = false;
+    let mut differs = Vec::new();
     for (number, &step) in steps.iter().enumerate() {
         differs = take(app, &mut look, step)
-            .and_then(|()| look.at(app, step, differs))
+            .and_then(|()| look.at(app, step, &differs))
             .with_context(|| format!("step {number}, {step:?}"))?;
     }
     Ok(())
@@ -520,9 +647,10 @@ pub(super) fn autosave(saves: Saves) -> AutosaveSetting {
 }
 
 /// Rows in which the program does something else than the row says: how the names of the rows
-/// start, what is found, and one sentence about it. A row that fails in another way counts as a
-/// fault, and so does one of these that holds.
-pub(super) type Known = &'static [(&'static str, &'static str, &'static str)];
+/// start, what is found, one sentence about it, and what has to hold after it all the same, such
+/// as that the words are still to be had. A row that fails in another way, also in these steps,
+/// counts as a fault, and so does one of these rows that holds.
+pub(super) type Known = &'static [(&'static str, &'static str, &'static str, &'static [Step])];
 
 /// One program for each row, and what did not hold in all of them.
 pub(super) struct Table<'a> {
@@ -544,11 +672,32 @@ impl<'a> Table<'a> {
         saves: Saves,
         steps: &[Step],
     ) {
-        let mut app = App::new(notes, autosave(saves), self.cx);
+        self.row_set(name, notes, autosave(saves), saves, steps);
+    }
+
+    /// A row in which saving is set in another way than `autosave` sets it.
+    pub(super) fn row_set(
+        &mut self,
+        name: String,
+        notes: serde_json::Value,
+        setting: AutosaveSetting,
+        saves: Saves,
+        steps: &[Step],
+    ) {
+        let mut app = App::new(notes, setting, self.cx);
         let known = self.known.iter().find(|known| name.starts_with(known.0));
         match (go(&mut app, saves, steps), known) {
             (Ok(()), None) => {}
-            (Err(error), Some(known)) if error.root_cause().to_string() == known.1 => {}
+            (Err(error), Some(known)) if error.root_cause().to_string() == known.1 => {
+                let mut look = Look::new(saves);
+                for &step in known.3 {
+                    if let Err(error) = take(&mut app, &mut look, step) {
+                        let fault = format!("{name}: after the known fault, {step:?}: {error:#}");
+                        self.faults.push(fault);
+                        break;
+                    }
+                }
+            }
             (Err(error), _) => self.faults.push(format!("{name}: {error:#}")),
             (Ok(()), Some(_)) => self
                 .faults

@@ -202,12 +202,12 @@ fn both_changed(cx: &TestAppContext, both: Both) {
                     Outcome::AskedBesideIt => steps.extend([
                         Front(both.after),
                         Saved(N),
-                        Shows(QUESTION),
+                        ShowsAnywhere(QUESTION),
                         ShowsNot(STRIP),
                         ShowsNot(LINE),
                     ]),
                     Outcome::AskedBelow(_) if saves == Saves::ByItself => {
-                        steps.extend([Front(both.after), Shows(STRIP), ShowsNot(QUESTION)]);
+                        steps.extend([Front(both.after), ShowsAnywhere(STRIP), ShowsNot(QUESTION)]);
                     }
                     Outcome::AskedBelow(with_both) => {
                         steps.extend([Front(with_both), Saved(N), Silent]);
@@ -226,6 +226,7 @@ const KNOWN: Known = &[(
     "\"The wall stands.\" stands 2 times on the page",
     "What is between two empty rows is one piece: where one line of it differs, keeping both puts \
      the whole piece on the page twice.",
+    &[Saved(N)],
 )];
 
 /// For a second after a third version has come, the one asked about is only noted down in the store
@@ -234,19 +235,37 @@ const ASKED_BELOW: &[Step] = &[
     Top("Alpha:"),
     Elsewhere(N, "The beam", "The long beam"),
     Wait(AT_REST),
-    Shows(STRIP),
+    ShowsAnywhere(STRIP),
 ];
 const ASKED_BESIDE_IT: &[Step] = &[
     Top("Alpha:"),
     Elsewhere(N, "The beam", "The long beam"),
     Stays("The long beam"),
     Wait(AT_REST),
-    Shows(QUESTION),
+    ShowsAnywhere(QUESTION),
 ];
 /// Both versions are opened at the paragraph, and the one from elsewhere is chosen.
 const TAKE_THEIRS: &[Step] = &[Click(QUESTION), Press("tab"), Press("enter")];
 
 const ASKED_BELOW_THE_PAGE: &[Row] = &[
+    Row {
+        says: "a short note opened alone, both changes to the first paragraph are kept",
+        note: SHORT,
+        saves: BY_ITSELF,
+        steps: &[
+            ALONE,
+            &[Type("Mine:"), Writes(N, SHORT_THEIRS), Wait(AT_REST)],
+            &[
+                Front("Mine:The beam holds.\n\nThe wall stands.\n"),
+                File(N, SHORT_THEIRS),
+            ],
+            &[Button("Keep both"), Wait(AT_REST)],
+            &[Written(
+                N,
+                "Mine:The beam holds.\n\nThe long beam holds.\n\nThe wall stands.\n",
+            )],
+        ],
+    },
     Row {
         says: "nobody else writes, and nothing is said",
         note: NOTE,
@@ -287,8 +306,8 @@ const ASKED_BELOW_THE_PAGE: &[Row] = &[
             ASKED_BELOW,
             &[Type("Bravo"), Wait(700), Type("Charlie"), Wait(700)],
             &[Type("Delta"), Wait(700), File(N, SHORT_THEIRS)],
-            &[Shows(STRIP), Wait(AT_REST), Wait(AT_REST)],
-            &[File(N, SHORT_THEIRS), Shows(STRIP)],
+            &[ShowsAnywhere(STRIP), Wait(AT_REST), Wait(AT_REST)],
+            &[File(N, SHORT_THEIRS), ShowsAnywhere(STRIP)],
         ],
     },
     Row {
@@ -298,8 +317,8 @@ const ASKED_BELOW_THE_PAGE: &[Row] = &[
         steps: &[
             OPEN,
             ASKED_BELOW,
-            &[SweepsMessages, Shows(STRIP), Bottom("Omega")],
-            &[Wait(AT_REST), Shows(STRIP)],
+            &[SweepsMessages, ShowsAnywhere(STRIP), Bottom("Omega")],
+            &[Wait(AT_REST), ShowsAnywhere(STRIP)],
         ],
     },
     Row {
@@ -315,7 +334,12 @@ const ASKED_BELOW_THE_PAGE: &[Row] = &[
                 N,
                 note!("Alpha:The beam holds.", "The old wall stands."),
             )],
-            &[Shows(STRIP), Button("Keep both"), Wait(AT_REST), Silent],
+            &[
+                ShowsAnywhere(STRIP),
+                Button("Keep both"),
+                Wait(AT_REST),
+                Silent,
+            ],
             &[Saved(N)],
             &[Front(note!(
                 "Alpha:The beam holds.",
@@ -333,7 +357,7 @@ const ASKED_BELOW_THE_PAGE: &[Row] = &[
             &[Press(keys::BOTTOM), Press("enter enter")],
             &[Type("Written here."), Wait(AT_REST), Saved(N)],
             &[Top("Alpha:"), Writes(N, THEIR_ROOF)],
-            &[Stays("The long roof"), Wait(AT_REST), Shows(STRIP)],
+            &[Stays("The long roof"), Wait(AT_REST), ShowsAnywhere(STRIP)],
             &[Button("Keep both"), Wait(AT_REST), Silent, Saved(N)],
             &[Once("The beam holds."), Once("The wall stands.")],
             &[Once("The long roof stays."), Once("Written here.")],
@@ -360,7 +384,7 @@ const ASKED_BELOW_THE_PAGE: &[Row] = &[
             &[Top("Alpha:"), Press(keys::SAVE), Wait(AT_REST), Saved(N)],
             &[Writes(N, THEIR_ROOF), Wait(AT_REST), Front(THEIR_ROOF)],
             &[PutAside(N, Why::GaveWay, "Alpha:"), TellsOf(Why::GaveWay)],
-            &[Shows(LINE), ShowsNot(STRIP)],
+            &[ShowsAnywhere(LINE), ShowsNot(STRIP)],
         ],
     },
     Row {
@@ -406,7 +430,7 @@ const ASKED_BELOW_THE_PAGE: &[Row] = &[
         steps: &[
             OPEN,
             ASKED_BELOW,
-            &[Writes(N, SHORT_THIRD), Wait(AT_REST), Shows(STRIP)],
+            &[Writes(N, SHORT_THIRD), Wait(AT_REST), ShowsAnywhere(STRIP)],
             &[Stays("The long beam"), Stays("The third beam")],
             &[PutAside(N, Why::Replaced, "The long beam")],
             &[TellsOf(Why::Replaced), Button("Keep both"), Wait(AT_REST)],
@@ -455,7 +479,10 @@ const ASKED_BELOW_THE_PAGE: &[Row] = &[
             &[HoldNews(true), Writes(N, SHORT_THIRD), Crash],
             &[HoldNews(false), Start(Start::Folder), Open(N)],
             &[Wait(AT_REST), Stays("The long beam")],
-            &[PutAside(N, Why::Replaced, "The long beam"), Shows(STRIP)],
+            &[
+                PutAside(N, Why::Replaced, "The long beam"),
+                ShowsAnywhere(STRIP),
+            ],
             &[Front(SHORT_MINE)],
         ],
     },
@@ -480,7 +507,7 @@ const ASKED_BELOW_THE_PAGE: &[Row] = &[
         steps: &[
             OPEN,
             ASKED_BELOW,
-            &[Wait(30_000), Shows(STRIP), Front(SHORT_MINE)],
+            &[Wait(30_000), ShowsAnywhere(STRIP), Front(SHORT_MINE)],
             &[File(N, SHORT_THEIRS)],
         ],
     },
@@ -497,7 +524,12 @@ const ASKED_BESIDE_A_PARAGRAPH: &[Row] = &[
             &[Front(MINE), Saved(N), ShowsNot(STRIP), ShowsNot(LINE)],
             &[PutAside(N, Why::OtherVersion, "The long beam")],
             &[Bottom("Omega"), Press(keys::TOP), Type("Bravo")],
-            &[Wait(AT_REST), Saved(N), Shows(QUESTION), ShowsNot(STRIP)],
+            &[
+                Wait(AT_REST),
+                Saved(N),
+                ShowsAnywhere(QUESTION),
+                ShowsNot(STRIP),
+            ],
             &[ShowsNot(LINE)],
         ],
     },
@@ -527,7 +559,12 @@ const ASKED_BESIDE_A_PARAGRAPH: &[Row] = &[
                 ),
             )],
             &[Stays("The long beam"), Stays("The long roof")],
-            &[Wait(AT_REST), Front(JOINED), Saved(N), Shows(QUESTION)],
+            &[
+                Wait(AT_REST),
+                Front(JOINED),
+                Saved(N),
+                ShowsAnywhere(QUESTION),
+            ],
             &[ShowsNot(STRIP)],
         ],
     },
@@ -539,7 +576,7 @@ const ASKED_BESIDE_A_PARAGRAPH: &[Row] = &[
             OPEN,
             &[Top("Alpha:"), Elsewhere(N, "The beam", "The long beam")],
             &[Stays("The long beam"), FilesFull(true), Wait(AT_REST)],
-            &[Shows(STRIP), ShowsNot(QUESTION), File(N, THEIRS)],
+            &[ShowsAnywhere(STRIP), ShowsNot(QUESTION), File(N, THEIRS)],
             &[Front(MINE), FilesFull(false), Button("Keep both")],
             &[Wait(AT_REST), Saved(N), ShowsNot(STRIP)],
             &[Once("The long beam holds.")],
@@ -587,7 +624,7 @@ const ASKED_BESIDE_A_PARAGRAPH: &[Row] = &[
                 ),
             )],
             &[Stays("The third beam"), Wait(AT_REST), Saved(N)],
-            &[OnPageOrTold("The third beam"), Shows(LINE)],
+            &[OnPageOrTold("The third beam"), ShowsAnywhere(LINE)],
         ],
     },
     Row {
@@ -647,7 +684,12 @@ const ASKED_BESIDE_A_PARAGRAPH: &[Row] = &[
         saves: EACH,
         steps: &[
             OPEN,
-            &[Writes(N, NOTE), Wait(AT_REST), Front(NOTE), Shows(LINE)],
+            &[
+                Writes(N, NOTE),
+                Wait(AT_REST),
+                Front(NOTE),
+                ShowsAnywhere(LINE),
+            ],
             &[PutAside(
                 N,
                 Why::GaveWay,
@@ -773,14 +815,18 @@ fn half_a_file(cx: &TestAppContext, is_typed: bool) {
             if is_typed {
                 steps.extend([
                     Front(MINE),
-                    Shows(STRIP),
+                    ShowsAnywhere(STRIP),
                     Button("Keep both"),
                     Wait(AT_REST),
                 ]);
                 steps.extend([Saved(N), ShowsNot(STRIP), Once("The wall stands.")]);
                 steps.push(Once("The roof stays."));
             } else {
-                steps.extend([Front(half), PutAside(N, Why::GaveWay, NOTE), Shows(LINE)]);
+                steps.extend([
+                    Front(half),
+                    PutAside(N, Why::GaveWay, NOTE),
+                    ShowsAnywhere(LINE),
+                ]);
                 steps.extend([Top("Alpha:"), Press(keys::SAVE), Wait(AT_REST), Saved(N)]);
             }
             table.row(name("and it stays so"), notes(), saves, &steps);
@@ -809,7 +855,7 @@ const OTHER_HALVES: &[Row] = &[
             OPEN,
             &[Bottom(" But not in water."), Press(keys::SAVE)],
             &[Wait(AT_REST), Saved(N), Writes(N, NOTE), Wait(AT_REST)],
-            &[Front(NOTE), Shows(LINE)],
+            &[Front(NOTE), ShowsAnywhere(LINE)],
             &[PutAside(
                 N,
                 Why::GaveWay,
@@ -826,7 +872,7 @@ const OTHER_HALVES: &[Row] = &[
             &[Writes(N, ANOTHER), Wait(AT_REST), Front(ANOTHER)],
             &[Wait(READ), ShowsNot(LINE), Stays("Blue suns.")],
             &[Writes(N, note!("One sun.", "Two suns.")), Wait(AT_REST)],
-            &[PutAside(N, Why::GaveWay, ANOTHER), Shows(LINE)],
+            &[PutAside(N, Why::GaveWay, ANOTHER), ShowsAnywhere(LINE)],
         ],
     },
     Row {
@@ -838,7 +884,7 @@ const OTHER_HALVES: &[Row] = &[
             &[Writes(N, ANOTHER), Wait(AT_REST), Front(ANOTHER)],
             &[Wait(READ), ShowsNot(LINE), Stays("Blue suns.")],
             &[Writes(N, ""), Wait(AT_REST)],
-            &[PutAside(N, Why::GaveWay, ANOTHER), Shows(LINE)],
+            &[PutAside(N, Why::GaveWay, ANOTHER), ShowsAnywhere(LINE)],
         ],
     },
     Row {
@@ -874,7 +920,12 @@ const UNDONE: &[Row] = &[
         steps: &[
             OPEN,
             JOINS,
-            &[Press(keys::UNDO), Front(MINE), Wait(AT_REST), Shows(LINE)],
+            &[
+                Press(keys::UNDO),
+                Front(MINE),
+                Wait(AT_REST),
+                ShowsAnywhere(LINE),
+            ],
             &[PutAside(N, Why::Undone, "The long roof")],
             &[Press(keys::SAVE), Wait(AT_REST), Saved(N), Front(MINE)],
         ],
@@ -899,7 +950,7 @@ const UNDONE: &[Row] = &[
             OPEN,
             JOINS,
             &[Press(keys::UNDO), Press(keys::SAVE), Wait(AT_REST)],
-            &[Shows(LINE), Press(keys::REDO), Front(JOINED)],
+            &[ShowsAnywhere(LINE), Press(keys::REDO), Front(JOINED)],
             &[Press(keys::SAVE), Wait(AT_REST), Saved(N), Front(JOINED)],
             &[ShowsNot(LINE), ShowsNot(STRIP)],
         ],
@@ -914,7 +965,10 @@ const UNDONE: &[Row] = &[
             &[Press(keys::UNDO), Bottom("Omega"), Press(keys::REDO)],
             &[Front(MINE_OMEGA), Press(keys::SAVE), Wait(AT_REST)],
             &[Saved(N), Front(MINE_OMEGA)],
-            &[PutAside(N, Why::Undone, "The long roof"), Shows(LINE)],
+            &[
+                PutAside(N, Why::Undone, "The long roof"),
+                ShowsAnywhere(LINE),
+            ],
         ],
     },
     Row {
@@ -927,7 +981,10 @@ const UNDONE: &[Row] = &[
             &[Wait(10_000), Bottom("z"), Press(keys::UNDO)],
             &[Front(JOINED), Silent, Press(keys::UNDO), Front(MINE)],
             &[Press(keys::SAVE), Wait(AT_REST), Saved(N)],
-            &[PutAside(N, Why::Undone, "The long roof"), Shows(LINE)],
+            &[
+                PutAside(N, Why::Undone, "The long roof"),
+                ShowsAnywhere(LINE),
+            ],
         ],
     },
     Row {
@@ -941,7 +998,7 @@ const UNDONE: &[Row] = &[
             &[Press(keys::UNDO), Front(SHORT_MINE), Press(keys::SAVE)],
             &[Wait(AT_REST), Saved(N), Front(SHORT_MINE)],
             &[ShowsNot(STRIP), PutAside(N, Why::Undone, "The long beam")],
-            &[Shows(LINE), Press(keys::REDO), Front(SHORT_BOTH)],
+            &[ShowsAnywhere(LINE), Press(keys::REDO), Front(SHORT_BOTH)],
             &[Press(keys::SAVE), Wait(AT_REST), Saved(N)],
         ],
     },
@@ -956,7 +1013,7 @@ const UNDONE: &[Row] = &[
             &[Press(keys::UNDO), Front(SHORT_MINE), Press(keys::SAVE)],
             &[Wait(AT_REST), Saved(N), Front(SHORT_MINE)],
             &[ShowsNot(STRIP), PutAside(N, Why::Undone, "The long beam")],
-            &[Shows(LINE), Press(keys::REDO), Front(SHORT_THEIRS)],
+            &[ShowsAnywhere(LINE), Press(keys::REDO), Front(SHORT_THEIRS)],
             &[Press(keys::SAVE), Wait(AT_REST), Saved(N)],
             &[PutAside(N, Why::GaveWay, "Alpha:")],
         ],
@@ -971,7 +1028,7 @@ const UNDONE: &[Row] = &[
             TAKE_THEIRS,
             &[Front(THEIRS), ShowsNot(QUESTION), Press(keys::UNDO)],
             &[Front(MINE), Press(keys::SAVE), Wait(AT_REST), Saved(N)],
-            &[Front(MINE), Shows(QUESTION), Press(keys::REDO)],
+            &[Front(MINE), ShowsAnywhere(QUESTION), Press(keys::REDO)],
             &[Front(THEIRS), ShowsNot(QUESTION), Press(keys::SAVE)],
             &[Wait(AT_REST), Saved(N), Front(THEIRS)],
             &[PutAside(N, Why::OtherVersion, "Alpha:")],
@@ -986,10 +1043,15 @@ const UNDONE: &[Row] = &[
             ASKED_BESIDE_IT,
             TAKE_THEIRS,
             &[Press(keys::SAVE), Wait(AT_REST), Saved(N), Front(THEIRS)],
-            &[Press(keys::UNDO), Front(MINE), Shows(QUESTION)],
+            &[Press(keys::UNDO), Front(MINE), ShowsAnywhere(QUESTION)],
             &[Press(keys::SAVE), Wait(AT_REST), Saved(N)],
-            &[Shows(QUESTION), Quit, Start(Start::File), Wait(AT_REST)],
-            &[Front(MINE), Shows(QUESTION)],
+            &[
+                ShowsAnywhere(QUESTION),
+                Quit,
+                Start(Start::File),
+                Wait(AT_REST),
+            ],
+            &[Front(MINE), ShowsAnywhere(QUESTION)],
         ],
     },
     Row {
@@ -1001,10 +1063,13 @@ const UNDONE: &[Row] = &[
             &[Top("Alpha:"), Press(keys::SAVE), Wait(AT_REST), Saved(N)],
             &[HoursAgo(3), Writes(N, THEIR_ROOF), Stays("The long roof")],
             &[Wait(AT_REST), Front(THEIR_ROOF)],
-            &[PutAside(N, Why::GaveWay, "Alpha:"), Shows(LINE)],
+            &[PutAside(N, Why::GaveWay, "Alpha:"), ShowsAnywhere(LINE)],
             &[Press(keys::UNDO), Front(MINE), Press(keys::SAVE)],
             &[Wait(AT_REST), Saved(N), Front(MINE)],
-            &[PutAside(N, Why::Undone, "The long roof"), Shows(LINE)],
+            &[
+                PutAside(N, Why::Undone, "The long roof"),
+                ShowsAnywhere(LINE),
+            ],
             &[Press(keys::REDO), Front(THEIR_ROOF), Press(keys::SAVE)],
             &[Wait(AT_REST), Saved(N)],
         ],
@@ -1024,7 +1089,7 @@ const UNDONE: &[Row] = &[
             &[Stays("Written yesterday."), Stays("This too.")],
             &[Top("Alpha:"), HoursAgo(3), Writes(N, NOTE), Wait(AT_REST)],
             &[Front(MINE), Saved(N), ShowsNot(STRIP)],
-            &[PutAside(N, Why::GaveWay, "This too."), Shows(LINE)],
+            &[PutAside(N, Why::GaveWay, "This too."), ShowsAnywhere(LINE)],
             &[Press(keys::UNDO)],
             &[Front(note!(
                 "Alpha:The beam holds.",
@@ -1046,7 +1111,11 @@ const GONE: &[Row] = &[
         steps: &[
             OPEN,
             &[Stays("The roof stays."), Deletes(N), Wait(AT_REST)],
-            &[Shows(DELETED), NoFile(N), PutAside(N, Why::Deleted, NOTE)],
+            &[
+                ShowsAnywhere(DELETED),
+                NoFile(N),
+                PutAside(N, Why::Deleted, NOTE),
+            ],
             &[Front(NOTE)],
         ],
     },
@@ -1057,7 +1126,12 @@ const GONE: &[Row] = &[
         steps: &[
             OPEN,
             &[Deletes(N), Wait(AT_REST), Top("Alpha:"), Wait(AT_REST)],
-            &[Shows(STRIP), NoFile(N), Button("Keep it"), Wait(AT_REST)],
+            &[
+                ShowsAnywhere(STRIP),
+                NoFile(N),
+                Button("Keep it"),
+                Wait(AT_REST),
+            ],
             &[Saved(N), ShowsNot(STRIP), Bottom("Omega"), Wait(AT_REST)],
             &[Saved(N), Front(MINE_OMEGA), ShowsNot(STRIP)],
         ],
@@ -1068,7 +1142,12 @@ const GONE: &[Row] = &[
         saves: EACH,
         steps: &[
             OPEN,
-            &[Top("Alpha:"), Deletes(N), Wait(AT_REST), Shows(STRIP)],
+            &[
+                Top("Alpha:"),
+                Deletes(N),
+                Wait(AT_REST),
+                ShowsAnywhere(STRIP),
+            ],
             &[NoFile(N), Front(MINE), Button("Keep it"), Wait(AT_REST)],
             &[Saved(N), ShowsNot(STRIP)],
         ],
@@ -1122,9 +1201,13 @@ const GONE: &[Row] = &[
         saves: EACH,
         steps: &[
             OPEN,
-            &[Writes(N, "Shorter.\n"), Wait(AT_REST), Shows(LINE)],
+            &[Writes(N, "Shorter.\n"), Wait(AT_REST), ShowsAnywhere(LINE)],
             &[ShowsNot(DELETED), Deletes(N), Wait(AT_REST)],
-            &[Shows(DELETED), TellsOf(Why::Deleted), Press(keys::TAB)],
+            &[
+                ShowsAnywhere(DELETED),
+                TellsOf(Why::Deleted),
+                Press(keys::TAB),
+            ],
             &[Asks("deleted somewhere else"), Answer("Cancel")],
             &[Tabs(&[N]), NoFile(N), Front("Shorter.\n")],
             &[Press(keys::TAB), Answer("Keep it"), Wait(AT_REST)],
@@ -1172,7 +1255,7 @@ fn it_goes_and_comes_back(cx: &TestAppContext, is_typed: bool) {
                 steps.extend(goes);
                 let is_said = is_typed && how == "deleted for long";
                 steps.push(if is_said {
-                    Shows(STRIP)
+                    ShowsAnywhere(STRIP)
                 } else {
                     ShowsNot(STRIP)
                 });
@@ -1231,11 +1314,16 @@ const RENAMED: &[Row] = &[
         steps: &[
             OPEN,
             ASKED_BESIDE_IT,
-            &[Renames(N, NEW), Wait(4000), Shows(QUESTION), Saved(NEW)],
+            &[
+                Renames(N, NEW),
+                Wait(4000),
+                ShowsAnywhere(QUESTION),
+                Saved(NEW),
+            ],
             &[NoFile(N)],
             &[PutAside(NEW, Why::OtherVersion, "The long beam"), Quit],
             &[Start(Start::Folder), Open(NEW), Wait(AT_REST)],
-            &[Front(MINE), Shows(QUESTION)],
+            &[Front(MINE), ShowsAnywhere(QUESTION)],
             TAKE_THEIRS,
             &[Front(THEIRS), Press(keys::SAVE), Wait(AT_REST)],
             &[Saved(NEW), ShowsNot(QUESTION)],
@@ -1249,9 +1337,9 @@ const RENAMED: &[Row] = &[
             OPEN,
             &[Top("Alpha:"), Press(keys::SAVE), Wait(AT_REST)],
             &[Writes(N, NOTE), Wait(AT_REST)],
-            &[PutAside(N, Why::GaveWay, "Alpha:"), Shows(LINE)],
+            &[PutAside(N, Why::GaveWay, "Alpha:"), ShowsAnywhere(LINE)],
             &[Renames(N, NEW), Wait(4000)],
-            &[PutAside(NEW, Why::GaveWay, "Alpha:"), Shows(LINE)],
+            &[PutAside(NEW, Why::GaveWay, "Alpha:"), ShowsAnywhere(LINE)],
             &[NothingPutAside(N)],
         ],
     },
@@ -1272,7 +1360,7 @@ const RENAMED: &[Row] = &[
                 ),
             )],
             &[Stays("The long roof"), Wait(AT_REST), Wait(4000)],
-            &[Saved(NEW), Shows(QUESTION)],
+            &[Saved(NEW), ShowsAnywhere(QUESTION)],
             &[PutAside(NEW, Why::OtherVersion, "The long beam")],
             &[PutAside(NEW, Why::OtherVersion, "The long roof")],
         ],
@@ -1284,7 +1372,7 @@ const RENAMED: &[Row] = &[
         steps: &[
             OPEN,
             ASKED_BELOW,
-            &[Renames(N, NEW), Wait(4000), Shows(STRIP)],
+            &[Renames(N, NEW), Wait(4000), ShowsAnywhere(STRIP)],
             &[File(NEW, SHORT_THEIRS), NoFile(N), Button("Keep both")],
             &[Wait(AT_REST), Page(NEW, SHORT_BOTH), Saved(NEW)],
             &[ShowsNot(STRIP)],
@@ -1311,7 +1399,7 @@ const RENAMED: &[Row] = &[
             OPEN,
             ASKED_BESIDE_IT,
             &[Renames(N, NEW), Wait(4000), Renames(NEW, N), Wait(4000)],
-            &[Shows(QUESTION), Saved(N), Front(MINE)],
+            &[ShowsAnywhere(QUESTION), Saved(N), Front(MINE)],
             &[PutAside(N, Why::OtherVersion, "The long beam")],
         ],
     },
@@ -1335,10 +1423,10 @@ const RENAMED: &[Row] = &[
             OPEN,
             ASKED_BESIDE_IT,
             &[NewWindow(N), Wait(AT_REST), Renames(N, ASIDE), Wait(300)],
-            &[Renames(ASIDE, NEW), Wait(500), Shows(QUESTION)],
+            &[Renames(ASIDE, NEW), Wait(500), ShowsAnywhere(QUESTION)],
             &[PutAside(NEW, Why::OtherVersion, "The long beam")],
             &[Bottom("Omega"), Wait(AT_REST), Page(NEW, MINE_OMEGA)],
-            &[Saved(NEW), Shows(QUESTION), NothingPutAside(N)],
+            &[Saved(NEW), ShowsAnywhere(QUESTION), NothingPutAside(N)],
             &[PutAside(NEW, Why::OtherVersion, "The long beam")],
             &[NothingPutAside(ASIDE)],
         ],
@@ -1351,11 +1439,11 @@ const RENAMED: &[Row] = &[
             &[NoCapitals],
             OPEN,
             ASKED_BESIDE_IT,
-            &[Renames(N, CAPITALS), Wait(4000), Shows(QUESTION)],
+            &[Renames(N, CAPITALS), Wait(4000), ShowsAnywhere(QUESTION)],
             &[Page(CAPITALS, MINE)],
             &[PutAside(CAPITALS, Why::OtherVersion, "The long beam")],
             &[Quit, Start(Start::Folder), Open(CAPITALS), Wait(AT_REST)],
-            &[Page(CAPITALS, MINE), Shows(QUESTION)],
+            &[Page(CAPITALS, MINE), ShowsAnywhere(QUESTION)],
         ],
     },
     Row {
@@ -1490,7 +1578,7 @@ const SECOND_FILES: &[Row] = &[
         steps: &[
             OPEN,
             &[Writes(SECOND_FILE, THEIRS), Stays("The long beam")],
-            &[Wait(AT_REST), Shows(LINE)],
+            &[Wait(AT_REST), ShowsAnywhere(LINE)],
             &[PutAside(N, Why::SecondFile, "The long beam")],
             &[Deletes(SECOND_FILE), Wait(AT_REST)],
             &[PutAside(N, Why::SecondFile, "The long beam"), Front(NOTE)],
@@ -1503,7 +1591,7 @@ const SECOND_FILES: &[Row] = &[
         steps: &[
             &[Writes(SECOND_FILE, THEIRS)],
             OPEN,
-            &[Wait(AT_REST), TellsOf(Why::SecondFile), Shows(LINE)],
+            &[Wait(AT_REST), TellsOf(Why::SecondFile), ShowsAnywhere(LINE)],
             &[PutAside(N, Why::SecondFile, "The long beam")],
         ],
     },
@@ -1514,7 +1602,7 @@ const SECOND_FILES: &[Row] = &[
         steps: &[
             &[Writes(CONFLICTED_COPY, THEIRS)],
             OPEN,
-            &[Wait(AT_REST), TellsOf(Why::SecondFile), Shows(LINE)],
+            &[Wait(AT_REST), TellsOf(Why::SecondFile), ShowsAnywhere(LINE)],
             &[PutAside(N, Why::SecondFile, "The long beam")],
         ],
     },
@@ -1724,7 +1812,7 @@ mod a_note_takes_everything_along_to_a_new_name {
                         steps.push(Page(ASIDE, MINE));
                     }
                 } else if windows > 0 {
-                    steps.extend([Page(ASIDE, MINE), Shows(QUESTION)]);
+                    steps.extend([Page(ASIDE, MINE), ShowsAnywhere(QUESTION)]);
                 }
                 let name = format!("put aside, and a new file comes {when}, {windows} windows");
                 table.row(name, json!({ N: NOTE }), Saves::ByItself, &steps);

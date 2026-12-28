@@ -409,7 +409,7 @@ impl Store {
         let of_note = folder.join(OF_NOTE);
         if !home.displaced && !fs.is_file(&of_note).await {
             fs.create_private_dir(&folder).await?;
-            write_new(fs, &of_note, &serde_json::to_vec(&home)?).await?;
+            write_new(fs, &of_note, &home.record()?).await?;
         }
         Ok(folder)
     }

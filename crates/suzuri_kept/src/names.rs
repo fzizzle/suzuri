@@ -34,10 +34,18 @@ impl Home {
         self.folder.rsplit(' ').next().unwrap_or_default()
     }
 
+    pub(crate) fn record(&self) -> Result<Vec<u8>> {
+        // Preview c looks for versions in the folder derived from this path.
+        if *self == Self::first(&self.name) {
+            return Ok(self.name.as_os_str().as_encoded_bytes().to_vec());
+        }
+        Ok(serde_json::to_vec(self)?)
+    }
+
     async fn write(&self, fs: &dyn Fs, store: &Store) -> Result<()> {
         let folder = store.folder_of(self);
         fs.create_private_dir(&folder).await?;
-        write_flushed(fs, &folder.join(OF_NOTE), &serde_json::to_vec(self)?, true).await
+        write_flushed(fs, &folder.join(OF_NOTE), &self.record()?, true).await
     }
 }
 

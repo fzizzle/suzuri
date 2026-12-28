@@ -24,6 +24,17 @@ use std::ops::Range;
 /// - Empty blocks (`---\n---\n`) and blocks beginning with a blank line count
 ///   as properties, as on the drawn page.
 pub fn properties(note: &str) -> Option<Range<usize>> {
+    property_block(note).map(|block| block.range)
+}
+
+pub struct PropertyBlock {
+    pub range: Range<usize>,
+    pub body: Range<usize>,
+    pub toml: bool,
+}
+
+/// The bytes between the two matching delimiters, and the format they declare.
+pub fn property_block(note: &str) -> Option<PropertyBlock> {
     let start = if note.starts_with('\u{feff}') {
         '\u{feff}'.len_utf8()
     } else {
@@ -50,6 +61,7 @@ pub fn properties(note: &str) -> Option<Range<usize>> {
     }
     at += line_break_len(bytes, at)?;
 
+    let body = at;
     while at < bytes.len() {
         if bytes.get(at..at + 3) == Some(fence.as_slice()) {
             let mut close = at + 3;
@@ -57,7 +69,11 @@ pub fn properties(note: &str) -> Option<Range<usize>> {
                 close += 1;
             }
             if let Some(break_len) = line_break_len(bytes, close) {
-                return Some(start..close + break_len);
+                return Some(PropertyBlock {
+                    range: start..close + break_len,
+                    body: body..at,
+                    toml: fence == b"+++",
+                });
             }
         }
         while at < bytes.len() && !matches!(bytes[at], b'\n' | b'\r') {
