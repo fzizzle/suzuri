@@ -570,11 +570,17 @@ fn length_of_address(rest: &str) -> Option<usize> {
         .match_indices('\'')
         .find(|(at, _)| word[..*at].ends_with(['(', '[', '=', ',']));
     let word = quoted.map_or(word, |(at, _)| &word[..at]);
-    if let Some((folder, partial)) = word.split_once('/')
-        && letters(folder) > 3
-        && folder.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
+    if let Some((folder, partial)) = word.rsplit_once('/')
+        && (folder.starts_with(['/', '~'])
+            || folder.as_bytes().get(1) == Some(&b':')
+            || letters(folder) > 3)
+        && folder
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '/' | ':' | '~' | '.'))
         && !partial.is_empty()
-        && partial.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
+        && partial
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
         && let Some(after) = rest[word.len()..].strip_prefix(' ')
     {
         let end = after.find(|c: char| c.is_whitespace() || "<>\"`|*}".contains(c));
@@ -583,7 +589,9 @@ fn length_of_address(rest: &str) -> Option<usize> {
         if next.contains('/')
             && next.split('/').all(|part| {
                 !part.is_empty()
-                    && part.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
+                    && part
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
             })
             && is_file(next)
         {
