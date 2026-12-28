@@ -10186,6 +10186,19 @@ fn settle_mermaid(cx: &mut EditorTestContext) {
     cx.executor().run_until_parked();
 }
 
+fn zoom_mermaid(cx: &mut gpui::VisualTestContext, position: gpui::Point<gpui::Pixels>) {
+    cx.simulate_event(gpui::ScrollEvent {
+        position,
+        delta: gpui::ScrollDelta::Lines(gpui::point(0., 1.)),
+        modifiers: Modifiers {
+            platform: true,
+            ..Default::default()
+        },
+        touch_phase: gpui::TouchPhase::Moved,
+        source: Default::default(),
+    });
+}
+
 /// Live preview leaves in-place diagram zoom to the vendor `markdown` crate
 /// (#208): Cmd/Ctrl+scroll over a rendered diagram must reach its handler
 /// ahead of the editor's own scroll listener, and the zoom must survive the
@@ -10202,21 +10215,8 @@ async fn test_mermaid_zooms_in_place_with_modified_scroll(cx: &mut TestAppContex
     let scroll_before =
         cx.update_editor(|editor, window, cx| editor.snapshot(window, cx).scroll_position());
 
-    let zoom = |cx: &mut EditorTestContext| {
-        cx.cx.simulate_event(gpui::ScrollEvent {
-            position: before.center(),
-            delta: gpui::ScrollDelta::Lines(gpui::point(0., 1.)),
-            modifiers: Modifiers {
-                platform: true,
-                ..Default::default()
-            },
-            touch_phase: gpui::TouchPhase::Moved,
-            source: Default::default(),
-        });
-    };
-    editor::page_counts::take();
     for _ in 0..5 {
-        zoom(&mut cx);
+        zoom_mermaid(&mut cx.cx, before.center());
     }
     settle_mermaid(&mut cx);
 
@@ -10246,15 +10246,10 @@ async fn test_mermaid_zooms_in_place_with_modified_scroll(cx: &mut TestAppContex
         "an edit above the diagram must keep its zoom"
     );
 
-    zoom(&mut cx);
+    zoom_mermaid(&mut cx.cx, before.center());
     settle_mermaid(&mut cx);
     let larger = cx.cx.debug_bounds("mdlp-prose-block").expect("the diagram");
     assert!(larger.size.height > zoomed.size.height);
-    let counts = editor::page_counts::take();
-    assert!(
-        counts.values().all(|count| count.new_heights == 0),
-        "zoom changed the height during layout: {counts:?}"
-    );
 }
 
 #[gpui::test]

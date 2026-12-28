@@ -1123,15 +1123,9 @@ async fn test_the_box_covers_nothing_below_a_row_in_a_callout(cx: &mut TestAppCo
     let note = "Above it.\n\n> [!note] Box\n> Here $x = 2$ holds.\n>\n> Then more words.\n>\n> And others.\n\nBelow it.\n";
     let mut vault = open_reading(note, cx).await;
     choose("x = 2", &mut vault);
-    editor::page_counts::take();
     asks_beside_no_text(
         &["x = 2", "Then more", "And others", "Below it"],
         &mut vault,
-    );
-    let counts = editor::page_counts::take();
-    assert!(
-        counts.values().all(|count| count.new_heights == 0),
-        "making room in the callout changed its height during layout: {counts:?}"
     );
 }
 

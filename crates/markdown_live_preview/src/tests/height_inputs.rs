@@ -5,7 +5,25 @@ use super::reading_behaviour::{frames, read, switch};
 use super::*;
 use editor::display_map::{Block, BlockContext, EditorMargins};
 use gpui::{AvailableSpace, Pixels, Render, VisualTestContext, div, point, px, size};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+const KINDS: [&str; 15] = [
+    "Markdown",
+    "Mermaid",
+    "PDF",
+    "SVG",
+    "callout",
+    "editable formula",
+    "embed",
+    "formula",
+    "image",
+    "properties",
+    "quote",
+    "references",
+    "rule",
+    "slider",
+    "table",
+];
 
 fn name(block: &AppliedBlock) -> &'static str {
     match &block.kind {
@@ -128,16 +146,10 @@ fn measure_at(vault: &mut Vault, scroll: f64) -> (f64, BTreeMap<&'static str, [P
     (actual, measure(&vault.editor, vault.cx))
 }
 
-#[gpui::test]
-async fn a_height_depends_only_on_its_inputs(cx: &mut TestAppContext) {
+async fn blocks<'a>(cx: &'a mut TestAppContext, container: &str, tail: &str) -> Vault<'a> {
     let svg = crate::tests::frames_page::svg(r#"<circle r="30" cx="70" cy="50"/>"#);
-    let note = format!(
-        r#"---
-title: A trial
-csl: apa
----
-
-# Text
+    let body = format!(
+        r#"# Text
 
 Compare [@force].
 
@@ -171,16 +183,29 @@ A --> B
 
 ![[Inside]]
 
-> [!note] Keep
+> [!note]+ Keep
 > One paragraph.
 
 $$\frac{{x}}{{y}}$$
 
-## References
-
-{}"#,
-        "More words.\n".repeat(90)
+## References"#,
     );
+    let mut note = "---\ntitle: A trial\ncsl: apa\n---\n\n".to_owned();
+    match container {
+        "note" => note.push_str(&body),
+        "quote" | "callout" => {
+            note.push_str("Start.\n\n");
+            if container == "callout" {
+                note.push_str("> [!note] Outer\n");
+            }
+            for line in body.lines() {
+                note.push_str(&format!("> {line}\n"));
+            }
+        }
+        _ => unreachable!(),
+    }
+    note.push_str("\n\n");
+    note.push_str(tail);
     let diagram = crate::tests::slider_page::five("load");
     let pdf = crate::tests::pdf_page::sheet(&[(200, 150)]);
     let files = [
@@ -194,7 +219,12 @@ $$\frac{{x}}{{y}}$$
             "@book{force, title={Forces}, date={2001}, publisher={Press}}",
         ),
     ];
-    let mut vault = read(cx, &files, "Blocks.md").await;
+    read(cx, &files, "Blocks.md").await
+}
+
+#[gpui::test]
+async fn a_height_depends_only_on_its_inputs(cx: &mut TestAppContext) {
+    let mut vault = blocks(cx, "note", &"More words.\n".repeat(90)).await;
     vault.cx.update(|_, cx| {
         SettingsStore::update_global(cx, |store, cx| {
             store.update_user_settings(cx, |settings| {
@@ -229,26 +259,7 @@ $$\frac{{x}}{{y}}$$
         let (top, first) = measure_at(&mut vault, 0.);
         let (away, second) = measure_at(&mut vault, 18.);
         assert_ne!(top, away);
-        assert_eq!(
-            first.keys().copied().collect::<Vec<_>>(),
-            [
-                "Markdown",
-                "Mermaid",
-                "PDF",
-                "SVG",
-                "callout",
-                "editable formula",
-                "embed",
-                "formula",
-                "image",
-                "properties",
-                "quote",
-                "references",
-                "rule",
-                "slider",
-                "table",
-            ]
-        );
+        assert_eq!(first.keys().copied().collect::<Vec<_>>(), KINDS);
         assert_eq!(first.len(), second.len());
         for (kind, heights) in first {
             let other = second[kind];
@@ -258,4 +269,136 @@ $$\frac{{x}}{{y}}$$
         }
     }
     assert!(differences.is_empty(), "{}", differences.join("\n"));
+}
+
+/// Watch the change and one extra frame after the app has stopped asking for them.
+fn at_rest(vault: &mut Vault, after: &str) {
+    frames(vault);
+    let during = editor::page_counts::take();
+    vault.cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let rest = editor::page_counts::take();
+    assert!(rest.contains_key(&vault.editor.entity_id()));
+    assert!(
+        during.values().all(|count| count.new_heights == 0)
+            && rest
+                .values()
+                .all(|count| count.new_heights == 0 && count.layouts == 1),
+        "after {after}, during the change: {during:?}, at rest: {rest:?}"
+    );
+}
+
+async fn check_page(cx: &mut TestAppContext, container: &str) {
+    editor::page_counts::take();
+    let mut vault = blocks(cx, container, super::book::EXERCISE).await;
+    // Keep every kind on screen, including the labelled steps beside their reasons.
+    vault.cx.simulate_resize(size(px(800.), px(9000.)));
+    at_rest(&mut vault, "opening");
+    let (editor, at) = vault.cx.update(|_, cx| {
+        let snapshot = vault.editor.read(cx).buffer().read(cx).snapshot(cx);
+        let at = snapshot.text().find("Compare [").unwrap();
+        let at = snapshot.anchor_after(MultiBufferOffset(at));
+        crate::page::drawn_in(&vault.editor, at, cx)
+    });
+    assert_eq!(editor == vault.editor, container == "note");
+    let kinds = editor.read_with(vault.cx, |editor, _| {
+        editor
+            .addon::<LivePreviewAddon>()
+            .unwrap()
+            .applied_blocks
+            .iter()
+            .map(name)
+            .collect::<BTreeSet<_>>()
+    });
+    // Only the note has properties. A body starting with dashes has a rule.
+    let mut expected = BTreeSet::from(KINDS);
+    if container != "note" {
+        expected.remove("properties");
+    }
+    assert_eq!(kinds, expected, "{container}");
+
+    for (after, folded) in [("folding", true), ("unfolding", false)] {
+        let title = vault
+            .cx
+            .debug_bounds("mdlp-callout-title-Keep")
+            .expect("a foldable box");
+        vault.cx.simulate_click(title.center(), Modifiers::none());
+        at_rest(&mut vault, after);
+        assert!(editor.read_with(vault.cx, |editor, _| {
+            editor
+                .addon::<LivePreviewAddon>()
+                .unwrap()
+                .applied_blocks
+                .iter()
+                .any(|block| name(block) == "callout" && block.collapsed == folded)
+        }));
+    }
+    for (after, gap) in [("opening a gap", Some((at, 2.5))), ("closing a gap", None)] {
+        editor.update(vault.cx, |editor, cx| editor.set_opening(gap, cx));
+        at_rest(&mut vault, after);
+    }
+    let before = super::book::place_of(&mut vault, "A --> B");
+    zoom_mermaid(vault.cx, before.center());
+    at_rest(&mut vault, "zooming");
+    assert!(super::book::place_of(&mut vault, "A --> B").size.height > before.size.height);
+
+    vault.editor.update_in(vault.cx, |editor, window, cx| {
+        let p = Point::new(5, 2);
+        editor.change_selections(
+            editor::SelectionEffects::no_scroll(),
+            window,
+            cx,
+            |selections| {
+                selections.select_ranges([p..p]);
+            },
+        );
+        editor.handle_input("x", window, cx);
+    });
+    at_rest(&mut vault, "typing");
+    for (after, covered) in [("covering", true), ("uncovering", false)] {
+        vault.cx.dispatch_action(ToggleSheet);
+        at_rest(&mut vault, after);
+        assert_eq!(
+            vault.editor.read_with(vault.cx, |editor, _| editor
+                .addon::<LivePreviewAddon>()
+                .unwrap()
+                .sheet
+                .is_some()),
+            covered
+        );
+    }
+    switch(&mut vault);
+    at_rest(&mut vault, "reading");
+    let steps = vault
+        .editor
+        .read_with(vault.cx, crate::reading::book::testing::steps);
+    assert!(steps.iter().any(|step| step.form == "beside"), "{steps:?}");
+    vault.cx.simulate_resize(size(px(665.), px(9000.)));
+    at_rest(&mut vault, "a new width");
+    switch(&mut vault);
+    at_rest(&mut vault, "writing");
+    let text_size = |vault: &mut Vault| {
+        vault.editor.update_in(vault.cx, |editor, window, cx| {
+            editor.style(cx).text.font_size.to_pixels(window.rem_size())
+        })
+    };
+    let before = text_size(&mut vault);
+    vault.cx.update(|_, cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.theme.buffer_font_size = Some(20.0.into());
+            });
+        });
+    });
+    at_rest(&mut vault, "a new text size");
+    assert_ne!(before, text_size(&mut vault));
+}
+
+#[gpui::test]
+async fn a_page_at_rest_corrects_no_height(cx: &mut TestAppContext) {
+    for container in ["note", "quote", "callout"] {
+        check_page(&mut cx.clone(), container).await;
+    }
 }
