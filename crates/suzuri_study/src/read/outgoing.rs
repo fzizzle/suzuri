@@ -570,6 +570,26 @@ fn length_of_address(rest: &str) -> Option<usize> {
         .match_indices('\'')
         .find(|(at, _)| word[..*at].ends_with(['(', '[', '=', ',']));
     let word = quoted.map_or(word, |(at, _)| &word[..at]);
+    if let Some((folder, partial)) = word.split_once('/')
+        && letters(folder) > 3
+        && folder.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
+        && !partial.is_empty()
+        && partial.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
+        && let Some(after) = rest[word.len()..].strip_prefix(' ')
+    {
+        let end = after.find(|c: char| c.is_whitespace() || "<>\"`|*}".contains(c));
+        let next = &after[..end.unwrap_or(after.len())];
+        let next = next.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '\'']);
+        if next.contains('/')
+            && next.split('/').all(|part| {
+                !part.is_empty()
+                    && part.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
+            })
+            && is_file(next)
+        {
+            return Some(word.len() + 1 + next.len());
+        }
+    }
     let word = word.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '\'']);
     let scheme = word.find(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '+' | '-' | '.'));
     let is_address = word.starts_with("./") || word.starts_with("../")
@@ -1048,6 +1068,15 @@ After. %%secret%%";
         let expected = "Read , then go 24/12/2025 at 5 km/h.\nNext line.";
         assert_eq!(for_talk(note), expected);
         assert_eq!(asked(note), expected);
+        for text in [
+            "At 5 km/h then notes/barrel.pdf, continue.",
+            "On 24/12/2025 then notes/barrel.pdf, continue.",
+            "Folder/my ordinary words precede notes/barrel.pdf, continue.",
+        ] {
+            let expected = text.replace("notes/barrel.pdf", "");
+            assert_eq!(for_talk(text), expected, "{text}");
+            assert_eq!(asked(text), expected, "{text}");
+        }
     }
 
     #[test]
