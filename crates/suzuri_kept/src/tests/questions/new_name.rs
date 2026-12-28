@@ -1160,6 +1160,7 @@ async fn the_history_follows_the_file(cx: &mut TestAppContext) {
         "roundtrip",
         "swap",
         "opening",
+        "new at old name",
         "chain",
         "early",
         "sync",
@@ -1169,6 +1170,8 @@ async fn the_history_follows_the_file(cx: &mut TestAppContext) {
         for windows in 0..=2 {
             let fs = disk(cx, OLD).await;
             let mut one = Thing::new("kiln", a, &fs, &cx.executor()).await;
+            let new = how == "new at old name";
+            let opening = new || how == "opening";
             let swap = matches!(how, "swap" | "opening");
             let linked = swap || how == "chain";
             let two = if linked {
@@ -1181,7 +1184,7 @@ async fn the_history_follows_the_file(cx: &mut TestAppContext) {
                 let pages = (0..windows)
                     .map(|_| {
                         let p = cx.new(|_| ());
-                        if how != "opening" {
+                        if !opening {
                             KeptVersions::observe(&p, a.into(), cx);
                         }
                         p
@@ -1219,6 +1222,9 @@ async fn the_history_follows_the_file(cx: &mut TestAppContext) {
             if swap {
                 fs.rename(c, a, Default::default()).await.unwrap();
             }
+            if new {
+                fs.insert_file(a, OLD.as_bytes().to_vec()).await;
+            }
             if how == "early" {
                 let fresh = Store::new(STORE.into());
                 fresh
@@ -1242,10 +1248,10 @@ async fn the_history_follows_the_file(cx: &mut TestAppContext) {
                 _ => to,
             };
             let writer = keeper.read_with(cx, |v, _| v.store.naming.clone());
-            let held = (how == "opening").then(|| writer.try_lock().unwrap());
+            let held = opening.then(|| writer.try_lock().unwrap());
             cx.update(|cx| {
                 if held.is_some() {
-                    // The page read A just before the swap, but is still looking up its history.
+                    // The page read A just before the swap, or its replacement before the news.
                     for page in &pages {
                         KeptVersions::observe(page, a.into(), cx);
                     }
@@ -1297,9 +1303,10 @@ async fn the_history_follows_the_file(cx: &mut TestAppContext) {
             if let Some(two) = two {
                 assert!(two.faults(other, &fs).await.is_empty(), "{how} {windows}");
             }
+            let on_page = if new { a } else { end };
             for p in pages {
                 let check = keeper.update(cx, |v, cx| {
-                    v.for_save(p.entity_id().as_u64(), end.into(), false, cx)
+                    v.for_save(p.entity_id().as_u64(), on_page.into(), false, cx)
                 });
                 assert!(check.await.unwrap().1, "{how} {windows}");
             }

@@ -9,13 +9,11 @@ use collections::HashSet;
 use fs::{FileLock, FileLockKind, Fs};
 use futures::lock::MutexGuard;
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering::Relaxed},
-    },
+    sync::Arc,
 };
 use uuid::Uuid;
 
@@ -209,7 +207,7 @@ impl Store {
 
     /// A sync can replace the file. Only suspect a different note when the old
     /// file itself survives under another note name, with the text we last saw.
-    async fn moved_away(&self, fs: &dyn Fs, home: &Home) -> Result<bool> {
+    pub(super) async fn moved_away(&self, fs: &dyn Fs, home: &Home) -> Result<bool> {
         let name = &home.name;
         let id = self.inode(fs, home).await?;
         if id == 0 || fs.metadata(name).await?.is_none_or(|m| m.inode == id) {
@@ -228,17 +226,14 @@ impl Store {
         Ok(false)
     }
 
-    pub(super) async fn on_open(&self, fs: &dyn Fs, note: &Path, now: &Self) -> Result<Vec<Home>> {
+    pub(super) fn moving(&self, name: &Path) -> bool {
+        let pending = &self.names.lock().pending;
+        pending.iter().any(|b| b.1.iter().any(|r| r.0 == name))
+    }
+
+    pub(super) async fn on_open(&self, fs: &dyn Fs, note: &Path) -> Result<Vec<Home>> {
         let homes = self.homes(fs, note).await?;
-        // The file may have moved while its page was still opening.
-        let moving = || {
-            let names = now.names.lock();
-            names
-                .pending
-                .iter()
-                .any(|b| b.1.iter().any(|r| r.0 == note))
-        };
-        if fs.is_file(note).await && self.moved_away(fs, &homes[0]).await? && !moving() {
+        if fs.is_file(note).await && self.moved_away(fs, &homes[0]).await? {
             self.fresh(fs, note).await?;
             return self.homes(fs, note).await;
         }
@@ -394,15 +389,18 @@ impl Store {
 
     pub(crate) async fn fresh(&self, fs: &dyn Fs, name: &Path) -> Result<Vec<Kept>> {
         fs.create_private_dir(&self.folder).await?;
-        let _lock = fs
-            .try_lock_file(&self.folder.join(".naming"), FileLockKind::Exclusive)
-            .await?
-            .context("Names busy")?;
+        let path = self.folder.join(".naming");
+        let lock = fs.try_lock_file(&path, FileLockKind::Exclusive).await?;
+        if self.moving(name) {
+            return Ok(vec![]);
+        }
+        let _lock = lock.context("Names busy")?;
         let mut data = self.disk(fs).await?;
         let table = Arc::make_mut(&mut data);
         let left = Self::at(&table.homes, name).remove(0);
         if fs.is_file(name).await && !self.moved_away(fs, &left).await?
             || !self.known(fs, &left).await
+            || self.moving(name)
         {
             return Ok(vec![]);
         }
