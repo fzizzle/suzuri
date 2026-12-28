@@ -313,17 +313,25 @@ async fn a_drag_outlives_its_drawing(cx: &mut TestAppContext) {
 async fn escape_after_an_outside_edit_keeps_the_page_still(cx: &mut TestAppContext) {
     init(false, cx);
     let mut faults = Vec::new();
-    let tail = "\n\nLine.".repeat(80);
+    let long = "\n\nLine.".repeat(80);
+    let tail = long.as_str();
     let replaced = TABLE.replace("Top.", "![Other](b.png)");
-    for (control, note, changed, type_first) in [
-        (Picture, IMAGE, IMAGE.replace("Top.\n\n", ""), true),
-        (CellPress, TABLE, replaced.clone(), true),
-        (CellPress, TABLE, replaced, false),
+    for (control, note, changed, type_first, tail) in [
+        (Picture, IMAGE, IMAGE.replace("Top.\n\n", ""), true, tail),
+        (CellPress, TABLE, replaced.clone(), true, tail),
+        (CellPress, TABLE, replaced, false, tail),
+        (
+            Picture,
+            "Top.\n\n![Plot](a.png)",
+            "![Plot](a.png)".into(),
+            true,
+            "",
+        ),
     ] {
         let mut desk = open_note(&format!("{note}{tail}"), cx, Desk::settle).await;
         desk.select(&[3..3]);
         let at = try_control(control, &mut desk).unwrap();
-        let changed = changed + &tail;
+        let changed = changed + tail;
         desk.comes_in(&changed).await;
         desk.settle(400);
         let before = desk.seen();
@@ -348,7 +356,9 @@ async fn escape_after_an_outside_edit_keeps_the_page_still(cx: &mut TestAppConte
             desk.one_key("q");
             desk.settle(500);
             let typed = desk.seen();
-            if typed.text != format!("{expected}q") || typed.scroll <= after.scroll {
+            if typed.text != format!("{expected}q")
+                || !tail.is_empty() && typed.scroll <= after.scroll
+            {
                 faults.push(format!(
                     "{control:?} typed at {:?}, scroll {}",
                     typed.selections, typed.scroll
@@ -360,7 +370,7 @@ async fn escape_after_an_outside_edit_keeps_the_page_still(cx: &mut TestAppConte
         desk.one_key("backspace");
         if desk.look().text != expected {
             faults.push(format!(
-                "{control:?} Backspace failed after typing={type_first}"
+                "{control:?} Backspace failed after typing={type_first}, end={end}"
             ));
         }
         desk.cx.update(|window, _| window.remove_window());

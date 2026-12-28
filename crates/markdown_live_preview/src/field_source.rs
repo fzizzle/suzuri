@@ -416,7 +416,7 @@ pub(super) fn put_beside(
         && editor.addon::<LivePreviewAddon>().is_some_and(|addon| {
             addon.applied_blocks.iter().any(|block| {
                 !block.below
-                    && block.kind.stays_drawn_when_selected()
+                    && crate::beside::has_ends_of_its_own(&block.kind)
                     && block.range.end.to_point(&snapshot) == end
             })
         });
