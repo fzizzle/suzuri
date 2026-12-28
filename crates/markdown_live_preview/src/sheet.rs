@@ -620,7 +620,7 @@ fn set_sheet(
     };
     let is_laid = sheet.is_some();
     addon.sheet = sheet;
-    addon.sheet_stopped = false;
+    addon.sheet_stopped = None;
     if !is_laid {
         addon.sheet_hint = None;
     }
@@ -1200,6 +1200,16 @@ fn follow_selections(
         });
     if !jumped {
         keep_selections_before(editor, from.0, window, cx);
+        let at = editor
+            .selections
+            .newest_anchor()
+            .head()
+            .to_offset(&snapshot);
+        if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+            addon
+                .sheet_stopped
+                .take_if(|stopped| stopped.to_offset(&snapshot) != at);
+        }
     } else if stops {
         // Before the first row of a derivation that is still to come.
         let edge = if covered_rows.is_empty() {
@@ -1209,8 +1219,9 @@ fn follow_selections(
         };
         keep_selections_before(editor, edge, window, cx);
         editor.request_autoscroll(Autoscroll::center(), cx);
+        let at = editor.selections.newest_anchor().head();
         if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-            addon.sheet_stopped = true;
+            addon.sheet_stopped = Some(at);
             addon.sheet_hint.get_or_insert_default();
         }
     }

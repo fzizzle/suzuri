@@ -1040,6 +1040,11 @@ async fn a_jump_under_the_sheet_stops_at_its_edge(cx: &mut TestAppContext) {
             {
                 failed.push((reading, jump, now, row, edge, is_said));
             }
+            // The words are about that jump, and not about a place in sight.
+            put_cursor_at(&mut vault, read);
+            if vault.cx.debug_bounds("sheet-stopped").is_some() {
+                failed.push((reading, jump, first_covered(&mut vault), row, edge, true));
+            }
             active(&mut vault).update_in(vault.cx, |note, window, cx| {
                 crate::sheet::lift_sheet(note, window, cx);
             });

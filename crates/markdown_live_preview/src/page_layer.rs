@@ -1006,7 +1006,7 @@ fn sheet_hint(editor: &Entity<Editor>, window: &Window, cx: &App) -> gpui::Div {
             editor
                 .read(cx)
                 .addon::<LivePreviewAddon>()
-                .is_some_and(|addon| addon.sheet_stopped),
+                .is_some_and(|addon| addon.sheet_stopped.is_some()),
             |row| {
                 row.child(
                     div()

@@ -731,7 +731,7 @@ fn attach_live_preview(
         other_views: Default::default(),
         sheet: None,
         sheet_hint: None,
-        sheet_stopped: false,
+        sheet_stopped: None,
         sheet_aside: None,
         sheet_text: None,
         restoring_sheet: None,
@@ -952,8 +952,9 @@ struct LivePreviewAddon {
     /// piece. See [`sheet::lay_sheet`].
     sheet: Option<Sheet>,
     sheet_hint: Option<std::cell::Cell<gpui::Pixels>>,
-    /// A jump stopped at the edge of the sheet, which the hint under it says.
-    sheet_stopped: bool,
+    /// Where a jump stopped at the edge of the sheet. The hint under it says so while the cursor
+    /// is there.
+    sheet_stopped: Option<Anchor>,
     /// The reader's sheet while another covers the note. See [`sheet::put_sheet_aside`].
     sheet_aside: Option<Sheet>,
     /// The text that the boundary of the sheet, laid or aside, was last found in.
