@@ -296,10 +296,9 @@ fn find_callouts(note: &str, blocks: &mut [Block]) {
             .iter()
             .fold(block.depth, |depth, line| depth.min(unquoted(line).0));
         around.retain(|&title| blocks[title].depth <= depth);
-        let is_deeper = around
-            .last()
-            .is_none_or(|&title| blocks[title].depth < block.depth);
-        if is_deeper && block.kind == Kind::Title {
+        // Only the first line of a quote can be the title of a callout.
+        let over = index.checked_sub(1).map_or(0, |over| blocks[over].depth);
+        if depth.min(over) < block.depth && block.kind == Kind::Title {
             around.push(index);
         }
         blocks[index].callouts = around.clone();
@@ -439,14 +438,15 @@ mod tests {
 
     #[test]
     fn test_blocks_know_the_callout_they_are_in() {
-        let note = "One.\n\n> [!note]- A title\n> Two.\n>\n> $$x$$\n>\n> > [!tip] Inner\n> > Three.\n> Four.\n\n> [!tip]\n> Five.\n\n> A quote.\n";
+        let note = "One.\n\n> [!note]- A title\n> Two.\n>\n> $$x$$\n>\n> > [!tip] Inner\n> > Three.\n> Four.\n\n> [!tip]\n> Five.\n> > Quoted.\n> > [!note] Text\n\n> A quote.\n> [!note] Text\n";
         let blocks = Blocks::read(note);
         let callouts = blocks.all.iter().map(|block| block.callouts.as_slice());
         let [none, outer, inner, other]: [&[usize]; 4] = [&[], &[1], &[1, 4], &[7]];
         assert_eq!(
             callouts.collect::<Vec<_>>(),
             [
-                none, outer, outer, outer, inner, inner, outer, other, other, none
+                none, outer, outer, outer, inner, inner, outer, other, other, other, other, none,
+                none
             ]
         );
         assert_eq!(blocks.all[1].title(), Some(("note", "A title")));

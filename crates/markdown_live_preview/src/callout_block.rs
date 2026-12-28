@@ -532,12 +532,15 @@ impl CalloutBodyEditor {
             ..look.text_style(cx)
         };
         let column = column::of_body(&outer_editor, cx);
+        // A plain quote is no box, and hands on what it hears.
+        let is_box = self.body.state.lock().parent.is_callout();
         let excerpt = outer_editor
             .upgrade()
-            .and_then(|outer| outer.read(cx).addon::<LivePreviewAddon>()?.excerpt);
+            .and_then(|outer| outer.read(cx).addon::<LivePreviewAddon>()?.excerpt)
+            .map(|excerpt| if is_box { excerpt.within() } else { excerpt });
         editor.update(cx, |editor, cx| {
             if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-                addon.excerpt = excerpt.map(Excerpt::within);
+                addon.excerpt = excerpt;
             }
             editor.set_text_style_refinement(text_style);
             editor.set_page_column(column, cx);

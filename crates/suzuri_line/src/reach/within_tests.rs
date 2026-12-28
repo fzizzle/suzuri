@@ -1233,6 +1233,29 @@ async fn the_boxes_that_end_with_the_line_close_under_it(cx: &mut TestAppContext
     .await;
 }
 
+/// A plain quote is no box, and changes nothing about the boxes in it.
+#[gpui::test]
+async fn a_box_in_a_plain_quote_stays_one_box_around_the_line(cx: &mut TestAppContext) {
+    let note = "# Exercise 3\n\nThe sheet is [[Kilns.pdf#page=2|sheet 4]].\n\n> Quoted.\n>\n> > [!note] Inner\n> > Before.\n> >\n> > The line itself.\n> >\n> > After.\n>\n> Quoted too.\n\n> [!hint]- Out\n> Kept.\n";
+    let mut desk = Desk::new(note, &all_files(), 1280., cx).await;
+    desk.rest_at("The line itself");
+    let line = desk.line();
+    let out = desk.bounds("mdlp-callout-title-Out");
+    assert!(desk.hold_for_the_sheet());
+    // Untitled, it would be named after its kind.
+    assert!(
+        desk.cx.debug_bounds("mdlp-callout-title-Note").is_none(),
+        "the box begins again below the line"
+    );
+    let gap = out.center().y - line.center().y;
+    let mark = desk.bounds("within-reach-mark");
+    let seen = desk.bounds("mdlp-callout-title-Out").center().y - mark.center().y;
+    assert!(
+        (seen - gap).abs() < px(1.),
+        "line to the box below {gap} on the page, {seen} beside the sheet"
+    );
+}
+
 #[gpui::test]
 async fn the_title_keeps_its_gap_above_the_first_line(cx: &mut TestAppContext) {
     beside_a_folded_hint("> The line itself.\n>\n> After it.", cx).await;
