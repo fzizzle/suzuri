@@ -1,14 +1,11 @@
 //! Where the text of a note is on the screen, through the callouts that draw a part of it, and
 //! the way to keep it there while everything around it is drawn anew.
 
-use std::{
-    ops::Range,
-    time::{Duration, Instant},
-};
+use std::ops::Range;
 
 use editor::{
-    DisplayPoint, Editor,
-    display_map::{BlockId, DisplayRow, DisplaySnapshot},
+    DisplayPoint, Editor, RowExt as _,
+    display_map::{BlockId, DisplayRow, DisplaySnapshot, ToDisplayPoint as _},
 };
 use gpui::{App, Context, Entity, EntityId, Pixels, WeakEntity, Window, WindowId, px};
 use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
@@ -32,13 +29,6 @@ use crate::{
 
 /// How long the place is kept that a page is held at.
 const FRAMES_HELD: usize = 5;
-
-/// A note that is being opened has to be parsed first, and the pictures in it are read from the
-/// disk, which can take a while after everything else has come to rest. It is looked after for
-/// this long, or until the student does something in it.
-const TIME_TO_OPEN: Duration = Duration::from_secs(4);
-/// Until then the cursor is put to its own place too.
-const TIME_TO_PUT_CURSOR: Duration = Duration::from_secs(1);
 
 /// A text on the screen.
 #[derive(Clone)]
@@ -160,7 +150,7 @@ fn hold(place: Place, editor: &mut Editor, window: &Window, cx: &mut Context<Edi
 fn held_in(note: &Editor) -> Option<WindowId> {
     let reading = &note.addon::<LivePreviewAddon>()?.reading;
     let is_moving = reading.glide.is_some() || reading.edge.travel.purpose().is_some();
-    let is_held = note.opened_text().is_some() || note.holds_line();
+    let is_held = note.has_opening_hold() || note.holds_line();
     let stands = is_reading(note) && !is_moving && !is_held;
     reading.window.filter(|_| stands)
 }
@@ -460,124 +450,36 @@ pub(crate) fn first_text_on_screen(
     (place.widget_top.is_some() || is_reading(editor)).then_some((place.text, place.y))
 }
 
-/// A note that was opened at a place in it, until that is found.
-pub(super) struct Opening {
-    since: Instant,
-    /// As it was in the last layout.
-    cursor: Option<Range<Anchor>>,
-}
-
-/// Shows the text a note is opened at where it was on the screen. The editor sees to that for its
-/// own lines, not for those that a callout draws.
-pub(crate) fn settle_opened_place(editor: &mut Editor, _: &mut Window, cx: &mut Context<Editor>) {
-    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-        addon.reading.opening = Some(Opening {
-            since: cx.background_executor().now(),
-            cursor: None,
-        });
-    }
-}
-
-pub(super) fn go_on_opening(editor: &Entity<Editor>, window: &mut Window, cx: &mut App) {
-    let is_opening = editor
-        .read(cx)
-        .addon::<LivePreviewAddon>()
-        .is_some_and(|addon| addon.reading.opening.is_some());
-    if !is_opening {
-        return;
-    }
-    editor.update(cx, |editor, cx| {
-        let opening = editor
-            .addon_mut::<LivePreviewAddon>()
-            .and_then(|addon| addon.reading.opening.take());
-        let Some(Opening { since, cursor }) = opening else {
-            return;
-        };
-        let elapsed = cx
-            .background_executor()
-            .now()
-            .saturating_duration_since(since);
-        let cursor_now = editor.selections.newest_anchor().range();
-        // What a click opens is not to move away from the pointer.
-        let is_moved = cursor.is_some_and(|cursor| cursor != cursor_now);
-        if elapsed >= TIME_TO_OPEN || (is_moved && elapsed >= TIME_TO_PUT_CURSOR) {
-            return;
-        }
-        match opened_text_on_screen(editor, window, cx) {
-            OpenedText::OffBy(distance) if distance.abs() > px(1.) => {
-                let lines = distance / line_height(editor, window, cx);
-                editor.correct_opened_place(f64::from(lines), window, cx);
-            }
-            OpenedText::OffBy(_) | OpenedText::NotDrawn => {}
-            OpenedText::Settled => return,
-        }
-        if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-            addon.reading.opening = Some(Opening {
-                since,
-                cursor: Some(cursor_now),
-            });
-        }
-    });
-}
-
-enum OpenedText {
-    NotDrawn,
-    OffBy(Pixels),
-    /// Somebody has moved the page, or the editor has the text where it belongs.
-    Settled,
-}
-
-fn opened_text_on_screen(
-    editor: &mut Editor,
+/// Walk the boxes measured by P2, even before any of them has a hitbox.
+pub(crate) fn measured_text(
+    addon: &LivePreviewAddon,
+    text: Anchor,
+    map: &DisplaySnapshot,
+    height: Pixels,
     window: &Window,
-    cx: &mut Context<Editor>,
-) -> OpenedText {
-    let (Some(opened), Some(addon)) = (editor.opened_text(), editor.addon::<LivePreviewAddon>())
-    else {
-        return OpenedText::Settled;
-    };
-    let is_parsed = addon.markers.is_some()
-        || editor
-            .buffer()
-            .read(cx)
-            .as_singleton()
-            .is_some_and(|buffer| {
-                let buffer = buffer.read(cx);
-                buffer.language().is_some() && !buffer.is_parsing()
-            });
-    let Some(bounds) = editor.last_bounds().copied().filter(|_| is_parsed) else {
-        return OpenedText::NotDrawn;
-    };
-
-    let snapshot = editor.buffer().read(cx).snapshot(cx);
-    let position = opened.text.to_point(&snapshot);
-    if let Some(widget) = widget_at(addon, position, &snapshot) {
-        let start = widget.range.start.to_offset(&snapshot);
-        let Some((parent, body)) = addon.callout_bodies.iter().find_map(|body| {
-            let state = body.state.lock();
-            (state.parent.range.start.to_offset(&snapshot) == start)
-                .then(|| (state.parent.clone(), state.editor.clone()))
-        }) else {
-            return OpenedText::Settled;
-        };
-        let has_text = !widget.collapsed
-            && !matches!(parent.mapping, BodyMapping::Embed)
-            && position_in(&parent, position, &snapshot).is_some();
-        if !has_text {
-            return OpenedText::Settled;
-        }
-        if body.is_none_or(|body| body.read(cx).last_bounds().is_none()) {
-            return OpenedText::NotDrawn;
-        }
-    } else if opened.is_top_line {
-        return OpenedText::Settled;
-    }
-
-    let target = bounds.top() + line_height(editor, window, cx) * opened.lines as f32;
-    match screen_y(editor, opened.text, window, cx) {
-        Some(y) => OpenedText::OffBy(y.start - target),
-        None => OpenedText::NotDrawn,
-    }
+    cx: &mut App,
+) -> Option<Range<f64>> {
+    let snapshot = map.buffer_snapshot();
+    let position = text.to_point(snapshot);
+    let block = widget_at(addon, position, snapshot)?;
+    let (body, inset) = addon.heights.body(block.block_id)?;
+    let parent = body
+        .read(cx)
+        .addon::<LivePreviewAddon>()?
+        .callout
+        .as_ref()?;
+    let at = parent.body_position(position, snapshot)?;
+    let row = block.range.start.to_display_point(map).row();
+    let top = map.visual_y_for_row(row.as_f64()) + f64::from(inset / height);
+    body.update(cx, |body, cx| {
+        let map = body.display_snapshot(cx);
+        let snapshot = map.buffer_snapshot();
+        let text = snapshot.anchor_after(snapshot.clip_point(at, Bias::Left));
+        let own = line_height(body, window, cx);
+        let span = body.text_span(text, &map, own, window, cx);
+        let scale = f64::from(own / height);
+        Some(top + span.start * scale..top + span.end * scale)
+    })
 }
 
 /// Puts the cursor into the first text on the screen unless it is on the screen already. While

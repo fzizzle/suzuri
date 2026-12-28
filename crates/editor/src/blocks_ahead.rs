@@ -106,13 +106,13 @@ impl BlockSpace<'_> {
 #[derive(Default)]
 pub(crate) struct BlocksAhead {
     is_measuring: bool,
-    body: Option<WeakEntity<Editor>>,
+    body: Option<(WeakEntity<Editor>, gpui::LayoutId)>,
 }
 
 /// The height in rows and, for a container, the editor that measured its contents.
 pub struct BlockSize {
     pub rows: f64,
-    pub body: Option<WeakEntity<Editor>>,
+    pub body: Option<(WeakEntity<Editor>, Pixels)>,
 }
 
 /// The one sum for a height in rows, whoever adds it up. The screen only has whole pixels, so the
@@ -194,6 +194,11 @@ impl BlockSpace<'_> {
             editor.blocks_ahead.is_measuring = false;
             editor.blocks_ahead.body.take()
         });
+        let body = body.map(|(body, layout)| {
+            let top =
+                window.layout_bounds(layout).top() - window.pixel_snap(window.element_offset().y);
+            (body, top)
+        });
         Some(BlockSize { rows, body })
     }
 }
@@ -245,11 +250,7 @@ impl Editor {
         let anchor = match self.scroll_manager.autoscroll_request {
             Some((Autoscroll::Strategy(_, Some(anchor)), _)) => anchor,
             Some(_) => self.selections.newest_anchor().head(),
-            None => self
-                .scroll_manager
-                .hold
-                .map(|hold| hold.text)
-                .or_else(|| self.opened_text().map(|opened| opened.text))?,
+            None => self.scroll_manager.hold?.text,
         };
         anchor
             .is_valid(map.buffer_snapshot())
@@ -257,9 +258,9 @@ impl Editor {
     }
 
     /// The child identifies itself while its containing block is measured.
-    pub fn measuring_body(&mut self, body: WeakEntity<Editor>) {
+    pub fn measuring_body(&mut self, body: WeakEntity<Editor>, layout: gpui::LayoutId) {
         if self.blocks_ahead.is_measuring {
-            self.blocks_ahead.body = Some(body);
+            self.blocks_ahead.body = Some((body, layout));
         }
     }
 

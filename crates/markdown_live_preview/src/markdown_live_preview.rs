@@ -1072,8 +1072,16 @@ impl Addon for LivePreviewAddon {
             .then_some(reading::after_layout as editor::AfterLayout)
     }
 
-    fn settle_opened_place(&self) -> Option<editor::SettleOpenedPlace> {
-        Some(reading::settle_opened_place)
+    fn measured_text(
+        &self,
+        _editor: &Editor,
+        text: Anchor,
+        map: &editor::display_map::DisplaySnapshot,
+        height: Pixels,
+        window: &Window,
+        cx: &mut App,
+    ) -> Option<Range<f64>> {
+        reading::measured_text(self, text, map, height, window, cx)
     }
 
     fn context_menu(&self) -> Option<editor::AddonContextMenu> {

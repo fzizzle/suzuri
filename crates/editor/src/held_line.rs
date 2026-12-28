@@ -1,14 +1,16 @@
 //! SUZURI: A scroll request names a line once. As the page changes around it, resolve that
 //! line against the current map and the current limits, before drawing.
 
-use gpui::{Bounds, Context, Pixels, Window};
+use std::ops::Range;
+
+use gpui::{App, Bounds, Context, Pixels, Window};
 use multi_buffer::Anchor;
 use text::Bias;
 
 use crate::{
     DisplayPoint, Editor, RowExt as _,
     display_map::{DisplayRow, DisplaySnapshot, ToDisplayPoint as _},
-    scroll::{ScrollOffset, WasScrolled},
+    scroll::{ScrollAnchor, ScrollOffset, WasScrolled},
 };
 
 #[derive(Clone, Copy)]
@@ -23,6 +25,9 @@ enum Goal {
     Incoming(ScrollOffset),
     /// The bars above a note can come and go.
     Window(Pixels),
+    /// A saved place either identified the first visible text, or only
+    /// the row at the top and the fraction scrolled past it.
+    Opened { lines: f64, is_row: bool },
 }
 
 fn text_top(line: Anchor, map: &DisplaySnapshot) -> ScrollOffset {
@@ -85,10 +90,61 @@ impl Editor {
     }
 
     fn hold(&mut self, text: Anchor, goal: Goal, cx: &mut Context<Self>) {
-        self.leave_opened_place();
         self.scroll_manager.autoscroll_request = None;
         self.scroll_manager.hold = Some(Hold { text, goal });
         cx.notify();
+    }
+
+    pub(crate) fn hold_opening(
+        &mut self,
+        scroll: ScrollAnchor,
+        first: Option<(Anchor, f64)>,
+        cx: &mut Context<Self>,
+    ) {
+        let (text, lines) = first.unwrap_or((scroll.anchor, -scroll.offset.y));
+        self.hold(
+            text,
+            Goal::Opened {
+                lines,
+                is_row: first.is_none(),
+            },
+            cx,
+        );
+    }
+
+    pub fn has_opening_hold(&self) -> bool {
+        self.scroll_manager
+            .hold
+            .is_some_and(|hold| matches!(hold.goal, Goal::Opened { .. }))
+    }
+
+    pub fn leave_opened_place(&mut self) {
+        if self.has_opening_hold() {
+            self.scroll_manager.hold = None;
+        }
+    }
+
+    /// The line in the measured document, before deciding which part to show.
+    pub fn text_span(
+        &self,
+        text: Anchor,
+        map: &DisplaySnapshot,
+        height: Pixels,
+        window: &Window,
+        cx: &mut App,
+    ) -> Range<f64> {
+        let row = text.to_display_point(map).row();
+        if map.is_block_line(row)
+            && let Some(span) = self
+                .addons
+                .values()
+                .find_map(|addon| addon.measured_text(self, text, map, height, window, cx))
+        {
+            return span;
+        }
+        let top = text_top(text, map);
+        let bottom = map.visual_y_for_row(row.as_f64() + 1.) - f64::from(map.row_space(row).below);
+        top..bottom
     }
 
     pub(crate) fn apply_hold(
@@ -104,11 +160,29 @@ impl Editor {
         if !hold.text.is_valid(map.buffer_snapshot()) {
             return None;
         }
-        let below = match hold.goal {
-            Goal::Incoming(lines) => lines,
-            Goal::Window(y) => f64::from((y - bounds.top()) / line_height).max(0.),
+        let text = hold.text;
+        let y = match hold.goal {
+            Goal::Opened {
+                lines,
+                is_row: true,
+            } => {
+                let row = text.to_display_point(map).row();
+                let top = (row.as_f64() - lines).max(0.);
+                if lines <= -1. {
+                    top.min(crate::note_place::last_row_of_widgets(row, top, map).as_f64())
+                } else {
+                    top
+                }
+            }
+            goal => {
+                let top = self.text_span(text, map, line_height, window, cx).start;
+                let below = match goal {
+                    Goal::Incoming(lines) | Goal::Opened { lines, .. } => lines,
+                    Goal::Window(y) => f64::from((y - bounds.top()) / line_height).max(0.),
+                };
+                map.row_for_visual_y((top - below).max(0.))
+            }
         };
-        let y = map.row_for_visual_y((text_top(hold.text, map) - below).max(0.));
         let mut position = self.scroll_manager.scroll_position(map, cx);
         let y = y.min(max_scroll_top);
         self.expect_bounds_change = None;

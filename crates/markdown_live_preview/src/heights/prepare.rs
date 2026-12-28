@@ -48,6 +48,7 @@ impl Version {
 }
 
 struct Body {
+    top: Pixels,
     editor: WeakEntity<Editor>,
     revision: u64,
     /// The height holds without the editor.
@@ -63,12 +64,12 @@ pub(super) struct Measured {
 impl Measured {
     fn new(
         id: CustomBlockId,
-        body: Option<WeakEntity<Editor>>,
+        body: Option<(WeakEntity<Editor>, Pixels)>,
         parent: &VersionLink,
         resource: Option<Status>,
         cx: &mut App,
     ) -> Self {
-        let body = body.and_then(|editor| {
+        let body = body.and_then(|(editor, top)| {
             let child = editor.upgrade()?;
             let child = child.read(cx);
             let map = child.display_map.clone();
@@ -98,6 +99,7 @@ impl Measured {
                 })
             });
             Some(Body {
+                top,
                 editor,
                 revision: version.revision.get(),
                 is_final,
@@ -107,6 +109,11 @@ impl Measured {
         // What the box has told of itself while it was measured is in this height.
         parent.dirty.borrow_mut().remove(&id);
         Self { resource, body }
+    }
+
+    pub(super) fn body(&self) -> Option<(Entity<Editor>, Pixels)> {
+        let body = self.body.as_ref()?;
+        Some((body.editor.upgrade()?, body.top))
     }
 
     pub(super) fn is_final(&self) -> bool {

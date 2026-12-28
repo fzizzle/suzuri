@@ -151,9 +151,7 @@ pub use multi_buffer::{
     MultiBufferOffset, MultiBufferOffsetUtf16, MultiBufferSnapshot, PathKey, RowInfo, ToOffset,
     ToPoint,
 };
-pub use note_place::{
-    FirstTextOnScreen, LeftWords, NoteWork, OpenedText, SavedSheet, SettleOpenedPlace, Spot,
-}; // SUZURI
+pub use note_place::{FirstTextOnScreen, LeftWords, NoteWork, SavedSheet, Spot}; // SUZURI
 pub use page::{PageLink, RangeColors}; // SUZURI
 pub use page_column::PageColumn; // SUZURI
 pub use settled_layout::AfterLayout; // SUZURI
@@ -1038,8 +1036,16 @@ pub trait Addon: 'static {
         None
     }
 
-    // SUZURI: Runs when a note that opens at a place in it is drawn for the first time.
-    fn settle_opened_place(&self) -> Option<SettleOpenedPlace> {
+    // SUZURI: The line inside a block, in visual rows from the start of the document.
+    fn measured_text(
+        &self,
+        _editor: &Editor,
+        _text: Anchor,
+        _map: &DisplaySnapshot,
+        _line_height: Pixels,
+        _window: &Window,
+        _cx: &mut App,
+    ) -> Option<Range<f64>> {
         None
     }
 

@@ -68,7 +68,7 @@ pub use journey::{is_page_on_its_way, uncover};
 pub(crate) use links::{jump_to, link_at, link_in_text, link_text};
 pub use place::{WayBack, show_text};
 pub(crate) use place::{
-    first_text_on_screen, hold_page, line_height, screen_y, scroll_by, settle_opened_place,
+    first_text_on_screen, hold_page, line_height, measured_text, screen_y, scroll_by,
 };
 #[cfg(test)]
 pub(crate) use screens::{TestScreen, test_screens};
@@ -187,7 +187,6 @@ pub(crate) struct NoteReading {
     /// What the page is being held at while its formulas are typeset, and the movement that is.
     held: Option<(usize, place::Place)>,
     arrival: Option<arrival::Arrival>,
-    opening: Option<place::Opening>,
     top_inside: Option<stays::TopInside>,
     matches: search::Matches,
     page: page::PageState,

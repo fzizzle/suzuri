@@ -129,9 +129,12 @@ async fn test_a_note_opens_in_the_middle_of_a_callout(cx: &mut TestAppContext) {
     );
     vault.write("Note.md", &changed).await;
     settle(&mut vault);
+    editor::page_counts::take();
     open_file(&mut vault, "Note.md").await;
     assert_eq!(first_visible(&mut vault), first);
     assert_at(&mut vault, &first, y);
+    let counts = editor::page_counts::take()[&vault.editor.entity_id()];
+    assert_eq!(counts.late_moves, 0, "{counts:?}");
 
     // The page is the student's again.
     let note = active(&mut vault);
@@ -394,7 +397,8 @@ async fn test_a_note_opens_in_its_place_below_a_bar_that_comes(cx: &mut TestAppC
     }
 }
 
-/// A picture above the text can take longer to load than everything else on the page.
+/// Leave the screen in the middle of a box. What comes in above the visible text
+/// changes its position inside the box. Even on reopening it must stand still.
 #[gpui::test]
 async fn test_what_grows_late_does_not_move_the_text(cx: &mut TestAppContext) {
     let boxed = callout("Long box", 0..60);
@@ -404,14 +408,29 @@ async fn test_what_grows_late_does_not_move_the_text(cx: &mut TestAppContext) {
     put_cursor(&mut vault, 0);
     show(&mut vault, "line030", 90.);
     let first = first_visible(&mut vault);
+    assert!(first.starts_with("line"));
     let y = y_of(&mut vault, &first);
     close(&mut vault).await;
     open_file(&mut vault, "Note.md").await;
-    active(&mut vault).update_in(vault.cx, |note, window, cx| {
-        note.correct_opened_place(-5., window, cx)
+    let editor = active(&mut vault);
+    let (body, at) = vault.cx.update(|_, cx| {
+        let buffer = editor.read(cx).buffer().read(cx).snapshot(cx);
+        let line = buffer.anchor_after(MultiBufferOffset(note.find("line010").unwrap()));
+        crate::page::drawn_in(&editor, line, cx)
     });
-    frames(&mut vault);
-    assert_at(&mut vault, &first, y);
+    assert_ne!(body, editor);
+    vault
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(8));
+    for room in [Some((at, 5.)), None] {
+        editor::page_counts::take();
+        body.update(vault.cx, |body, cx| body.set_opening(room, cx));
+        frames(&mut vault);
+        assert_at(&mut vault, &first, y);
+        let count = editor::page_counts::take()[&editor.entity_id()];
+        assert_eq!(count.late_moves, 0, "reopened true, {count:?}");
+    }
 }
 
 /// The formulas are typeset after the note is on the screen, and only then its steps are set.

@@ -106,6 +106,12 @@ pub(crate) struct Heights {
     cells: Vec<Subscription>,
 }
 
+impl Heights {
+    pub(crate) fn body(&self, block: CustomBlockId) -> Option<(Entity<Editor>, Pixels)> {
+        self.measured.get(&block)?.body()
+    }
+}
+
 #[cfg(test)]
 impl Heights {
     pub(crate) fn is_untouched(&self) -> bool {
