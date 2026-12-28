@@ -315,7 +315,7 @@ fn open_a_gap(vault: &mut Vault) {
     for (after, gap) in [("opening a gap", Some((at, 2.5))), ("closing a gap", None)] {
         let before = super::book::place_of(vault, "Compare [").top();
         editor.update(vault.cx, |editor, cx| editor.set_opening(gap, cx));
-        at_rest_with(vault, after, 1);
+        at_rest(vault, after);
         let moved = super::book::place_of(vault, "Compare [").top() - before;
         assert!(moved == px(0.), "{after} moved the line {moved:?}");
     }

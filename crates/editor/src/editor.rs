@@ -1026,6 +1026,9 @@ pub trait Addon: 'static {
         None
     }
 
+    // SUZURI: A gap in a box changes the height that its parent measures.
+    fn opening_changed(&self) {}
+
     // SUZURI: Once the text has a width, before even the scroll limits are known.
     fn before_layout(&self) -> Option<BeforeLayout> {
         None

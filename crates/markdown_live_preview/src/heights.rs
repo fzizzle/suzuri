@@ -153,6 +153,10 @@ impl Heights {
         Some((top + em * place.top_em)..(top + em * place.bottom_em))
     }
 
+    pub(crate) fn opening_changed(&self) {
+        self.version.changed();
+    }
+
     pub(crate) fn table_row(
         &self,
         block: CustomBlockId,

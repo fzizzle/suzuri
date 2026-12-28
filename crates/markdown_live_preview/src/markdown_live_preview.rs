@@ -1063,6 +1063,10 @@ impl Addon for LivePreviewAddon {
             .map(|_| heights::before_layout as editor::BeforeLayout)
     }
 
+    fn opening_changed(&self) {
+        self.heights.opening_changed();
+    }
+
     fn after_layout(&self) -> Option<editor::AfterLayout> {
         // The body of a callout is laid out with its note.
         self.callout

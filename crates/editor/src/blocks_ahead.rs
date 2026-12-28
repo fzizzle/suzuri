@@ -61,12 +61,15 @@ impl BlockSpace<'_> {
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
+        let opening = editor.update(cx, |editor, cx| {
+            editor.resolve_opening(self.line_height, cx)
+        });
         let prepare = editor
             .read(cx)
             .addons
             .values()
             .find_map(|addon| addon.before_layout());
-        prepare.is_some_and(|prepare| prepare(editor, self, window, cx))
+        prepare.is_some_and(|prepare| prepare(editor, self, window, cx)) || opening
     }
 
     /// The enclosing block already knows the width of its auto-height editor.
