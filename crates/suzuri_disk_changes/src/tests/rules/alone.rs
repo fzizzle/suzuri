@@ -1,0 +1,266 @@
+//! A window with the note alone follows its file: what is typed goes into the file, whatever its
+//! name is by now. If the file is gone it says so, the words stay, and closing asks. All that as in
+//! a window with the folder.
+
+use super::super::{
+    ways_to_lose::{keep_in, pass_time},
+    *,
+};
+use super::program::{App, Change, Start};
+use anyhow::ensure;
+
+const NOTE: &str = "The beam holds.\n";
+const MINE: &str = "Mine. ";
+const LATER: &str = "Later. ";
+/// Longer than it takes to see that a file has another name or is gone.
+const SEEN: Duration = Duration::from_secs(6);
+
+/// Says all that does not hold.
+fn check(rows: impl IntoIterator<Item = (String, Result<()>)>) {
+    let faults = rows
+        .into_iter()
+        .filter_map(|(name, row)| Some(format!("{name}: {:#}", row.err()?)))
+        .collect::<Vec<_>>();
+    assert!(faults.is_empty(), "\n{}\n", faults.join("\n"));
+}
+
+/// The windows, and how often the note was saved in each: every time that makes a new file, which
+/// comes in the place of the old one.
+const WINDOWS: [(&str, Start, usize); 4] = [
+    ("the folder, saved twice", Start::Folder, 2),
+    ("the note alone, never saved", Start::File, 0),
+    ("the note alone, saved once", Start::File, 1),
+    ("the note alone, saved twice", Start::File, 2),
+];
+
+fn note_in(start: Start, autosave: AutosaveSetting, cx: &TestAppContext) -> App {
+    let mut app = App::new(json!({ "note.md": NOTE }), autosave, cx);
+    app.start(start);
+    app.open("note.md");
+    app
+}
+
+fn after_a_delay() -> AutosaveSetting {
+    AutosaveSetting::AfterDelay {
+        milliseconds: settings::DelayMs(1000),
+    }
+}
+
+/// Goes on where the cursor is, at first the start of the note. Gives the text of the page.
+fn type_and_save(app: &mut App, words: &str, by_hand: bool) -> Result<String> {
+    let before = app.page();
+    app.type_text(words);
+    if by_hand {
+        app.press("secondary-s");
+    }
+    app.wait(SETTLED);
+    let page = app.page();
+    ensure!(
+        page.len() == before.len() + words.len() && page.contains(words),
+        "typed {words:?} on {before:?}, the page has {page:?}"
+    );
+    Ok(page)
+}
+
+fn is_in(app: &mut App, name: &str, text: &str) -> Result<()> {
+    let page = app.page_of(name);
+    ensure!(
+        page.as_deref() == Some(text),
+        "the page of {name} has {page:?}, not {text:?}, tabs {:?}",
+        app.tabs()
+    );
+    ensure!(app.has_file(name), "there is no {name}");
+    let file = app.file(name);
+    ensure!(file == text, "{name} has {file:?}, not {text:?}");
+    ensure!(
+        !app.shows("suzuri-not-being-saved"),
+        "it says that it is not saved"
+    );
+    Ok(())
+}
+
+fn renamed(start: Start, saves: usize, by_hand: bool, cx: &TestAppContext) -> Result<()> {
+    let autosave = if by_hand {
+        AutosaveSetting::Off
+    } else {
+        after_a_delay()
+    };
+    let mut app = note_in(start, autosave, cx);
+    let mut text = NOTE.to_string();
+    for _ in 0..saves {
+        text = type_and_save(&mut app, MINE, by_hand)?;
+    }
+    // The second time after a save under the new name.
+    for (old, new) in [("note.md", "new.md"), ("new.md", "third.md")] {
+        app.other_program(Change::Rename(old, new));
+        app.wait(SEEN);
+        is_in(&mut app, new, &text)?;
+        text = type_and_save(&mut app, LATER, by_hand)?;
+        is_in(&mut app, new, &text)?;
+        ensure!(!app.has_file(old), "{old} is there again");
+    }
+    Ok(())
+}
+
+#[gpui::test]
+fn a_new_name_elsewhere_is_followed(cx: &mut TestAppContext) {
+    check([false, true].into_iter().flat_map(|by_hand| {
+        let cx = &*cx;
+        WINDOWS.map(|(window, start, saves)| {
+            let how = if by_hand { "by hand" } else { "by itself" };
+            let row = renamed(start, saves, by_hand, cx);
+            (format!("{window} {how}"), row)
+        })
+    }));
+}
+
+fn closing_asks(app: &mut App, words: &str) -> Result<()> {
+    app.press("secondary-w");
+    let question = app.question().unwrap_or_default();
+    ensure!(
+        question.contains(words),
+        "asked {question:?}, not {words:?}"
+    );
+    app.answer("Cancel");
+    Ok(())
+}
+
+fn deleted(start: Start, saves: usize, cx: &TestAppContext) -> Result<()> {
+    let mut app = note_in(start, after_a_delay(), cx);
+    for _ in 0..saves {
+        type_and_save(&mut app, MINE, false)?;
+    }
+    // The second time after it was made again here.
+    for time in ["first", "second"] {
+        app.other_program(Change::Delete("note.md"));
+        app.wait(SEEN);
+        ensure!(app.shows("deleted-elsewhere"), "{time}: it does not say so");
+        closing_asks(&mut app, "deleted somewhere else")?;
+        let text = type_and_save(&mut app, LATER, false)?;
+        ensure!(!app.has_file("note.md"), "{time}: made again unasked");
+        ensure!(
+            app.shows("suzuri-not-being-saved"),
+            "{time}: it does not say that nothing is saved"
+        );
+        closing_asks(&mut app, "unsaved edits")?;
+        app.press("secondary-s");
+        app.wait(SETTLED);
+        is_in(&mut app, "note.md", &text)?;
+    }
+    Ok(())
+}
+
+#[gpui::test]
+fn a_file_deleted_elsewhere_is_told_of(cx: &mut TestAppContext) {
+    check(WINDOWS.map(|(window, start, saves)| (window.into(), deleted(start, saves, cx))));
+}
+
+/// The same with real files, whose handles and events a fake disk has only in part.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[gpui::test]
+async fn real_files_are_followed_too(cx: &mut TestAppContext) {
+    use std::fs;
+
+    /// What another program does with the note.
+    #[derive(Clone, Copy, Debug)]
+    enum Does {
+        Rename,
+        Delete,
+        Write,
+        /// As a sync program does it.
+        PutANewOneInItsPlace,
+        PutInTrash,
+        DeleteAndPutBack,
+    }
+
+    async fn until(
+        cx: &mut VisualTestContext,
+        is_so: impl Fn(&mut VisualTestContext) -> bool,
+    ) -> bool {
+        for _ in 0..200 {
+            wait(Duration::from_millis(100), cx);
+            if is_so(cx) {
+                return true;
+            }
+            pass_time(cx).await;
+        }
+        false
+    }
+
+    init_test(cx);
+    cx.executor().allow_parking();
+    let folder = TempTree::new(json!({ ".Trash-1000": { "files": {} } }));
+    let trash = folder.path().join(".Trash-1000/files/note.md");
+    keep_in(&folder, cx);
+    let real_fs = RealFs::new(None, cx.executor());
+    let mut faults = Vec::new();
+    for saves in 0..=2 {
+        for does in [
+            Does::Rename,
+            Does::Delete,
+            Does::Write,
+            Does::PutANewOneInItsPlace,
+            Does::PutInTrash,
+            Does::DeleteAndPutBack,
+        ] {
+            let row = format!("saved {saves} times, {does:?}");
+            let note = folder.path().join(format!("{row}.md"));
+            let new = folder.path().join(format!("{row} new.md"));
+            fs::write(&note, NOTE).unwrap();
+            let (workspace, editor, mut cx) = open_window(real_fs.clone(), &note, "", cx).await;
+            let cx = &mut cx;
+            let mut last = "The beam".to_string();
+            for save in 0..saves {
+                let words = format!("Beam {save}");
+                write(&editor, &last, &words, cx);
+                // The file has the words a moment before the page knows of it.
+                let is_saved = until(cx, |cx| {
+                    let is_unsaved = editor.read_with(cx, |editor, cx| editor.is_dirty(cx));
+                    !is_unsaved && fs::read_to_string(&note).unwrap().contains(&words)
+                });
+                assert!(is_saved.await, "{row}: not saved");
+                last = words;
+            }
+            let theirs = format!("{NOTE}\nTheirs.\n").replace("The beam", &last);
+            match does {
+                Does::Rename => fs::rename(&note, &new).unwrap(),
+                Does::Delete | Does::DeleteAndPutBack => fs::remove_file(&note).unwrap(),
+                Does::PutInTrash => fs::rename(&note, &trash).unwrap(),
+                Does::Write => fs::write(&note, &theirs).unwrap(),
+                Does::PutANewOneInItsPlace => {
+                    fs::write(&new, &theirs).unwrap();
+                    fs::rename(&new, &note).unwrap();
+                }
+            }
+            if !matches!(does, Does::Write | Does::PutANewOneInItsPlace) {
+                // Longer than it takes to look for the file again.
+                for _ in 0..70 {
+                    wait(Duration::from_millis(100), cx);
+                    pass_time(cx).await;
+                }
+                if matches!(does, Does::DeleteAndPutBack) {
+                    fs::write(&note, &theirs).unwrap();
+                } else {
+                    write(&editor, &last, "Later", cx);
+                }
+            }
+            let is_right = until(cx, |cx| match does {
+                Does::Rename => {
+                    let page = page(&editor, cx);
+                    page.contains("Later") && fs::read_to_string(&new).unwrap() == page
+                }
+                Does::Delete | Does::PutInTrash => {
+                    let is_there = page(&editor, cx).contains("Later");
+                    is_there && is_told(&workspace, &editor, cx) && !note.exists()
+                }
+                Does::Write | Does::PutANewOneInItsPlace | Does::DeleteAndPutBack => {
+                    page(&editor, cx) == theirs
+                }
+            });
+            if !is_right.await {
+                faults.push(row);
+            }
+        }
+    }
+    assert_eq!(faults, Vec::<String>::new());
+}

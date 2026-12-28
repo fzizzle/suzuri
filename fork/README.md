@@ -98,6 +98,7 @@ code; `SUZURI` marks our changes in Zed's files. When you have understood it, ad
 - workspace: A note is written at the latest five seconds after its first unsaved letter
 - workspace: Quitting waits for no task of the main thread
 - worktree: A new file never empties one that is there
+- worktree: A window with the note alone follows its file
 - zed: The words of the Mac when it asks for the microphone, which name Suzuri and not Zed
 - zed: Preview button for `.typ`/`.tex`
 - zed: Document menu (formatting, citations, export) and File → Export

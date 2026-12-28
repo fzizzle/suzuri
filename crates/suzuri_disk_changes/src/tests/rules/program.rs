@@ -54,7 +54,6 @@ impl Start {
 pub(super) enum Change<'a> {
     Write(&'a str, &'a str),
     Delete(&'a str),
-    #[expect(dead_code, reason = "for the rows that are still to come")]
     Rename(&'a str, &'a str),
 }
 

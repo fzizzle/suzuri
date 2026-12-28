@@ -4844,7 +4844,15 @@ impl BackgroundScanner {
                 _ = root_path_check_timer => {
                     let root_path = self.state.lock().await.snapshot.abs_path.clone();
                     match self.fs.canonicalize(root_path.as_path()).await {
-                        Ok(_) => root_path_missing = false,
+                        // SUZURI: begin. A lone file that was gone can be there again.
+                        Ok(path) => {
+                            root_path_missing = false;
+                            if self.state.lock().await.snapshot.root_entry().is_none() {
+                                let kind = Some(PathEventKind::Created);
+                                self.process_events(vec![PathEvent { path, kind }]).await;
+                            }
+                        }
+                        // SUZURI: end
                         Err(error) => {
                             if !root_path_missing {
                                 root_path_missing = true;
@@ -5011,6 +5019,8 @@ impl BackgroundScanner {
                 }
             })
             .map(|path| SanitizedPath::new_arc(&path))
+            // SUZURI: A lone file in the trash is deleted.
+            .filter(|new_path| !(self.is_single_file && is_in_trash(new_path.as_path())))
             .filter(|new_path| new_path != root_path);
 
         if let Some(new_path) = new_path {
@@ -5032,6 +5042,18 @@ impl BackgroundScanner {
                     "single-file worktree root {:?} no longer exists, marking as deleted",
                     root_path.as_path()
                 );
+                // SUZURI: begin. Its page is told, as that of a file in a folder is.
+                let paths = vec![root_path.as_path().to_path_buf()];
+                self.reload_entries_for_paths(
+                    root_path,
+                    root_path,
+                    &[RelPath::empty_arc()],
+                    paths,
+                    None,
+                )
+                .await;
+                self.send_status_update(false, SmallVec::new(), &[]).await;
+                // SUZURI: end
                 self.status_updates_tx
                     .unbounded_send(ScanState::RootDeleted)
                     .ok();
@@ -6014,6 +6036,15 @@ impl BackgroundScanner {
                         .insert_entry(fs_entry.clone(), self.fs.as_ref(), self.watcher.as_ref())
                         .await;
 
+                    // SUZURI: begin. Who saves a file can put a new one in its place. The handle
+                    // and the watch are still on the old one, which is no more.
+                    if path.is_empty() && self.is_single_file {
+                        let handle = self.fs.open_handle(root_abs_path.as_path()).await;
+                        state.snapshot.root_file_handle = handle.log_err();
+                        self.watcher.add(root_abs_path.as_path()).log_err();
+                    }
+                    // SUZURI: end
+
                     if path.is_empty()
                         && let Some((ignores, exclude, repo)) = new_ancestor_repo.take()
                     {
@@ -6714,6 +6745,14 @@ fn merge_event_roots(changed_paths: &[Arc<RelPath>], event_roots: &[EventRoot]) 
     }));
     merged_event_roots.extend(event_roots.cloned());
     merged_event_roots
+}
+
+// SUZURI
+fn is_in_trash(path: &Path) -> bool {
+    path.iter().any(|name| {
+        let name = name.to_string_lossy();
+        matches!(&*name, "Trash" | ".Trash" | "$Recycle.Bin") || name.starts_with(".Trash-")
+    })
 }
 
 fn build_diff(

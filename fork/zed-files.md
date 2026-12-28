@@ -469,6 +469,12 @@ A new file never empties one that is there. Upstream looks for the name in its o
 
 Files: `crates/worktree/src/worktree.rs` (`LocalWorktree::create_entry`, tagged)
 
+### A window with the note alone follows its file
+
+Zed opens a handle on a lone file, and watches it, once at the start. Who saves a file by putting a new one in its place, as Suzuri and sync programs do, leaves both on the old one: a new name, a change or a deletion elsewhere was not seen any more, and what was typed went into no file. Now both are set anew whenever the file is looked at. A lone file that is deleted, or put in the trash, goes from the list of files as one in a folder does, so that its page says so, and it is found again when it is there again. Plain Zed has the same fault when another program saves in this way. `rules/alone.rs` of `suzuri_disk_changes` fails if a merge drops it
+
+Files: `crates/worktree/src/worktree.rs` (`run`, `report_root_moved_or_deleted`, `reload_entries_for_paths`, `is_in_trash`, tagged)
+
 ## zed
 
 ### The words of the Mac when it asks for the microphone, which name Suzuri and not Zed
