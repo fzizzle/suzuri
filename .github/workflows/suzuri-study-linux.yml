@@ -194,7 +194,9 @@ jobs:
           nohup sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
             /opt/hostedtoolcache/CodeQL > /dev/null 2>&1 &
 
+      # A download that never ends holds a runner for hours, so both steps that fetch packages have a limit.
       - name: Install build dependencies
+        timeout-minutes: 25
         run: ./script/linux
 
       # bundle-linux copies the builder's libstdc++.so.6 into the tarball, and
@@ -205,6 +207,7 @@ jobs:
       # builders get a current runtime from the toolchain PPA in script/linux;
       # its 22.04 branch skips the PPA, so upgrade the runtime here.
       - name: Upgrade the libstdc++ runtime bundled into the tarball
+        timeout-minutes: 10
         run: |
           curl -fsSL 'https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x1E9377A2BA9EF27F' | \
             sed -n '/-----BEGIN PGP PUBLIC KEY BLOCK-----/,/-----END PGP PUBLIC KEY BLOCK-----/p' | \
