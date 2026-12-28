@@ -11,6 +11,7 @@ use std::{
 
 use editor::{
     Editor, EditorEvent, SelectionEffects, TextOverlayContext, display_map::ToDisplayPoint as _,
+    scroll::ScrollAnchor,
 };
 use gpui::{
     App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable as _, KeyUpEvent, Pixels,
@@ -18,8 +19,9 @@ use gpui::{
 };
 use language::Selection;
 use markdown_live_preview::{
-    LayerElements, LayerOwner, LinkedFile, MeantBy, PageLayer, RowLine, Thing, bounds_of,
-    covered_from, find_linked_file, leave_note_field, picture_source,
+    LayerElements, LayerOwner, LinkedFile, MeantBy, NoteCovers, PageLayer, RowLine, Thing,
+    bounds_of, covered_from, find_linked_file, is_note_partly_off_page, leave_note_field,
+    picture_source,
     reading::{is_reading, read, show_text},
     row_meant, set_layer_formulas, set_page_layer, thing_containing, thing_of_attention,
 };
@@ -144,7 +146,7 @@ pub(crate) struct Stand {
     pub entry: Place,
     /// The stand was opened from a note that was being written.
     from_writing: bool,
-    scroll: Point<f64>,
+    scroll: ScrollAnchor,
     selections: Arc<[Selection<Anchor>]>,
     pub head_was_at: Option<Point<Pixels>>,
     pub sheet_was_at: Option<Pixels>,
@@ -351,6 +353,14 @@ impl Stand {
                     stand.put_away(window, cx);
                 }
             }),
+            // The stand reads the whole note, so it goes once a part is covered, also in another
+            // window or by Good Night.
+            cx.observe_global_in::<NoteCovers>(window, |stand, window, cx| {
+                let note = stand.editor.upgrade();
+                if note.is_some_and(|note| is_note_partly_off_page(&note, cx)) {
+                    stand.put_away(window, cx);
+                }
+            }),
             // Coming back to the note is coming back to the stand on it.
             cx.on_focus(&editor_focus, window, |stand, window, cx| {
                 if stand.closing.is_none() {
@@ -390,7 +400,10 @@ impl Stand {
             at: entry,
             entry,
             from_writing,
-            scroll: note.update(cx, |editor, cx| editor.scroll_position(cx)),
+            scroll: note.update(cx, |editor, cx| {
+                let map = editor.display_snapshot(cx);
+                editor.scroll_manager.native_anchor(&map, cx)
+            }),
             selections: note.read(cx).selections.disjoint_anchors_arc(),
             head_was_at,
             sheet_was_at,
@@ -835,7 +848,7 @@ impl Stand {
     fn scroll_back(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.editor
             .update(cx, |editor, cx| {
-                editor.set_scroll_position(self.scroll, window, cx);
+                editor.set_scroll_anchor(self.scroll, window, cx);
             })
             .log_err();
     }
@@ -1077,6 +1090,30 @@ impl Stand {
         if self.closing.is_some() {
             return;
         }
+        self.give_note_back(window, cx);
+        let now = cx.background_executor().now();
+        let page = lasting(PAGE, cx);
+        self.motion.page.go(0., now, page, now);
+        self.closing = Some(cx.spawn_in(window, async move |stand, cx| {
+            if page > Duration::ZERO {
+                cx.background_executor().timer(page).await;
+            }
+            stand.update(cx, |stand, cx| stand.take_off(cx)).log_err();
+        }));
+        self.redraw(cx);
+    }
+
+    /// At once, and without a sheet: the note is not the one that was opened.
+    pub fn put_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closing.is_none() {
+            self.closing = Some(Task::ready(()));
+            self.give_note_back(window, cx);
+        }
+        self.take_off(cx);
+    }
+
+    /// With the place and the cursor where the reader left them, and with the keys.
+    fn give_note_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Keys that are not the stand's own still move the cursor under it.
         self.editor
             .update(cx, |editor, cx| {
@@ -1100,30 +1137,6 @@ impl Stand {
                 .log_err();
         }
         self.space = Space::Free;
-
-        let now = cx.background_executor().now();
-        let page = lasting(PAGE, cx);
-        self.motion.page.go(0., now, page, now);
-        self.closing = Some(cx.spawn_in(window, async move |stand, cx| {
-            if page > Duration::ZERO {
-                cx.background_executor().timer(page).await;
-            }
-            stand.update(cx, |stand, cx| stand.take_off(cx)).log_err();
-        }));
-        self.give_focus_back(window, cx);
-        self.redraw(cx);
-    }
-
-    /// At once, and without a sheet: the note is not the one that was opened.
-    pub fn put_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.closing.is_none() {
-            self.closing = Some(Task::ready(()));
-            self.give_focus_back(window, cx);
-        }
-        self.take_off(cx);
-    }
-
-    fn give_focus_back(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editor) = self.editor.upgrade()
             && self.focus.is_focused(window)
         {

@@ -8,7 +8,7 @@ use editor::{
         Paste, Redo, Undo,
     },
 };
-use gpui::{Action, App, Context, Subscription, WeakEntity, Window};
+use gpui::{Action, App, AppContext as _, Context, Subscription, WeakEntity, Window};
 use multi_buffer::{Anchor, ToPoint as _};
 use std::ops::Range;
 
@@ -222,16 +222,101 @@ pub(super) fn beside_table(
     set(editor, Nowhere, cx);
 }
 
+/// Escape reaches the cell editor before the pointer leaves the first cell,
+/// and the note afterwards. Neither may leave a press for the next move.
+pub(super) fn cancel_cell_press(
+    editor: &mut Editor,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> bool {
+    let press = editor
+        .addon_mut::<LivePreviewAddon>()
+        .and_then(|a| a.cell_press.take());
+    let Some((_, _, Some(cursor))) = press else {
+        return false;
+    };
+    if !matches!(at(editor), Field | Cells(_))
+        || editor.selections.newest_anchor().head() != cursor
+        || field_source::refusal(editor, Asks::Control, cx).is_some()
+    {
+        return false;
+    }
+    if matches!(at(editor), Field) {
+        field_source::leave(editor, Exit::Cancel, cx);
+        crate::callout_block::refocus_main_editor(editor, window, cx);
+    }
+    set(editor, Note, cx);
+    cx.notify();
+    true
+}
+
 pub(super) fn clear_selection(
     editor: &mut Editor,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> bool {
+    if cancel_cell_press(editor, window, cx) {
+        return true;
+    }
     let Some((range, _)) = table(editor) else {
         return false;
     };
     let range = range.clone();
+    end_drag(editor, window, cx);
     beside_table(editor, &range, window, cx);
     cx.notify();
     true
+}
+
+// The block where the press began may no longer be on screen at release.
+fn end_drag(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.cell_press = None;
+        addon.handle_press = None;
+        addon.drag_source = None;
+        addon.drop_boundary = None;
+        addon.image_resize = None;
+        let press = addon.image_press.take();
+        if addon.image_move.take().is_some() {
+            editor.clear_row_highlights::<crate::pictures::ImageDropTarget>();
+        }
+        if let Some((before, _)) = press {
+            let effects = editor::SelectionEffects::no_scroll();
+            editor.change_selections(effects, window, cx, |s| s.select_anchors(before.to_vec()));
+        }
+        cx.notify();
+    }
+}
+
+/// A key can arrive before mouse up. GPUI stops testing hover on a keypress,
+/// so Enter must use the same target as the drop while it is still known.
+pub(super) fn drag<T: gpui::Render + 'static>(
+    preview: T,
+    editor: WeakEntity<Editor>,
+    window: &Window,
+    cx: &mut App,
+    confirm: impl Fn(&mut App) + 'static,
+) -> gpui::Entity<T> {
+    let owner = window.window_handle();
+    let keys = cx.intercept_keystrokes(move |event, window, cx| {
+        let key = &event.keystroke;
+        if window.window_handle() == owner
+            && key.modifiers == Default::default()
+            && matches!(key.key.as_str(), "escape" | "enter")
+            && cx.stop_active_drag(window)
+        {
+            cx.stop_propagation();
+            if key.key == "enter" {
+                confirm(cx);
+            }
+        }
+    });
+    cx.new(|cx| {
+        cx.on_release_in(window, move |_, window, cx| {
+            drop(keys);
+            editor.update(cx, |e, cx| end_drag(e, window, cx)).ok();
+        })
+        .detach();
+        preview
+    })
 }

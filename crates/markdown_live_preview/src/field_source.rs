@@ -35,6 +35,7 @@ pub(super) enum Refusal {
     Locked,
     Covered,
     Changed,
+    InvalidProperties,
 }
 
 pub(super) fn refusal(editor: &Editor, asks: Asks, cx: &App) -> Option<Refusal> {
@@ -51,12 +52,17 @@ pub(super) fn refusal(editor: &Editor, asks: Asks, cx: &App) -> Option<Refusal> 
     (editor.read_only(cx) && !tick_on_page).then_some(Refusal::Locked)
 }
 
-/// A click or a motion chooses the next place. A command has no such place.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Exit {
+    /// Finish writing. A click or motion chooses where the keys go next.
     Move,
+    /// Finish before a command or focus change. Retire beside the drawing without scrolling.
     Command,
+    /// Check a new property name. Enter or Tab opens its value, including an editable
+    /// value already there. A name needing correction stays open.
     Submit,
+    /// Restore the words from the start of this visit if the source still matches.
+    /// One Undo brings the discarded words back.
     Cancel,
     /// An outside edit has removed the source, or replaced the whole row.
     Removed,
@@ -156,7 +162,12 @@ pub(super) fn leave(editor: &mut Editor, how: Exit, cx: &mut Context<Editor>) ->
         let key = name(&property.editor.read(cx).text(cx));
         let snapshot = editor.buffer().read(cx).snapshot(cx);
         if !key.is_empty()
-            && resolve_property_value_span(&snapshot, &property.frontmatter_range, &key).is_none()
+            && resolve_property_value_span(
+                &snapshot,
+                &property.frontmatter_range,
+                &key.as_str().into(),
+            )
+            .is_none()
         {
             say(
                 editor,
@@ -218,6 +229,7 @@ pub(super) fn explain(editor: &Editor, why: Refusal, cx: &mut Context<Editor>) {
         Refusal::Locked => "This note is locked.",
         Refusal::Covered => "Not while part of the note is covered.",
         Refusal::Changed => "The note has changed.",
+        Refusal::InvalidProperties => "The properties would no longer be readable.",
     };
     say(editor, Some(words.into()), false, cx);
 }
@@ -274,6 +286,9 @@ fn write(editor: &mut Editor, cx: &mut Context<Editor>) -> Result<Written, Refus
                 }
                 Refusal::Covered => {
                     "Part of this note is covered. The words in the open field are not in it yet."
+                }
+                Refusal::InvalidProperties => {
+                    "This would make the properties unreadable. Your words are still in the field. Change them or press Escape."
                 }
                 Refusal::Changed => {
                     "This place was changed somewhere else. Your words are still in the open field. Copy them, or press Escape to give them up."
@@ -723,14 +738,6 @@ fn refresh_cell(
     Some(())
 }
 
-pub(super) fn has_key(snapshot: &MultiBufferSnapshot, start: MultiBufferOffset, key: &str) -> bool {
-    let row = start.to_point(snapshot).row;
-    let name: String = snapshot
-        .text_for_range(Point::new(row, 0).to_offset(snapshot)..start)
-        .collect();
-    name.strip_suffix([':', '=']).map(str::trim) == Some(key)
-}
-
 fn refresh_property(
     property: &mut ActivePropertyEdit,
     snapshot: &MultiBufferSnapshot,
@@ -742,18 +749,18 @@ fn refresh_property(
         return None;
     }
     let source = &property.source;
-    if let Some(span) = source.place(snapshot) {
-        return match &property.target {
-            PropertyEditTarget::Value { key } => has_key(snapshot, span.start, key).then_some(()),
-            PropertyEditTarget::NewKey => Some(()),
-        };
-    }
     let span = match &property.target {
         PropertyEditTarget::Value { key } => {
-            let (span, _) = resolve_property_value_span(snapshot, range, key)?;
-            MultiBufferOffset(span.start)..MultiBufferOffset(span.end)
+            let (span, _) = property.value(snapshot, key)?;
+            if source.place(snapshot).as_ref() == Some(&span) {
+                return Some(());
+            }
+            span
         }
         PropertyEditTarget::NewKey => {
+            if source.place(snapshot).is_some() {
+                return Some(());
+            }
             let end = Point::new(range.end.to_point(snapshot).row, 0).to_offset(snapshot);
             if source.text.is_empty() {
                 // Nothing has been inserted yet. Stay just above the closing line.
@@ -775,7 +782,7 @@ fn refresh_property(
         return Some(());
     }
     property.source = FieldSource::new(snapshot, span);
-    refill_property(property, false, window, cx);
+    refill_property(property, snapshot, false, window, cx);
     cx.notify();
     Some(())
 }
@@ -829,7 +836,7 @@ pub(super) fn show_step(editor: &mut Editor, window: &mut Window, cx: &mut Conte
             cell.checked_at = snapshot.edit_count();
             refill_cell(cell, true, window, cx);
         }
-        OpenField::Property(property) => refill_property(property, true, window, cx),
+        OpenField::Property(property) => refill_property(property, &snapshot, true, window, cx),
     }
 }
 
@@ -846,15 +853,20 @@ fn refill_cell(
 
 fn refill_property(
     property: &ActivePropertyEdit,
+    snapshot: &MultiBufferSnapshot,
     own_step: bool,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) {
-    let text = &property.source.text;
-    let words = match property.target {
-        PropertyEditTarget::Value { .. } => text.trim().to_owned(),
+    let words = match &property.target {
+        PropertyEditTarget::Value { key } => {
+            let Some((_, words)) = property.value(snapshot, key) else {
+                return;
+            };
+            words
+        }
         PropertyEditTarget::NewKey => {
-            let key = new_key(text).unwrap_or_default();
+            let key = new_key(&property.source.text).unwrap_or_default();
             serde_json::from_str::<String>(key).unwrap_or_else(|_| key.to_owned())
         }
     };

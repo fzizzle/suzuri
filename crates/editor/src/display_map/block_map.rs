@@ -312,6 +312,8 @@ pub enum BlockStyle {
 
 #[derive(Debug, Default, Copy, Clone)]
 pub struct EditorMargins {
+    /// SUZURI: The pane, even when a long line makes a Flex block wider.
+    pub viewport_width: Pixels,
     pub gutter: GutterDimensions,
     pub right: Pixels,
     pub extended_right: Pixels,

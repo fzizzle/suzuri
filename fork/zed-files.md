@@ -83,9 +83,9 @@ Files: `crates/editor/src/display_map/row_layout.rs`, `crates/editor/src/display
 
 ### Blocks are measured before they are drawn
 
-Blocks are measured before they are drawn, a few milliseconds a frame while the page is still, so that the places of what is further down are right from the start. A formula tells its height as soon as it is typeset, which begins with the ones nearest to the window. What is on the screen stays, because the scroll position goes with its line. `test_formulas_count_with_their_height_before_they_are_drawn`, `test_callouts_and_tables_are_measured_before_they_are_drawn` and `test_the_screen_stays_when_heights_above_become_known` fail if a merge drops it
+Before the editor computes its scroll limits, the note measures the blocks near the window and the place it is going to. A box measures its own contents before reporting its height. A few milliseconds each frame go to the rest. The same text width and row rounding apply when drawing. `nested_heights_before_scroll`, `test_formulas_count_with_their_height_before_they_are_drawn`, `test_callouts_and_tables_are_measured_before_they_are_drawn` and `test_the_screen_stays_when_heights_above_become_known` fail if a merge drops it
 
-Files: `crates/editor/src/blocks_ahead.rs`, `crates/editor/src/element.rs` (the tagged part at the end of `render_blocks`), `crates/editor/src/display_map/row_layout.rs` (`set_block_heights_ahead`), `block_map.rs` (`custom_block_rows`), `fold_map.rs` and `wrap_map.rs` (widths of formulas in a line, told by an owner), `crates/markdown_live_preview/src/heights.rs` (what is measured how)
+Files: `crates/editor/src/blocks_ahead.rs`, `crates/editor/src/editor.rs` (`Addon::before_layout`), `crates/editor/src/element.rs` (`prepaint`, `render_block`), `crates/editor/src/display_map/row_layout.rs` (`set_block_heights_ahead`), `block_map.rs` (`custom_block_rows`), `fold_map.rs` and `wrap_map.rs` (widths of formulas in a line, told by an owner), `crates/markdown_live_preview/src/heights.rs` and its modules
 
 ### One baseline for a row
 
@@ -181,7 +181,7 @@ Files: `crates/editor/src/editor.rs` (`Addon::context_menu`), `crates/editor/src
 
 ### A note is shown only once its layout is right
 
-How high a widget is, and with it where a text is on the screen, is known after a layout. Put right in the next frame, that is seen as a page that jumps. So a note is laid out up to eight times before it is shown, until nothing has moved any more: no other height, no other place of the page, no page past its end. A layout that found new heights is asked for the same autoscroll again, which Zed drops. All of ours that moves the page for something drawn does it in `Addon::after_layout`, by `reading::arrive` in `crates/markdown_live_preview/src/reading/arrival.rs`, and never by `on_next_frame` or `cx.defer`. Only an editor with such an addon is laid out again. What is new is waited for in the same frame, ten milliseconds in all (`frame_wait.rs`). The text at the top of a page that begins in the middle of a callout or an embedded note is held by `reading/stays.rs`, since such a widget is one line to the editor. After ten frames that did not settle it stops, in case two heights take turns
+A scroll request after layout or a change to the row map by another block owner can still require a new layout. An editor with an after-layout callback can try up to eight times in a frame. When rows change it repeats the original request to scroll. All of ours that moves the page for something drawn does it in `Addon::after_layout`, by `reading::arrive` in `crates/markdown_live_preview/src/reading/arrival.rs`, and never by `on_next_frame` or `cx.defer`. Only an editor with such an addon is laid out again. What is new is waited for in the same frame, ten milliseconds in all (`frame_wait.rs`). The text at the top of a page that begins in the middle of a callout or an embedded note is held by `reading/stays.rs`, since such a widget is one line to the editor. After ten frames that did not settle it stops, in case two heights take turns
 
 Files: `crates/editor/src/settled_layout.rs`, `crates/editor/src/element.rs` (the first lines of `prepaint`, `is_settling`, the end of the prepaint depth), `crates/editor/src/scroll.rs` (`autoscroll_request`), `crates/editor/src/editor.rs` (`Addon::after_layout`, `settling`), `crates/editor/src/display_map/row_layout.rs` (`keep_opening_height`), `crates/markdown_live_preview/src/callout_block.rs` (`CalloutBodyElement`), `crates/suzuri_clock/src/exam.rs`
 
@@ -189,9 +189,9 @@ What that takes is counted for tests in `crates/editor/src/page_counts.rs`, from
 
 ### Many widgets on a page that get their real height at once
 
-Widgets that get their real height on a page need more passes than one frame has when many are lower than was thought, each pass bringing up more of them. The rest goes to the next frame, with the exact heights of a page; Zed drops it, and panics in a debug build on opening such a note in a tall window. `test_a_page_of_widgets_lower_than_thought` crashes if a merge drops it
+Other owners of blocks can still discover their height during layout. When a screen of such blocks shrinks, each pass can bring up more of them. At the end of Zed's prepaint depth, apply the last sizes and let the changed row map request another attempt within the same limit. `test_a_page_of_widgets_lower_than_thought` and `test_a_page_comes_to_rest` exercise the two limits
 
-Files: `crates/editor/src/element.rs` (the end of the prepaint depth, `MAX_FRAMES_RESIZING_BLOCKS`), `crates/editor/src/editor.rs` (`frames_resizing_blocks`)
+Files: `crates/editor/src/element.rs` (the end of the prepaint depth), `crates/editor/src/settled_layout.rs` (`may_retry`)
 
 ### Lines selected with the mouse stay as they are when the button is let go
 
@@ -282,6 +282,12 @@ A window can hold a painted page and paint it again up to a level edge, so that 
 Files: `crates/gpui/src/scene/held_page.rs`, `crates/gpui/src/scene.rs` (module and exports), `crates/gpui/src/window.rs` (`last_held_page`, `reap_dropped_svgs`)
 
 ## grammars
+
+### Less than in a note
+
+Typing `<` in `0 < x < L` leaves the inequality as written. Typing it over a selection still puts `<` and `>` around it. The test is `brackets_typed_in_full_stand_once_in_every_view`.
+
+Files: `crates/grammars/src/markdown/config.toml`
 
 ### No LaTeX colors between the dollars of a note
 
@@ -445,9 +451,15 @@ Files: `crates/vim/src/visual.rs` (`visual_block_motion`)
 
 “Discard all” applies to the buffers in the question, at the versions shown. When its turn comes, a changed or unlisted note follows the usual close path. The last tab asks if needed. “Don't Save” leaves the tab open if more words arrived while the question was open. A command such as Vim's `:qa!` skips the question. “Close Without Saving” after a failed write still closes. A group of texts that can all be saved automatically on close needs no question.
 
-`TextsThen` remembers versions by buffer, so two tabs can share an answer. The window also checks for new edits after waiting for saves. `nothing_is_closed_unasked_and_nothing_asked_twice` and `refused_words_after_a_question_survive_discarding_the_note` guard these choices.
+`TextsThen` remembers the words by buffer and by file, so two tabs, or two windows at Quit, can share an answer. The window also checks for new edits after waiting for saves. `nothing_is_closed_unasked_and_nothing_asked_twice` and `refused_words_after_a_question_survive_discarding_the_note` guard these choices.
 
 Files: `crates/workspace/src/texts_then.rs`, `crates/workspace/src/pane.rs` (`close_items`, `save_item`), `crates/workspace/src/workspace.rs` (`save_all_internal`)
+
+### A window closes without a question only if its unsaved words come back
+
+Unsaved words belong to the note, not to the window. A window with a folder closes without a question: the folder brings the words back. Any other window does so only when the next start brings it back with the words on a page: when the program quits or it is the last window, it is the project the window shows, and `restore_on_startup` is `last_session`. Else it asks, as closing a tab does, after autosave has had its turn. A window also asks when another one has the same place in the database, as two windows of one note do. A write that has begun ends before anything is asked, and with autosave off no new page is written before a question about it. The start brings back every window of the last session that has unsaved text, also one of files only, which Zed leaves out, so that a crash leaves nothing where nobody looks, and whatever `restore_on_startup` says by then. A look for that text that fails opens the window. `of_a_window_that_holds_one_note` (suzuri_disk_changes) fails if a merge drops it
+
+Files: `crates/workspace/src/workspace.rs` (`prepare_to_close`, `prepare_window_to_close`, `autosave_before_closing`, `save_all_internal`, `with_unsaved_windows`), `crates/workspace/src/persistence.rs` (`last_session_workspace_locations`), `crates/zed/src/main.rs` (`restorable_workspace_locations`)
 
 ### A note is written at the latest five seconds after its first unsaved letter
 
@@ -468,6 +480,18 @@ Files: `crates/workspace/src/multi_workspace.rs` (`flush_serialization`), `works
 A new file never empties one that is there. Upstream looks for the name in its own list of files and then writes, so on a disk that ignores capitals `l05` emptied `L05.md`. `test_a_new_file_does_not_empty_one_that_is_there` fails if a merge drops it
 
 Files: `crates/worktree/src/worktree.rs` (`LocalWorktree::create_entry`, tagged)
+
+### A window with the note alone follows its file
+
+Zed opens a handle on a lone file, and watches it, once at the start. Who saves a file by putting a new one in its place, as Suzuri and sync programs do, leaves both on the old one: a new name, a change or a deletion elsewhere was not seen any more, and what was typed went into no file. Now both are set anew whenever the file is looked at. A lone file that is deleted, or put in a bin of the system, goes from the list of files as one in a folder does, so that its page says so, and it is found again when it is there again. Plain Zed has the same fault when another program saves in this way. `rules/alone.rs` of `suzuri_disk_changes` fails if a merge drops it
+
+Files: `crates/worktree/src/worktree.rs` (`run`, `report_root_moved_or_deleted`, `reload_entries_for_paths`, `is_in_bin`, tagged)
+
+### A page knows which file it read
+
+A link can be pointed at another file while its note is open. Zed asks the name again whenever it wants the file, so a kept question moved to the new file. Now each read, the first and every reload, follows the link once, reads that file and gives its path along with the bytes. `Buffer::read_link_target` holds it, and is empty for a file that is no link. Who asks which note a page shows compares this, never the link of the moment. Writing does not ask it yet: a save still goes to where the name leads
+
+Files: `crates/language/src/buffer.rs` (`Buffer::read_link_target`, `LocalFile::load_bytes_with_link_target`, `reload_impl`), `crates/worktree/src/worktree.rs` (`read_link_target`, `LoadedFile`, `load_file`), `crates/project/src/buffer_store.rs` (`open_buffer`), tagged
 
 ## zed
 

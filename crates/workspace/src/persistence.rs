@@ -2308,7 +2308,12 @@ impl WorkspaceDb {
                 continue;
             }
 
-            if paths.is_empty() || Self::all_paths_exist_with_a_directory(paths.paths(), fs).await {
+            // SUZURI: A window of files only comes back too if it has unsaved text, which nobody
+            // would come upon otherwise. The question at closing counts on it: `prepare_to_close`.
+            if paths.is_empty()
+                || Self::all_paths_exist_with_a_directory(paths.paths(), fs).await
+                || self.has_unsaved_text(workspace_id)
+            {
                 workspaces.push(SessionWorkspace {
                     workspace_id,
                     location: SerializedWorkspaceLocation::Local,
@@ -2329,6 +2334,26 @@ impl WorkspaceDb {
 
         Ok(workspaces)
     }
+
+    // SUZURI: begin. The table is the editor's: a program without it has no such text. A look that
+    // fails counts as a yes.
+    pub(crate) fn has_unsaved_text(&self, workspace_id: WorkspaceId) -> bool {
+        let found = !matches!(self.unsaved_tab(workspace_id), Ok(None));
+        found && !matches!(self.table_named("editors".to_string()), Ok(None))
+    }
+
+    query! {
+        fn table_named(name: String) -> Result<Option<i64>> {
+            SELECT rootpage FROM sqlite_master WHERE name = ?
+        }
+    }
+
+    query! {
+        fn unsaved_tab(workspace_id: WorkspaceId) -> Result<Option<i64>> {
+            SELECT workspace_id FROM editors WHERE workspace_id = ? AND contents IS NOT NULL LIMIT 1
+        }
+    }
+    // SUZURI: end
 
     fn get_center_pane_group(&self, workspace_id: WorkspaceId) -> Result<SerializedPaneGroup> {
         Ok(self

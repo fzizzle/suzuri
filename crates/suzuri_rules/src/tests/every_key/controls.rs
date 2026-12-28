@@ -98,9 +98,57 @@ enum Control {
     Citation,
 }
 
-const TABLE: &str = "Top.\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n\nEnd.";
-const EMPTY: &str = "Top.\n\n| a | b |\n| --- | --- |\n|  |  |\n|  |  |\n\nEnd.";
-const IMAGE: &str = "Top.\n\n![Plot](a.png)\n\nEnd.";
+pub(super) const TABLE: &str = "Top.\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n\nEnd.";
+pub(super) const EMPTY: &str = "Top.\n\n| a | b |\n| --- | --- |\n|  |  |\n|  |  |\n\nEnd.";
+pub(super) const IMAGE: &str = "Top.\n\n![Plot](a.png)\n\nEnd.";
+
+pub(super) fn drag_cells(desk: &mut Desk) -> gpui::Point<gpui::Pixels> {
+    use MouseButton::Left;
+    let from = desk.cx.debug_bounds("mdlp-cell-0-0").unwrap().center();
+    let to = desk.cx.debug_bounds("mdlp-cell-1-1").unwrap().center();
+    desk.cx.simulate_mouse_down(from, Left, Default::default());
+    desk.settle(150);
+    desk.cx.simulate_mouse_move(to, Left, Default::default());
+    desk.settle(150);
+    to
+}
+
+/// The permission to write can change while the mouse is down.
+pub(super) fn drag_picture(
+    desk: &mut Desk,
+    resize: bool,
+    lay: impl FnOnce(&mut Desk),
+) -> gpui::Point<gpui::Pixels> {
+    use MouseButton::Left;
+    let image = desk.cx.debug_bounds("MDLP-IMAGE-a.png").unwrap().center();
+    let from = if resize {
+        desk.click("MDLP-IMAGE-a.png");
+        desk.cx.debug_bounds("mdlp-resize-handle").unwrap().center()
+    } else {
+        image
+    };
+    let to = if resize {
+        image // The minimum width, regardless of font or window size.
+    } else {
+        desk.editor.read_with(&desk.cx, |editor, _| {
+            point(image.x, editor.last_bounds().unwrap().top() + px(2.))
+        })
+    };
+    desk.cx.simulate_mouse_down(from, Left, Default::default());
+    desk.cx
+        .simulate_mouse_move(from + point(px(0.), px(8.)), Left, Default::default());
+    assert!(desk.cx.update(|_, cx| cx.has_active_drag()));
+    if !resize {
+        desk.cx.simulate_mouse_move(to, Left, Default::default());
+    }
+    lay(desk);
+    if resize {
+        desk.cx
+            .simulate_mouse_move(to + point(px(88.), px(0.)), Left, Default::default());
+        desk.cx.simulate_mouse_move(to, Left, Default::default());
+    }
+    to
+}
 
 fn press(desk: &mut Desk, control: Control, state: State) {
     use Control::*;
@@ -166,13 +214,9 @@ fn press(desk: &mut Desk, control: Control, state: State) {
             });
         }
         Clear | Paste | Letter => {
-            let from = center(desk, "mdlp-cell-0-0");
-            let to = center(desk, "mdlp-cell-1-1");
-            desk.cx.simulate_mouse_down(from, Left, Default::default());
-            desk.pause(150);
-            desk.cx.simulate_mouse_move(to, Left, Default::default());
+            let to = drag_cells(desk);
             desk.cx.simulate_mouse_up(to, Left, Default::default());
-            desk.pause(150);
+            desk.settle(150);
             desk.one_key("ctrl-c");
             assert_eq!(desk.look().clipboard.as_deref(), Some("1\t2\n3\t4"));
             if control == Letter {
@@ -193,33 +237,7 @@ fn press(desk: &mut Desk, control: Control, state: State) {
             }
         }
         Resize | Move => {
-            let image = center(desk, "MDLP-IMAGE-a.png");
-            let from = if control == Resize {
-                desk.click("MDLP-IMAGE-a.png");
-                center(desk, "mdlp-resize-handle")
-            } else {
-                image
-            };
-            let to = if control == Resize {
-                image // The minimum width, regardless of font or window size.
-            } else {
-                desk.editor.read_with(&desk.cx, |editor, _| {
-                    point(image.x, editor.last_bounds().unwrap().top() + px(2.))
-                })
-            };
-            desk.cx.simulate_mouse_down(from, Left, Default::default());
-            desk.cx
-                .simulate_mouse_move(from + point(px(0.), px(8.)), Left, Default::default());
-            assert!(desk.cx.update(|_, cx| cx.has_active_drag()));
-            if control == Move {
-                desk.cx.simulate_mouse_move(to, Left, Default::default());
-            }
-            lay(desk);
-            if control == Resize {
-                desk.cx
-                    .simulate_mouse_move(to + point(px(88.), px(0.)), Left, Default::default());
-                desk.cx.simulate_mouse_move(to, Left, Default::default());
-            }
+            let to = drag_picture(desk, control == Resize, lay);
             desk.cx.simulate_mouse_up(to, Left, Default::default());
         }
         Heading | Citation => {
@@ -346,11 +364,6 @@ async fn every_control_changes_the_note_or_says_why(cx: &mut TestAppContext) {
                     desk.does(ToggleReadingMode);
                 }
                 desk.one_key("ctrl-z");
-                if control == Letter {
-                    // The field's own letter, then the control that cleared the cells.
-                    assert_eq!(desk.look().text, EMPTY);
-                    desk.one_key("ctrl-z");
-                }
                 let undone = desk.look().text;
                 if undone != note {
                     faults.push(format!("{control:?} {state:?} undo {undone:?}"));

@@ -25,7 +25,7 @@ use gpui::{
 };
 use markdown_live_preview::{
     PieceFormulas, PieceInk, TextColumn, covered_from, empty_column, is_live_preview_enabled,
-    is_partly_off_page, note_editors, ranges_kept_from_view, uncover_below,
+    is_partly_off_page, is_same_note, note_editors, ranges_kept_from_view, uncover_below,
 };
 use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _};
 use project::ProjectPath;
@@ -2666,28 +2666,39 @@ fn under_sheet(note: &Entity<Editor>, cx: &mut App) -> Option<Range<usize>> {
     })
 }
 
-/// The byte ranges kept from view in `note` (and any other open view of the same buffer).
+/// The byte ranges kept from view in `note`, here or in any other open view of the same note.
 /// `None` when nothing in the note is kept from view.
 pub(crate) fn here_covered(note: &Entity<Editor>, cx: &mut App) -> Option<Vec<Range<usize>>> {
-    let buffer = |note: &Entity<Editor>, cx: &App| note.read(cx).buffer().read(cx).as_singleton();
-    let own = buffer(note, cx);
-    let mut views = vec![note.clone()];
-    if own.is_some() {
-        let others = note_editors(cx).into_iter();
-        views.extend(others.filter(|other| other != note && buffer(other, cx) == own));
-    }
+    let others = note_editors(cx)
+        .into_iter()
+        .filter(|other| other != note && is_same_note(note.read(cx), other.read(cx), cx));
+    let views = std::iter::once(note.clone())
+        .chain(others)
+        .collect::<Vec<_>>();
+    let own = note.read(cx).buffer().read(cx).as_singleton();
     let mut is_covered = false;
     let mut ranges = Vec::new();
     for view in views {
-        if let Some(under) = under_sheet(&view, cx) {
-            is_covered = true;
-            ranges.push(under);
-        }
+        let under = under_sheet(&view, cx);
         let editor = view.read(cx);
-        if !is_partly_off_page(editor) {
+        if under.is_none() && !is_partly_off_page(editor) {
             continue;
         }
         is_covered = true;
+        // A window of its own can have other words in it, unsaved ones. Nobody can then say which
+        // of these lines its covers mean.
+        let theirs = editor.buffer().read(cx).as_singleton();
+        if theirs != own
+            && theirs.map(|theirs| theirs.read(cx).text())
+                != own.as_ref().map(|own| own.read(cx).text())
+        {
+            ranges.push(0..note.read(cx).buffer().read(cx).snapshot(cx).len().0);
+            continue;
+        }
+        ranges.extend(under);
+        if !is_partly_off_page(editor) {
+            continue;
+        }
         let snapshot = editor.buffer().read(cx).snapshot(cx);
         let len = snapshot.len().0;
         let kept = ranges_kept_from_view(editor);

@@ -190,6 +190,7 @@ impl Talking {
         session.on_its_way = Some(question);
         running.talk.sent(turn);
         session.unanswered = Some(turn);
+        self.follow_state(cx);
     }
 
     pub(super) fn stop_partner(&mut self) {

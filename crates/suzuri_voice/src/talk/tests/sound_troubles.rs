@@ -114,7 +114,7 @@ fn speech_program_stops() {
 fn the_speech_program_comes_back() {
     let mut script = Script::new();
     script.on(Input::SpeechStarted);
-    assert_eq!(script.on(Input::SpeechProgramRestarted), ["listen en"]);
+    assert_eq!(script.on(Input::SpeechProgramLost), ["listen en"]);
     assert_eq!(script.talk.state(), State::Listening);
     assert_eq!(script.on(heard("why")), NOTHING);
 
@@ -123,7 +123,7 @@ fn the_speech_program_comes_back() {
     script.sound(5);
     for ids in [(4, 5), (6, 7), (8, 9)] {
         assert_eq!(
-            script.on(Input::SpeechProgramRestarted),
+            script.on(Input::SpeechProgramLost),
             [
                 "stop sound".to_string(),
                 "listen en".to_string(),

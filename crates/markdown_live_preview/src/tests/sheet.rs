@@ -1031,14 +1031,10 @@ async fn test_typing_in_a_covered_derivation_keeps_all_of_its_drawing(cx: &mut T
 async fn test_a_figure_that_loads_late_is_scrolled_into_view(cx: &mut TestAppContext) {
     let figure = r#"<svg xmlns="http://www.w3.org/2000/svg" width="300" height="400"><rect width="300" height="400"/></svg>"#;
     let note = format!("{}![[figure.svg]]\n\nafter\n", "text\n\n".repeat(60));
-    let vault = super::note_files::Vault::open(
-        cx,
-        &[("Note.md", &note), ("figure.svg", figure)],
-        "Note.md",
-        "",
-    )
-    .await;
-    let (editor, cx) = (vault.editor, vault.cx);
+    // A picture that exists on disk can be measured before it is uncovered.
+    let vault = super::note_files::Vault::open(cx, &[("Note.md", &note)], "Note.md", "").await;
+    let editor = vault.editor.clone();
+    let cx = &mut *vault.cx;
     cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(700.)));
     cx.run_until_parked();
     let below_the_page = |cx: &mut gpui::VisualTestContext| {
@@ -1078,6 +1074,8 @@ async fn test_a_figure_that_loads_late_is_scrolled_into_view(cx: &mut TestAppCon
     };
     uncover(cx);
     let absent = height(cx);
+    vault.write("figure.svg", figure).await;
+    let cx = vault.cx;
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear(cx));
     cx.run_until_parked();

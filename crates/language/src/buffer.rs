@@ -138,6 +138,7 @@ pub struct Buffer {
     branch_state: Option<BufferBranchState>,
     /// Filesystem state, `None` when there is no path.
     file: Option<Arc<dyn File>>,
+    pub read_link_target: Option<PathBuf>, // SUZURI
     /// The mtime of the file when this buffer was last loaded from
     /// or saved to disk.
     saved_mtime: Option<MTime>,
@@ -508,6 +509,13 @@ pub trait LocalFile: File {
 
     /// Loads the file's contents from disk.
     fn load_bytes(&self, cx: &App) -> Task<Result<Vec<u8>>>;
+
+    // SUZURI: begin. A reload retains the link target of the bytes it accepts.
+    fn load_bytes_with_link_target(&self, cx: &App) -> Task<Result<(Vec<u8>, Option<PathBuf>)>> {
+        let bytes = self.load_bytes(cx);
+        cx.background_spawn(async move { Ok((bytes.await?, None)) })
+    }
+    // SUZURI: end
 }
 
 /// The auto-indent behavior associated with an editing operation.
@@ -1190,6 +1198,7 @@ impl Buffer {
             text: buffer,
             branch_state: None,
             file,
+            read_link_target: None, // SUZURI
             capability,
             syntax_map,
             reparse: None,
@@ -1327,6 +1336,7 @@ impl Buffer {
                 language: self.language.clone(),
                 content_language_detection_enabled: self.content_language_detection_enabled,
                 has_conflict: self.has_conflict,
+                read_link_target: self.read_link_target.clone(), // SUZURI
                 has_unsaved_edits: Cell::new(self.has_unsaved_edits.get_mut().clone()),
                 _subscriptions: vec![cx.subscribe(&this, Self::on_base_buffer_event)],
                 ..Self::build(self.text.branch(), self.file.clone(), self.capability(), cx)
@@ -1803,7 +1813,7 @@ impl Buffer {
                     let file = this.file.as_ref()?.as_local()?;
                     Some((
                         file.disk_state().mtime(),
-                        file.load_bytes(cx),
+                        file.load_bytes_with_link_target(cx), // SUZURI
                         this.encoding,
                     ))
                 })?
@@ -1813,7 +1823,7 @@ impl Buffer {
 
             let target_encoding = force_encoding.unwrap_or(current_encoding);
 
-            let bytes = load_bytes_task.await?;
+            let (bytes, read_link_target) = load_bytes_task.await?; // SUZURI
 
             anyhow::ensure!(
                 decode_byte_header(&bytes).1 != ByteContent::Binary,
@@ -1879,6 +1889,7 @@ impl Buffer {
                     let old_encoding = this.encoding;
                     let old_has_bom = this.has_bom;
                     this.apply_diff(diff, cx);
+                    this.read_link_target = read_link_target; // SUZURI
                     this.encoding = encoding_used;
                     this.has_bom = has_bom;
                     let transaction = this.finalize_last_transaction().cloned();

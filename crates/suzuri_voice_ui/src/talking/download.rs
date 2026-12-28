@@ -167,7 +167,11 @@ impl Talking {
     /// The news that was put away has kept the view on a note without a talk.
     fn let_go_of_note(&self, cx: &mut Context<Self>) {
         self.view.update(cx, |view, cx| {
-            if !view.is_talking() && view.words.is_none() && view.notice.is_none() {
+            if !view.is_talking()
+                && view.words.is_none()
+                && view.notice.is_none()
+                && view.unsent.is_none()
+            {
                 view.detach(cx);
             }
         });

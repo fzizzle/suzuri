@@ -74,6 +74,7 @@ mod aim;
 mod ask_again;
 mod autoplay;
 mod before_edit;
+mod before_scroll;
 mod beside;
 mod block_inputs;
 mod book;
@@ -92,6 +93,7 @@ mod edge;
 mod equation_numbers;
 mod formula_ink;
 mod frames_page;
+mod height_inputs;
 mod heights;
 mod lamp_cost;
 mod line_break;
@@ -116,6 +118,7 @@ mod reading_slider;
 mod review_writing;
 mod row_start;
 mod sections;
+mod selected;
 mod selected_words;
 mod sheet;
 mod slider_page;
@@ -875,7 +878,7 @@ fn test_parse_frontmatter_properties() {
     assert_eq!(scalar(by_key[0].1), "Some Note");
     assert_eq!(scalar(by_key[1].1), "2026-05-31T00:00:00.000Z");
     assert_eq!(scalar(by_key[2].1), "4.5");
-    assert_eq!(scalar(by_key[3].1), "false");
+    assert!(matches!(by_key[3].1, FrontmatterValue::Flag(false)));
     assert_eq!(scalar(by_key[4].1), "");
     assert_eq!(list(by_key[5].1), vec!["alpha", "beta"]);
     assert_eq!(list(by_key[6].1), vec!["one", "two"]);
@@ -930,8 +933,8 @@ fn test_parse_frontmatter_properties_toml() {
     let properties = parse_frontmatter_properties(source);
     assert_eq!(properties.len(), 2);
     assert_eq!(properties[0].key, "title");
-    assert!(matches!(&properties[0].value, FrontmatterValue::Scalar(text) if text == "TOML Note"));
-    assert!(matches!(&properties[1].value, FrontmatterValue::Scalar(text) if text == "true"));
+    assert!(matches!(&properties[0].value, FrontmatterValue::Source(text) if text == "TOML Note"));
+    assert!(matches!(&properties[1].value, FrontmatterValue::Source(text) if text == "true"));
 }
 
 #[gpui::test]
@@ -1518,7 +1521,8 @@ fn drop_image_on_row(cx: &mut EditorTestContext, row: u32, target_row: u32) {
         let snapshot = editor.buffer().read(cx).snapshot(cx);
         let range = snapshot.anchor_before(Point::new(row, 0))
             ..snapshot.anchor_after(Point::new(row, snapshot.line_len(MultiBufferRow(row))));
-        move_image_to_row(editor, &range, target_row, cx);
+        let source: String = snapshot.text_for_range(range.clone()).collect();
+        move_image_to_row(editor, &range, &source, target_row, cx);
     });
     cx.executor().run_until_parked();
 }
@@ -1798,34 +1802,6 @@ async fn test_the_pointer_maps_to_the_nearest_row_boundary(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-async fn test_dragging_an_image_moves_its_whole_line(cx: &mut TestAppContext) {
-    let mut cx = markdown_test_context(cx).await;
-    cx.set_state(indoc::indoc! {"
-        ˇfirst
-
-        ![shot](a.png)
-
-        last
-    "});
-    cx.executor().run_until_parked();
-
-    drop_image_on_row(&mut cx, 2, 0);
-
-    pretty_assertions::assert_eq!(
-        cx.buffer_text(),
-        indoc::indoc! {"
-            ![shot](a.png)
-
-            first
-
-            last
-        "},
-        "the image should have moved above the first line, taking one of the \
-         blank lines that surrounded it rather than leaving both behind"
-    );
-}
-
-#[gpui::test]
 async fn test_dragging_an_image_down_lands_above_the_target_line(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;
     cx.set_state(indoc::indoc! {"
@@ -1980,7 +1956,7 @@ async fn test_resizing_an_image_leaves_a_comment_before_it_alone(cx: &mut TestAp
         cx.update_editor(|editor, _, cx| {
             let addon = editor.addon::<LivePreviewAddon>().expect("live preview");
             let image = addon.applied_blocks[0].range.clone();
-            resize_image_to_width(editor, &image, 321, &Cell::new(None), cx);
+            resize_image_to_width(editor, &image, 321, cx);
         });
         cx.executor().run_until_parked();
         assert_eq!(cx.buffer_text(), resized);
@@ -3205,84 +3181,6 @@ async fn test_drag_across_cells_selects_copies_and_clears(cx: &mut TestAppContex
     });
 }
 
-#[gpui::test]
-async fn test_drag_row_reorders_via_mouse(cx: &mut TestAppContext) {
-    let mut cx = markdown_test_context(cx).await;
-    cx.set_state(indoc::indoc! {"
-        ˇplain line
-
-        | A | B |
-        | --- | --- |
-        | one | 1 |
-        | two | 2 |
-    "});
-    cx.executor().run_until_parked();
-
-    let handle = cx
-        .cx
-        .debug_bounds("mdlp-row-handle-0")
-        .expect("row handle rendered");
-    let target = cx
-        .cx
-        .debug_bounds("mdlp-cell-1-0")
-        .expect("target cell rendered");
-
-    let start = handle.center();
-    cx.cx
-        .simulate_mouse_down(start, gpui::MouseButton::Left, gpui::Modifiers::none());
-    // Cross the drag threshold, then hover the target row.
-    cx.cx.simulate_mouse_move(
-        start + gpui::point(gpui::px(0.), gpui::px(6.)),
-        gpui::MouseButton::Left,
-        gpui::Modifiers::none(),
-    );
-    let below_target = target.center() + gpui::point(gpui::px(0.), target.size.height * 0.3);
-    cx.cx.simulate_mouse_move(
-        below_target,
-        gpui::MouseButton::Left,
-        gpui::Modifiers::none(),
-    );
-    cx.executor().run_until_parked();
-
-    let (drag_active, source_set, boundary_set) = cx.update_editor(|editor, _, cx| {
-        let addon = editor.addon::<LivePreviewAddon>().expect("addon");
-        (
-            cx.has_active_drag(),
-            addon.drag_source.as_ref().map(|s| s.unit),
-            addon.drop_boundary.as_ref().map(|(_, boundary)| *boundary),
-        )
-    });
-    assert!(
-        drag_active,
-        "drag should be active after moving past threshold"
-    );
-    assert_eq!(
-        source_set,
-        Some(TableUnit::Row(0)),
-        "source should be recorded"
-    );
-    assert_eq!(
-        boundary_set,
-        Some(TableBoundary::Row(2)),
-        "lower half of row 1 should target the boundary below it"
-    );
-
-    cx.cx.simulate_mouse_up(
-        below_target,
-        gpui::MouseButton::Left,
-        gpui::Modifiers::none(),
-    );
-    cx.executor().run_until_parked();
-
-    let text = cx.buffer_text();
-    let rows: Vec<&str> = text.lines().filter(|line| line.starts_with('|')).collect();
-    assert_eq!(
-        rows,
-        vec!["| A | B |", "| --- | --- |", "| two | 2 |", "| one | 1 |"],
-        "rows should be reordered by the drop: {text:?}"
-    );
-}
-
 // Also pins that GPUI hit-testing intersects a hitbox with the content mask
 // active when it was inserted, which is what keeps gutter clicks off blocks.
 #[gpui::test]
@@ -3391,49 +3289,6 @@ async fn test_drag_row_drop_anywhere_on_table(cx: &mut TestAppContext) {
         rows,
         vec!["| A | B |", "| --- | --- |", "| two | 2 |", "| one | 1 |"],
         "release anywhere over the table should still apply the tracked drop: {text:?}"
-    );
-}
-
-#[gpui::test]
-async fn test_drag_column_release_on_handle_strip(cx: &mut TestAppContext) {
-    let mut cx = markdown_test_context(cx).await;
-    cx.set_state(indoc::indoc! {"
-        ˇplain line
-
-        | A | B |
-        | --- | --- |
-        | one | 1 |
-    "});
-    cx.executor().run_until_parked();
-
-    let source = cx
-        .cx
-        .debug_bounds("mdlp-column-handle-0")
-        .expect("column handle rendered");
-    let target = cx
-        .cx
-        .debug_bounds("mdlp-column-handle-1")
-        .expect("second column handle rendered");
-
-    let start = source.center();
-    cx.cx
-        .simulate_mouse_down(start, gpui::MouseButton::Left, gpui::Modifiers::none());
-    cx.cx.simulate_mouse_move(
-        start + gpui::point(gpui::px(6.), gpui::px(0.)),
-        gpui::MouseButton::Left,
-        gpui::Modifiers::none(),
-    );
-    let right_half = target.center() + gpui::point(target.size.width * 0.3, gpui::px(0.));
-    cx.cx
-        .simulate_mouse_move(right_half, gpui::MouseButton::Left, gpui::Modifiers::none());
-    cx.cx
-        .simulate_mouse_up(right_half, gpui::MouseButton::Left, gpui::Modifiers::none());
-    cx.executor().run_until_parked();
-
-    let text = cx.buffer_text();
-    assert!(
-        text.contains("| B | A |"),
-        "dragging a column along the handle strip should reorder: {text:?}"
     );
 }
 
@@ -10185,6 +10040,19 @@ fn settle_mermaid(cx: &mut EditorTestContext) {
     cx.executor().run_until_parked();
 }
 
+fn zoom_mermaid(cx: &mut gpui::VisualTestContext, position: gpui::Point<gpui::Pixels>) {
+    cx.simulate_event(gpui::ScrollEvent {
+        position,
+        delta: gpui::ScrollDelta::Lines(gpui::point(0., 1.)),
+        modifiers: Modifiers {
+            platform: true,
+            ..Default::default()
+        },
+        touch_phase: gpui::TouchPhase::Moved,
+        source: Default::default(),
+    });
+}
+
 /// Live preview leaves in-place diagram zoom to the vendor `markdown` crate
 /// (#208): Cmd/Ctrl+scroll over a rendered diagram must reach its handler
 /// ahead of the editor's own scroll listener, and the zoom must survive the
@@ -10202,16 +10070,7 @@ async fn test_mermaid_zooms_in_place_with_modified_scroll(cx: &mut TestAppContex
         cx.update_editor(|editor, window, cx| editor.snapshot(window, cx).scroll_position());
 
     for _ in 0..5 {
-        cx.cx.simulate_event(gpui::ScrollEvent {
-            position: before.center(),
-            delta: gpui::ScrollDelta::Lines(gpui::point(0., 1.)),
-            modifiers: Modifiers {
-                platform: true,
-                ..Default::default()
-            },
-            touch_phase: gpui::TouchPhase::Moved,
-            source: Default::default(),
-        });
+        zoom_mermaid(&mut cx.cx, before.center());
     }
     settle_mermaid(&mut cx);
 
@@ -10240,6 +10099,11 @@ async fn test_mermaid_zooms_in_place_with_modified_scroll(cx: &mut TestAppContex
         after_edit.size, zoomed.size,
         "an edit above the diagram must keep its zoom"
     );
+
+    zoom_mermaid(&mut cx.cx, before.center());
+    settle_mermaid(&mut cx);
+    let larger = cx.cx.debug_bounds("mdlp-prose-block").expect("the diagram");
+    assert!(larger.size.height > zoomed.size.height);
 }
 
 #[gpui::test]

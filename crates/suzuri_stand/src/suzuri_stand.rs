@@ -25,7 +25,7 @@ use std::any::TypeId;
 use command_palette_hooks::CommandPaletteFilter;
 use editor::Editor;
 use gpui::{App, Context, Div, Entity, Global, InteractiveElement as _, Window, actions};
-use markdown_live_preview::{is_live_preview_enabled, is_partly_off_page};
+use markdown_live_preview::{is_live_preview_enabled, is_note_partly_off_page};
 use workspace::Workspace;
 
 pub use stand::HOLD;
@@ -91,7 +91,7 @@ fn note_in_front(workspace: &Workspace, cx: &App) -> Option<Entity<Editor>> {
     let editor = note.read(cx);
     let buffer = editor.buffer().read(cx).as_singleton()?;
     let is_note = buffer.read(cx).language()?.name() == "Markdown";
-    let is_whole = !is_partly_off_page(editor);
+    let is_whole = !is_note_partly_off_page(&note, cx);
     let kept_away = cx.try_global::<KeptAway>();
     let is_free = is_whole && !kept_away.is_some_and(|kept| (kept.0)(editor));
     (is_note && is_free && is_live_preview_enabled(editor, cx)).then_some(note)

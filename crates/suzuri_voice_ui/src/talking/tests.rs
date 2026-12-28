@@ -295,7 +295,13 @@ impl<'a> Desk<'a> {
 
     fn detail(&mut self) -> Option<String> {
         self.desk.view.read_with(self.cx, |view, _| {
-            let detail = view.notice.as_ref()?.notice.detail.clone()?;
+            let detail = view
+                .unsent
+                .as_ref()
+                .or(view.notice.as_ref())?
+                .notice
+                .detail
+                .clone()?;
             Some(detail.to_string())
         })
     }
@@ -736,6 +742,45 @@ async fn test_a_place_in_a_callout(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn the_page_says_whether_the_microphone_is_open_in_every_state(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx).await;
+    desk.write("Which way does heat flow?");
+    use crate::view::{
+        Microphone::{Off, On},
+        Status::*,
+    };
+    for (status, mic, activity) in [
+        (Listening, "Mic on", "Listening"),
+        (Hearing, "Mic on", "Speech detected"),
+        (Thinking(On), "Mic on", "Thinking"),
+        (Speaking(On), "Mic on", "Speaking"),
+        (NoAudio(On), "Mic on", "No audio"),
+        (InWriting, "Mic off", "In writing"),
+        (WrittenAnswer, "Mic off", "Written answer"),
+        (Thinking(Off), "Mic off", "Thinking"),
+        (NoAudio(Off), "Mic off", "No audio"),
+        (Paused, "Mic off", "Paused"),
+        (NeedsAttention, "Mic off", "Needs attention"),
+    ] {
+        desk.desk
+            .view
+            .update(desk.cx, |view, cx| view.set_status(status, cx));
+        draw(desk.cx);
+        for label in ["Mic on", "Mic off", "No microphone"] {
+            assert_eq!(
+                desk.cx.debug_bounds(label).is_some(),
+                mic == label,
+                "{mic} · {activity}"
+            );
+        }
+        assert!(
+            desk.cx.debug_bounds(activity).is_some(),
+            "{mic} · {activity}"
+        );
+    }
+}
+
+#[gpui::test]
 async fn test_shift_twice_offers_writing_without_the_speech_program(cx: &mut TestAppContext) {
     let mut desk = Desk::new(cx).await;
     desk.start(StartedBy::Voice);
@@ -751,6 +796,8 @@ async fn test_shift_twice_offers_writing_without_the_speech_program(cx: &mut Tes
     assert_eq!(desk.asked().len(), 1);
     assert_eq!(look(&mut desk), Some(LineLook::Thinking));
     desk.answer("Because.\n");
+    assert!(desk.cx.debug_bounds("Mic off").is_some());
+    assert!(desk.cx.debug_bounds("Written answer").is_some());
     // The line is there for what the answer is about, and hears nothing.
     assert_eq!(look(&mut desk), Some(LineLook::Speaking));
     desk.ask_for(UserRequest::Quiet(true));
@@ -857,7 +904,7 @@ async fn test_every_output_is_carried_out(cx: &mut TestAppContext) {
             reason: EndReason::Asked,
             questions: 1,
             lasted: Duration::from_secs(60),
-            not_sent: None,
+            still_recognising: false,
         }),
     ];
     for output in outputs {

@@ -593,8 +593,13 @@ fn restore_page_after_command(editor: &mut Editor, cx: &mut Context<Editor>) {
                         editor.set_concealments(owner, concealments, cx);
                     }
                 }
-                put_widgets_back(editor, cx);
-                if still_page::selections_need_a_pass(editor, cx) {
+                // Putting a widget back gives it a new block id. Even a
+                // copy that leaves the selection alone must register its
+                // reading inset and height under that id before drawing.
+                let putting_back = editor
+                    .addon::<LivePreviewAddon>()
+                    .is_some_and(|addon| !addon.source_for_command.taken_off.is_empty());
+                if putting_back || still_page::selections_need_a_pass(editor, cx) {
                     apply_decorations(editor, cx);
                 }
             })
@@ -644,8 +649,10 @@ pub(super) fn newline_after_pair(
             && end == at + 1usize
             && snapshot.contains_str_at(inside - 2, "](")
             && snapshot.contains_str_at(at, ")");
-        if crate::open_row::after_closers(editor, snapshot, selection.id, at, end) == end
-            && (wiki || link || in_display_formula(at, end, snapshot))
+        if wiki
+            || link
+            || (crate::open_row::after_closers(editor, snapshot, selection.id, at, end) == end
+                && in_formula(at, end, snapshot, None))
         {
             selection.collapse_to(end, language::SelectionGoal::None);
             moved = true;
@@ -664,10 +671,11 @@ pub(super) fn newline_after_pair(
     moved
 }
 
-fn in_display_formula(
+pub(super) fn in_formula(
     at: MultiBufferOffset,
     end: MultiBufferOffset,
     snapshot: &MultiBufferSnapshot,
+    interval_end: Option<&str>,
 ) -> bool {
     let mut node = snapshot.syntax_ancestor(at..at).map(|(node, _)| node);
     while let Some(here) = node {
@@ -679,12 +687,30 @@ fn in_display_formula(
         }
         node = here.parent();
     }
-    let mut first = at.to_point(snapshot).row;
+    let point = at.to_point(snapshot);
+    let mut first = point.row;
     while first > 0 && snapshot.line_len(MultiBufferRow(first - 1)) > 0 {
         first -= 1;
     }
     let lines: String = snapshot
         .text_for_range(Point::new(first, 0)..end.to_point(snapshot))
         .collect();
-    !crate::unclosed_dollars(&lines).is_empty()
+    if !crate::display_lines::unclosed_displays(&lines).is_empty() {
+        return true;
+    }
+    let line = lines.rsplit('\n').next().unwrap_or_default();
+    let column = point.column as usize;
+    let inside = |line: &str| {
+        crate::tables::cell_math_ranges(line)
+            .iter()
+            .any(|(span, _)| span.contains(&column))
+    };
+    // The interval may be typed before the sign that closes the inline formula.
+    inside(line)
+        || interval_end.is_some_and(|sign| {
+            let (before, after) = line.split_at(column);
+            ["$", r"\)"]
+                .into_iter()
+                .any(|close| inside(&format!("{before}{sign}{close}{after}")))
+        })
 }

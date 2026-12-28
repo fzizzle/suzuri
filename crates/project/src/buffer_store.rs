@@ -860,6 +860,7 @@ impl LocalBufferStore {
                     cx.insert_entity(reservation, |cx| {
                         let mut buffer =
                             Buffer::build(text_buffer, Some(loaded.file), capability, cx);
+                        buffer.read_link_target = loaded.read_link_target; // SUZURI
                         buffer.set_encoding(loaded.encoding);
                         buffer.set_has_bom(loaded.has_bom);
                         buffer

@@ -48,12 +48,6 @@ drawing. Vim selects in the source, and what it chose there stays exactly that w
 returns, also in a macro, after `g v` or a search, and for `.` (`SourceForCommand::is_choice`). Only
 `j` or `k` onto a drawing of more than one line, and a selection of lines, take all of it.
 
-**Commands and the cursor.** Before an editing command uncovers the note, and again
-when the command reaches it, `Editor::refuses_command` asks the addons. The live preview
-answers in `keys.rs`. Its listeners for a table act on the selection there before trying
-the ordinary cursor. Typed text still goes through `Addon::typed_text`. Vim is off by
-default. Its own registrations in `Vim::action` bypass the command check.
-
 **Do not resize your own `BlockStyle::Flex` blocks from a render closure.** The editor
 measures and resizes them during prepaint; doing it yourself fights the editor. This
 invalidates the obvious-looking fix for image-sizing bugs.
@@ -103,20 +97,25 @@ the tests has a row. Who changes a thing stands apart from who reads or draws it
 
 ## Where the next key goes
 
-Only `keys::set` changes the answer from `keys::at`. The open
-field is separate. If the note refused a write, that field can wait with its words while the
-reader writes elsewhere.
+Read `keys::at(editor)` before deciding where to write. Only `keys::set` changes the answer.
+`KeysAt::Note` gives the note its cursor. `Field` gives a cell or property its own cursor.
+`Cells` names a rectangle and `Unit` a row or column. `Nowhere` keeps a letter from going
+to a hidden cursor. A field can stay open with words it cannot write while the keys go elsewhere.
 
 | What happened | Where the keys go |
 |---|---|
 | A motion, even at an edge, or a press in the text | The note. A late report of the cursor already seen by `set` changes nothing |
 | Reading ends | The note |
 | A field gets focus | The field |
+| Enter in a cell or value, Escape in a field, or a command that retires it | Beside the table or card if the note can be edited. Otherwise nobody |
+| Tab or Shift+Tab in a cell | The next or previous cell. Tab in the last one adds a row. Shift+Tab in the first stays there |
 | Tab after a new property name | Its value, as with Enter |
 | Tab in a property value or Shift+Tab in a property | The next or previous editable value, or nobody at the edge of the card |
 | A field gives up focus without a new choice in the note | Beside the table or card, if writing is allowed |
 | Cells are selected or pasted, or a grip is chosen | The rectangle, row or column |
 | A row or column is added | Its first cell |
+| A grip menu opens | Its row or column |
+| A cell menu opens on a selection | The selection |
 | A grip is dragged | The previous choice until a drop succeeds, then the moved row or column |
 | A cell menu with no field or selection, a deleted row or column, Escape on a selection, or a second click on a selected grip | Beside the table, or nobody when writing is refused |
 | Undo or Redo ends a table selection | The restored cursor if it moved, otherwise beside the table |
@@ -136,40 +135,44 @@ reader writes elsewhere.
   hunk open) it clears the selection and returns the keys too. A gap while blocks are being
   replaced changes nothing.
 
+**Commands.** Register edits with `register_editing_action` in the editor’s `element.rs`.
+`Editor::refuses_command` checks before preparing and running an edit. A focused field
+gets first use. For early listeners use `keys::own_command` as Paste does in
+`markdown_live_preview.rs`. It tries the table, checks the gate, then tries the cursor.
+`keys::refuses_command` requires the note to own the keys and no field to have focus.
+At the end of a drawing with no free line, only Paste and Newline can make room.
+`Addon::typed_text` handles letters, including typing over cells.
+
+Eight commands have their own destination and pass the gate. They are `Undo`, `Redo`,
+`RestoreFile`, `ApplyAllDiffHunks`, `Format`, `OrganizeImports`, `ConfirmCodeAction`
+and `ConfirmRename`. Completions use the cursor. Vim’s `Vim::action` bypasses the gate.
+
 ## Leaving a table cell or a property
 
-At most one field is open in a view. `OpenField` holds either a cell or a property, with its own
-cursor and undo history. Each edit also reaches the note so that saving or
-closing it keeps the words. Only `field_source::leave` removes the field. If it cannot write the
-last change, the field stays open and says why. When the lock or cover lifts, the field tries
-again without taking back the cursor. If another writer has changed the same place, the note
-keeps their words and the field keeps yours and your Undo steps. You can copy your words or
-give them up with Escape. An outside edit that removes the source leaves the note's old cursor
-unable to take letters.
+Follow `start_cell_edit` or `start_property_edit`. Call `field_source::begin`, keep the
+span and original words in `FieldSource`, then use `field_source::watch` and
+`cell_steps::register`. Only `field_source::leave` removes the field. See `Exit` for
+Move, Command, Submit, Cancel and Removed. Use `retire` to return focus to the note.
+Stop on `None`. A refused edit stays open and retries when the lock or cover lifts.
+If someone else edited the same place, the field keeps your words to copy or discard.
 
-For a note with a file, `field_source/unwritten.rs` keeps a copy with your words in place, at
-once, after a second at rest, at least every five seconds while typing, and on close. Only the
-latest copy needs a notice. Removing the row brings it up now, closing the note leaves it for
-the next start, and writing the words or giving them up clears it.
+`field_source/unwritten.rs` keeps the latest unwritten words on refusal, after a second
+at rest, every five seconds while typing and on close. A removed row brings a notice
+now, a closed tab at next start. A manual save starts a new visit. Escape restores its
+initial words as one undo step. Autosave leaves it open. `cell_steps` checks which view
+owns an undo step. Only words still waiting to reach the note use local Undo.
 
-`field_source::refusal` checks whether a field or control can write now. A lock, an exam or a
-paper cover prevents both. On a page being read only a task can be ticked. A reader's sheet
-keeps fields below its edge closed. A successful edit above the edge lifts the sheet in the
-writing column. Other columns keep their sheets. Controls use `cell_steps::change_note`, which
-checks again when the change is made, leaves the current field and records one undo step. Growing a table
-and pasting into it share that step, as do the movements of a picture's resize handle.
+**Controls.** Follow the row menu in `note_menu.rs`. Recheck the target at confirmation.
+Use `cell_steps::change_note` with `Asks::Control`, the current snapshot and
+`Change::replace` for one undo step. A lock, exam or paper cover prevents writing.
+Reading allows only ticks. Success lifts only the writer’s sheet. Then choose the keys.
 
-Escape restores the words from when the field opened or from the last manual save in that field.
-A save command starts a new visit without moving the cursor. Autosave leaves the visit open.
-When Escape changes the note, it makes one edit of its own, so Undo brings the words back in one step.
-
-Use `begin` to open another field and `retire` to return to the note. `put_beside` finds a place
-beside the table or properties and keeps the page still for a command. Undo and a new paragraph
-use `put_cursor` to bring their destination into view.
-The note groups uninterrupted typing into one step, in prose and in fields alike. Undo and Redo
-in a cell, property value or new property name follow the note's history. `cell_steps` checks
-that this view owns the whole step. Only words that have yet to reach the note use local Undo.
-`undo_takes_back_my_last_step_and_only_that` checks the whole text after Undo and Redo.
+Pictures and table grips give `keys::drag` the same edit for Enter and mouse release.
+A changed picture line or stale table cancels the drop. When the preview ends, even
+off screen, `keys::end_drag` clears the trial and restores the cursor on cancellation.
+Cell rectangles use a button press outside `keys::drag`. Until release, Escape clears
+that press even in the first cell and returns to a still available note cursor.
+Test in `suzuri_rules/src/tests/every_key/{controls,escape,commands}.rs`.
 
 ## Tests
 
@@ -246,7 +249,11 @@ Files: `crates/markdown_live_preview/src/page.rs`, `page_layer.rs`, `formula_tex
 
 ## The open row: a formula on lines of its own is edited where it is drawn
 
-The open row: a formula on lines of its own is edited where it is drawn. The row with the cursor stays drawn, with its source in small letters under it and one cursor through both; every key is an ordinary edit of the note. Up and Down go from row to row, Tab and Shift+Tab to the end of the next row or the one before (and out of the formula at its ends; they write nothing), Enter offers a next row, Esc closes. Enter asks `math_render::next_open_row` about the formula as written. It leaves the note alone inside a command or group, where the formula no longer reads as rows (including a matrix or `cases`), or if the result would not draw. It reuses a final row break in a derivation and carries a bracketed expression whole. A row that Enter made and nobody wrote in is taken out again, but only when what Enter wrote stands there to the letter, so that no text of a person or of another program goes with it. What cannot be mapped for certain (matrices, `cases`, macros with arguments, `split`, `\tag`, nested environments, several cursors, Vim and Helix) opens as source, as before. `markdown_live_preview.open_row` turns it off. A closing sign that the row writes itself, the `{}{}` behind `\frac` and the `\right)` behind `\left(`, does not stand there twice when the person types it too, as long as the formula stays open: theirs takes its place. No `\right)` is written where one still stands for that `\left`, as after its bracket alone was deleted. A typed `}` or `\right…` steps over the very same one of another's only where the row has nothing left open without it, so that a missing closing sign is always written; before a sign that begins with a `\`, such as `\right\}`, nothing of another's gives way, because it is not known at its first key (`standing_closer`). The editor steps over only the brackets it closed itself and knows them by the selection they were typed with, so the row moves that selection and never makes a new one. A row stays open while it is written, also where it does not read as one for a moment: with a brace that is still open, or with a `\` typed in front of a command, which reads as a row break until the next sign. Enter leaves the two backslashes together. The cursor and the relation must both lie outside groups and paired brackets for Enter to carry a row. An unmatched bracket, an environment the row cannot open, a comment or a quoted row on several lines gets an ordinary newline. In source and in an open row, Enter steps past closing signs the editor or row supplied at the very end. Undo returns to the cursor before them. A derivation put alone into a formula of one row closes the row.
+The open row: a formula on lines of its own is edited where it is drawn. The row with the cursor stays drawn, with its source in small letters under it and one cursor through both; every key is an ordinary edit of the note. Up and Down go from row to row, Tab and Shift+Tab to the end of the next row or the one before (and out of the formula at its ends; they write nothing), Enter offers a next row, Esc closes. Enter asks `math_render::next_open_row` about the formula as written. It leaves the note alone inside a command or group, where the formula no longer reads as rows (including a matrix or `cases`), or if the result would not draw. It reuses a final row break in a derivation and carries a bracketed expression whole. A row that Enter made and nobody wrote in is taken out again, but only when what Enter wrote stands there to the letter, so that no text of a person or of another program goes with it. What cannot be mapped for certain (matrices, `cases`, macros with arguments, `split`, `\tag`, nested environments, several cursors, Vim and Helix) opens as source, as before. `markdown_live_preview.open_row` turns it off. A closing sign that the row writes itself, the `{}{}` behind `\frac` and the `\right)` behind `\left(`, does not stand there twice when the person types it too, as long as the formula stays open: theirs takes its place. Backspace after `\left(` takes the `\right)` with it only when the row supplied it. A typed `}` or `\right…` steps over the very same one of another's only where the row has nothing left open without it, so that a missing closing sign is always written; before a sign that begins with a `\`, such as `\right\}`, nothing of another's gives way, because it is not known at its first key (`standing_closer`). The editor steps over only the brackets it closed itself and knows them by the selection they were typed with, so the row moves that selection and never makes a new one. A row stays open while it is written, also where it does not read as one for a moment: with a brace that is still open, or with a `\` typed in front of a command, which reads as a row break until the next sign. Enter leaves the two backslashes together. The cursor and the relation must both lie outside groups and paired brackets for Enter to carry a row. An unmatched bracket, an environment the row cannot open, a comment or a quoted row on several lines gets an ordinary newline. In source and in an open row, Enter steps past closing signs the editor or row supplied at the very end. Undo returns to the cursor before them. A derivation put alone into a formula of one row closes the row.
+
+A half-open interval such as `[0, 1)` or `]0, 1[` keeps the signs typed in the formula, even before the closing `$`, `$$`, `\)` or `\]` is typed. Only a closing sign put there by the editor may give way. The same holds for Backspace between braces. A drawing below the source leaves Backspace and Undo to the editor. A dead key such as `^` keeps the same cursor through composition, so the editor still knows which signs it supplied.
+
+Files: `crates/markdown_live_preview/src/open_row/keys.rs` (`interval_end`, `written_pair`), `before_edit.rs` (`in_formula`), `block_edge.rs` (`delete_adjacent_to_block`), `crates/editor/src/input.rs` and `crates/editor/src/selections_collection.rs` (`select_input_ranges`). The table is `brackets_typed_in_full_stand_once_in_every_view`.
 
 To the editor a drawn block is one place, at its top, so the hook `Addon::cursor_in_block` says where the cursor in it is: scrolling, the window of an input method and the list of completions follow it, and the list goes below the row as long as a short one has room. A merge must keep the hook and its three uses, or the page no longer follows the cursor through a long derivation and the list covers the formula; and `open_row::refresh` has to run before a pass places the blocks. The tests in `tests/open_row.rs` fail if a merge drops any of it, above all `test_only_what_enter_wrote_is_taken_back`, `test_the_text_is_that_of_an_ordinary_editor`, `test_the_page_follows_the_cursor_through_a_long_derivation` and `test_completions_are_shown_below_the_open_row`. Pictures of it: the example `open_row` of `markdown_live_preview`, with a folder to put them in
 
