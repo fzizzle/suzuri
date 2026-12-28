@@ -651,7 +651,7 @@ impl Stand {
         editor: &Entity<Editor>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    ) -> Option<markdown_live_preview::LayerElements> {
         if !is_reading(editor.read(cx)) {
             cx.defer_in(window, |stand, window, cx| stand.put_away(window, cx));
             return None;
@@ -736,8 +736,7 @@ impl Stand {
         // In a narrow window there is no room for both.
         let held = self.held().filter(|_| fit.is_wide || !back);
         let hint = h_flex()
-            .absolute()
-            .bottom_0()
+            .when(is_closing, |this| this.opacity(page_shows))
             .w_full()
             .h(foot)
             .justify_center()
@@ -800,7 +799,19 @@ impl Stand {
             .on_action(cx.listener(|stand, _: &CoverAgain, window, cx| {
                 stand.tab(window, cx);
             }))
-            .on_action(cx.listener(|stand, _: &Close, window, cx| stand.close(window, cx)))
+            .on_action(cx.listener(|stand, _: &Close, window, cx| {
+                if let Some(editor) = stand.editor.upgrade()
+                    && markdown_live_preview::dismiss_above(
+                        &editor,
+                        markdown_live_preview::LayerOwner::Stand,
+                        window,
+                        cx,
+                    )
+                {
+                    return;
+                }
+                stand.close(window, cx)
+            }))
             .on_action(cx.listener(|stand, _: &TheStand, window, cx| {
                 stand.close(window, cx);
             }))
@@ -836,20 +847,22 @@ impl Stand {
                     }))
                     .children(covers(hole, page.text_bounds.size, cover, look))
                     .child(div().relative().w_full().h(room.height).children(things)),
-            )
-            .child(hint);
-        Some(
-            div()
-                .size_full()
-                .occlude()
-                .child(menu.trigger(move |open, _, _| {
-                    // A press beside the menu belongs to it, even over the hint at the foot.
-                    surface.when(open, |page| {
-                        page.child(gpui::deferred(div().absolute().inset_0().occlude()))
-                    })
-                }))
-                .into_any_element(),
-        )
+            );
+        Some(markdown_live_preview::LayerElements {
+            foot: Some(hint.into_any_element()),
+            over_page: Some(
+                div()
+                    .size_full()
+                    .occlude()
+                    .child(menu.trigger(move |open, _, _| {
+                        // A press beside the menu belongs to it, even over the hint at the foot.
+                        surface.when(open, |page| {
+                            page.child(gpui::deferred(div().absolute().inset_0().occlude()))
+                        })
+                    }))
+                    .into_any_element(),
+            ),
+        })
     }
 
     fn draw_ask(

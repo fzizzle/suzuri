@@ -25,65 +25,57 @@ pub enum Line<'a> {
 pub fn lines(text: &str) -> impl Iterator<Item = Line<'_>> {
     enum In<'a> {
         Text,
-        Properties,
         Fence(&'a str),
         /// Until this closes it.
         Hidden(&'static str),
     }
     let mut state = In::Text;
-    let mut start = 0;
-    text.split_inclusive('\n').filter_map(move |line| {
-        let at = start;
-        start += line.len();
-        let line = line.trim_end_matches(['\n', '\r']);
-        let quoted = quote_length(line);
-        let written = line[quoted..].trim_start();
-        match state {
-            In::Properties => {
-                if line.trim_end() == "---" {
-                    state = In::Text;
+    let body_start = suzuri_note_text::properties(text).map_or(0, |range| range.end);
+    let mut start = body_start;
+    text[body_start..]
+        .split_inclusive('\n')
+        .filter_map(move |line| {
+            let at = start;
+            start += line.len();
+            let line = line.trim_end_matches(['\n', '\r']);
+            let quoted = quote_length(line);
+            let written = line[quoted..].trim_start();
+            match state {
+                In::Fence(fence) => {
+                    if written.starts_with(fence)
+                        && written.trim_start_matches(&fence[..1]).trim().is_empty()
+                    {
+                        state = In::Text;
+                    }
+                    return None;
                 }
-                return None;
+                In::Hidden(end) => {
+                    if written.contains(end) {
+                        state = In::Text;
+                    }
+                    return None;
+                }
+                In::Text => {}
             }
-            In::Fence(fence) => {
-                if written.starts_with(fence)
-                    && written.trim_start_matches(&fence[..1]).trim().is_empty()
+            if let Some(fence) = ["```", "~~~"].into_iter().find(|f| written.starts_with(f)) {
+                state = In::Fence(fence);
+                return Some(Line::Code);
+            }
+            for (begins, ends) in PAIRS {
+                if let Some(rest) = written.strip_prefix(begins)
+                    && !rest.contains(ends)
                 {
-                    state = In::Text;
+                    state = In::Hidden(ends);
                 }
-                return None;
             }
-            In::Hidden(end) => {
-                if written.contains(end) {
-                    state = In::Text;
-                }
-                return None;
-            }
-            In::Text => {}
-        }
-        if at == 0 && line.trim_end() == "---" {
-            state = In::Properties;
-            return None;
-        }
-        if let Some(fence) = ["```", "~~~"].into_iter().find(|f| written.starts_with(f)) {
-            state = In::Fence(fence);
-            return Some(Line::Code);
-        }
-        for (begins, ends) in PAIRS {
-            if let Some(rest) = written.strip_prefix(begins)
-                && !rest.contains(ends)
-            {
-                state = In::Hidden(ends);
-            }
-        }
-        Some(Line::Text {
-            start: at,
-            line,
-            quoted,
-            written,
-            is_hidden: PAIRS.iter().any(|(begins, _)| written.starts_with(begins)),
+            Some(Line::Text {
+                start: at,
+                line,
+                quoted,
+                written,
+                is_hidden: PAIRS.iter().any(|(begins, _)| written.starts_with(begins)),
+            })
         })
-    })
 }
 
 #[derive(Debug)]

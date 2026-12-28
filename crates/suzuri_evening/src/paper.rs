@@ -473,6 +473,10 @@ impl Paper {
 }
 
 impl PageLayer for Paper {
+    fn holds_foot(&self, _: &App) -> bool {
+        self.active.get()
+    }
+
     fn keeps_from_view(&self, _: &Editor) -> bool {
         self.active.get()
     }

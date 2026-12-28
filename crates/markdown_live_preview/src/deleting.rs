@@ -9,7 +9,10 @@ use multi_buffer::{
 };
 
 use crate::{
-    LivePreviewAddon, keys,
+    LivePreviewAddon,
+    block_edge::{delete_adjacent_citation, delete_adjacent_to_block},
+    cells::{clear_selected_table_cells, delete_selected_table_unit},
+    keys,
     markers::{BlockRenderKind, InlineKind, InlineMarker},
     still_page,
 };
@@ -20,25 +23,43 @@ pub(crate) fn guard_deletion<A: Action>(
     delete: fn(&mut Editor, &A, &mut Window, &mut Context<Editor>),
     cx: &mut Context<Editor>,
 ) -> Subscription {
-    let weak = cx.weak_entity();
-    editor.register_action::<A>(move |action, window, cx| {
-        let away = weak
-            .read_with(cx, |editor, _| !keys::in_note(editor))
-            .unwrap_or(false);
-        if !away
-            && !handle_deletion(&weak, forward, true, window, cx, |editor, window, cx| {
+    keys::own_command(
+        editor,
+        cx,
+        |_, _, _| false,
+        move |weak, action, window, cx| {
+            handle_deletion(weak, forward, true, window, cx, |editor, window, cx| {
                 delete(editor, action, window, cx)
             })
-        {
-            cx.propagate();
-        }
-    })
+        },
+    )
+}
+
+pub(crate) fn delete_character<A: Action>(
+    editor: &mut Editor,
+    forward: bool,
+    delete: fn(&mut Editor, &A, &mut Window, &mut Context<Editor>),
+    cx: &mut Context<Editor>,
+) -> Subscription {
+    keys::own_command(
+        editor,
+        cx,
+        |weak, window, cx| {
+            clear_selected_table_cells(weak, cx) || delete_selected_table_unit(weak, window, cx)
+        },
+        move |weak, action, window, cx| {
+            handle_deletion(weak, forward, false, window, cx, |editor, window, cx| {
+                delete(editor, action, window, cx)
+            }) || delete_adjacent_citation(weak, forward, cx)
+                || delete_adjacent_to_block(weak, forward, cx)
+        },
+    )
 }
 
 /// Keep the cursors entering a mark or stopped at a block out of this
 /// deletion. Run the editor's own command at the others so that indentation,
 /// paired brackets and word boundaries still work. One undo restores them all.
-pub(crate) fn handle_deletion(
+fn handle_deletion(
     weak: &WeakEntity<Editor>,
     forward: bool,
     word: bool,
@@ -50,9 +71,6 @@ pub(crate) fn handle_deletion(
         let Some(addon) = editor.addon::<LivePreviewAddon>() else {
             return false;
         };
-        if !keys::in_note(editor) {
-            return true;
-        }
         if addon.reading.on || editor.read_only(cx) || editor.selections.pending_anchor().is_some()
         {
             return false;

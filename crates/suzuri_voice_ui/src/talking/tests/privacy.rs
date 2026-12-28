@@ -57,9 +57,10 @@ async fn good_night_over_a_spoken_question(cx: &mut TestAppContext) {
     );
     finish_speaking(&mut desk);
     assert_eq!((desk.sessions(), desk.questions()), (0, 0));
+    let said = Some("No help under the Good Night sheet.");
+    assert_eq!(desk.notice().as_deref(), said);
     // The page is dark, so it is still there when the reader comes back.
     desk.wait(600);
-    let said = Some("No help under the Good Night sheet.");
     assert_eq!(desk.notice().as_deref(), said);
     desk.write("Why?");
     assert_eq!(desk.sessions(), 0);

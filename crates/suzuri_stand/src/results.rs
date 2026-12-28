@@ -181,16 +181,42 @@ pub(crate) fn passes(worked: &[Piece]) -> Vec<String> {
         .collect()
 }
 
-/// The sentence around a place in the text.
-pub(crate) fn sentence_at<'a>(text: &'a str, place: &Range<usize>) -> &'a str {
-    const ENDS: [&str; 4] = [". ", "? ", ".\n", "?\n"];
-    let before = &text[..place.start];
-    let starts = ENDS
-        .iter()
-        .filter_map(|end| Some(before.rfind(end)? + end.len()));
-    let after = &text[place.end..];
-    let ends = ENDS.iter().filter_map(|end| Some(after.find(end)? + 1));
-    &text[starts.max().unwrap_or(0)..place.end + ends.min().unwrap_or(after.len())]
+type InlineFormula = (Range<usize>, String);
+
+/// Read the formulas of a sentence together. A stop inside a formula belongs
+/// to the text on either side, but cannot cut that formula in two.
+pub(crate) fn by_sentence<'a>(
+    text: &'a str,
+    mut formulas: &'a [InlineFormula],
+) -> impl Iterator<Item = (&'a str, &'a [InlineFormula])> {
+    let mut stops = text
+        .match_indices(['.', '?'])
+        .map(|(at, _)| at)
+        .filter(|at| matches!(text.as_bytes().get(at + 1), Some(b' ' | b'\n')))
+        .peekable();
+    let mut start = 0;
+    std::iter::from_fn(move || {
+        let (first, _) = formulas.first()?;
+        while let Some(at) = stops.next_if(|at| *at < first.start) {
+            start = at + 2;
+        }
+        let from = start;
+        while let Some(at) = stops.next_if(|at| *at < first.end) {
+            start = at + 2;
+        }
+        let end = stops.peek().map_or(text.len(), |at| at + 1);
+        let count = if from == start {
+            formulas
+                .iter()
+                .take_while(|(range, _)| range.end <= end)
+                .count()
+        } else {
+            1
+        };
+        let (here, rest) = formulas.split_at(count);
+        formulas = rest;
+        Some((&text[from..end], here))
+    })
 }
 
 fn lefts(statements: &[Statement]) -> Vec<Left> {
@@ -385,7 +411,7 @@ fn without_unit(right: &str) -> &str {
     value
 }
 
-pub(crate) fn inline_formulas(markdown: &str) -> Vec<(Range<usize>, String)> {
+pub(crate) fn inline_formulas(markdown: &str) -> Vec<InlineFormula> {
     Parser::new_ext(markdown, Options::ENABLE_MATH)
         .into_offset_iter()
         .filter_map(|(event, range)| match event {

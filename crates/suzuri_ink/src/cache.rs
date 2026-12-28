@@ -323,6 +323,11 @@ impl DrawingCache {
         });
     }
 
+    /// Whether a drawing that was asked for is still on its way.
+    pub fn is_loading(&self) -> bool {
+        self.entries.values().any(|entry| entry.pending.is_some())
+    }
+
     /// Marks `file` as stale so the next [`Self::load`] re-reads its bytes from
     /// disk. The previously rendered picture stays in place until the new one
     /// is ready.

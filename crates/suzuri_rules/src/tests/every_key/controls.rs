@@ -249,8 +249,8 @@ async fn every_control_changes_the_note_or_says_why(cx: &mut TestAppContext) {
         ),
         (
             Property,
-            "---\ndone: false\n---\n\nEnd.",
-            "---\ndone: true\n---\n\nEnd.",
+            "---\ndone: false\n---\n\nVisible.\n\nEnd.",
+            "---\ndone: true\n---\n\nVisible.\n\nEnd.",
         ),
         (
             RowMenu,
@@ -283,14 +283,37 @@ async fn every_control_changes_the_note_or_says_why(cx: &mut TestAppContext) {
         (Heading, "\n# Heading\n\nEnd.", "# Heading\n\nEnd."),
         (Citation, "See [@ref] here.\n\nEnd.", "See  here.\n\nEnd."),
     ] {
-        for state in [
-            State::Free,
-            State::Locked,
-            State::Exam,
-            State::Paper,
-            State::Reading,
+        for (state, sheet) in [
+            (State::Free, None),
+            (State::Locked, None),
+            (State::Exam, None),
+            (State::Paper, None),
+            (State::Reading, None),
+            (State::Free, Some(false)),
+            (State::Free, Some(true)),
         ] {
             let mut desk = open(note, cx).await;
+            let covered = sheet.map(|other| {
+                let view = if other {
+                    let right = field_table::split(&mut desk);
+                    std::mem::replace(&mut desk.editor, right)
+                } else {
+                    desk.editor.clone()
+                };
+                view.update_in(&mut desk.cx, |editor, window, cx| {
+                    let snapshot = editor.buffer().read(cx).snapshot(cx);
+                    let at =
+                        snapshot.anchor_before(MultiBufferOffset(note.rfind("\n\n").unwrap() - 1));
+                    markdown_live_preview::lay_sheet(editor, at, window, cx);
+                });
+                desk.pause(300);
+                assert!(
+                    view.update(&mut desk.cx, |editor, cx| covered_from(editor, cx))
+                        .is_some(),
+                    "{control:?} {sheet:?}"
+                );
+                view
+            });
             if control == Task && state == State::Reading {
                 desk.does(ToggleReadingMode);
             }
@@ -301,10 +324,24 @@ async fn every_control_changes_the_note_or_says_why(cx: &mut TestAppContext) {
             let kept = desk
                 .editor
                 .read_with(&desk.cx, |editor, cx| state.still_there(editor, cx));
+            let notices = desk.workspace.read_with(&desk.cx, |workspace, _| {
+                workspace.notification_views().len()
+            });
+            if notices != usize::from(!writes) {
+                faults.push(format!("{control:?} {state:?} notices={notices}"));
+            }
+            if let Some(view) = covered {
+                let still = view
+                    .update(&mut desk.cx, |editor, cx| covered_from(editor, cx))
+                    .is_some();
+                if Some(still) != sheet {
+                    faults.push(format!("{control:?} other={sheet:?} covered={still}"));
+                }
+            }
             if seen.text != expected || !kept {
                 faults.push(format!("{control:?} {state:?} kept={kept} {:?}", seen.text));
             }
-            if writes {
+            if writes && sheet.is_none() {
                 if state == State::Reading {
                     desk.does(ToggleReadingMode);
                 }
@@ -324,4 +361,35 @@ async fn every_control_changes_the_note_or_says_why(cx: &mut TestAppContext) {
         }
     }
     assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+#[gpui::test]
+async fn writing_in_a_visible_field_lifts_my_sheet(cx: &mut TestAppContext) {
+    init(false, cx);
+    let note = "---\ntitle: first\n---\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\nEnd.";
+    let mut desk = open_note(note, cx, Desk::settle).await;
+    for (selector, from, to) in [
+        ("mdlp-cell-0-0", "| 1 |", "| 1z |"),
+        ("mdlp-property-field-0", "first", "firstz"),
+        ("mdlp-add-property", "first\n", "first\nz: \n"),
+    ] {
+        desk.reset_field_note(note);
+        desk.editor.update_in(&mut desk.cx, |editor, window, cx| {
+            let text = editor.buffer().read(cx).snapshot(cx);
+            let at = text.anchor_before(MultiBufferOffset(note.rfind("\n\n").unwrap() - 1));
+            markdown_live_preview::lay_sheet(editor, at, window, cx);
+        });
+        desk.settle(300);
+        desk.press_field(selector);
+        let opened = desk.see();
+        assert!(
+            opened.covered.is_some() && opened.field.is_some(),
+            "{selector} {opened:?}"
+        );
+        desk.one_key("end");
+        desk.one_key("z");
+        let written = desk.see();
+        assert_eq!(written.text, note.replace(from, to), "{selector}");
+        assert!(written.covered.is_none());
+    }
 }
