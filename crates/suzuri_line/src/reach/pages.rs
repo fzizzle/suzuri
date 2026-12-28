@@ -45,8 +45,8 @@ pub enum Line {
 pub struct NotePage {
     pub above: Vec<Piece>,
     pub line: Line,
-    /// The callout that the line stands in.
-    pub callout: Option<SharedString>,
+    /// The callouts that the line stands in, the outer one first.
+    pub callouts: Vec<SharedString>,
     pub below: Vec<Piece>,
 }
 
@@ -63,7 +63,7 @@ pub struct BookPage {
     pub picture: Option<String>,
     /// The file of that picture, once it has been found.
     pub drawing: Option<PathBuf>,
-    pub callout: Option<SharedString>,
+    pub callouts: Vec<SharedString>,
     /// What the parts of the formula are called.
     pub parts: Vec<FormulaText>,
     /// The same, to have the formulas in them typeset.
@@ -105,7 +105,7 @@ impl NotePage {
         Some(Self {
             above: above(note, blocks, hidden, 0, line, |_| false),
             line: Line::new(note, block, marked.as_ref(), &[]),
-            callout: callout(blocks, block),
+            callouts: callouts(blocks, block),
             below: below(note, blocks, hidden, line, |_| false),
         })
     }
@@ -174,7 +174,7 @@ impl BookPage {
             },
             picture,
             drawing: None,
-            callout: callout(blocks, block),
+            callouts: callouts(blocks, block),
             line: own.and_then(|own| own.typeset(&parts)),
             parts: parts.iter().map(|part| text(&part.means)).collect(),
             names: parts.iter().map(|part| words(&part.means)).collect(),
@@ -275,16 +275,29 @@ fn runs(
                 .is_empty()
     };
     // Only a box in pieces needs a run of its own.
+    let is_cut = |title: usize| {
+        let is_in = |i: usize| all[i].callouts.contains(&title);
+        is_in(line)
+            || !near.contains(&title)
+            || near.len() == MOST_BLOCKS && near.last().is_some_and(|&j| is_in(j))
+            || near
+                .windows(2)
+                .any(|p| is_in(p[0]) && is_in(p[1]) && !together(p[0], p[1]))
+    };
+    // A box in another one is in pieces only if that one is too.
     let cut = |i: usize| {
-        all[i].callout.filter(|&title| {
-            Some(title) == all[line].callout
-                || !near.contains(&title)
-                || near.len() == MOST_BLOCKS
-                    && near.last().is_some_and(|&j| all[j].callout == Some(title))
-                || near
-                    .windows(2)
-                    .any(|p| all[p[0]].callout == Some(title) && !together(p[0], p[1]))
-        })
+        let boxes = &all[i].callouts;
+        let count = boxes.iter().take_while(|&&title| is_cut(title)).count();
+        &boxes[..count]
+    };
+    // The quote marks of a title, and its line up to the kind: without its mark of folding.
+    let head = |title: usize| {
+        let written = &note[all[title].range.clone()];
+        let quote = &written[..written.find("[!").unwrap_or_default()];
+        (
+            quote,
+            &written[..written.find(']').map_or(0, |end| end + 1)],
+        )
     };
     near.chunk_by(|&a, &b| together(a, b) && cut(a) == cut(b))
         .filter_map(|mut group| {
@@ -319,33 +332,41 @@ fn runs(
                     source.replace_range(mark..mark + 1, if closed { "-" } else { "+" });
                 }
             }
-            let joins = |a: usize, b: usize| {
-                all[a].callout.is_some()
-                    && all.get(b).is_some_and(|other| {
-                        other.callout == all[a].callout && !is_hidden(hidden, &other.range)
-                    })
+            // How many boxes go on from one block to another, counted from the outer one.
+            let shared = |a: usize, b: usize| {
+                let other = all.get(b).filter(|other| !is_hidden(hidden, &other.range));
+                other.map_or(0, |other| {
+                    let pairs = all[a].callouts.iter().zip(&other.callouts);
+                    pairs.take_while(|(a, b)| a == b).count()
+                })
             };
             let next = near
                 .iter()
                 .copied()
                 .find(|&i| i > end)
                 .or((end < line).then_some(line));
+            let titles = &all[start].callouts;
             let mut excerpt = Excerpt {
                 lit: is_lit(start),
-                open_top: all[start].callout.is_some_and(|title| title < start),
-                open_bottom: next.is_some_and(|i| joins(end, i)),
+                open_top: titles.iter().take_while(|&&title| title < start).count(),
+                open_bottom: next.map_or(0, |i| shared(end, i)),
             };
+            let open_above = &titles[..excerpt.open_top];
             if near.len() == MOST_BLOCKS {
-                if end < line && near.first() == Some(&start) && excerpt.open_top {
-                    source.insert_str(0, "> …\n>\n");
-                } else if start > line && near.last() == Some(&end) && joins(end, end + 1) {
-                    source.push_str("\n>\n> …");
-                    excerpt.open_bottom = true;
+                if end < line
+                    && near.first() == Some(&start)
+                    && let Some(&title) = open_above.last()
+                {
+                    let (quote, _) = head(title);
+                    source.insert_str(0, &format!("{quote}…\n{quote}\n"));
+                } else if start > line && near.last() == Some(&end) && shared(end, end + 1) > 0 {
+                    excerpt.open_bottom = shared(end, end + 1);
+                    let (quote, _) = head(all[end].callouts[excerpt.open_bottom - 1]);
+                    source.push_str(&format!("\n{quote}\n{quote}…"));
                 }
             }
-            if excerpt.open_top {
-                let kind = callout(blocks, &all[start])?;
-                source.insert_str(0, &format!("> [!{kind}]\n"));
+            for &title in open_above.iter().rev() {
+                source.insert_str(0, &format!("{}\n", head(title).1));
             }
             Some(Piece::new(source, range, excerpt))
         })
@@ -363,9 +384,10 @@ impl Piece {
     }
 }
 
-fn callout(blocks: &Blocks, block: &Block) -> Option<SharedString> {
-    let (kind, _) = blocks.all.get(block.callout?)?.title()?;
-    Some(kind.to_owned().into())
+fn callouts(blocks: &Blocks, block: &Block) -> Vec<SharedString> {
+    let titles = block.callouts.iter();
+    let kinds = titles.filter_map(|&title| blocks.all.get(title)?.title());
+    kinds.map(|(kind, _)| kind.to_owned().into()).collect()
 }
 
 /// None for what cannot be drawn outside of its note, such as a picture.
@@ -482,7 +504,7 @@ mod tests {
         let open = below(&note, &blocks, &[], 0, |_| false);
         assert!(open[0].source.starts_with("> [!hint]+ Try\n> Answer."));
         assert!(open.last().unwrap().source.ends_with("> …"));
-        assert!(open.last().unwrap().excerpt.open_bottom);
+        assert_eq!(open.last().unwrap().excerpt.open_bottom, 1);
         let folded = markdown_live_preview::callout_bodies(&note).folded;
         let closed = below(&note, &blocks, &folded, 0, |_| false);
         assert_eq!(closed.len(), 1);
@@ -503,9 +525,9 @@ mod tests {
             assert_eq!(under.len(), 2);
             assert_eq!(over[0].excerpt, Excerpt::default());
             assert_eq!(&*over[0].source, whole);
-            assert!(over[1].excerpt.open_bottom);
+            assert_eq!(over[1].excerpt.open_bottom, 1);
             assert_eq!(&*over[1].source, "> [!tip] Outer\n> Before.");
-            assert!(under[0].excerpt.open_top);
+            assert_eq!(under[0].excerpt.open_top, 1);
             assert_eq!(&*under[0].source, format!("> [!tip]\n> {after}"));
             assert_eq!(under[1].excerpt, Excerpt::default());
             assert_eq!(&*under[1].source, "End.");
@@ -544,7 +566,7 @@ mod tests {
         let note = format!("> [!tip] Tall\n{}> End.\n\nLine", "> More.\n>\n".repeat(18));
         let blocks = Blocks::read(&note);
         let before = above(&note, &blocks, &[], 0, blocks.all.len() - 1, |_| false);
-        assert!(before[0].excerpt.open_top);
+        assert_eq!(before[0].excerpt.open_top, 1);
         assert!(before[0].source.starts_with("> [!tip]\n> …\n"));
         assert!(before.last().unwrap().source.ends_with("> End."));
     }

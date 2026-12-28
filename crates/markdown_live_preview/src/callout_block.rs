@@ -532,7 +532,16 @@ impl CalloutBodyEditor {
             ..look.text_style(cx)
         };
         let column = column::of_body(&outer_editor, cx);
+        // A plain quote is no box, and hands on what it hears.
+        let is_box = self.body.state.lock().parent.is_callout();
+        let excerpt = outer_editor
+            .upgrade()
+            .and_then(|outer| outer.read(cx).addon::<LivePreviewAddon>()?.excerpt)
+            .map(|excerpt| if is_box { excerpt.within() } else { excerpt });
         editor.update(cx, |editor, cx| {
+            if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+                addon.excerpt = excerpt;
+            }
             editor.set_text_style_refinement(text_style);
             editor.set_page_column(column, cx);
         });
@@ -639,8 +648,10 @@ impl CalloutBodyEditor {
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Excerpt {
     pub lit: bool,
-    pub open_top: bool,
-    pub open_bottom: bool,
+    /// How many boxes, counted from the outer one, began before the stretch.
+    pub open_top: usize,
+    /// How many go on after it.
+    pub open_bottom: usize,
 }
 
 impl Excerpt {
@@ -648,6 +659,15 @@ impl Excerpt {
 
     pub fn opacity(self) -> f32 {
         if self.lit { 1. } else { Self::DIMMED }
+    }
+
+    /// What it says of the boxes inside of a box.
+    fn within(self) -> Self {
+        Self {
+            open_top: self.open_top.saturating_sub(1),
+            open_bottom: self.open_bottom.saturating_sub(1),
+            ..self
+        }
     }
 }
 
