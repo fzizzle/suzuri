@@ -17,6 +17,8 @@ async fn the_property_i_press_is_the_only_one_that_changes(cx: &mut TestAppConte
         ("title: 12", "12", "24", "24"),
         ("title: true", "tick", "", "false"),
         ("title: first\ntitle: second", "second", "last", "last"),
+        ("title: first # 'keep'", "space", "first", ""),
+        ("title: &name 'first'", "space", "&name", ""),
         ("tags: [one, two]", "pill", "[one", ""),
         ("tags: [one, two]", "space", "[one", ""),
         ("tags:\n  - one\n  - two", "space", "- one", ""),
