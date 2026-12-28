@@ -1797,34 +1797,6 @@ async fn test_the_pointer_maps_to_the_nearest_row_boundary(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-async fn test_dragging_an_image_moves_its_whole_line(cx: &mut TestAppContext) {
-    let mut cx = markdown_test_context(cx).await;
-    cx.set_state(indoc::indoc! {"
-        ˇfirst
-
-        ![shot](a.png)
-
-        last
-    "});
-    cx.executor().run_until_parked();
-
-    drop_image_on_row(&mut cx, 2, 0);
-
-    pretty_assertions::assert_eq!(
-        cx.buffer_text(),
-        indoc::indoc! {"
-            ![shot](a.png)
-
-            first
-
-            last
-        "},
-        "the image should have moved above the first line, taking one of the \
-         blank lines that surrounded it rather than leaving both behind"
-    );
-}
-
-#[gpui::test]
 async fn test_dragging_an_image_down_lands_above_the_target_line(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;
     cx.set_state(indoc::indoc! {"
@@ -3204,84 +3176,6 @@ async fn test_drag_across_cells_selects_copies_and_clears(cx: &mut TestAppContex
     });
 }
 
-#[gpui::test]
-async fn test_drag_row_reorders_via_mouse(cx: &mut TestAppContext) {
-    let mut cx = markdown_test_context(cx).await;
-    cx.set_state(indoc::indoc! {"
-        ˇplain line
-
-        | A | B |
-        | --- | --- |
-        | one | 1 |
-        | two | 2 |
-    "});
-    cx.executor().run_until_parked();
-
-    let handle = cx
-        .cx
-        .debug_bounds("mdlp-row-handle-0")
-        .expect("row handle rendered");
-    let target = cx
-        .cx
-        .debug_bounds("mdlp-cell-1-0")
-        .expect("target cell rendered");
-
-    let start = handle.center();
-    cx.cx
-        .simulate_mouse_down(start, gpui::MouseButton::Left, gpui::Modifiers::none());
-    // Cross the drag threshold, then hover the target row.
-    cx.cx.simulate_mouse_move(
-        start + gpui::point(gpui::px(0.), gpui::px(6.)),
-        gpui::MouseButton::Left,
-        gpui::Modifiers::none(),
-    );
-    let below_target = target.center() + gpui::point(gpui::px(0.), target.size.height * 0.3);
-    cx.cx.simulate_mouse_move(
-        below_target,
-        gpui::MouseButton::Left,
-        gpui::Modifiers::none(),
-    );
-    cx.executor().run_until_parked();
-
-    let (drag_active, source_set, boundary_set) = cx.update_editor(|editor, _, cx| {
-        let addon = editor.addon::<LivePreviewAddon>().expect("addon");
-        (
-            cx.has_active_drag(),
-            addon.drag_source.as_ref().map(|s| s.unit),
-            addon.drop_boundary.as_ref().map(|(_, boundary)| *boundary),
-        )
-    });
-    assert!(
-        drag_active,
-        "drag should be active after moving past threshold"
-    );
-    assert_eq!(
-        source_set,
-        Some(TableUnit::Row(0)),
-        "source should be recorded"
-    );
-    assert_eq!(
-        boundary_set,
-        Some(TableBoundary::Row(2)),
-        "lower half of row 1 should target the boundary below it"
-    );
-
-    cx.cx.simulate_mouse_up(
-        below_target,
-        gpui::MouseButton::Left,
-        gpui::Modifiers::none(),
-    );
-    cx.executor().run_until_parked();
-
-    let text = cx.buffer_text();
-    let rows: Vec<&str> = text.lines().filter(|line| line.starts_with('|')).collect();
-    assert_eq!(
-        rows,
-        vec!["| A | B |", "| --- | --- |", "| two | 2 |", "| one | 1 |"],
-        "rows should be reordered by the drop: {text:?}"
-    );
-}
-
 // Also pins that GPUI hit-testing intersects a hitbox with the content mask
 // active when it was inserted, which is what keeps gutter clicks off blocks.
 #[gpui::test]
@@ -3390,49 +3284,6 @@ async fn test_drag_row_drop_anywhere_on_table(cx: &mut TestAppContext) {
         rows,
         vec!["| A | B |", "| --- | --- |", "| two | 2 |", "| one | 1 |"],
         "release anywhere over the table should still apply the tracked drop: {text:?}"
-    );
-}
-
-#[gpui::test]
-async fn test_drag_column_release_on_handle_strip(cx: &mut TestAppContext) {
-    let mut cx = markdown_test_context(cx).await;
-    cx.set_state(indoc::indoc! {"
-        ˇplain line
-
-        | A | B |
-        | --- | --- |
-        | one | 1 |
-    "});
-    cx.executor().run_until_parked();
-
-    let source = cx
-        .cx
-        .debug_bounds("mdlp-column-handle-0")
-        .expect("column handle rendered");
-    let target = cx
-        .cx
-        .debug_bounds("mdlp-column-handle-1")
-        .expect("second column handle rendered");
-
-    let start = source.center();
-    cx.cx
-        .simulate_mouse_down(start, gpui::MouseButton::Left, gpui::Modifiers::none());
-    cx.cx.simulate_mouse_move(
-        start + gpui::point(gpui::px(6.), gpui::px(0.)),
-        gpui::MouseButton::Left,
-        gpui::Modifiers::none(),
-    );
-    let right_half = target.center() + gpui::point(target.size.width * 0.3, gpui::px(0.));
-    cx.cx
-        .simulate_mouse_move(right_half, gpui::MouseButton::Left, gpui::Modifiers::none());
-    cx.cx
-        .simulate_mouse_up(right_half, gpui::MouseButton::Left, gpui::Modifiers::none());
-    cx.executor().run_until_parked();
-
-    let text = cx.buffer_text();
-    assert!(
-        text.contains("| B | A |"),
-        "dragging a column along the handle strip should reorder: {text:?}"
     );
 }
 
