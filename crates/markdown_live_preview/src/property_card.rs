@@ -317,8 +317,14 @@ fn written_value(original: &str, text: &str) -> String {
     }
     // A bare word must be text under both YAML schemas. Non-letter starts
     // include timestamps, octal, binary and numbers with separators in 1.1.
+    let number_with_unit = text.split_once(' ').is_some_and(|(number, unit)| {
+        !number.is_empty()
+            && number.chars().all(|c| c.is_ascii_digit())
+            && !unit.is_empty()
+            && unit.chars().all(char::is_alphabetic)
+    });
     if !quoted
-        && text.starts_with(char::is_alphabetic)
+        && (text.starts_with(char::is_alphabetic) || number_with_unit)
         && !text.contains(':')
         && !matches!(
             text.to_ascii_lowercase().as_str(),

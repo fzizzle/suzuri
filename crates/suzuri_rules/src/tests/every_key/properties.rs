@@ -198,6 +198,7 @@ async fn a_property_keeps_its_kind_in_other_readers(cx: &mut TestAppContext) {
     fields::save_after_delay(cx);
     let mut faults = vec![];
     for (old, input, spelling) in [
+        ("3 kg", "5 kg", "5 kg"),
         ("", "true", "true"),
         ("", "12", "12"),
         ("", "2026-05-31", "2026-05-31"),
