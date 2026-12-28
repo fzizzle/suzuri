@@ -167,7 +167,7 @@ pub struct ScrollManager {
     // SUZURI: Until anything scrolls. See `note_place.rs`.
     pub(crate) opened_at: Option<crate::note_place::OpenedAt>,
     // SUZURI: Until anything scrolls. See `held_line.rs`.
-    pub(crate) held_line: Option<crate::held_line::HeldLine>,
+    pub(crate) hold: Option<crate::held_line::Hold>,
     // SUZURI: See `Editor::set_wheel_stops_at_end`.
     wheel_stops_at_end: bool,
 }
@@ -194,7 +194,7 @@ impl ScrollManager {
             minimap_thumb_state: None,
             _save_scroll_position_task: Task::ready(()),
             opened_at: None,           // SUZURI
-            held_line: None,           // SUZURI
+            hold: None,                // SUZURI
             wheel_stops_at_end: false, // SUZURI
         }
     }
@@ -389,7 +389,7 @@ impl ScrollManager {
         self.scroll_max_x.take();
         self.autoscroll_request.take();
         self.opened_at.take(); // SUZURI
-        self.held_line.take(); // SUZURI
+        self.hold.take(); // SUZURI
 
         let current = self.anchor.read(cx);
         if current.scroll_anchor == adjusted_anchor {

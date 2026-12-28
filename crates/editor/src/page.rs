@@ -175,23 +175,6 @@ impl Editor {
         link.is_some()
     }
 
-    /// Scrolls so that the text at `position` is `y` below the top of the window, however high
-    /// the editor and its lines will be when it is drawn next.
-    pub fn scroll_text_to_window_y(
-        &mut self,
-        position: Anchor,
-        y: gpui::Pixels,
-        cx: &mut Context<Self>,
-    ) {
-        self.request_autoscroll(
-            crate::scroll::Autoscroll::Strategy(
-                crate::scroll::AutoscrollStrategy::WindowY(y.into()),
-                Some(position),
-            ),
-            cx,
-        );
-    }
-
     /// Where the lines start, from the left edge of the window, as the editor was drawn last.
     pub fn window_x_of_lines(&self) -> Option<gpui::Pixels> {
         Some(self.drawn_text()?.text_left())

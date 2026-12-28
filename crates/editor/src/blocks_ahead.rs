@@ -245,12 +245,11 @@ impl Editor {
         let anchor = match self.scroll_manager.autoscroll_request {
             Some((Autoscroll::Strategy(_, Some(anchor)), _)) => anchor,
             Some(_) => self.selections.newest_anchor().head(),
-            None => {
-                if let Some(line) = self.scroll_manager.held_line {
-                    return Some(line.scroll_top(map));
-                }
-                self.opened_text()?.text
-            }
+            None => self
+                .scroll_manager
+                .hold
+                .map(|hold| hold.text)
+                .or_else(|| self.opened_text().map(|opened| opened.text))?,
         };
         anchor
             .is_valid(map.buffer_snapshot())
