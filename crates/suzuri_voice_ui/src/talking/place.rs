@@ -58,7 +58,7 @@ impl Talking {
 
     pub(super) fn is_note_in_front(&self, cx: &mut Context<Self>) -> bool {
         let place = self.place_of_note(cx);
-        matches!(place, Some(Place::InFront(_)))
+        matches!(place, Some(Place::InFront(_))) && !self.view.read(cx).is_covered
     }
 
     fn place_of_note(&self, cx: &mut Context<Self>) -> Option<Place> {
@@ -86,7 +86,7 @@ impl Talking {
             return self.make_room_for_call(&note, cx);
         }
         let is_away = running.talk.state() == State::Away;
-        match (is_in_front, is_away) {
+        match (is_in_front && !self.view.read(cx).is_covered, is_away) {
             (true, true) => self.requested(&UserRequest::Resume, cx),
             (false, false) => self.requested(&UserRequest::Pause, cx),
             (true, false) | (false, true) => {}

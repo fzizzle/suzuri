@@ -99,6 +99,9 @@ impl PageLayer for TestLayer {
     fn dismiss(&self, _: &mut Window, _: &mut App) -> bool {
         self.presses.set(self.presses.get() + 1);
         let to_dismiss = self.to_dismiss.get();
+        if to_dismiss == 1 {
+            self.draws.set(false);
+        }
         self.to_dismiss.set(to_dismiss.saturating_sub(1));
         to_dismiss > 0
     }
@@ -192,15 +195,15 @@ fn text_places(cx: &mut EditorTestContext) -> (Vec<Option<gpui::Point<Pixels>>>,
 }
 
 #[gpui::test]
-async fn test_the_layers_words_stand_on_the_question_asked_again(cx: &mut TestAppContext) {
+async fn test_the_question_asked_again_waits_for_the_foot(cx: &mut TestAppContext) {
     let mut cx = open(NOTE, cx).await;
     ask_again(FLUX_ROW, &mut cx);
     let before = bounds(STRIP, &mut cx);
 
     let layer = attach(TestLayer::new(0), &mut cx);
-    assert_eq!(bounds(STRIP, &mut cx), before);
+    assert_eq!(cx.cx.debug_bounds(STRIP), None);
     let foot = bounds(FOOT, &mut cx);
-    assert_eq!(foot.bottom(), before.top());
+    assert_eq!(foot.bottom(), before.bottom());
     assert_eq!((foot.left(), foot.right()), (before.left(), before.right()));
     let page = page(&mut cx);
     let line = bounds(OVER_PAGE, &mut cx);
@@ -273,6 +276,7 @@ async fn test_escape_closes_the_layer_first(cx: &mut TestAppContext) {
 
     press(&mut cx, ToggleSheet);
     assert!(has_sheet(&mut cx));
+    layer.draws.set(true);
     layer.to_dismiss.set(1);
     press(&mut cx, Cancel);
     assert!(has_sheet(&mut cx));
@@ -796,6 +800,7 @@ async fn test_a_tall_piece_is_not_uncovered_under_the_question(cx: &mut TestAppC
 struct Marked {
     name: &'static str,
     foot_height: Pixels,
+    rests: Cell<bool>,
     to_dismiss: Cell<usize>,
     painted: Rc<RefCell<Vec<&'static str>>>,
     asked: Rc<RefCell<Vec<&'static str>>>,
@@ -809,6 +814,9 @@ impl PageLayer for Marked {
         _: &mut Window,
         _: &mut App,
     ) -> LayerElements {
+        if self.to_dismiss.get() == 0 {
+            return LayerElements::default();
+        }
         let name = self.name;
         let painted = self.painted.clone();
         let over_page = gpui::canvas(
@@ -827,7 +835,14 @@ impl PageLayer for Marked {
         }
     }
 
+    fn foot_changed(&self, covered: bool, _: &mut Window, _: &mut App) {
+        self.rests.set(covered);
+    }
+
     fn dismiss(&self, _: &mut Window, _: &mut App) -> bool {
+        if self.to_dismiss.get() == 0 {
+            return false;
+        }
         self.asked.borrow_mut().push(self.name);
         let to_dismiss = self.to_dismiss.get();
         self.to_dismiss.set(to_dismiss.saturating_sub(1));
@@ -851,7 +866,7 @@ fn hang(owner: LayerOwner, layer: Option<Rc<Marked>>, cx: &mut EditorTestContext
     draw(cx);
 }
 
-/// The layer on top is hung first: the owners say who is where, not the time.
+/// The order of painting the page differs from that of opening the tools.
 fn attach_both(to_dismiss: usize, cx: &mut EditorTestContext) -> Both {
     let painted = Rc::new(RefCell::new(Vec::new()));
     let asked = Rc::new(RefCell::new(Vec::new()));
@@ -859,6 +874,7 @@ fn attach_both(to_dismiss: usize, cx: &mut EditorTestContext) -> Both {
         Rc::new(Marked {
             name,
             foot_height,
+            rests: Cell::new(false),
             to_dismiss: Cell::new(to_dismiss),
             painted: painted.clone(),
             asked: asked.clone(),
@@ -883,7 +899,7 @@ fn covered(cx: &mut EditorTestContext) -> Pixels {
 #[gpui::test]
 async fn test_two_layers_lie_in_the_order_of_their_owners(cx: &mut TestAppContext) {
     let mut cx = open(NOTE, cx).await;
-    let both = attach_both(0, &mut cx);
+    let both = attach_both(1, &mut cx);
     both.painted.borrow_mut().clear();
     draw(&mut cx);
     let painted = both.painted.borrow().clone();
@@ -895,20 +911,12 @@ async fn test_two_layers_lie_in_the_order_of_their_owners(cx: &mut TestAppContex
 
     let page = page(&mut cx);
     let study = bounds(STUDY, &mut cx);
-    let voice = bounds(VOICE, &mut cx);
-    assert_eq!(voice.bottom(), page.bottom());
-    assert_eq!(study.bottom(), voice.top());
-    assert_eq!(covered(&mut cx), px(80.));
-
+    assert_eq!(study.bottom(), page.bottom());
+    assert_eq!(cx.cx.debug_bounds(VOICE), None);
+    assert_eq!(covered(&mut cx), px(30.));
     ask_again(FLUX_ROW, &mut cx);
-    let strip = bounds(STRIP, &mut cx);
-    let study = bounds(STUDY, &mut cx);
-    let voice = bounds(VOICE, &mut cx);
-    assert_eq!(strip.bottom(), page.bottom());
-    assert_eq!(voice.bottom(), strip.top());
-    assert_eq!(study.bottom(), voice.top());
-    assert_eq!((study.size.height, voice.size.height), (px(30.), px(50.)));
-    assert_eq!(covered(&mut cx), strip.size.height + px(80.));
+    assert_eq!(cx.cx.debug_bounds(STRIP), None);
+    assert_eq!(bounds(STUDY, &mut cx), study);
 }
 
 #[gpui::test]
@@ -918,19 +926,19 @@ async fn test_escape_reaches_the_top_layer_first(cx: &mut TestAppContext) {
     let both = attach_both(1, &mut cx);
 
     press(&mut cx, Cancel);
+    assert_eq!(*both.asked.borrow(), [STUDY]);
+    assert_eq!(both.voice.to_dismiss.get(), 1);
+    assert!(has_sheet(&mut cx));
+
+    both.asked.borrow_mut().clear();
+    press(&mut cx, Cancel);
     assert_eq!(*both.asked.borrow(), [VOICE]);
-    assert_eq!(both.study.to_dismiss.get(), 1);
+    assert_eq!(both.voice.to_dismiss.get(), 0);
     assert!(has_sheet(&mut cx));
 
     both.asked.borrow_mut().clear();
     press(&mut cx, Cancel);
-    assert_eq!(*both.asked.borrow(), [VOICE, STUDY]);
-    assert_eq!(both.study.to_dismiss.get(), 0);
-    assert!(has_sheet(&mut cx));
-
-    both.asked.borrow_mut().clear();
-    press(&mut cx, Cancel);
-    assert_eq!(*both.asked.borrow(), [VOICE, STUDY]);
+    assert!(both.asked.borrow().is_empty());
     assert!(!has_sheet(&mut cx), "neither layer had anything left");
 
     // What the reader is in the middle of still comes before both.
@@ -1088,4 +1096,129 @@ async fn test_a_kept_formula_is_as_wide_as_its_picture(cx: &mut TestAppContext) 
     };
     let (plain, numbered) = (width(plain, &mut cx), width(numbered, &mut cx));
     assert!(numbered > plain + 2., "{numbered} and {plain}");
+}
+
+/// A question asked again belongs to the page. A file notice waits for every
+/// tool the reader opened. Otherwise the most recent one has the foot.
+#[gpui::test]
+async fn only_one_thing_at_the_foot_and_one_escape(cx: &mut TestAppContext) {
+    use LayerOwner::{Asked, Evening, Exam, Paper, Stand, Study, TwoVersions, Voice};
+    let owners = [
+        Study,
+        Asked,
+        Exam,
+        Paper,
+        Stand,
+        Voice,
+        TwoVersions,
+        Evening,
+    ]
+    .map(Some);
+    let owners = || owners.into_iter().chain([None]);
+    let mut cx = open(NOTE, cx).await;
+    let mut faults = vec![];
+    for first in owners() {
+        for second in owners() {
+            if first == second {
+                continue;
+            }
+            let asked = Rc::new(RefCell::new(Vec::new()));
+            let painted = Rc::new(RefCell::new(Vec::new()));
+            let mut open = |owner, name, height| {
+                let Some(owner) = owner else {
+                    ask_again(FLUX_ROW, &mut cx);
+                    return STRIP;
+                };
+                let layer = Rc::new(Marked {
+                    name,
+                    foot_height: px(height),
+                    rests: Cell::new(false),
+                    to_dismiss: Cell::new(1),
+                    painted: painted.clone(),
+                    asked: asked.clone(),
+                });
+                hang(owner, Some(layer), &mut cx);
+                name
+            };
+            let one = open(first, "first", 30.);
+            painted.borrow_mut().clear();
+            let two = open(second, "second", 50.);
+            let visible = |cx: &mut EditorTestContext| {
+                let bottom = page(cx).bottom();
+                [one, two]
+                    .into_iter()
+                    .filter_map(|name| {
+                        let bounds = cx.cx.debug_bounds(name)?;
+                        if bounds.bottom() != bottom {
+                            return Some("stacked");
+                        }
+                        Some(name)
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let (top, below) =
+                if second.is_none() || (second == Some(TwoVersions) && first.is_some()) {
+                    (one, Some(two))
+                } else {
+                    (two, (!matches!(first, Some(Study | Asked))).then_some(one))
+                };
+            if below.is_none() && painted.borrow().contains(&one) {
+                faults.push(format!(
+                    "{first:?} then {second:?}: covered words still painted"
+                ));
+            }
+            let before = visible(&mut cx);
+            asked.borrow_mut().clear();
+            press(&mut cx, Cancel);
+            let after = visible(&mut cx);
+            if before != [top] || after != below.as_slice() || *asked.borrow() != [top] {
+                faults.push(format!(
+                    "{first:?} then {second:?}: {before:?}, Escape {:?}, {after:?}",
+                    asked.borrow()
+                ));
+            }
+            for owner in [first, second] {
+                if let Some(owner) = owner {
+                    hang(owner, None, &mut cx);
+                } else {
+                    cx.update_editor(|editor, _, cx| show_asked_again(editor, None, cx));
+                    draw(&mut cx);
+                }
+            }
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+#[gpui::test]
+async fn the_foot_returns_to_a_new_tool_even_without_a_drawing_between(cx: &mut TestAppContext) {
+    let mut cx = open(NOTE, cx).await;
+    let layer = |name| {
+        Rc::new(Marked {
+            name,
+            foot_height: px(32.),
+            rests: Cell::new(false),
+            to_dismiss: Cell::new(1),
+            painted: Default::default(),
+            asked: Default::default(),
+        })
+    };
+    let first = layer("first talk");
+    hang(LayerOwner::Voice, Some(first.clone()), &mut cx);
+    let stand = layer("stand");
+    hang(LayerOwner::Stand, Some(stand.clone()), &mut cx);
+    assert!(first.rests.get());
+    cx.update_editor(|editor, _, cx| {
+        set_page_layer(editor, LayerOwner::Voice, None, cx);
+        set_page_layer(editor, LayerOwner::Voice, Some(layer("new talk")), cx);
+    });
+    draw(&mut cx);
+    assert!(cx.cx.debug_bounds("new talk").is_some());
+    assert!(cx.cx.debug_bounds("stand").is_none());
+    assert!(stand.rests.get());
+
+    // A tool can stay attached to the note when it has finished.
+    stand.to_dismiss.set(0);
+    draw(&mut cx);
+    assert!(!stand.rests.get());
 }
