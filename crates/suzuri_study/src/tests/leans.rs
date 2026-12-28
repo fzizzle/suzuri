@@ -218,8 +218,14 @@ async fn enter_goes_there_and_escape_comes_back(cx: &mut TestAppContext) {
     desk.wait(600);
     desk.down("enter", false);
     desk.wait(100);
-    let there = desk.words("The pump works against")[0];
-    assert!(there.top() > px(0.));
+    let there = desk.cx.read(|cx| {
+        formulas_on_page(&desk.editor, cx)
+            .into_iter()
+            .find(|formula| formula.written.contains(r"H = h + k Q^2"))
+            .expect("the cited formula is on the page")
+    });
+    assert!(there.picture.is_contained_within(&there.seen));
+    assert!(desk.is_painted_over(there.picture));
     assert!(desk.words(LINE).is_empty());
     desk.up("space");
     desk.wait(1500);
@@ -326,16 +332,24 @@ async fn one_citation_brings_both_assumptions_and_each_click_goes_to_its_own(
     cx: &mut TestAppContext,
 ) {
     let line = "By assumptions 2 and 3, the net force is zero.";
+    let assumptions = ["The track is level.", "The carriage rolls freely."];
     let source = format!(
-        "1. The mass is fixed.\n2. The track is level.\n3. The carriage rolls freely.\n\n{}{}\n\n{}",
+        "1. The mass is fixed.\n2. {}\n3. {}\n\n{}{}\n\n{}",
+        assumptions[0],
+        assumptions[1],
         "More about the rails.\n\n".repeat(36),
         line,
         "More about the wheels.\n\n".repeat(14)
     );
     let entry = |from: &str| json!({"from":from,"at":[{"at":"By assumptions", "by":"assumptions 2 and 3"}]});
-    let study = json!({"study":1,"uses":[entry("The track is level."),entry("The carriage rolls freely.")]});
+    let study = json!({"study":1,"uses":assumptions.map(entry)});
     let mut desk = Desk::open(cx, &source, Some(&study.to_string())).await;
-    for (width, keys) in [(1300., false), (700., false), (1300., true)] {
+    for (width, keys, chosen) in [
+        (1300., false, 1),
+        (700., false, 1),
+        (1300., true, 1),
+        (1300., false, 0),
+    ] {
         desk.cx.simulate_resize(size(px(width), px(700.)));
         desk.go_to(line);
         desk.look();
@@ -348,14 +362,14 @@ async fn one_citation_brings_both_assumptions_and_each_click_goes_to_its_own(
         });
         assert_eq!(places.len(), 2, "{width}: {places:?}");
         assert!(places[0].bottom() <= places[1].top());
-        let line = desk.words(line)[0];
-        assert!(!places.iter().any(|place| place.intersects(&line)));
+        let from = desk.words(line)[0];
+        assert!(!places.iter().any(|place| place.intersects(&from)));
         if keys {
             desk.press("tab");
             desk.wait(300);
             desk.press("enter");
         } else {
-            let at = places[1].center();
+            let at = places[chosen].center();
             let before = desk.lit();
             desk.drag(at.x, at.y);
             desk.wait(300);
@@ -364,11 +378,23 @@ async fn one_citation_brings_both_assumptions_and_each_click_goes_to_its_own(
         }
         desk.up("space");
         desk.wait(500);
-        let last = desk.words("The carriage rolls freely.")[0];
-        let first = desk.words("The track is level.")[0];
-        assert!(desk.lit().iter().any(|lit| lit.intersects(&last)));
-        assert!(!desk.lit().iter().any(|lit| lit.intersects(&first)));
+        let seen = desk.cx.read(|cx| page_in_sight(&desk.editor, cx).unwrap());
+        let target = desk.words(assumptions[chosen])[0];
+        assert!(target.is_contained_within(&seen), "{target:?} in {seen:?}");
+        let [lit] = desk
+            .lit()
+            .try_into()
+            .expect("only the chosen assumption is lit");
+        assert!(lit.intersects(&target));
+        for other in desk.words(assumptions[1 - chosen]) {
+            assert!(!lit.intersects(&other));
+        }
         desk.press("escape");
         desk.wait(300);
+        let back = desk.words(line)[0];
+        assert!(
+            (back.top() - from.top()).abs() <= px(1.),
+            "{back:?} for {from:?}"
+        );
     }
 }

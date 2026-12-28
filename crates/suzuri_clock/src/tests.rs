@@ -889,7 +889,12 @@ async fn test_what_differed_comes_back_the_next_day(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn test_escape_gives_the_page_back(cx: &mut TestAppContext) {
     let text = format!("{}\n{LIST}", "A line above.\n\n".repeat(40));
-    let (desk, cx) = Desk::new(&[("note.md", &text)], cx).await;
+    let boxed = format!(
+        "{}> [!note] Box\n{}\n{LIST}",
+        "A line above.\n\n".repeat(8),
+        "> Words of the box.\n>\n".repeat(60)
+    );
+    let (desk, cx) = Desk::new(&[("note.md", &text), ("box.md", &boxed)], cx).await;
     let note = desk.read("note.md", cx).await;
     // The height of a table is a guess until it is first drawn.
     for row in [70., 80., 90., 25.] {
@@ -936,6 +941,22 @@ async fn test_escape_gives_the_page_back(cx: &mut TestAppContext) {
     tap("escape", cx);
     assert!(!is_drawn(PROMPT, cx) && !takes_exam(&note, cx));
     assert_eq!(view(&note, cx), before);
+
+    // Inside a tall box the start of the box belongs above the page.
+    let note = desk.read("box.md", cx).await;
+    note.update_in(cx, |note, window, cx| {
+        note.set_scroll_position(point(0., 30.3), window, cx);
+    });
+    draw(cx);
+    let before = view(&note, cx).2.y;
+    assert!((before - 30.3).abs() < 0.01);
+    begin(cx);
+    assert!(takes_exam(&note, cx));
+    tap("escape", cx);
+    tap("escape", cx);
+    assert!(!takes_exam(&note, cx));
+    let after = view(&note, cx).2.y;
+    assert!((after - before).abs() < 0.01, "{before} to {after}");
 }
 
 /// Has the window write, from another note than the one with the exam, and comes back to that.

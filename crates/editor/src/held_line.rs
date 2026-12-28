@@ -405,7 +405,8 @@ impl Editor {
                             (Self::heading_y(y, bounds, line_height) - bounds.top()) / line_height,
                         )
                     }
-                    Goal::Window(y) | Goal::Page { y, .. } | Goal::Inside { y, .. } => {
+                    Goal::Window(y) => f64::from((y - bounds.top()) / line_height).max(0.),
+                    Goal::Page { y, .. } | Goal::Inside { y, .. } => {
                         f64::from((y - bounds.top()) / line_height)
                     }
                 };
@@ -582,5 +583,21 @@ mod tests {
         cx.update_editor(|editor, _, cx| insert_above("line 119", "new\n", editor, cx));
         frame(&mut cx);
         assert_eq!(y_of("line 120", &mut cx), y);
+
+        // Restoring a page may leave the first line partly cut. Asking to
+        // read that line puts it clear of the bars above the editor.
+        let (top, line) = cx.update_editor(|editor, _, _| {
+            (
+                editor.last_bounds().unwrap().top(),
+                editor.selections.newest_anchor().head(),
+            )
+        });
+        let cut = top - gpui::px(5.);
+        cx.update_editor(|editor, _, cx| editor.hold_page_at(Some((line, cut)), false, cx));
+        frame(&mut cx);
+        assert!((y_of("line 120", &mut cx) - cut).abs() <= gpui::px(1.));
+        cx.update_editor(|editor, _, cx| editor.scroll_text_to_window_y(line, cut, cx));
+        frame(&mut cx);
+        assert_eq!(y_of("line 120", &mut cx), top);
     }
 }
