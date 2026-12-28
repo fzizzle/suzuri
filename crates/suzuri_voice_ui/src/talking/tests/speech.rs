@@ -1678,6 +1678,29 @@ async fn only_the_words_that_never_reached_the_partner_are_left(cx: &mut TestApp
 }
 
 #[gpui::test]
+async fn test_the_question_field_leaves_the_words_that_were_not_sent(cx: &mut TestAppContext) {
+    let mut desk = Desk::aloud(cx).await;
+    let understanding = desk.outside.borrow().speech.understanding.clone();
+    desk.start_aloud();
+    lock(&understanding).text = Some("The load is ten. Stop listening.");
+    desk.speak_a_sentence();
+    desk.be_quiet_until("the talk ends", |desk| !desk.is_talking());
+    let left = desk.detail();
+    assert_eq!(left.as_deref(), Some("Not sent: The load is ten."));
+
+    desk.cx.dispatch_action(crate::WriteQuestion);
+    draw(desk.cx);
+    desk.cx.simulate_input("Why?");
+    assert_eq!(desk.draft(), "Why?");
+    assert_eq!(desk.detail(), left);
+
+    // The words are on the page again when the field has gone.
+    desk.cx.dispatch_action(menu::Cancel);
+    desk.wait_a_moment();
+    assert!(desk.cx.debug_bounds("unsent-text").is_some());
+}
+
+#[gpui::test]
 async fn test_saying_goodbye_closes_the_microphone_and_keeps_the_talk(cx: &mut TestAppContext) {
     let mut desk = Desk::aloud(cx).await;
     let understanding = desk.outside.borrow().speech.understanding.clone();

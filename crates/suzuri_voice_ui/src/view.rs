@@ -210,7 +210,11 @@ impl TalkView {
         }
         if self.is_drawn_on(note) && !self.is_talking {
             self.give_question_back(cx);
-            self.empty_strip(cx);
+            // Words that were never sent stay under the field, to be read after it.
+            let notice = self.notice.as_ref();
+            if notice.is_none_or(|strip| strip.notice.unsent().is_none()) {
+                self.empty_strip(cx);
+            }
         }
         self.field = Some(Field {
             note: note.downgrade(),
