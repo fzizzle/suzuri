@@ -15,7 +15,7 @@ use gpui::{
     Task,
 };
 use markdown_live_preview::{
-    LinkedFile, NoteKey, find_linked_file, is_note_extension, note_editors,
+    LinkedFile, NoteKey, covered_files, find_linked_file, is_note_extension, note_editors,
     reading::{is_reading, selected_on_page},
 };
 use multi_buffer::MultiBufferRow;
@@ -169,7 +169,8 @@ pub fn gather(editor: &Entity<Editor>, cx: &mut App) -> Task<NoteSource> {
         let linked = match fs.filter(|_| !linked.is_empty()) {
             Some(fs) => {
                 let edits = cx.update(|cx| unsaved_notes(cx));
-                let mut skip = cx.update(|cx| covered_paths(cx));
+                // A link must not restore a note that a sheet hides.
+                let mut skip = cx.update(|cx| covered_files(cx));
                 skip.extend(own_path);
                 cx.background_spawn(async move { read_notes(linked, skip, fs, edits).await })
                     .await
@@ -216,22 +217,6 @@ fn unsaved_notes(cx: &App) -> Vec<(PathBuf, language::BufferSnapshot)> {
                 return None;
             }
             Some((NoteKey::of(editor, cx).file(cx)?, buffer.snapshot()))
-        })
-        .collect()
-}
-
-/// A link must not restore a note that a sheet hides.
-pub(crate) fn covered_paths(cx: &App) -> HashSet<PathBuf> {
-    note_editors(cx)
-        .into_iter()
-        .filter_map(|note| {
-            let editor = note.read(cx);
-            if !markdown_live_preview::is_partly_off_page(editor)
-                && !markdown_live_preview::sheet_is_laid(editor)
-            {
-                return None;
-            }
-            NoteKey::of(editor, cx).file(cx)
         })
         .collect()
 }

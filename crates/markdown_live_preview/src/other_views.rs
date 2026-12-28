@@ -50,13 +50,18 @@ impl NoteKey {
     }
 
     pub(crate) fn of_text(text: Option<Entity<Buffer>>, cx: &App) -> Self {
-        let buffer = text.as_ref().map(|text| text.read(cx));
+        let is_link = |text: &Entity<Buffer>| text.read(cx).read_link_target.is_some();
+        let is_link = text.as_ref().is_some_and(is_link);
+        let mut note = Self::of_open(text, cx);
+        note.text = note.text.filter(|_| !is_link);
+        note
+    }
+
+    /// For as long as the text is open. It goes along when a link in its path leads elsewhere.
+    pub(crate) fn of_open(text: Option<Entity<Buffer>>, cx: &App) -> Self {
         Self {
-            file: buffer.and_then(|buffer| file_of(buffer, cx)),
-            text: text
-                .as_ref()
-                .filter(|_| buffer.is_none_or(|b| b.read_link_target.is_none()))
-                .map(Entity::downgrade),
+            file: text.as_ref().and_then(|text| file_of(text.read(cx), cx)),
+            text: text.as_ref().map(Entity::downgrade),
         }
     }
 

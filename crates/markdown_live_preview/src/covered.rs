@@ -269,7 +269,7 @@ pub(crate) fn tell(editor: &Editor, cx: &mut Context<Editor>) {
     if laid.is_empty() || is_closed {
         return forget(this, cx);
     }
-    let note = NoteKey::of(editor, cx);
+    let note = NoteKey::of_open(editor.buffer().read(cx).as_singleton(), cx);
     let text = editor.buffer().read(cx).snapshot(cx);
     let is_told = covers_told(cx).any(|(view, told)| {
         *view == this
@@ -446,6 +446,14 @@ pub fn covered_in_view(editor: &Editor, cx: &App) -> Vec<Range<usize>> {
     ranges.filter(|range| !range.is_empty()).collect()
 }
 
+/// Whether the page of the note is dark in some window, as after Good Night.
+pub fn note_is_dark(editor: &Editor, cx: &App) -> bool {
+    let note = NoteKey::of(editor, cx);
+    let is_dark = |told: &Told| told.laid.iter().any(|(_, cover)| *cover == Cover::All);
+    is_wholly_off_page(editor)
+        || covers_told(cx).any(|(_, told)| is_dark(told) && told.note.is_same(&note, cx))
+}
+
 /// Whether `text` is of a covered note, or is the list of names beside one, which has its words.
 pub fn text_is_covered(text: &Entity<Buffer>, cx: &App) -> bool {
     let text = note_of(Some(text.clone()), cx);
@@ -492,7 +500,7 @@ pub fn is_partly_off_page(editor: &Editor) -> bool {
 }
 
 /// Whether the page is dark, as after Good Night.
-pub fn is_wholly_off_page(editor: &Editor) -> bool {
+fn is_wholly_off_page(editor: &Editor) -> bool {
     covers(editor).is_some_and(|covers| covers.laid.iter().any(|(_, cover)| *cover == Cover::All))
 }
 

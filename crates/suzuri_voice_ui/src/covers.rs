@@ -4,12 +4,9 @@
 use std::ops::Range;
 
 use editor::Editor;
-use gpui::{App, Context, Entity, EntityId};
-use markdown_live_preview::{
-    covered_from, is_partly_off_page, is_same_note, is_wholly_off_page, note_editors,
-    ranges_kept_from_view, sheet_is_laid,
-};
-use multi_buffer::{MultiBufferRow, ToPoint as _};
+use gpui::{App, Entity};
+use markdown_live_preview::{CoveredBy, covered_in_any_view, note_is_dark};
+use multi_buffer::{MultiBufferOffset, MultiBufferRow, ToPoint as _};
 use suzuri_study::outgoing::{self, Change};
 use suzuri_voice::context::Rows;
 use text::Point;
@@ -31,53 +28,13 @@ pub(crate) fn no_help(note: &Entity<Editor>, cx: &App) -> Option<NoHelp> {
     if suzuri_study::exam_in_progress(cx) {
         return Some(NoHelp::Exam);
     }
-    let editors = note_editors(cx);
-    let own = note.read(cx);
-    let is_dark = |other: &Editor| is_wholly_off_page(other) && is_same_note(other, own, cx);
-    if is_dark(own) || editors.iter().any(|other| is_dark(other.read(cx))) {
+    let note = note.read(cx);
+    if note_is_dark(note, cx) {
         return Some(NoHelp::GoodNight);
     }
-    editors
-        .iter()
-        .filter(|other| *other != note)
-        .any(|other| relation(own, other, cx) == Some(Relation::OtherWords))
-        .then_some(NoHelp::CoveredElsewhere)
-}
-
-#[derive(PartialEq)]
-enum Relation {
-    SameWords,
-    OtherWords,
-}
-
-/// What an editor with covers has to do with this note, if it shows the same one.
-fn relation(note: &Editor, other: &Entity<Editor>, cx: &App) -> Option<Relation> {
-    let other = other.read(cx);
-    if !sheet_is_laid(other) && !is_partly_off_page(other) {
-        return None;
-    }
-    if !is_same_note(note, other, cx) {
-        return None;
-    }
-    let buffer = |editor: &Editor| editor.buffer().read(cx).as_singleton();
-    let (own, theirs) = buffer(note).zip(buffer(other))?;
-    let has_same_words = own == theirs || own.read(cx).text() == theirs.read(cx).text();
-    Some(if has_same_words {
-        Relation::SameWords
-    } else {
-        Relation::OtherWords
-    })
-}
-
-/// The other editors whose covers lie on this note too. `id` is that of `editor`, which may be in
-/// an update.
-fn other_views(editor: &Editor, id: EntityId, cx: &App) -> Vec<Entity<Editor>> {
-    note_editors(cx)
-        .into_iter()
-        .filter(|other| {
-            other.entity_id() != id && relation(editor, other, cx) == Some(Relation::SameWords)
-        })
-        .collect()
+    let covered = covered_in_any_view(note, cx);
+    let is_elsewhere = covered.iter().any(|part| part.by == CoveredBy::OtherWords);
+    is_elsewhere.then_some(NoHelp::CoveredElsewhere)
 }
 
 /// Where the covers lie on a note, in all its views.
@@ -92,9 +49,8 @@ pub(crate) struct Covers {
 }
 
 impl Covers {
-    pub(crate) fn of(editor: &Editor, cx: &mut Context<Editor>) -> Self {
-        let id = cx.entity_id();
-        let kept = ranges_kept(editor, id, cx);
+    pub(crate) fn of(editor: &Editor, cx: &App) -> Self {
+        let kept = ranges_kept(editor, cx);
         let shows_before = |start: &Point| {
             start.column > 0
                 && kept
@@ -104,15 +60,13 @@ impl Covers {
         let mut starts: Vec<Point> = kept.iter().map(|kept| kept.start).collect();
         starts.retain(shows_before);
         starts.dedup();
-        let mut from = covered_from(editor, cx).map(|start| start.row);
-        for other in other_views(editor, id, cx) {
-            // A sheet in another column can stand higher than this one.
-            if let Some(other) = other.update(cx, |other, cx| covered_from(other, cx)) {
-                from = Some(from.map_or(other.row, |row| row.min(other.row)));
-            }
-        }
+        let text = editor.buffer().read(cx).snapshot(cx);
+        let covered = covered_in_any_view(editor, cx);
+        let sheets = covered.iter().filter(|part| part.by == CoveredBy::Sheet);
+        let from = sheets.map(|part| MultiBufferOffset(part.range.start).to_point(&text).row);
         Self {
-            from,
+            // A sheet in another column can stand higher than this one.
+            from: from.min(),
             rows: kept.into_iter().map(rows_of).collect(),
             starts,
         }
@@ -220,51 +174,33 @@ impl Covers {
 }
 
 /// The rows of this note that an exam or the covers of a sheet keep from the student, here or in
-/// another view of the note, in the order of the note. `id` is that of `editor`, which may be in
-/// an update.
-pub(crate) fn rows_kept_from_view(editor: &Editor, id: EntityId, cx: &App) -> Vec<Rows> {
-    let kept = ranges_kept(editor, id, cx);
-    kept.into_iter().map(rows_of).collect()
+/// another view of the note, in the order of the note.
+pub(crate) fn rows_kept_from_view(editor: &Editor, cx: &App) -> Vec<Rows> {
+    ranges_kept(editor, cx).into_iter().map(rows_of).collect()
 }
 
 fn rows_of(range: Range<Point>) -> Rows {
     range.start.row..=range.end.row
 }
 
-fn ranges_kept(editor: &Editor, id: EntityId, cx: &App) -> Vec<Range<Point>> {
-    let mut ranges = ranges_kept_in(editor, cx);
-    for other in other_views(editor, id, cx) {
-        ranges.extend(ranges_kept_in(other.read(cx), cx));
-    }
-    ranges.sort_by_key(|range| range.start);
-    ranges
-}
-
-/// Each ends in the last row of which something is kept.
-fn ranges_kept_in(editor: &Editor, cx: &App) -> Vec<Range<Point>> {
-    let ranges = ranges_kept_from_view(editor);
-    if ranges.is_empty() {
-        return Vec::new();
-    }
+/// What something else than a sheet covers. Each ends in the last row of which something is kept.
+fn ranges_kept(editor: &Editor, cx: &App) -> Vec<Range<Point>> {
+    let covered = covered_in_any_view(editor, cx).into_iter();
+    let covered = covered.filter(|part| part.by != CoveredBy::Sheet);
     let snapshot = editor.buffer().read(cx).snapshot(cx);
-    ranges
-        .into_iter()
-        .filter_map(|range| {
-            let mut start = range.start.to_point(&snapshot);
-            let mut end = range.end.to_point(&snapshot);
-            if start >= end {
-                return None;
-            }
-            // A line of which only the line break or nothing is kept shows.
-            if start.column > 0 && start.column == snapshot.line_len(MultiBufferRow(start.row)) {
-                start = Point::new(start.row + 1, 0);
-            }
-            if end.column == 0 {
-                end.row = end.row.saturating_sub(1);
-            }
-            (start.row <= end.row).then_some(start..end)
-        })
-        .collect()
+    let ranges = covered.filter_map(|part| {
+        let mut start = MultiBufferOffset(part.range.start).to_point(&snapshot);
+        let mut end = MultiBufferOffset(part.range.end).to_point(&snapshot);
+        // A line of which only the line break or nothing is kept shows.
+        if start.column > 0 && start.column == snapshot.line_len(MultiBufferRow(start.row)) {
+            start = Point::new(start.row + 1, 0);
+        }
+        if end.column == 0 {
+            end.row = end.row.saturating_sub(1);
+        }
+        (start.row <= end.row).then_some(start..end)
+    });
+    ranges.collect()
 }
 
 #[cfg(test)]
