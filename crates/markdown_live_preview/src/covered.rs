@@ -4,14 +4,17 @@
 //! A reader with a view gets what that view shows. A reader without one gets only what every open
 //! view shows.
 
-use std::{ops::Range, path::Path};
+use std::{
+    ops::Range,
+    path::{Path, PathBuf},
+};
 
 use crate::{
     LivePreviewAddon,
     other_views::{NoteKey, note_path},
     page_layer, sheet,
 };
-use collections::HashMap;
+use collections::{HashMap, HashSet};
 use editor::Editor;
 use gpui::{App, Context, Entity, EntityId, Window};
 use language::{Buffer, BufferSnapshot};
@@ -343,6 +346,12 @@ fn covered_notes(cx: &App) -> impl Iterator<Item = &Told> {
         let mut ranges = told.laid.iter().flat_map(|(_, cover)| cover.ranges());
         ranges.next().is_some()
     })
+}
+
+/// The files of the covered notes, as [`NoteKey::file`] names them.
+pub fn covered_files(cx: &App) -> HashSet<PathBuf> {
+    let files = covered_notes(cx).filter_map(|told| told.note.file(cx));
+    files.collect()
 }
 
 /// Whether `text` is of a covered note, or is the list of names beside one, which has its words.

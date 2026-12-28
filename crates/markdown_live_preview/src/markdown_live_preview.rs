@@ -65,8 +65,8 @@ pub use callout_text::{callout_bodies, in_both};
 pub use cells::leave_note_field;
 pub use citations::{Bibliography, CitationCompletionProvider, CitationSemanticsProvider};
 pub use covered::{
-    Cover, CoverOf, NoteCovers, is_partly_off_page, is_wholly_off_page, lay_cover, note_is_covered,
-    ranges_kept_from_view, text_is_covered,
+    Cover, CoverOf, NoteCovers, covered_files, is_partly_off_page, is_wholly_off_page, lay_cover,
+    note_is_covered, ranges_kept_from_view, text_is_covered,
 };
 pub use display_lines::unclosed_dollars;
 pub use field_source::{FieldKind, open_kind};

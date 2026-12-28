@@ -1386,6 +1386,70 @@ async fn a_hint_that_was_just_folded_in_the_book_is_not_shown(cx: &mut TestAppCo
     assert_eq!([before, is_held(&mut desk)], [true, false]);
 }
 
+/// The book is a note as well, and a part of it can be covered in its own view.
+#[gpui::test]
+async fn a_covered_book_shows_nothing_beside_a_line(cx: &mut TestAppContext) {
+    let note = "# A wall\n\n$$F = m a + m g$$\n";
+    let book = "# Formula Book\n\n## Forces\n\nThey add up.\n\n$$F = m a + m g$$\n";
+    let files = [("Formula Book.md", book.into())];
+    let mut desk = Desk::new(note, &files, 2560., cx).await;
+    desk.cx.dispatch_action(SplitRight {
+        mode: SplitMode::EmptyPane,
+    });
+    desk.go_to("Formula Book.md").await;
+    let open_book = desk.workspace.read_with(desk.cx, |workspace, cx| {
+        workspace.active_item_as::<Editor>(cx).expect("the book")
+    });
+    desk.note.update_in(desk.cx, |note, window, cx| {
+        window.focus(&gpui::Focusable::focus_handle(note, cx), cx)
+    });
+    let mut faults = Vec::new();
+    for by in [CoverOf::Sheet, CoverOf::Exam, CoverOf::Paper] {
+        let cover = |is_laid: bool, desk: &mut Desk| {
+            open_book.update_in(desk.cx, |book, window, cx| {
+                let text = book.buffer().read(cx).snapshot(cx);
+                let from = text.text().find("They add").expect("the line above");
+                match by {
+                    CoverOf::Sheet if is_laid => {
+                        let from = text.anchor_before(MultiBufferOffset(from));
+                        markdown_live_preview::cover_below(book, from, window, cx)
+                    }
+                    CoverOf::Sheet => {
+                        markdown_live_preview::lift_sheet(book, window, cx);
+                    }
+                    _ => {
+                        let rest = text.anchor_before(MultiBufferOffset(from))
+                            ..text.anchor_after(text.len());
+                        let rest = is_laid.then_some(rest).into_iter().collect();
+                        lay_cover(book, by, Cover::parts(rest, Vec::new()), window, cx);
+                    }
+                }
+            });
+            desk.wait(50);
+        };
+        desk.rest_at("$$F");
+        assert_eq!(desk.ready(), [Thing::Book], "{by:?}");
+        desk.hold();
+        assert_eq!(desk.shown(), Some(Thing::Book), "{by:?}");
+        cover(true, &mut desk);
+        if desk.drawn().contains(&NAMES[1]) {
+            faults.push(format!("{by:?}: what is held up stays"));
+        }
+        desk.let_go();
+        desk.hold();
+        if desk.drawn().contains(&NAMES[1]) {
+            faults.push(format!("{by:?}: it comes again at once"));
+        }
+        desk.let_go();
+        desk.rest_at("$$F");
+        if desk.ready().contains(&Thing::Book) {
+            faults.push(format!("{by:?}: it is made ready"));
+        }
+        cover(false, &mut desk);
+    }
+    assert!(faults.is_empty(), "{faults:#?}");
+}
+
 /// Its formula needs the sheet that the note links to, and nothing else.
 const SLUICE_NOTE: &str = "# Sluice\n\nThe sheet is [[Kilns.pdf#page=2|sheet 4]].\n\n\
                            The push on the gate:\n\n$$F = \\rho g h A$$\n";

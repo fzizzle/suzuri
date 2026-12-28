@@ -829,8 +829,9 @@ impl TheLine {
         kept_here: Option<&[Range<usize>]>,
         cx: &mut App,
     ) -> Course {
-        let all = self.reader.update(cx, |reader, cx| reader.course_now(cx));
-        let mut course = all.clone().without(kept_off);
+        let all = self.reader.read(cx).known().course;
+        let mut course = self.reader.update(cx, |reader, cx| reader.course_now(cx));
+        course = course.without(kept_off);
         if let (Some(page), Some(covered)) = (&self.page, kept_here)
             && let Some(path) = path_of(&page.note, cx)
         {
