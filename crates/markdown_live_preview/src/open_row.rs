@@ -46,7 +46,7 @@ use crate::{
     question_strip, still_page,
 };
 
-pub(crate) use keys::{after_closers, register, type_in_row};
+pub(crate) use keys::{after_closers, register, type_in_formula};
 pub(crate) use picture::draw;
 
 /// How long after it was closed a formula is asked again whether it can be forgotten.

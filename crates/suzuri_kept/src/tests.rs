@@ -65,6 +65,13 @@ fn text_of(fs: &FakeFs, path: &Path) -> String {
     String::from_utf8(fs.read_file_sync(path).unwrap()).unwrap()
 }
 
+/// The page of a note has another name, and keeps it.
+async fn rename(fs: &FakeFs, store: &Store, old: &Path, new: &Path) {
+    let _lock = store.naming(fs).await.unwrap();
+    let home = store.home(fs, old).await.unwrap();
+    store.bind(fs, Some(&home), new, true).await.unwrap();
+}
+
 /// Of the note.
 fn kept_texts(fs: &FakeFs) -> Vec<String> {
     let files = fs.files().into_iter();
@@ -354,6 +361,7 @@ async fn old_versions_are_tidied_away_while_the_program_runs(cx: &mut TestAppCon
                 .unwrap();
         }
     }
+    let home = store.home(fs.as_ref(), NOTE.as_ref()).await.unwrap();
     for _ in 0..3 {
         assert_eq!(kept_texts(&fs).len(), 2);
         cx.executor()
@@ -364,7 +372,7 @@ async fn old_versions_are_tidied_away_while_the_program_runs(cx: &mut TestAppCon
         assert_eq!(kept_texts(&fs), ["two"]);
         fs.write(
             &store
-                .folder_of(NOTE.as_ref())
+                .folder_of(&home)
                 .join("note, 2020-01-31 10.20.30.456, x.md"),
             b"one",
         )
@@ -382,13 +390,34 @@ async fn what_a_file_lost_while_closed_is_kept(cx: &mut TestAppContext) {
     let store = Store::new(STORE.into());
     assert_eq!(store.opened(fs, note, OURS, OURS).await.unwrap(), []);
     // The page came back with its own text, and has everything.
+    fs.insert_file(note, THEIRS.into()).await;
     assert_eq!(store.opened(fs, note, THEIRS, OURS).await.unwrap(), []);
+    fs.insert_file(note, OLD.into()).await;
     let kept = store.opened(fs, note, OLD, OLD).await.unwrap();
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0].why(), Some(Why::WhileClosed));
     assert_eq!(text_of(fs, &kept[0].path), THEIRS);
     store.mark_told(fs, &kept[0]).await.unwrap();
     assert_eq!(store.opened(fs, note, OLD, OLD).await.unwrap(), []);
+}
+
+/// A page has read the file, and says so only when another one is saved. What was typed in that one
+/// is told of all the same if it goes while the note is closed.
+#[gpui::test]
+async fn a_page_that_reads_late_hides_nothing(cx: &mut TestAppContext) {
+    let fs = disk(cx, OLD).await;
+    let (fs, note) = (fs.as_ref(), Path::new(NOTE));
+    let store = Store::new(STORE.into());
+    store.opened(fs, note, OLD, OLD).await.unwrap();
+    let new = new_text(OURS, Some(OLD));
+    done(save(fs, &cx.executor(), &store, note, new).await).unwrap();
+    store.take_in(fs, note, OLD).await.unwrap();
+
+    fs.insert_file(note, THEIRS.into()).await;
+    let store = Store::new(STORE.into());
+    let told = store.opened(fs, note, THEIRS, THEIRS).await.unwrap();
+    let told = told.iter().map(|kept| text_of(fs, &kept.path));
+    assert_eq!(told.collect::<Vec<_>>(), [OURS]);
 }
 
 /// Whether the student is told of it when an agent changes a note.
@@ -403,7 +432,7 @@ async fn what_was_not_read_goes_along_with_the_note(cx: &mut TestAppContext) {
         Unread::new("Second.", written),
     ];
     store.set_unread(fs.as_ref(), old, &unread).await.unwrap();
-    store.note_moved(fs.as_ref(), old, new).await.unwrap();
+    rename(&fs, &store, old, new).await;
     assert_eq!(store.unread(fs.as_ref(), old).await.unwrap(), []);
     let found = store.unread(fs.as_ref(), new).await.unwrap();
     assert_eq!(found, unread);
@@ -421,6 +450,7 @@ async fn it_is_known_who_wrote_a_paragraph(cx: &mut TestAppContext) {
     let change = async |note: &'static str, old: &str, new: &str| {
         let store = Store::new(STORE.into());
         let (fs, note) = (fs.as_ref(), Path::new(note));
+        fs.insert_file(note, new.into()).await;
         let kept = store.keep_before(fs, note, old, new, Why::GaveWay).await;
         store.take_in(fs, note, new).await.unwrap();
         kept.unwrap().is_some()
@@ -443,7 +473,7 @@ async fn it_is_known_who_wrote_a_paragraph(cx: &mut TestAppContext) {
     assert!(!change(NOTE, OURS, &longer).await, "it has all of it");
     let store = Store::new(STORE.into());
     let new_name = Path::new(THE_OTHER_NAME);
-    store.note_moved(fs.as_ref(), note, new_name).await.unwrap();
+    rename(&fs, &store, note, new_name).await;
     let without = "# Beam\n\nIts own.\n\nSecond.\n";
     assert!(change(THE_OTHER_NAME, &longer, without).await);
     // It comes back, and goes again.
@@ -772,8 +802,9 @@ async fn the_newest_is_the_first_whatever_the_name(cx: &mut TestAppContext) {
                     .parse::<chrono::DateTime<chrono::Utc>>()
                     .unwrap()
         );
-        store.note_moved(fs.as_ref(), first, then).await.unwrap();
-        let older = store.moved(&older, then);
+        rename(&fs, &store, first, then).await;
+        let note = then.to_path_buf();
+        let older = Kept { note, ..older };
         let newer = store.keep(fs.as_ref(), then, b"two", None, why).await;
         let newer = newer.unwrap();
         let note = store.note_of(fs.as_ref(), &older.path).await.unwrap();
@@ -781,6 +812,109 @@ async fn the_newest_is_the_first_whatever_the_name(cx: &mut TestAppContext) {
         let versions = store.versions(fs.as_ref(), then).await.unwrap();
         assert_eq!(versions, [newer, older]);
     }
+}
+
+/// The two known limits. The words must still be there in either case.
+#[gpui::test]
+async fn known_limits_of_finding_the_latest_version(cx: &mut TestAppContext) {
+    #[derive(Debug, Clone, Copy)]
+    enum Change {
+        Closed,
+        ClockBack,
+    }
+    use Change::*;
+    let (a, b) = (Path::new(NOTE), Path::new("/notes/new.md"));
+    for (case, expected, reason) in [
+        (
+            Closed,
+            vec!["second"],
+            "Without an open page no watcher reports the rename. Look under the old name.",
+        ),
+        (
+            ClockBack,
+            vec!["first", "second"],
+            "Versions sort by the local time in the file name. A clock turned back puts the newer version second.",
+        ),
+    ] {
+        let d = disk(cx, OLD).await;
+        let fs = d.as_ref();
+        let store = Store::new(STORE.into());
+        let first = store
+            .keep(fs, a, b"first", None, Why::GaveWay)
+            .await
+            .unwrap();
+        fs.rename(a, b, Default::default()).await.unwrap();
+        if matches!(case, ClockBack) {
+            let later = first
+                .path
+                .with_file_name("note, 2099-12-01 09.30.00.000, before a change from elsewhere.md");
+            fs.rename(&first.path, &later, Default::default())
+                .await
+                .unwrap();
+            rename(fs, &store, a, b).await;
+        }
+        store
+            .keep(fs, b, b"second", None, Why::GaveWay)
+            .await
+            .unwrap();
+        let restart = Store::new(STORE.into());
+        let at = async |note: &Path| {
+            restart
+                .versions(fs, note)
+                .await
+                .unwrap()
+                .iter()
+                .map(|k| text_of(fs, &k.path))
+                .collect::<Vec<_>>()
+        };
+        let current = at(b).await;
+        assert_ne!(
+            current,
+            ["second", "first"],
+            "{case:?} works now. Remove it from the known cases."
+        );
+        assert_eq!(current, expected, "{case:?} {reason}");
+        let mut both = at(a).await;
+        both.extend(current);
+        both.sort();
+        assert_eq!(both, ["first", "second"]);
+    }
+}
+
+/// What is kept of a deleted note stays its own when another one gets the name, also twice.
+#[gpui::test]
+async fn a_new_note_has_nothing_of_an_earlier_one(cx: &mut TestAppContext) {
+    let fs = disk(cx, OLD).await;
+    let (fs, note) = (fs.as_ref(), Path::new(NOTE));
+    let store = Store::new(STORE.into());
+    let texts = [OLD, "Steel.\n", "Wood.\n"];
+    store.remember(fs, note, OLD).await.unwrap();
+    for (index, new) in texts.iter().enumerate().skip(1) {
+        // A page of the same note leaves all as it is as long as the file is there.
+        assert_eq!(store.bind(fs, None, note, true).await.unwrap(), []);
+        crate::store::remove(fs, note).await.unwrap();
+        store.bind(fs, None, note, true).await.unwrap();
+        let kept = store.versions(fs, note).await.unwrap();
+        assert!(kept.iter().all(|kept| kept.is_left), "{kept:?}");
+        let mut there = kept_texts(fs);
+        there.sort();
+        let mut before = texts[..index].to_vec();
+        before.sort();
+        assert_eq!(there, before);
+
+        let page = NewText {
+            page: index as u64,
+            ..new_text(new, None)
+        };
+        let saved = save(fs, &cx.executor(), &store, note, page).await;
+        done(saved).unwrap();
+    }
+    let why = Why::GaveWay;
+    let own = store.keep(fs, note, b"Stone.", None, why).await.unwrap();
+    let versions = store.versions(fs, note).await.unwrap();
+    assert_eq!(versions.len(), 3);
+    let of_note = versions.into_iter().filter(|kept| !kept.is_left);
+    assert_eq!(of_note.collect::<Vec<_>>(), [own]);
 }
 
 /// Real files, as a fake disk knows nothing of rights, links and attributes.
@@ -828,7 +962,12 @@ mod on_disk {
 
         /// All files with a text of the note, also those that only the program knows of.
         fn kept_files(&self) -> Vec<String> {
-            let folder = self.store.folder_of(&self.note());
+            let folder = self.folder.path().join("kept");
+            let folder = std::fs::read_dir(folder).into_iter().flatten();
+            let mut folders = folder.map(|entry| entry.unwrap().path());
+            let Some(folder) = folders.find(|path| path.join(".note").is_file()) else {
+                return Vec::new();
+            };
             let Ok(entries) = std::fs::read_dir(folder) else {
                 return Vec::new();
             };
@@ -849,6 +988,98 @@ mod on_disk {
 
     fn read(path: impl AsRef<Path>) -> String {
         std::fs::read_to_string(path).unwrap()
+    }
+
+    /// Saving an open page waits for its own name, even if it is last in a large folder.
+    #[gpui::test]
+    async fn a_save_while_a_folder_changes_its_name(cx: &mut TestAppContext) {
+        let disk = Disk::new(cx);
+        let fs = disk.fs.as_ref();
+        let old = disk.folder.path().join("notes");
+        let new = disk.folder.path().join("lessons");
+        let paths = (0..1000).map(|i| format!("{i}.md")).collect::<Vec<_>>();
+        for path in &paths {
+            let note = old.join(path);
+            std::fs::write(&note, OLD).unwrap();
+            disk.store.remember(fs, &note, OLD).await.unwrap();
+        }
+        let last = paths.last().unwrap();
+        let (page, keeper) = cx.update(|cx| {
+            KeptVersions::init(disk.store.folder.clone(), disk.fs.clone(), cx);
+            let page = cx.new(|_| ());
+            KeptVersions::observe(&page, old.join(last), cx);
+            (page, KeptVersions::global(cx).unwrap())
+        });
+        let id = page.entity_id();
+        let before = keeper
+            .read_with(cx, |v, _| v.pages[&id.as_u64()].clone())
+            .await
+            .unwrap();
+        std::fs::rename(&old, &new).unwrap();
+        let note = new.join(last);
+        std::fs::write(&note, THEIRS).unwrap();
+        let moves = paths
+            .iter()
+            .map(|name| ((name == last).then_some(id), old.join(name), new.join(name)));
+        let (send, halfway) = futures::channel::oneshot::channel();
+        let mid = new.join("499.md");
+        let _watch = cx.update(|cx| {
+            let mut once = Some(send);
+            cx.subscribe(&keeper, move |_, event, _| {
+                if matches!(event, KeptEvent::Renamed {note, ..} if *note == mid) {
+                    once.take().unwrap().send(()).unwrap();
+                }
+            })
+        });
+        let start = std::time::Instant::now();
+        cx.update(|cx| KeptVersions::moved(moves, cx));
+        let check = |cx: &mut TestAppContext| {
+            keeper.update(cx, |v, cx| v.for_save(id.as_u64(), note.clone(), false, cx))
+        };
+        let (store, available, _) = check(cx).await.unwrap();
+        let wait = start.elapsed();
+        assert!(
+            available && wait < Duration::from_millis(500),
+            "first save waited {wait:?}, history available {available}"
+        );
+        let saved = save(fs, &disk.executor, &store, &note, new_text(OURS, Some(OLD))).await;
+        saved.mtime.unwrap();
+        assert!(saved.recorded);
+        assert_eq!(read(&note), OURS);
+        assert!(
+            saved
+                .kept
+                .iter()
+                .any(|k| k.path.starts_with(store.folder_of(&before)) && read(&k.path) == THEIRS)
+        );
+        halfway.await.unwrap();
+        let start = std::time::Instant::now();
+        let (again, available, _) = check(cx).await.unwrap();
+        let later = start.elapsed();
+        eprintln!("Save at start {wait:?}, halfway {later:?}");
+        assert!(
+            available && later < Duration::from_millis(500),
+            "second save waited {later:?}, history available {available}"
+        );
+        let saved = save(
+            fs,
+            &disk.executor,
+            &again,
+            &note,
+            new_text("More.", Some(OURS)),
+        )
+        .await;
+        saved.mtime.unwrap();
+        assert!(saved.recorded);
+        assert_eq!(read(&note), "More.");
+        assert_eq!(
+            disk.store
+                .seen(fs, &before, "file")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("More.")
+        );
     }
 
     #[gpui::test]
@@ -1147,13 +1378,43 @@ async fn last_look_cleanup_is_not_a_failed_save(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn last_look_no_room_for_the_backup_leaves_the_file_alone(cx: &mut TestAppContext) {
-    let fs = disk(cx, OLD).await;
-    fs.set_cannot_change_places(true);
-    fs.set_read_only_path(STORE.as_ref());
-    let saved = save_page(&fs, &cx.executor(), Some(OLD)).await;
-    assert!(saved.is_err());
-    assert_eq!(text_of(&fs, NOTE.as_ref()), OLD);
+async fn backup_beside_the_note_when_the_store_cannot_be_written(cx: &mut TestAppContext) {
+    for (before, busy) in [(OLD, false), (THEIRS, false), (THEIRS, true)] {
+        for in_place in [true, false] {
+            let fs = disk(cx, before).await;
+            fs.set_cannot_change_places(in_place);
+            let mut locks = Vec::new();
+            if busy {
+                let store = Store::new(STORE.into());
+                let kept = store
+                    .keep(
+                        fs.as_ref(),
+                        NOTE.as_ref(),
+                        OLD.as_bytes(),
+                        None,
+                        Why::GaveWay,
+                    )
+                    .await
+                    .unwrap();
+                let folder = kept.path.parent().unwrap();
+                for lock in [".reading", crate::store::WRITING] {
+                    locks.push(
+                        fs.lock_file(&folder.join(lock), fs::FileLockKind::Exclusive)
+                            .await
+                            .unwrap(),
+                    );
+                }
+            } else {
+                fs.set_read_only_path(STORE.as_ref());
+            }
+            let saved = save_page(&fs, &cx.executor(), Some(OLD)).await.unwrap();
+            assert_eq!(text_of(&fs, NOTE.as_ref()), OURS);
+            if before == THEIRS {
+                assert_eq!(text_of(&fs, &saved.kept.unwrap().path), THEIRS);
+            }
+            assert_eq!(files_beside(&fs), usize::from(before == THEIRS));
+        }
+    }
 }
 
 #[gpui::test]
@@ -1226,6 +1487,7 @@ async fn last_look_keep_the_last_handwritten_paragraph_before_an_agent_continues
     let mut before = mine.to_string();
     for word in [" open", " until", " noon"] {
         let after = format!("{before}{word}");
+        fs.insert_file(note, after.clone().into_bytes()).await;
         assert!(
             store
                 .keep_before(fs.as_ref(), note, &before, &after, Why::GaveWay)
@@ -1275,7 +1537,9 @@ async fn last_look_old_text_still_matters_when_the_note_reopens(cx: &mut TestApp
                 .await
                 .unwrap();
         } else {
+            fs.insert_file(note, THEIRS.into()).await;
             store.take_in(fs.as_ref(), note, THEIRS).await.unwrap();
+            fs.insert_file(note, OURS.into()).await;
         }
         let later = Local::now() + chrono::TimeDelta::days(400);
         store.tidy(fs.as_ref(), later).await.unwrap();

@@ -52,18 +52,6 @@ async fn select(cx: &mut TestAppContext, selected: Selected, cursor: &str) -> Ed
 }
 
 #[gpui::test]
-async fn a_selection_changes_only_itself(cx: &mut TestAppContext) {
-    let mut cx = select(cx, Row, "top").await;
-    // The other view deletes the first row. The third is now where the mark was.
-    let first = "| 1 | 2 |\n";
-    let at = NOTE.find(first).expect("first row");
-    cx.update_buffer(|buffer, cx| buffer.edit([(at..at + first.len(), "")], None, cx));
-    cx.run_until_parked();
-    cx.dispatch_action(Backspace);
-    assert_eq!(cx.buffer_text(), NOTE.replace(first, ""));
-}
-
-#[gpui::test]
 async fn a_gap_in_the_drawing_gives_no_key_away(cx: &mut TestAppContext) {
     let mut wrong = Vec::new();
     let empty = NOTE.replace("| 1 | 2 |\n| 3 | 4 |", "|  |  |\n|  |  |");

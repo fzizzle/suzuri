@@ -58,19 +58,12 @@ pub(crate) struct TextRoom {
 }
 
 impl TextRoom {
-    pub(crate) fn of(
-        editor: &WeakEntity<Editor>,
-        indent_columns: u32,
-        block_cx: &BlockContext,
-    ) -> Self {
+    pub(crate) fn of(indent_columns: u32, block_cx: &BlockContext) -> Self {
         let margins = block_cx.margins;
         let left = margins.gutter.full_width() + block_cx.em_width * indent_columns as f32;
         // `max_width` grows with the longest line that is not wrapped, which would put what is
         // aligned to the right or in the middle off the screen.
-        let right = editor
-            .upgrade()
-            .and_then(|editor| Some(editor.read(block_cx.app).last_bounds()?.size.width))
-            .map_or(block_cx.max_width, |width| width - margins.extended_right);
+        let right = margins.viewport_width - margins.extended_right;
         Self {
             left,
             width: (right - left).max(px(1.)),
@@ -89,4 +82,19 @@ impl TextRoom {
             .w(self.right())
             .child(content)
     }
+}
+
+/// The prose of a block can use the two em reserved for the end of a text line.
+pub(crate) fn prose_width(block: &BlockContext) -> Pixels {
+    (block.margins.viewport_width - block.margins.right).max(px(1.))
+}
+
+/// GPUI snaps each absolute length before subtracting borders and padding.
+pub(crate) fn body_width(width: Pixels, insets: &[Pixels], window: &gpui::Window) -> Pixels {
+    insets
+        .iter()
+        .fold(window.pixel_snap(width), |left, inset| {
+            left - window.pixel_snap(*inset)
+        })
+        .max(px(1.))
 }

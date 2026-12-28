@@ -9,7 +9,7 @@ mod column;
 mod question;
 mod sheet;
 
-use std::time::Duration;
+use std::{ops::Range, time::Duration};
 
 use editor::TextOverlayContext;
 use gpui::{
@@ -25,10 +25,11 @@ use self::column::{DrawnFormula, RowPlace};
 use super::{
     hold::OnPage,
     moving::{Shares, both, part, soft},
-    pages::{Line, NotePage},
+    pages::{Line, NotePage, Piece, is_hidden},
     typeset::Typeset,
     within::{Thing, WithinReach},
 };
+use crate::line::hidden_in_view;
 
 /// How much of the page is left of what is only around the line.
 const DIMMED: f32 = 0.42;
@@ -223,12 +224,14 @@ pub fn draw(
     };
     let book_scrolled = scrolls[0];
 
+    let hidden = hidden_in_view(&editor, cx);
+    let question = question.filter(|question| !is_hidden(&hidden, &question.range));
     let mut all = div().relative().size_full().overflow_hidden();
     let pose = scene.pose(&note, own.as_ref(), &line, window, cx);
     if shares.aside > 0. {
         all = all.children(scene.cover(&line));
         if !scene.measures.is_narrow {
-            all = all.child(scene.shelf(&note, &pose, window, cx));
+            all = all.child(scene.shelf(&note, &hidden, &pose, window, cx));
         }
     }
     let mut thing_at = None;
@@ -548,15 +551,24 @@ impl Scene {
             .opacity((question * 3.).max(aside * 6.).min(1.))
     }
 
-    /// The narrow copy of the note, without the line.
-    fn shelf(&self, note: &NotePage, pose: &Pose, window: &Window, cx: &App) -> Div {
+    /// The narrow copy of the note, without the line, and without what the page itself does not
+    /// show: `hidden`, in bytes of the note.
+    fn shelf(
+        &self,
+        note: &NotePage,
+        hidden: &[Range<usize>],
+        pose: &Pose,
+        window: &Window,
+        cx: &App,
+    ) -> Div {
         let measures = self.measures;
         let side = pose.side;
         let column = self.in_width(measures.note_width);
         let gap = column.text_size(cx);
         let of_line = note.callout.as_ref();
-        let above = note.above.iter().collect::<Vec<_>>();
-        let below = note.below.iter().collect::<Vec<_>>();
+        let is_shown = |piece: &&Piece| !is_hidden(hidden, &piece.range);
+        let above = note.above.iter().filter(is_shown).collect::<Vec<_>>();
+        let below = note.below.iter().filter(is_shown).collect::<Vec<_>>();
         let (band, under) = self.band(of_line, &below, side.height, cx);
         div()
             .absolute()

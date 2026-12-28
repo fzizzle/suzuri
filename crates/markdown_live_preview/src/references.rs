@@ -40,7 +40,7 @@ pub(super) fn render_references_block(
         };
         let heading_metrics = look.heading(REFERENCES_LEVEL, block_cx.app);
         let heading_color = look.heading_color(REFERENCES_LEVEL, block_cx.app);
-        let room = TextRoom::of(&editor, indent_columns, block_cx);
+        let room = TextRoom::of(indent_columns, block_cx);
         let text_width = room.width;
         div()
             .pl(room.left)

@@ -58,7 +58,11 @@ pub(crate) fn render(
         block_cx.app,
     );
     let title_element = marked_title(title_element, editor, range, block_cx.app);
-    let body = body.map(|body| body.render(block_cx.window, block_cx.app));
+    let body = body.map(|body| {
+        let inset = measures.callout_inset();
+        let width = crate::column::body_width(width, &[left, inset, inset], block_cx.window);
+        body.render(width, block_cx.window, block_cx.app)
+    });
 
     let in_title_line = |child: AnyElement| {
         div()

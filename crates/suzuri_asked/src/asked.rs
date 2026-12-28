@@ -32,6 +32,7 @@ use markdown_live_preview::{
 use math_render::MathStyle;
 use multi_buffer::{Anchor, MultiBufferSnapshot, ToOffset as _};
 use suzuri_claude::{INSTALL_PAGE, Problem, find, sign_in_task};
+use suzuri_kept::study_list_beside;
 use suzuri_study::{BEFORE_YES, KeptReason, hold_row, let_go_of_row, one_line};
 use util::ResultExt as _;
 
@@ -796,7 +797,8 @@ impl NoteAsked {
             let file_system = editor
                 .project()
                 .map(|project| project.read(cx).fs().clone());
-            (text, second_file_of(editor, cx), file_system)
+            let second_file = path_of(editor, cx).map(|path| study_list_beside(&path));
+            (text, second_file, file_system)
         };
         self.asking = Some(cx.spawn_in(window, async move |note, cx| {
             let reading = cx
@@ -1326,10 +1328,8 @@ impl NoteAsked {
 
     /// Where the note is on the disk, or nothing.
     pub(crate) fn path_of_note(&self, cx: &App) -> String {
-        let path = self.editor.upgrade().and_then(|editor| {
-            let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
-            Some(buffer.read(cx).file()?.as_local()?.abs_path(cx))
-        });
+        let editor = self.editor.upgrade();
+        let path = editor.and_then(|editor| path_of(editor.read(cx), cx));
         path.map(|path| path.to_string_lossy().into_owned())
             .unwrap_or_default()
     }
@@ -2212,10 +2212,9 @@ fn scrolled_down(editor: &Entity<Editor>, cx: &mut App) -> f64 {
     })
 }
 
-pub(crate) fn second_file_of(editor: &Editor, cx: &App) -> Option<PathBuf> {
+pub(crate) fn path_of(editor: &Editor, cx: &App) -> Option<PathBuf> {
     let buffer = editor.buffer().read(cx).as_singleton()?;
-    let path = buffer.read(cx).file()?.as_local()?.abs_path(cx);
-    Some(path.with_extension("study"))
+    Some(buffer.read(cx).file()?.as_local()?.abs_path(cx))
 }
 
 impl Question {

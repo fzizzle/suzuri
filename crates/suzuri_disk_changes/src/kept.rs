@@ -137,7 +137,13 @@ impl Lines {
             cx.subscribe_in(
                 &kept_versions,
                 window,
-                |keeper, _, event, _, cx| match event {
+                |keeper, _, event, window, cx| match event {
+                    KeptEvent::Swapped(_) => {}
+                    KeptEvent::Unavailable => keeper.say(
+                        cx.entity_id(),
+                        "Versions cannot be kept at the moment.".into(),
+                        cx,
+                    ),
                     KeptEvent::Kept(kept) => keeper.look_at_line(kept.clone(), cx),
                     KeptEvent::NotTakenIn { note, error } => keeper.not_taken_in(note, error, cx),
                     KeptEvent::Told(told) => {
@@ -157,9 +163,22 @@ impl Lines {
                         }
                         cx.notify();
                     }
-                    KeptEvent::Moved { old, new } => {
-                        keeper.move_lines(old, new, cx);
-                        keeper.look_at_questions(new, cx);
+                    KeptEvent::Renamed { folder, note } => {
+                        // The tab does not tell of it if the window has the note alone.
+                        keeper.check_all(window, cx);
+                        for line in &mut keeper.kept.kept {
+                            if line.path.starts_with(folder) {
+                                line.note.clone_from(note);
+                                line.is_left = false;
+                            }
+                        }
+                        cx.notify();
+                        // Nor does a page change that stays with a name that has no questions now.
+                        for note in keeper.notes.values() {
+                            if let Some(versions) = &note.two_versions {
+                                versions.update(cx, |versions, cx| versions.load(cx));
+                            }
+                        }
                     }
                     KeptEvent::Asked { note } => keeper.look_at_questions(note, cx),
                 },
@@ -227,8 +246,8 @@ impl Keeper {
 
     /// A line is there unless all of that version is on the page after all: another program can empty
     /// a file before it fills it, and Undo can bring everything back.
-    fn look_at_line(&mut self, kept: Kept, cx: &mut Context<Self>) {
-        let Some((_, fs)) = KeptVersions::store(cx) else {
+    fn look_at_line(&mut self, mut kept: Kept, cx: &mut Context<Self>) {
+        let Some((store, fs)) = KeptVersions::store(cx) else {
             return;
         };
         let path = kept.path.clone();
@@ -238,6 +257,9 @@ impl Keeper {
             let is_open = page.unwrap_or_default();
             let wait = if is_open { AT_REST } else { 2 * AT_REST };
             cx.background_executor().timer(wait).await;
+            if let Ok(note) = store.note_of(fs.as_ref(), &kept.path).await {
+                kept.note = note;
+            }
             let page = keeper.read_with(cx, |keeper, cx| keeper.page_of(&kept.note, cx));
             let page = page.ok().flatten();
             let is_on_page = cx.background_spawn({
@@ -306,17 +328,6 @@ impl Keeper {
         for kept in lines.cloned().collect::<Vec<_>>() {
             self.look_at_line(kept, cx);
         }
-    }
-
-    fn move_lines(&mut self, old: &Path, new: &Path, cx: &mut Context<Self>) {
-        let Some((store, _)) = KeptVersions::store(cx) else {
-            return;
-        };
-        for kept in self.kept.kept.iter_mut().filter(|kept| kept.note == old) {
-            *kept = store.moved(kept, new);
-        }
-        self.kept.reading = None;
-        cx.notify();
     }
 
     fn look_at_questions(&mut self, path: &Path, cx: &mut Context<Self>) {
@@ -498,6 +509,9 @@ impl Keeper {
             _ if deleted => {
                 "This note was deleted somewhere else. Its text is still on this page.".to_string()
             }
+            _ if first.is_left => {
+                format!("Versions kept under the name of {name} may belong to an earlier note.")
+            }
             (1, Some(why)) => message(why, &name),
             (1, None) => format!("Another version of {name} is kept."),
             (count, _) => format!("{count} versions of {name} are kept that are not on the page."),
@@ -587,8 +601,9 @@ impl Keeper {
             return;
         }
         self.with_versions(window, cx, |keeper, versions, window, cx| {
-            if let Some(kept) = versions.into_iter().next() {
-                keeper.open_kept(kept, window, cx);
+            match versions.into_iter().find(|kept| !kept.is_left) {
+                Some(kept) => keeper.open_kept(kept, window, cx),
+                None => keeper.show_all(window, cx),
             }
         });
     }

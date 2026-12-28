@@ -2,17 +2,29 @@
 //! formula counts as two rows until it comes on the screen, and in a long derivation a chapter
 //! further down can be hundreds of lines from where it is said to be.
 //!
-//! The height of a formula follows from how it was typeset. Whatever else has text in it is laid
-//! out once by the editor, unseen (see [`Editor::measure_blocks_ahead`]). Pictures, pages of a PDF
-//! and diagrams know their rows from elsewhere.
+//! A finished formula already has dimensions. Other widgets report their natural
+//! size in the same space in which the editor will draw them.
+//!
+//! The way of a height, from the start of a frame:
+//! 1. The editor calls [`before_layout`], in its prepaint. The editor of a box is called by the
+//!    block around it, which has to know its height ([`BlockSpace::prepare_body`]).
+//! 2. [`refresh_page`] and [`refresh`] run when what a height depends on has changed. They ask
+//!    `pages::sizes` for the drawings, and [`changed_pages`] does when their shapes arrive.
+//! 3. `prepare::prepare` goes over the blocks around the screen. `Pass::rows` takes the height the
+//!    editor's map has, or measures the block.
+//! 4. `Editor::set_block_heights_ahead` puts the new ones in that map, the only place they are kept.
+//!
+//! A block that turns out otherwise as it is drawn has the height it was drawn with for the rest of
+//! the frame (`Settling::take_drawn` in the editor).
+
+mod pages;
+mod prepare;
+pub(crate) use pages::{changed_pages, pages_arrived};
 
 use std::{any::TypeId, ops::Range, time::Duration};
 
 use collections::{HashMap, HashSet};
-use editor::{
-    Editor, RowExt as _, TextOverlayContext,
-    display_map::{BlockId, CustomBlockId},
-};
+use editor::{BlockSpace, Editor, block_rows, display_map::CustomBlockId};
 use gpui::{App, Context, Entity, Pixels, Subscription, Task, WeakEntity, Window, px, size};
 use markdown::Markdown;
 use math_render::NumbersPlace;
@@ -21,13 +33,15 @@ use multi_buffer::{Anchor, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
 use crate::{
     LivePreviewAddon, LivePreviewFoldTag,
     blocks::AppliedBlock,
-    diagram_tab,
     equation_numbers::room_for_formula,
-    formulas::{InlineMathLayout, MathCache, MathEntry, MathKey, fit_display_math},
+    field_source::{Asks, refusal},
+    formulas::{
+        InlineMathLayout, MathCache, MathEntry, MathKey, awaits_formulas, fit_display_math,
+        writing_padding,
+    },
     markers::BlockRenderKind,
     reading::{
         book::{self, BlockHeight},
-        is_reading,
         measures::Measures,
         page::{Look, room_above, stands_in},
     },
@@ -38,10 +52,22 @@ use crate::{
 const WIDTHS_AT_ONCE: usize = 64;
 const BETWEEN_WIDTHS: Duration = Duration::from_millis(16);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Status {
+    Pending,
+    Ready,
+    Failed,
+}
+
 /// What the heights depend on besides the note. They are worked out again when it changes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Setting {
     look: Look,
+    // A cover or a lock removes the last row of the property card.
+    can_add_property: bool,
+    controls: bool,
+    font: gpui::FontId,
+    rem: Pixels,
     text_size: Pixels,
     line_height: Pixels,
     formula_scale: f32,
@@ -53,84 +79,69 @@ pub(crate) struct Setting {
     scale_factor: f32,
 }
 
-/// As the editor has it. The style of the window has the size of the text, but not its font.
-fn em_width(look: Look, cx: &App) -> Option<Pixels> {
-    let text_system = cx.text_system();
-    let font_id = text_system.resolve_font(&look.font(cx));
-    text_system.em_width(font_id, look.text_size(cx)).ok()
-}
-
 #[derive(Default)]
 pub(crate) struct Heights {
     /// `None` until the note is laid out for the first time.
     setting: Option<Setting>,
-    /// What the editor was told, in rows.
+    /// Use the same token while measuring a body and while laying out the
+    /// drawing. A root gets a fresh token before each scroll decision.
+    pass: std::rc::Rc<()>,
+    /// What was worked out from the formulas and pages alone, in rows.
     given: HashMap<CustomBlockId, f64>,
     /// What the editor was told of the formulas in lines.
     widths: HashMap<Range<Anchor>, Pixels>,
     /// Tells it the rest of them.
     more_widths: Option<Task<()>>,
-    /// How often formulas were typeset since all of them were.
-    batches: usize,
-    /// The blocks the editor has measured or will measure.
-    asked: HashSet<CustomBlockId>,
-    /// The cells of tables that are to be measured once these are read.
-    cells: Vec<(Entity<Markdown>, Subscription)>,
+    /// Identity of this body across changes of width and contents.
+    version: prepare::VersionLink,
+    inputs: HashMap<CustomBlockId, prepare::Inputs>,
+    /// The blocks that need not be measured again. The page itself has their heights.
+    measured: HashMap<CustomBlockId, prepare::Measured>,
+    /// Those of `given` that the page is still to be told.
+    install: HashMap<CustomBlockId, f64>,
+    waiting: Vec<CustomBlockId>,
+    pub(super) has_live_inputs: bool,
+    /// Set by the loader used for the current intrinsic measurement only.
+    resource: std::cell::Cell<Option<Status>>,
+    cells: Vec<Subscription>,
 }
 
 #[cfg(test)]
 impl Heights {
     pub(crate) fn is_untouched(&self) -> bool {
-        self.setting.is_none() && self.given.is_empty() && self.asked.is_empty()
+        self.setting.is_none() && self.given.is_empty() && self.inputs.is_empty()
+    }
+
+    /// Everything is worked out as if the note were laid out for the first time.
+    pub(crate) fn forget(&mut self) {
+        self.setting = None;
     }
 }
 
 impl Setting {
-    fn of(
-        editor: &Entity<Editor>,
-        page: &TextOverlayContext,
-        window: &Window,
-        cx: &App,
-    ) -> Option<Self> {
-        let editor = editor.read(cx);
+    fn of(editor: &Editor, space: BlockSpace, window: &Window, cx: &App) -> Self {
         let look = Look::of(editor);
-        let em = em_width(look, cx)?;
-        let width = match editor.page_column(cx).zip(editor.last_bounds()) {
-            Some((column, bounds)) => column.text_width(bounds.size.width),
-            // The editor wraps lines two characters short of its edge.
-            None => page.text_bounds.size.width - page.margin - em * 2.,
-        };
-        Some(Self {
+        let line_height = space.line_height;
+        Self {
             look,
-            text_size: look.text_size(cx),
-            line_height: page.line_height,
+            can_add_property: refusal(editor, Asks::Field, cx).is_none(),
+            controls: refusal(editor, Asks::Control, cx).is_none(),
+            font: window.text_system().resolve_font(&space.style.text.font()),
+            rem: window.rem_size(),
+            text_size: space.style.text.font_size.to_pixels(window.rem_size()),
+            line_height,
             formula_scale: look.formula_scale(cx),
-            em,
-            width,
+            em: space.em_width,
+            width: space.margins.text_width(),
             beside_formula: match look {
-                Look::Writing => (page.line_height * 0.25, page.line_height * 0.25),
+                Look::Writing => {
+                    let padding = writing_padding(line_height);
+                    (padding, padding)
+                }
                 Look::Reading => Measures::new(cx).beside_formula(),
             },
             scale_factor: window.scale_factor(),
-        })
-    }
-
-    /// What a page that is about to be read will be laid out in. Without it the first layout would
-    /// have the heights of the note as it is written, and all of it would be laid out again.
-    fn when_read(self, editor: &Editor, cx: &App) -> Option<Self> {
-        let look = Look::Reading;
-        let measures = Measures::new(cx);
-        let (column, bounds) = editor.page_column(cx).zip(editor.last_bounds())?;
-        Some(Self {
-            look,
-            text_size: measures.text_size(),
-            line_height: measures.line_height(),
-            formula_scale: look.formula_scale(cx),
-            em: em_width(look, cx)?,
-            width: column.text_width(bounds.size.width),
-            beside_formula: measures.beside_formula(),
-            scale_factor: self.scale_factor,
-        })
+        }
     }
 
     /// The layout has every length in whole pixels of the screen.
@@ -147,10 +158,16 @@ impl Setting {
             BlockHeight::Whole(height) => [room_above, height, px(0.), px(0.)],
             BlockHeight::Formula(height) => [room_above, above, height, below],
         };
+        self.rows(&parts)
+    }
+
+    /// The height of a block that is drawn in these parts, in rows.
+    fn rows(&self, parts: &[Pixels]) -> f64 {
         let height = parts
-            .into_iter()
-            .fold(px(0.), |height, part| height + self.snap(part));
-        f64::from(height / self.line_height).max(0.001)
+            .iter()
+            .fold(px(0.), |height, part| height + self.snap(*part));
+        let exact = self.look.is_reading();
+        block_rows(height, self.line_height, self.scale_factor, exact)
     }
 
     /// As `render_math_block` draws it, in rows.
@@ -167,89 +184,146 @@ impl Setting {
         let available = room_for_formula(width_em, numbers, column, column - self.em * 2.);
         let formula = fit_display_math(size(em * width_em, em * height_em), available);
         let (above, below) = self.beside_formula;
-        let height = [self.line_height * room_above, above, formula.height, below]
-            .into_iter()
-            .fold(px(0.), |height, part| height + self.snap(part));
-        f64::from(height / self.line_height).max(0.001)
+        self.rows(&[self.line_height * room_above, above, formula.height, below])
     }
 }
 
-/// Runs on every layout of a note, so it only looks whether anything is new.
-pub(crate) fn follow_layout(
-    editor: &Entity<Editor>,
-    page: &TextOverlayContext,
-    window: &Window,
-    cx: &mut App,
-) {
-    let Some(known) = editor
+pub(crate) fn is_measuring(editor: &WeakEntity<Editor>, cx: &App) -> bool {
+    editor
+        .upgrade()
+        .is_some_and(|editor| editor.read(cx).is_measuring_ahead())
+}
+
+/// Only the renderer knows whether the dimensions came from a placeholder,
+/// a successfully loaded resource, or the message for a failed load.
+pub(crate) fn resource(editor: &WeakEntity<Editor>, status: Status, cx: &App) {
+    if let Some(editor) = editor.upgrade()
+        && editor.read(cx).is_measuring_ahead()
+        && let Some(addon) = editor.read(cx).addon::<LivePreviewAddon>()
+    {
+        addon.heights.resource.set(Some(status));
+    }
+}
+
+/// A file version or a page changed without replacing the widget. Pending
+/// loads wake the view through their own cache. They never start a timer here.
+pub(crate) fn invalidate(editor: &mut Editor, changed: impl Fn(&AppliedBlock) -> bool) {
+    let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
+        return;
+    };
+    let heights = &mut addon.heights;
+    let mut dirty = false;
+    for block in addon.applied_blocks.iter().filter(|block| changed(block)) {
+        let id = block.block_id;
+        if heights.measured.remove(&id).is_some() {
+            if heights.inputs.get(&id).is_some_and(|input| input.distant) {
+                heights.waiting.push(id);
+            }
+            dirty = true;
+        }
+    }
+    if dirty {
+        heights.version.changed();
+    }
+}
+
+fn is_parsing(editor: &Editor, cx: &App) -> bool {
+    editor
+        .buffer()
         .read(cx)
-        .addon::<LivePreviewAddon>()
-        .filter(|addon| !addon.applied_blocks.is_empty() || !addon.inline_math.is_empty())
-        .map(|addon| addon.heights.setting)
-    else {
-        return;
-    };
-    let setting = Setting::of(editor, page, window, cx);
-    if setting.is_none() || setting == known {
-        return;
-    }
-    editor.update(cx, |editor, cx| set(editor, setting, cx));
+        .as_singleton()
+        .is_some_and(|buffer| buffer.read(cx).is_parsing())
 }
 
-/// The same for the body of a callout in `outer`, before it is laid out.
-pub(crate) fn follow_note(body: &Entity<Editor>, outer: &WeakEntity<Editor>, cx: &mut App) {
-    let setting = outer.upgrade().and_then(|outer| {
-        let addon = outer.read(cx).addon::<LivePreviewAddon>()?;
-        addon.heights.setting
-    });
-    let Some(setting) = setting else {
-        return;
+/// Whether nothing is on its way that can still change the height of a box. Until then its editor
+/// is kept, to tell when it is there, and nobody relies on the height without it. If these two were
+/// ever answered differently, the box would be made and read anew for each frame.
+pub(crate) fn is_settled(editor: &Editor, cx: &App) -> bool {
+    let Some(addon) = editor.addon::<LivePreviewAddon>() else {
+        return true;
     };
-    body.update(cx, |body, cx| {
-        let setting = Setting {
-            // Not known before the body was laid out once, and then nothing is too wide.
-            width: body.wrap_width(cx).unwrap_or(Pixels::MAX),
-            ..setting
-        };
-        let known = body
-            .addon::<LivePreviewAddon>()
-            .and_then(|addon| addon.heights.setting);
-        if known != Some(setting) {
-            set(body, Some(setting), cx);
+    let heights = &addon.heights;
+    !is_parsing(editor, cx)
+        && !editor.display_map.read(cx).is_rewrapping(cx)
+        && !awaits_formulas(addon, cx)
+        && heights.inputs.values().all(|input| {
+            input.cells.is_empty()
+                && input.page != Some(Status::Pending)
+                && input.link != Some(Status::Pending)
+        })
+        && heights.measured.values().all(prepare::Measured::is_final)
+}
+
+/// A reparse can change a text line inside a box without replacing any widget.
+pub(crate) fn reparsed(editor: &Editor) {
+    if let Some(addon) = editor.addon::<LivePreviewAddon>() {
+        addon.heights.version.reparsed();
+    }
+}
+
+/// The first place where the width and style of this view are both known.
+pub(crate) fn before_layout(
+    editor: &Entity<Editor>,
+    space: BlockSpace,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    let note = editor.read(cx);
+    let Some(addon) = note.addon::<LivePreviewAddon>() else {
+        return false;
+    };
+    if space.viewport.is_some() && addon.callout.is_some() {
+        return false;
+    }
+    if addon.applied_blocks.is_empty() && addon.inline_math.is_empty() {
+        return false;
+    }
+    let setting = Setting::of(note, space, window, cx);
+    let changed = addon.heights.setting != Some(setting);
+    let pass = addon
+        .callout
+        .as_ref()
+        .and_then(|parent| parent.editor.upgrade())
+        .and_then(|parent| {
+            parent
+                .read(cx)
+                .addon::<LivePreviewAddon>()
+                .map(|a| a.heights.pass.clone())
+        })
+        .unwrap_or_default();
+    if !changed && std::rc::Rc::ptr_eq(&pass, &addon.heights.pass) {
+        return false;
+    }
+    let more = addon.heights.more_widths.is_some();
+    if !addon.callout_bodies.is_empty() {
+        let cache = addon.body_cache.clone();
+        crate::CalloutBodyCache::after_frame(&cache, window, cx);
+    }
+    editor.update(cx, |editor, cx| {
+        if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+            if changed {
+                addon.heights = Heights {
+                    setting: Some(setting),
+                    pass,
+                    version: addon.heights.version.clone(),
+                    ..Heights::default()
+                };
+                refresh_page(editor, cx);
+            } else {
+                addon.heights.pass = pass;
+                if more {
+                    set_widths(editor, cx);
+                }
+            }
         }
     });
+    prepare::prepare(editor, space, window, cx) || changed || more
 }
 
-fn set(editor: &mut Editor, setting: Option<Setting>, cx: &mut Context<Editor>) {
-    let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
-        return;
-    };
-    addon.heights = Heights {
-        setting,
-        ..Heights::default()
-    };
-    refresh_page(editor, cx);
-}
-
-/// Some formulas of the note were typeset, all of them if `is_last`. The editor hears of it after
-/// one batch, two, four and so on, since each time all that is further down is laid out anew.
-pub(crate) fn batch_was_typeset(editor: &mut Editor, is_last: bool, cx: &mut Context<Editor>) {
-    let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
-        return;
-    };
-    let batches = &mut addon.heights.batches;
-    *batches += 1;
-    let is_time = batches.is_power_of_two();
-    if is_last {
-        *batches = 0;
-    }
-    // A derivation is set when all its formulas are typeset. The page is laid out anew for that, so
-    // once for all of them.
-    if is_last {
-        refresh_page(editor, cx);
-    } else if is_time {
-        refresh(editor, cx);
-    }
+/// The current measure of a reading page, including a freshly created body.
+pub(crate) fn reading_width(editor: &Editor) -> Option<Pixels> {
+    let setting = editor.addon::<LivePreviewAddon>()?.heights.setting?;
+    setting.look.is_reading().then_some(setting.width)
 }
 
 /// The same once formulas were typeset, which a derivation is set by.
@@ -263,47 +337,34 @@ pub(crate) fn refresh_page(editor: &mut Editor, cx: &mut Context<Editor>) {
 /// Tells the editor what is known of the heights and widths now. Runs when the note has other
 /// widgets, and when formulas were typeset.
 pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
-    if is_reading(editor)
-        && let Some(addon) = editor.addon::<LivePreviewAddon>()
-        && addon.callout.is_none()
-        && let Some(written) = addon.heights.setting
-        && written.look == Look::Writing
-        && let Some(setting) = written.when_read(editor, cx)
-        && let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
-    {
-        addon.heights = Heights {
-            setting: Some(setting),
-            ..Heights::default()
-        };
-    }
-    set_widths(editor, cx);
-
     let Some(addon) = editor.addon::<LivePreviewAddon>() else {
         return;
     };
-    // The note may have changed to the other look since it was laid out.
     let look = Look::of(editor);
     let Some(setting) = addon.heights.setting.filter(|known| known.look == look) else {
         return;
     };
-    if addon.applied_blocks.is_empty() {
+    set_widths(editor, cx);
+    let Some(addon) = editor.addon::<LivePreviewAddon>() else {
         return;
-    }
+    };
+    let pages = pages::sizes(editor, addon, setting, cx);
     let snapshot = editor.buffer().read(cx).snapshot(cx);
     let cache = cx.try_global::<MathCache>();
     let entry = |key: &MathKey| cache?.entries.get(key);
     let known = &addon.heights;
     let mut given = HashMap::default();
-    let mut asked = HashSet::default();
-    let mut to_measure = Vec::new();
+    let mut inputs = HashMap::default();
     let mut cells = Vec::new();
     for block in &addon.applied_blocks {
         let id = block.block_id;
-        // It shows its source while it is typed.
-        if block.held {
-            continue;
-        }
-        if let BlockRenderKind::Math { .. } = block.kind {
+        let above = room_above(editor, id);
+        let left = stands_in(editor, block, setting.em, cx);
+        let mut live = block.is_open || block.held;
+        if let BlockRenderKind::Math { .. } = block.kind
+            && !live
+            && !block.below
+        {
             match block.math_keys.first().and_then(entry) {
                 Some(MathEntry::Ready {
                     width_em,
@@ -311,8 +372,8 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
                     numbers,
                     ..
                 }) => {
-                    let stands_in = stands_in(editor, block, setting.em, cx);
-                    let room_above = room_above(editor, id);
+                    let stands_in = left;
+                    let room_above = above;
                     let book = &addon.reading.book;
                     let start = &block.range.start;
                     let height = match book.block_height(start, &snapshot) {
@@ -324,69 +385,134 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
                         }
                     };
                     given.insert(id, height);
-                    continue;
                 }
-                // Its source is drawn.
-                Some(MathEntry::Failed { .. }) => {}
-                Some(MathEntry::Pending) | None => continue,
+                Some(MathEntry::Failed { .. } | MathEntry::Pending) | None => {}
             }
-        } else if !can_be_measured(block) {
-            continue;
-        }
-        if known.asked.contains(&id) {
-            asked.insert(id);
-            continue;
-        }
-        let is_typeset = block
-            .math_keys
-            .iter()
-            .all(|key| !matches!(entry(key), Some(MathEntry::Pending) | None));
-        if !is_typeset {
-            continue;
         }
         let unread = unread_cells(addon, block, &snapshot, cx);
-        if unread.is_empty() {
-            asked.insert(id);
-            to_measure.push(id);
-        } else {
-            cells.extend(unread);
-        }
+        let formulas = block
+            .math_keys
+            .iter()
+            .map(|key| match entry(key) {
+                Some(MathEntry::Ready { .. }) => Status::Ready,
+                Some(MathEntry::Failed { .. }) => Status::Failed,
+                Some(MathEntry::Pending) | None => Status::Pending,
+            })
+            .collect();
+        let pending_cells = unread.iter().map(|cell| cell.entity_id()).collect();
+        cells.extend(unread.into_iter().map(|cell| (id, cell)));
+        let page = pages.get(&id).map(|(rows, status)| {
+            given.insert(id, *rows);
+            *status
+        });
+        use crate::{embeds::EmbedState, note_files::Lookup};
+        let section = match block.embed.as_deref() {
+            Some(EmbedState::OwnSection { body }) => Some(body.clone()),
+            _ => None,
+        };
+        let link = match block.embed.as_deref() {
+            Some(EmbedState::Loading) => Some(Status::Pending),
+            Some(
+                EmbedState::Missing | EmbedState::MissingSection | EmbedState::Recursive { .. },
+            ) => Some(Status::Failed),
+            Some(EmbedState::Ready { .. } | EmbedState::OwnSection { .. }) => Some(Status::Ready),
+            Some(EmbedState::Covered { .. }) => None,
+            None => block.image_file.as_ref().map(|file| match file {
+                Lookup::Found(_) => Status::Ready,
+                Lookup::Missing => Status::Failed,
+                Lookup::Searching => Status::Pending,
+            }),
+        };
+        // An inline picture belongs to the Markdown renderer. It can finish
+        // loading or be replaced without changing the table or its cell text.
+        let inline_picture = matches!(
+            block.kind,
+            BlockRenderKind::Markdown | BlockRenderKind::Table(_)
+        ) && (block.source.contains("<img") || block.source.contains("!["));
+        let distant = !inline_picture && can_be_measured(block);
+        live |= inline_picture;
+        live |= match &block.kind {
+            BlockRenderKind::Frontmatter => addon.open_property().is_some(),
+            BlockRenderKind::Table(_) => addon.open_cell().is_some_and(|cell| {
+                let at = cell.cell_range.start.to_offset(&snapshot);
+                block.range.start.to_offset(&snapshot) <= at
+                    && at <= block.range.end.to_offset(&snapshot)
+            }),
+            BlockRenderKind::Math { .. } => block.below,
+            BlockRenderKind::Image { destination, .. } => destination
+                .as_deref()
+                .is_none_or(|url| url.starts_with("https://") || url.starts_with("http://")),
+            _ => false,
+        };
+        inputs.insert(
+            id,
+            prepare::Inputs {
+                above,
+                left,
+                live,
+                distant,
+                formulas,
+                cells: pending_cells,
+                page,
+                link,
+                section,
+            },
+        );
     }
-    let new = given
+    let install = given
         .iter()
         .filter(|(id, height)| known.given.get(id) != Some(height))
         .map(|(id, height)| (*id, *height))
-        .collect::<HashMap<_, _>>();
-
+        .collect::<Vec<_>>();
     let cells = cells
         .into_iter()
-        .map(|cell| {
-            let subscription = cx.observe(&cell, |editor, _, cx| cell_was_read(editor, cx));
-            (cell, subscription)
+        .map(|(id, cell)| {
+            cx.observe(&cell, move |editor, cell, cx| {
+                if !cell.read(cx).is_parsing()
+                    && let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
+                    && let Some(input) = addon.heights.inputs.get_mut(&id)
+                    && let Some(at) = input.cells.iter().position(|key| *key == cell.entity_id())
+                {
+                    input.cells.remove(at);
+                    let heights = &mut addon.heights;
+                    if heights.measured.remove(&id).is_some() {
+                        heights.waiting.push(id);
+                    }
+                    heights.version.changed();
+                    cx.notify();
+                }
+            })
         })
         .collect();
-    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-        addon.heights.given = given;
-        addon.heights.asked = asked;
-        addon.heights.cells = cells;
+    let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
+        return;
+    };
+    let known = &mut addon.heights;
+    if known.inputs != inputs || known.given != given {
+        known.version.changed();
     }
-    if !new.is_empty() {
-        editor.set_block_heights_ahead(new, cx);
-    }
-    if !to_measure.is_empty() {
-        editor.measure_blocks_ahead(to_measure, cx);
-    }
+    known.measured.retain(|id, _| {
+        inputs
+            .get(id)
+            .is_some_and(|input| !input.live && known.inputs.get(id) == Some(input))
+    });
+    known.waiting = inputs
+        .iter()
+        .filter(|(id, input)| input.distant && !input.live && !known.measured.contains_key(id))
+        .map(|(id, _)| *id)
+        .collect();
+    known.install.retain(|id, _| given.contains_key(id));
+    known.install.extend(install);
+    known.given = given;
+    known.inputs = inputs;
+    known.cells = cells;
 }
 
 /// Whether the block can be laid out without loading or drawing anything for it.
 fn can_be_measured(block: &AppliedBlock) -> bool {
     match &block.kind {
-        BlockRenderKind::Markdown => {
-            diagram_tab::mermaid_diagram_source(&block.source).is_none()
-                && !block.source.contains("<img")
-                && !block.source.contains("![")
-        }
-        BlockRenderKind::Table(_)
+        BlockRenderKind::Markdown
+        | BlockRenderKind::Table(_)
         | BlockRenderKind::Callout { .. }
         | BlockRenderKind::Quote
         | BlockRenderKind::Embed { .. }
@@ -421,69 +547,6 @@ fn unread_cells(
         .filter(|cell| cell.read(cx).is_parsing())
         .cloned()
         .collect()
-}
-
-fn cell_was_read(editor: &mut Editor, cx: &mut Context<Editor>) {
-    let is_ready = editor.addon::<LivePreviewAddon>().is_some_and(|addon| {
-        let mut cells = addon.heights.cells.iter();
-        cells.all(|(cell, _)| !cell.read(cx).is_parsing())
-    });
-    if is_ready {
-        refresh(editor, cx);
-    }
-}
-
-/// The body of the callout that starts at `start` has all of its formulas now, which makes the
-/// callout higher than it was when it was measured.
-pub(crate) fn body_was_typeset(outer: &WeakEntity<Editor>, start: Anchor, cx: &mut App) {
-    let around = outer
-        .update(cx, |outer, cx| {
-            let snapshot = outer.buffer().read(cx).snapshot(cx);
-            let start = start.to_offset(&snapshot);
-            let addon = outer.addon_mut::<LivePreviewAddon>()?;
-            let block = addon
-                .applied_blocks
-                .iter()
-                .find(|block| block.range.start.to_offset(&snapshot) == start)?
-                .block_id;
-            addon.heights.asked.remove(&block);
-            let around = addon
-                .callout
-                .as_ref()
-                .map(|parent| (parent.editor.clone(), parent.range.start));
-            refresh(outer, cx);
-            around
-        })
-        .ok()
-        .flatten();
-    if let Some((outer, start)) = around {
-        body_was_typeset(&outer, start, cx);
-    }
-}
-
-/// The body of the callout that starts at `start` turned out so many rows higher while it was laid
-/// out. The callout around that one learns it in the same layout, and so on outwards. Otherwise
-/// each of them would take a layout of its own.
-pub(crate) fn body_has_grown(outer: &WeakEntity<Editor>, start: Anchor, rows: f64, cx: &mut App) {
-    outer
-        .update(cx, |outer, cx| {
-            let map = outer.display_snapshot(cx);
-            let snapshot = map.buffer_snapshot();
-            let start = start.to_offset(snapshot);
-            let addon = outer.addon::<LivePreviewAddon>()?;
-            let mut blocks = addon.applied_blocks.iter();
-            let block = blocks
-                .find(|block| !block.below && block.range.start.to_offset(snapshot) == start)?
-                .block_id;
-            let top = outer.row_for_block(block, cx)?;
-            let mut at_top = map.blocks_in_range(top..top.next_row());
-            let (_, drawn) = at_top.find(|(_, drawn)| drawn.id() == BlockId::Custom(block))?;
-            let end = f64::from(top.0 + drawn.height());
-            let height = map.visual_y_for_row(end) - map.visual_y_for_row(f64::from(top.0));
-            outer.set_block_heights_ahead(HashMap::from_iter([(block, height + rows)]), cx);
-            Some(())
-        })
-        .ok();
 }
 
 /// Lines with formulas in them are wrapped where they will be wrapped when they are drawn. Until
@@ -526,19 +589,39 @@ fn set_widths(editor: &mut Editor, cx: &mut Context<Editor>) {
         .filter(|(range, width)| known.get(range) != Some(width))
         .map(|(range, width)| (range.clone(), *width))
         .collect::<Vec<_>>();
-    let more_widths = (new.len() > WIDTHS_AT_ONCE).then(|| {
-        let snapshot = editor.buffer().read(cx).snapshot(cx);
-        let top = top_row(editor, &snapshot, cx);
-        new.sort_by_cached_key(|(range, _)| range.start.to_point(&snapshot).row.abs_diff(top));
-        for (range, _) in new.drain(WIDTHS_AT_ONCE..) {
-            widths.remove(&range);
-        }
-        cx.spawn(async move |editor, cx| {
-            cx.background_executor().timer(BETWEEN_WIDTHS).await;
-            editor.update(cx, set_widths).ok();
+    // Bodies have to know every line before the containing block can be sized.
+    // In a note finish the visible lines and their reserve before limiting distant work.
+    let only_some = addon.callout.is_none() && new.len() > WIDTHS_AT_ONCE;
+    let more_widths = only_some
+        .then(|| {
+            use editor::display_map::ToDisplayPoint as _;
+            let map = editor.display_snapshot(cx);
+            let top = editor.scroll_position(cx).y;
+            let at = editor.block_destination(&map).unwrap_or(top);
+            let distance = |range: &Range<Anchor>| {
+                let row = f64::from(range.start.to_display_point(&map).row().0);
+                (row - top).abs().min((row - at).abs()) as u32
+            };
+            new.sort_by_cached_key(|(range, _)| distance(range));
+            let screens = (editor.visible_line_count().unwrap_or_default() * 3.).ceil() as u32;
+            let nearby = new.partition_point(|(range, _)| distance(range) <= screens);
+            let keep = nearby.max(WIDTHS_AT_ONCE);
+            let more = keep < new.len();
+            for (range, _) in new.drain(keep..) {
+                widths.remove(&range);
+            }
+            more.then(|| {
+                cx.spawn(async move |editor, cx| {
+                    cx.background_executor().timer(BETWEEN_WIDTHS).await;
+                    editor.update(cx, set_widths).ok();
+                })
+            })
         })
-    });
+        .flatten();
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        if addon.heights.widths != widths {
+            addon.heights.version.changed();
+        }
         addon.heights.widths = widths;
         addon.heights.more_widths = more_widths;
     }

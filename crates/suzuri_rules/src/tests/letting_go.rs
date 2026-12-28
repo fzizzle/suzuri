@@ -214,6 +214,7 @@ async fn new_property_and_source_buttons(cx: &mut TestAppContext) {
             (Write, "mdlp-frontmatter-source"),
             (Write, "mdlp-table-source"),
             (Write, "mdlp-property-list"),
+            (Write, "mdlp-property-field-1"),
         ],
         cx,
     )
@@ -233,7 +234,9 @@ async fn brought_to((tool, place): Row, folder: &str, cx: &mut TestAppContext) -
             | "delete column",
         ) => TABLE,
         (_, "mdlp-cell-0-1") => "Top.\n\n| a | b |\n| --- | --- |\n| 1 |\n| 3 | 4 |\n\nEnd.",
-        (_, "mdlp-property-list") => "---\ntags: [first, second]\n---\n\nEnd.",
+        (_, "mdlp-property-list" | "mdlp-property-field-1") => {
+            "---\ntitle: First\ntags: [first, second]\n---\n\nEnd."
+        }
         (_, "mdlp-add-property" | "mdlp-frontmatter-source" | TICK) => {
             "---\ndone: false\n---\n\nEnd."
         }
@@ -365,9 +368,13 @@ fn outcome(desk: &mut Desk, (tool, place): Row) -> String {
             .debug_bounds("mdlp-unit-delete")
             .is_some()
             .to_string(),
-        (_, "mdlp-frontmatter-source" | "mdlp-property-list" | "mdlp-table-source") => {
-            desk.cx.debug_bounds(place).is_some().to_string()
-        }
+        (
+            _,
+            "mdlp-frontmatter-source"
+            | "mdlp-property-list"
+            | "mdlp-property-field-1"
+            | "mdlp-table-source",
+        ) => desk.cx.debug_bounds(place).is_some().to_string(),
         (_, "https://example.com") => desk.cx.opened_url().unwrap_or_default(),
         (_, "s = F") => desk.editor.read_with(&desk.cx, |editor, cx| {
             chosen_row(editor)

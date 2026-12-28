@@ -534,18 +534,8 @@ pub(crate) fn after_closers(
 ) -> MultiBufferOffset {
     let mut at = cursor;
     while at < end {
-        let sign = if snapshot.contains_str_at(at, WRITTEN_RIGHT) {
-            WRITTEN_RIGHT
-        } else {
-            "}"
-        };
-        if snapshot.contains_str_at(at, sign)
-            && open(editor).is_some_and(|formula| {
-                formula.written.iter().any(|pair| {
-                    pair.closer.start.to_offset(snapshot) == at
-                        && pair.closer.end.to_offset(snapshot) == at + sign.len()
-                })
-            })
+        if let Some((_, sign)) =
+            open(editor).and_then(|formula| formula.written_pair(at.0, snapshot))
         {
             at += sign.len();
         } else if matches!(snapshot.chars_at(at).next(), Some('}' | ')' | ']'))
@@ -666,10 +656,10 @@ fn write_over_carried(
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> bool {
-    let snapshot = editor.buffer().read(cx).snapshot(cx);
     let Some(formula) = open(editor) else {
         return false;
     };
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
     let Some((row, carried)) = formula.rows.get(formula.open).zip(formula.carried.as_ref()) else {
         return false;
     };
@@ -739,15 +729,17 @@ fn delete_back(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor
     if head == 0 {
         return true;
     }
-    if row.text[..head].ends_with('{')
-        && row.text[head..].starts_with('}')
-        && !is_escaped(&row.text, head - 1)
+    let at = formula.offset_in_note(formula.open, head, &snapshot);
+    if row.text[..head].ends_with('{') && formula.written_pair(at, &snapshot) == Some((at - 1, "}"))
     {
-        let at = formula.offset_in_note(formula.open, head, &snapshot);
         delete_range(editor, at - 1..at + 1, window, cx);
-        return true;
+    } else if row.text[..head].ends_with(r"\left(")
+        && formula.written_pair(at, &snapshot) == Some((at - r"\left(".len(), WRITTEN_RIGHT))
+    {
+        delete_range(editor, at - 1..at + WRITTEN_RIGHT.len(), window, cx);
+    } else {
+        editor.backspace(&Backspace, window, cx);
     }
-    editor.backspace(&Backspace, window, cx);
     true
 }
 
@@ -796,9 +788,57 @@ fn replace_range(
     });
 }
 
+/// Only an automatic sign can give way to an interval end. In ]a, b[ neither sign opens a pair.
+fn interval_end(
+    editor: &Editor,
+    typed: &str,
+    snapshot: &MultiBufferSnapshot,
+) -> Option<std::ops::Range<usize>> {
+    let cursor = editor.selections.newest_anchor();
+    let at = cursor.head().to_offset(snapshot);
+    if editor.selections.count() != 1 || cursor.tail().to_offset(snapshot) != at {
+        return None;
+    }
+    let inside = editor.auto_close_start(cursor.id, at, snapshot);
+    if typed != "[" && inside.is_none() {
+        return None;
+    }
+    let point = at.to_point(snapshot);
+    let start = at - point.column as usize;
+    let before: String = snapshot.text_for_range(start..at).collect();
+    let (bounds, take) = if typed == "["
+        && let Some((prefix, bounds)) = before.rsplit_once(']')
+        && (prefix.ends_with(r"\left") || !prefix.ends_with(char::is_alphanumeric))
+        && !prefix.ends_with([']', ')', '}', '\\'])
+    {
+        (bounds, 0)
+    } else {
+        let (prefix, bounds) = before.split_at_checked(inside?.0.checked_sub(start.0)?)?;
+        let opener = if typed == "]" { '(' } else { '[' };
+        if prefix.strip_suffix(opener)?.ends_with('\\') {
+            return None;
+        }
+        (bounds, 1)
+    };
+    let (mut depth, mut commas) = (0usize, 0);
+    for token in tex_tokens(bounds) {
+        match token {
+            "(" | "[" | "{" => depth += 1,
+            ")" | "]" | "}" => depth = depth.checked_sub(1)?,
+            "," if depth == 0 => commas += 1,
+            _ => {}
+        }
+    }
+    let end = start + snapshot.line_len(MultiBufferRow(point.row)) as usize;
+    if depth != 0 || commas != 1 || bounds.trim_end().ends_with(',') {
+        return None;
+    }
+    crate::before_edit::in_formula(at, end, snapshot, Some(typed)).then_some(at.0..at.0 + take)
+}
+
 /// See [`editor::Addon::typed_text`]. A few keys do in a formula what one means by them there. Any
 /// other is typed as it always is.
-pub(crate) fn type_in_row(
+pub(crate) fn type_in_formula(
     editor: &mut Editor,
     text: Option<&str>,
     window: &mut Window,
@@ -807,16 +847,24 @@ pub(crate) fn type_in_row(
     let Some(typed) = text else {
         return false;
     };
+    let bracket = matches!(typed, "]" | ")" | "[") && markdown_writing::is_markdown(editor, cx);
+    if !bracket && open(editor).is_none() {
+        return false;
+    }
     let write = |editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>| {
         editor.handle_input(typed, window, cx)
     };
     if write_over_carried(editor, typed, write, window, cx) {
         return true;
     }
-    if editor.marked_text_range(window, cx).is_some() {
+    if editor.read_only(cx) || editor.marked_text_range(window, cx).is_some() {
         return false;
     }
     let snapshot = editor.buffer().read(cx).snapshot(cx);
+    if bracket && let Some(range) = interval_end(editor, typed, &snapshot) {
+        replace_range(editor, range, typed, 1, window, cx);
+        return true;
+    }
     let Some(formula) = open(editor) else {
         return false;
     };
@@ -913,14 +961,29 @@ fn write_pairs(
 }
 
 impl OpenFormula {
+    /// Where the pair opens and what the row supplied at `at`, if it still stands there.
+    fn written_pair(
+        &self,
+        at: usize,
+        snapshot: &MultiBufferSnapshot,
+    ) -> Option<(usize, &'static str)> {
+        let sign = ["}", WRITTEN_RIGHT]
+            .into_iter()
+            .find(|sign| snapshot.contains_str_at(MultiBufferOffset(at), sign))?;
+        self.written
+            .iter()
+            .find(|pair| {
+                pair.closer.start.to_offset(snapshot).0 == at
+                    && pair.closer.end.to_offset(snapshot).0 == at + sign.len()
+            })
+            .map(|pair| (pair.opener.to_offset(snapshot).0, sign))
+    }
+
     /// How much at the cursor, which is at `at` in the note, is a closing sign that gives way to
     /// `typed`, the closing sign somebody types themselves. It does if it closes what is open before
     /// the cursor, and the typed one beside it would be one too many: the row wrote it for that very
     /// pair, or the row has nothing left open without what is typed. Else it stays, and `typed` is
     /// written, because it is missing.
-    ///
-    /// The editor steps over only what it closed itself, and it no longer knows that after a dead
-    /// key.
     fn standing_closer(
         &self,
         typed: &str,
@@ -951,13 +1014,8 @@ impl OpenFormula {
         };
         let opener = self.offset_in_note(self.open, unclosed(before, open, close).pop()?, snapshot);
         // What the row wrote gives way to any sign, as in `(0, 1]`.
-        let is_written_for_it = after.starts_with(written)
-            && self.written.iter().any(|pair| {
-                pair.opener.to_offset(snapshot).0 == opener
-                    && pair.closer.start.to_offset(snapshot).0 == at
-                    && pair.closer.end.to_offset(snapshot).0 == at + written.len()
-            });
-        if is_written_for_it {
+        if after.starts_with(written) && self.written_pair(at, snapshot) == Some((opener, written))
+        {
             return Some(written.len());
         }
         // Another's gives way only to the very same sign. One such as `\}` or `\rangle` is not known

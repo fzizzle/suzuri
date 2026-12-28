@@ -48,7 +48,7 @@ use crate::{
     sections,
     still_page::{self, reveal_signature},
     svg_block,
-    table_block::{CellPiece, RemovedTable, TableCells, render_table_block},
+    table_block::{CellPiece, TableCells, render_table_block},
     title_press::DrawnTitle,
 };
 use collections::{HashMap, HashSet};
@@ -249,16 +249,21 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         .collect::<HashMap<_, _>>();
 
     // The cells of a table that is still there, drawn again or not.
-    let table_starts = markers
+    let mut tables = markers
         .blocks
         .iter()
         .filter(|marker| matches!(marker.kind, BlockRenderKind::Table(_)))
-        .map(|marker| marker.range.start.to_offset(&snapshot))
-        .collect::<HashSet<_>>();
+        .map(|marker| {
+            (
+                marker.range.start.to_offset(&snapshot),
+                marker.height_estimate,
+            )
+        })
+        .collect::<HashMap<_, _>>();
     let mut table_cells = table_cells
         .into_iter()
         .map(|(start, cells)| (start.to_offset(&snapshot), cells))
-        .filter(|(start, _)| table_starts.contains(start))
+        .filter(|(start, _)| tables.contains_key(start))
         .collect::<HashMap<_, _>>();
 
     // Session restore can resurrect concealments saved as folds by older
@@ -849,10 +854,6 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         .collect::<HashSet<_>>();
     let mut new_applied_blocks = Vec::new();
     let mut block_ids_to_remove = HashSet::default();
-    // What a table that is drawn again was on the page, for the new one to
-    // start at, so that nothing below it moves for a frame.
-    let mut removed_tables = HashMap::default();
-    let mut display_snapshot = None;
     for mut applied in applied_blocks {
         let start = applied.range.start.to_offset(&snapshot).0;
         let end = applied.range.end.to_offset(&snapshot).0;
@@ -888,24 +889,20 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             continue;
         }
 
-        if let BlockRenderKind::Table(structure) = &applied.kind {
-            let display_snapshot =
-                display_snapshot.get_or_insert_with(|| editor.display_snapshot(cx));
-            let measured = display_snapshot
+        // A cell editor can ask for its place between insertion and the
+        // next layout. Start with the previous height, adjusted only
+        // for rows added or removed. The new block gets its own measurement.
+        if matches!(applied.kind, BlockRenderKind::Table(_))
+            && let Some(estimate) = tables.get_mut(&applied.range.start.to_offset(&snapshot))
+            && let Some(block) = editor
+                .display_snapshot(cx)
                 .block_for_id(BlockId::Custom(applied.block_id))
-                .map(|block| block.height())
-                .filter(|height| *height > 0);
-            if let Some(measured) = measured {
-                removed_tables.insert(
-                    start,
-                    RemovedTable {
-                        rows: structure.rows.len(),
-                        measured,
-                        estimate: applied.height_estimate,
-                    },
-                );
-            }
+        {
+            *estimate = (block.height() + *estimate)
+                .saturating_sub(applied.height_estimate)
+                .max(1);
         }
+
         block_ids_to_remove.insert(applied.block_id);
     }
 
@@ -976,17 +973,7 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     diagrams.rows(&weak_editor, page.as_ref(), cx)
                 })
             }
-            BlockRenderKind::Table(structure) => {
-                let start = marker.range.start.to_offset(&snapshot).0;
-                match removed_tables.get(&start) {
-                    Some(old) if old.rows == structure.rows.len() => old.measured,
-                    // Rows came or went, which the estimate knows the size of.
-                    Some(old) => {
-                        (old.measured + marker.height_estimate).saturating_sub(old.estimate)
-                    }
-                    None => marker.height_estimate,
-                }
-            }
+            BlockRenderKind::Table(_) => tables[&marker.range.start.to_offset(&snapshot)],
             _ => marker.height_estimate,
         };
         let mut block_math = Vec::new();

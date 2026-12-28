@@ -159,7 +159,7 @@ fn pass_on(
             ToHelper::Sound { own_voice, samples } => {
                 sounds.send(ToHear::Sound { own_voice, samples }).is_ok()
             }
-            ToHelper::Request(Request::StopHearing) => sounds.send(ToHear::Stop).is_ok(),
+            ToHelper::Request(Request::FinishHearing) => sounds.send(ToHear::Finish).is_ok(),
             ToHelper::Request(Request::HearIn { language }) => {
                 clips.send(ToRecognise::ChangeLanguage(language)).is_ok()
             }
@@ -283,10 +283,6 @@ impl Shared {
         self.closing.load(Ordering::SeqCst)
     }
 
-    fn wants_clip(&self, clip: &Clip) -> bool {
-        !self.is_closing() && lock(&self.hearing).round == clip.round
-    }
-
     fn wants_piece(&self, piece: PieceId) -> bool {
         !self.is_closing() && piece >= self.first_wanted_piece.load(Ordering::SeqCst)
     }
@@ -294,10 +290,8 @@ impl Shared {
 
 #[derive(Default)]
 struct Hearing {
-    /// Goes up with every `StopHearing`. A clip of an earlier round is dropped.
-    round: u64,
     last_started: UtteranceId,
-    /// The last one that is answered or forgotten.
+    /// The last one answered.
     last_done: UtteranceId,
     /// Those that go on from the one before them.
     going_on: BTreeSet<UtteranceId>,
@@ -312,13 +306,6 @@ impl Hearing {
         if utterance > self.last_done && utterance <= self.last_started {
             self.going_on.insert(utterance);
         }
-    }
-
-    fn stop(&mut self) {
-        self.round += 1;
-        self.last_done = self.last_started;
-        self.going_on.clear();
-        self.kept = None;
     }
 
     /// The sound this clip goes on from.
@@ -393,16 +380,16 @@ impl Errors {
 
 enum ToHear {
     Sound { own_voice: bool, samples: Vec<i16> },
-    Stop,
+    Finish,
 }
 
 enum ToRecognise {
     Clip(Clip),
     ChangeLanguage(Language),
+    ForgetPrevious,
 }
 
 struct Clip {
-    round: u64,
     utterance: UtteranceId,
     sound: ClipSound,
     /// Otherwise speech may still go on, and its text is only made to have it
@@ -464,13 +451,16 @@ impl Listener {
                     }
                     waiting.drain(..waiting.len() - rest);
                 }
-                ToHear::Stop => {
+                ToHear::Finish => {
                     waiting.clear();
-                    self.endpointer.forget();
-                    // First, so that no `Heard` of an earlier clip can be
-                    // written after this answer.
-                    lock(&self.shared.hearing).stop();
-                    self.shared.reply(Reply::HearingStopped)?;
+                    if let Some(Endpoint::Ended { audio, speech_ms }) = self.endpointer.finish() {
+                        self.recognise(audio, speech_ms, true)?;
+                    }
+                    // On the recogniser's queue, after the last clip can set kept.
+                    self.clips
+                        .send(ToRecognise::ForgetPrevious)
+                        .map_err(|_| anyhow!("nobody recognises any more"))?;
+                    self.shared.reply(Reply::HearingFinished)?;
                 }
             }
         }
@@ -506,10 +496,8 @@ impl Listener {
     }
 
     fn recognise(&self, samples: Vec<f32>, speech_ms: u32, is_over: bool) -> Result<()> {
-        let round = lock(&self.shared.hearing).round;
         self.clips
             .send(ToRecognise::Clip(Clip {
-                round,
                 utterance: self.utterance,
                 sound: ClipSound { samples, speech_ms },
                 is_over,
@@ -560,6 +548,11 @@ impl Recognition {
             }
             let clip = match work {
                 ToRecognise::Clip(clip) => clip,
+                ToRecognise::ForgetPrevious => {
+                    lock(&self.shared.hearing).kept = None;
+                    self.early = None;
+                    continue;
+                }
                 ToRecognise::ChangeLanguage(language) => {
                     self.language = language;
                     self.early = None;
@@ -572,7 +565,7 @@ impl Recognition {
                     ToRecognise::Clip(later) => {
                         !later.is_same_speech(clip.utterance, clip.sound.speech_ms)
                     }
-                    ToRecognise::ChangeLanguage(_) => true,
+                    ToRecognise::ChangeLanguage(_) | ToRecognise::ForgetPrevious => true,
                 });
             if !is_outdated {
                 self.hear(clip)?;
@@ -607,13 +600,11 @@ impl Recognition {
                 return Ok(());
             }
 
-            // Looked at under the lock, so that it cannot be forgotten between
-            // the look and the writing.
             let mut output = lock(&shared.output);
             let utterance = clip.utterance;
             {
                 let mut hearing = lock(&shared.hearing);
-                if shared.is_closing() || hearing.round != clip.round {
+                if shared.is_closing() {
                     return Ok(());
                 }
                 // That it goes on may be told while it is being recognised.
@@ -656,7 +647,7 @@ impl Recognition {
         write_message(output, &FromHelper::Reply(heard))
     }
 
-    /// `None` when the clip was forgotten meanwhile.
+    /// `None` if the program is closing.
     fn understand(&mut self, clip: &Clip, before: Option<ClipSound>) -> Result<Option<Understood>> {
         if clip.sound.samples.is_empty() {
             return Ok(Some(Understood {
@@ -669,7 +660,7 @@ impl Recognition {
         }
         let shared = self.shared.clone();
         let _busy = lock(&shared.heavy_work);
-        if !shared.wants_clip(clip) {
+        if shared.is_closing() {
             return Ok(None);
         }
         let started = Instant::now();
@@ -1062,9 +1053,9 @@ mod tests {
         }
 
         /// Returns once everything sent so far has been read.
-        fn stop_hearing(&mut self) {
-            self.request(Request::StopHearing);
-            assert_eq!(self.reply(), Reply::HearingStopped);
+        fn finish_hearing(&mut self) {
+            self.request(Request::FinishHearing);
+            assert_eq!(self.reply(), Reply::HearingFinished);
         }
 
         fn close(mut self) -> Result<()> {
@@ -1092,7 +1083,7 @@ mod tests {
         assert_eq!(text, "heard 1.2 seconds");
         assert_eq!(language, Language::English);
         assert_eq!(speech_ms, 1_024);
-        program.stop_hearing();
+        program.finish_hearing();
         program.close().unwrap();
     }
 
@@ -1170,7 +1161,7 @@ mod tests {
                 message: "the model is gone".into()
             }
         );
-        program.stop_hearing();
+        program.finish_hearing();
     }
 
     #[test]
@@ -1211,7 +1202,7 @@ mod tests {
             program.say(piece, "text");
         }
         program.request(Request::Hush { through: 3 });
-        program.stop_hearing();
+        program.finish_hearing();
         program.say(4, "text");
         go_on.send(()).unwrap();
         // Whether piece 1 had begun is up to the threads; then it takes one turn.
@@ -1251,7 +1242,7 @@ mod tests {
             FromHelper::Voice { piece: 1, .. }
         ));
         program.request(Request::Hush { through: 1 });
-        program.stop_hearing();
+        program.finish_hearing();
         go_on.send(()).unwrap();
         program.say(2, "short");
         let (voices, spoken) = program.spoken_until(2);
@@ -1440,37 +1431,8 @@ mod tests {
     }
 
     #[test]
-    fn test_stop_hearing_forgets_the_clip() {
-        let (go_on, wait) = mpsc::channel::<()>();
-        let (begun, has_begun) = mpsc::channel::<()>();
-        let mut program = Program::with(move |engines| {
-            engines.recogniser = Box::new(Hears(move |_: &[f32], _| {
-                begun.send(())?;
-                wait.recv()?;
-                Ok("understood".into())
-            }));
-        });
-        program.speech(500);
-        assert_eq!(program.reply(), Reply::SpeechStarted { utterance: 1 });
-        program.stop_hearing();
-        program.silence(1_000);
-
-        program.question(500);
-        assert_eq!(program.reply(), Reply::SpeechStarted { utterance: 2 });
-        has_begun.recv_timeout(PATIENCE).unwrap();
-        program.question(500);
-        assert_eq!(program.reply(), Reply::SpeechStarted { utterance: 3 });
-        program.stop_hearing();
-        go_on.send(()).unwrap();
-
-        program.question(500);
-        go_on.send(()).unwrap();
-        assert_eq!(program.heard(), (4, "understood".into(), Language::English));
-    }
-
-    #[test]
     fn test_messages_in_a_wrong_order_end_the_program() {
-        let bytes = encode_to_helper(&ToHelper::Request(Request::StopHearing)).unwrap();
+        let bytes = encode_to_helper(&ToHelper::Request(Request::FinishHearing)).unwrap();
         assert!(run(bytes.as_slice(), std::io::sink(), stand_in_engines).is_err());
         assert!(run([9; 20].as_slice(), std::io::sink(), stand_in_engines).is_err());
         assert!(run([].as_slice(), std::io::sink(), stand_in_engines).is_ok());
@@ -1683,7 +1645,7 @@ mod tests {
         program.piece(2_000, 3, false);
         go_on.send(()).unwrap();
         assert_eq!(program.understood(), heard(3, "2000", PIECE_MS, false));
-        program.stop_hearing();
+        program.finish_hearing();
     }
 
     #[test]
@@ -1708,7 +1670,23 @@ mod tests {
             heard(2, "8000 4000", 2 * PIECE_MS, true)
         );
         // Nothing else was told of this clip.
-        program.stop_hearing();
+        program.finish_hearing();
+    }
+
+    #[test]
+    fn finishing_keeps_the_last_clip_out_of_the_next_question() {
+        let (mut program, sounds, go_on) = Program::that_waits(start());
+        program.sound(PIECE_MS as usize, 8_000);
+        assert_eq!(program.reply(), Reply::SpeechStarted { utterance: 1 });
+        program.request(Request::FinishHearing);
+        assert_eq!(program.reply(), Reply::HearingFinished);
+        assert_eq!(sounds.recv().unwrap(), [(8_000, 960)]);
+        program.piece(4_000, 2, true);
+        go_on.send(()).unwrap();
+        assert_eq!(program.understood(), heard(1, "8000", PIECE_MS, false));
+        assert_eq!(sounds.recv().unwrap(), [(4_000, 960)]);
+        go_on.send(()).unwrap();
+        assert_eq!(program.understood(), heard(2, "4000", PIECE_MS, false));
     }
 
     #[test]
@@ -1734,16 +1712,6 @@ mod tests {
         let (mut program, _sounds) = Program::that_understands_samples(start);
         program.piece(8_000, 1, false);
         program.understood();
-        program.piece(4_000, 2, true);
-        assert_eq!(program.understood(), heard(2, "4000", PIECE_MS, false));
-    }
-
-    #[test]
-    fn test_stop_hearing_forgets_the_kept_sound() {
-        let (mut program, _sounds) = Program::that_understands_samples(start());
-        program.piece(8_000, 1, false);
-        program.understood();
-        program.stop_hearing();
         program.piece(4_000, 2, true);
         assert_eq!(program.understood(), heard(2, "4000", PIECE_MS, false));
     }
@@ -1827,7 +1795,7 @@ mod tests {
             sounds.recv().unwrap(),
             [(8_000, 960), (ROOM, 256), (4_000, 960)]
         );
-        program.stop_hearing();
+        program.finish_hearing();
         assert!(sounds.try_recv().is_err());
     }
 
@@ -1842,7 +1810,7 @@ mod tests {
         program.rest_of_a_clip(2_000);
         program.sound(960, 1_000);
         assert_eq!(program.reply(), Reply::SpeechStarted { utterance: 3 });
-        for _ in 0..3 {
+        for _ in 0..2 {
             go_on.send(()).unwrap();
         }
         assert_eq!(program.understood().text, "8000");
@@ -1851,7 +1819,12 @@ mod tests {
             sounds.recv().unwrap(),
             [(4_000, 960), (ROOM, 256), (2_000, 960)]
         );
-        program.stop_hearing();
+        // The third clip proved that the listener had finished the second.
+        // Finishing it must give exactly that clip, never the outdated pause.
+        program.finish_hearing();
+        assert_eq!(sounds.recv_timeout(PATIENCE).unwrap(), [(1_000, 960)]);
+        go_on.send(()).unwrap();
+        assert_eq!(program.understood(), heard(3, "1000", PIECE_MS, false));
         assert!(sounds.try_recv().is_err());
     }
 

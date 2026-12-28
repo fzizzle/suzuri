@@ -5,8 +5,9 @@ use crate::{
     callout_block::toggle_callout,
     callout_text::{
         CALLOUT_TITLE_ROWS, CalloutKind, CalloutSyntax, QuartoCallout, body_height_estimate,
-        callout_body, callout_height_estimate, parse_callout_header, parse_quarto_div_opener,
-        quarto_attribute_spans, quarto_callout_body, quote_height_estimate,
+        callout_bodies, callout_body, callout_height_estimate, parse_callout_header,
+        parse_quarto_div_opener, quarto_attribute_spans, quarto_callout_body,
+        quote_height_estimate,
     },
     cell_text::{CellSegment, split_cell_math},
     cells::{
@@ -74,6 +75,7 @@ mod aim;
 mod ask_again;
 mod autoplay;
 mod before_edit;
+mod before_scroll;
 mod beside;
 mod block_inputs;
 mod book;
@@ -92,6 +94,7 @@ mod edge;
 mod equation_numbers;
 mod formula_ink;
 mod frames_page;
+mod height_inputs;
 mod heights;
 mod lamp_cost;
 mod line_break;
@@ -116,6 +119,7 @@ mod reading_slider;
 mod review_writing;
 mod row_start;
 mod sections;
+mod selected;
 mod selected_words;
 mod sheet;
 mod slider_page;
@@ -874,7 +878,7 @@ fn test_parse_frontmatter_properties() {
     assert_eq!(scalar(by_key[0].1), "Some Note");
     assert_eq!(scalar(by_key[1].1), "2026-05-31T00:00:00.000Z");
     assert_eq!(scalar(by_key[2].1), "4.5");
-    assert_eq!(scalar(by_key[3].1), "false");
+    assert!(matches!(by_key[3].1, FrontmatterValue::Flag(false)));
     assert_eq!(scalar(by_key[4].1), "");
     assert_eq!(list(by_key[5].1), vec!["alpha", "beta"]);
     assert_eq!(list(by_key[6].1), vec!["one", "two"]);
@@ -929,8 +933,8 @@ fn test_parse_frontmatter_properties_toml() {
     let properties = parse_frontmatter_properties(source);
     assert_eq!(properties.len(), 2);
     assert_eq!(properties[0].key, "title");
-    assert!(matches!(&properties[0].value, FrontmatterValue::Scalar(text) if text == "TOML Note"));
-    assert!(matches!(&properties[1].value, FrontmatterValue::Scalar(text) if text == "true"));
+    assert!(matches!(&properties[0].value, FrontmatterValue::Source(text) if text == "TOML Note"));
+    assert!(matches!(&properties[1].value, FrontmatterValue::Source(text) if text == "true"));
 }
 
 #[gpui::test]
@@ -4516,6 +4520,50 @@ async fn test_collapsed_callout_hides_its_body(cx: &mut TestAppContext) {
 }
 
 #[test]
+fn test_what_callouts_hold() {
+    let cases: [(&str, &[&str], &[&str]); 7] = [
+        (
+            "> Words.\n>\n> > [!note]- Title\n> > Folded.\n> >\n> > Too.\n>\n> Not.",
+            &["> > Folded.\n> >\n> > Too.\n"],
+            &[],
+        ),
+        (
+            "> [!hint]- One\n> Folded.\n\n> [!answer]+ Two\n> Open.",
+            &["> Folded.\n"],
+            &["> Folded.\n", "> Open."],
+        ),
+        (
+            "> [!note] Outer\n> > [!tip] Open\n> > > [!hint]- Deep\n> > > Folded.\n>\n> > Not.",
+            &["> > > Folded.\n"],
+            &["> > > Folded.\n"],
+        ),
+        (
+            "> [!hint]- Outer\n> > [!tip]- Hint\n> > Folded.",
+            &["> > [!tip]- Hint\n> > Folded.", "> > Folded."],
+            &["> > [!tip]- Hint\n> > Folded.", "> > Folded."],
+        ),
+        (
+            "> [!note]- Outer\n> > [!hint]+ Inside\n> > Folded.",
+            &["> > [!hint]+ Inside\n> > Folded."],
+            &["> > Folded."],
+        ),
+        // A row that goes on without the mark of its quote, and a mark in code.
+        (
+            "> > [!hint]- Title\n> > Folded,\n> as is this,\nand this é",
+            &["> > Folded,\n> as is this,\nand this é"],
+            &["> > Folded,\n> as is this,\nand this é"],
+        ),
+        ("> ```\n> > [!hint]- Code\n> > Not.\n> ```", &[], &[]),
+    ];
+    for (note, folded, answers) in cases {
+        let bodies = callout_bodies(note);
+        let [is_folded, holds_one] = [bodies.folded, bodies.answers]
+            .map(|list| list.into_iter().map(|body| &note[body]).collect::<Vec<_>>());
+        assert_eq!((&*is_folded, &*holds_one), (folded, answers), "{note}");
+    }
+}
+
+#[test]
 fn test_parse_callout_header() {
     let parse = parse_callout_header;
 
@@ -4668,6 +4716,46 @@ fn test_embed_section_extraction() {
 }
 
 #[gpui::test]
+async fn preview_and_saving_recognize_the_same_notes(cx: &mut TestAppContext) {
+    init_test(cx);
+    let languages = Arc::new(language::LanguageRegistry::test(cx.executor()));
+    languages.add(language::markdown_lang());
+    for (name, note) in [
+        ("a.md", true),
+        ("a.MD", true),
+        ("a.Md", true),
+        ("a.markdown", true),
+        ("a.Markdown", true),
+        ("a.qmd", true),
+        ("a.QMD", true),
+        ("a.QmD", true),
+        ("a.mdx", false),
+        ("a.study", false),
+        ("a", false),
+        (".md", false),
+    ] {
+        let path = Path::new(name);
+        let ending = path.extension().and_then(|ending| ending.to_str());
+        assert_eq!(ending.is_some_and(is_note_extension), note, "{name}");
+        assert_eq!(suzuri_kept::is_markdown(path), note, "{name}");
+        assert_eq!(
+            suzuri_kept::is_note(path),
+            note || name == "a.study",
+            "{name}"
+        );
+        if note {
+            let file: Arc<dyn language::File> = Arc::new(language::TestFile {
+                path: util::rel_path::rel_path(name).into(),
+                root_name: "vault".into(),
+                local_root: None,
+            });
+            let found = cx.update(|cx| languages.language_for_file(&file, None, cx));
+            assert!(found.is_some(), "{name} opens as plain text");
+        }
+    }
+}
+
+#[gpui::test]
 async fn test_resolve_embed_target(cx: &mut TestAppContext) {
     init_test(cx);
     use project::Fs as _;
@@ -4690,6 +4778,9 @@ async fn test_resolve_embed_target(cx: &mut TestAppContext) {
         "/vault/archive/Index.md",
         "/vault/Index.qmd",
         "/vault/notes/Analysis.qmd",
+        "/vault/notes/Results.markdown",
+        "/vault/Summary.md",
+        "/vault/notes/Summary.MD",
     ] {
         fs.insert_file(path, Vec::new()).await;
     }
@@ -4724,6 +4815,14 @@ async fn test_resolve_embed_target(cx: &mut TestAppContext) {
     assert_eq!(
         resolve(None, "notes/Method.md", cx),
         Some(PathBuf::from("/vault/notes/Method.md"))
+    );
+    assert_eq!(
+        resolve(None, "notes/Results.markdown", cx),
+        Some(PathBuf::from("/vault/notes/Results.markdown"))
+    );
+    assert_eq!(
+        resolve(None, "notes/Summary.MD", cx),
+        Some(PathBuf::from("/vault/notes/Summary.MD"))
     );
     // Quarto documents are notes too. A bare name still prefers the `.md`
     // note, whose path matches it in full; spelling out `.qmd` picks the
@@ -4798,6 +4897,31 @@ async fn test_clicking_a_callout_title_toggles_it(cx: &mut TestAppContext) {
 
     click_debug_element(&mut cx, "mdlp-callout-title-Folded");
     assert_eq!(callout_collapse_states(&mut cx), vec![true]);
+}
+
+/// What is written above a callout does not turn it back to how its own mark has it.
+#[gpui::test]
+async fn test_a_callout_stays_as_it_was_clicked(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    for (mark, is_folded) in [('-', false), ('+', true)] {
+        cx.set_state(&format!("ˇPlain line.\n\n> [!note]{mark} Title\n> Body.\n"));
+        cx.executor().run_until_parked();
+        click_debug_element(&mut cx, "mdlp-callout-title-Title");
+        assert_eq!(callout_collapse_states(&mut cx), [is_folded]);
+        for (place, words) in [("Plain", "New. "), ("\n>", "\nNew.\n"), (">", "New.\n\n")] {
+            cx.update_editor(|editor, _, cx| {
+                let at = editor.text(cx).find(place).expect("it is there");
+                let at = MultiBufferOffset(at);
+                editor.edit([(at..at, words)], cx);
+            });
+            cx.executor().run_until_parked();
+            assert_eq!(
+                callout_collapse_states(&mut cx),
+                [is_folded],
+                "{words:?} before {place:?}"
+            );
+        }
+    }
 }
 
 #[gpui::test]
@@ -10184,6 +10308,19 @@ fn settle_mermaid(cx: &mut EditorTestContext) {
     cx.executor().run_until_parked();
 }
 
+fn zoom_mermaid(cx: &mut gpui::VisualTestContext, position: gpui::Point<gpui::Pixels>) {
+    cx.simulate_event(gpui::ScrollEvent {
+        position,
+        delta: gpui::ScrollDelta::Lines(gpui::point(0., 1.)),
+        modifiers: Modifiers {
+            platform: true,
+            ..Default::default()
+        },
+        touch_phase: gpui::TouchPhase::Moved,
+        source: Default::default(),
+    });
+}
+
 /// Live preview leaves in-place diagram zoom to the vendor `markdown` crate
 /// (#208): Cmd/Ctrl+scroll over a rendered diagram must reach its handler
 /// ahead of the editor's own scroll listener, and the zoom must survive the
@@ -10201,16 +10338,7 @@ async fn test_mermaid_zooms_in_place_with_modified_scroll(cx: &mut TestAppContex
         cx.update_editor(|editor, window, cx| editor.snapshot(window, cx).scroll_position());
 
     for _ in 0..5 {
-        cx.cx.simulate_event(gpui::ScrollEvent {
-            position: before.center(),
-            delta: gpui::ScrollDelta::Lines(gpui::point(0., 1.)),
-            modifiers: Modifiers {
-                platform: true,
-                ..Default::default()
-            },
-            touch_phase: gpui::TouchPhase::Moved,
-            source: Default::default(),
-        });
+        zoom_mermaid(&mut cx.cx, before.center());
     }
     settle_mermaid(&mut cx);
 
@@ -10239,6 +10367,11 @@ async fn test_mermaid_zooms_in_place_with_modified_scroll(cx: &mut TestAppContex
         after_edit.size, zoomed.size,
         "an edit above the diagram must keep its zoom"
     );
+
+    zoom_mermaid(&mut cx.cx, before.center());
+    settle_mermaid(&mut cx);
+    let larger = cx.cx.debug_bounds("mdlp-prose-block").expect("the diagram");
+    assert!(larger.size.height > zoomed.size.height);
 }
 
 #[gpui::test]
@@ -11006,8 +11139,8 @@ async fn test_embed_reuses_body_editor_until_target_changes(cx: &mut TestAppCont
     let (editor, fs, cx) = markdown_vault_test_context(
         cx,
         &[
-            ("Note.md", "Opening line.\n\n![[Method]]\n"),
-            ("Method.md", "First version $x^2$.\n"),
+            ("Note.md", "Opening line.\n\n![[Part.MD]]\n"),
+            ("Part.MD", "First version $x^2$.\n"),
         ],
         "Note.md",
     )
@@ -11035,7 +11168,7 @@ async fn test_embed_reuses_body_editor_until_target_changes(cx: &mut TestAppCont
 
     // Editing the embedded file on disk builds a fresh body with the new text.
     fs.save(
-        "/vault/Method.md".as_ref(),
+        "/vault/Part.MD".as_ref(),
         &"Second version $y^2$.\n".into(),
         Default::default(),
     )

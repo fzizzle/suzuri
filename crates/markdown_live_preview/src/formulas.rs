@@ -427,24 +427,12 @@ pub(super) fn finish_math_batch(
             cache.entries.remove(&key);
         }
     }
-    let mut bodies = Vec::new();
     for reader in affected.iter().filter_map(WeakEntity::upgrade) {
         reading::hold_page(&reader, cx, |editor, cx| {
             apply_math_line_styles(editor, cx);
             cx.notify();
-            let Some(addon) = editor.addon::<LivePreviewAddon>() else {
-                return;
-            };
-            let is_last = !awaits_formulas(addon, cx);
-            if is_last {
-                let parent = addon.callout.as_ref();
-                bodies.extend(parent.map(|parent| (parent.editor.clone(), parent.range.start)));
-            }
-            heights::batch_was_typeset(editor, is_last, cx);
+            heights::refresh_page(editor, cx);
         });
-    }
-    for (outer, start) in bodies {
-        heights::body_was_typeset(&outer, start, cx);
     }
 }
 
@@ -676,6 +664,11 @@ impl InlineMathLayout {
     }
 }
 
+/// Space above and below a displayed formula in the writing view.
+pub(crate) fn writing_padding(line_height: Pixels) -> Pixels {
+    line_height * 0.25
+}
+
 /// Renders display math as a centered formula.
 ///
 /// In replace mode (`below == false`) the widget stands in for the source
@@ -697,14 +690,28 @@ pub(super) fn render_math_block(
     Arc::new(move |block_cx| {
         let editor = editor.clone();
         let start = range.start;
-        // Nor one that the sheet covers part of: the open row would show the rest.
+        let look = Look::of_weak(&editor, block_cx.app);
+        // A row would show what the sheet covers. While reading, keep
+        // the pieces only until the replacement picture has arrived.
+        let key = MathKey {
+            source: source.clone(),
+            style: MathStyle::Display,
+        };
         if !below
+            && (!look.is_reading()
+                || matches!(
+                    block_cx
+                        .app
+                        .try_global::<MathCache>()
+                        .and_then(|cache| cache.entries.get(&key)),
+                    Some(MathEntry::Pending)
+                ))
             && !is_covered
             && let Some(drawing) = open_row::draw(&editor, &range, indent_columns, block_cx)
         {
             return drawing;
         }
-        let room = TextRoom::of(&editor, indent_columns, block_cx);
+        let room = TextRoom::of(indent_columns, block_cx);
         let text_width = room.width.max(block_cx.em_width);
         let horizontal_padding = block_cx.em_width;
         let available_width = text_width - horizontal_padding * 2.0;
@@ -717,7 +724,6 @@ pub(super) fn render_math_block(
                 .math_blocks_rendered
                 .set(addon.math_blocks_rendered.get() + 1);
         }
-        let look = Look::of_weak(&editor, cx);
         let (placed, scale) = if below {
             (None, 1.)
         } else {
@@ -730,11 +736,6 @@ pub(super) fn render_math_block(
             available_width
         };
         let text_color = cx.theme().colors().editor_foreground;
-        let key = MathKey {
-            source: source.clone(),
-            style: MathStyle::Display,
-        };
-
         let is_read = reading::is_read(&editor, cx);
         let mut drawn = None;
         let mut numbers_at_edge = None;
@@ -859,7 +860,7 @@ pub(super) fn render_math_block(
             .pl(room.left + horizontal_padding)
             .pr(horizontal_padding)
             .map(|this| match look {
-                Look::Writing => this.py(block_cx.line_height * 0.25),
+                Look::Writing => this.py(writing_padding(block_cx.line_height)),
                 Look::Reading => {
                     let (above, below) = Measures::new(cx).beside_formula();
                     this.pt(above).pb(below)

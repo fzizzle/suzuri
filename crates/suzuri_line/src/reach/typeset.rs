@@ -55,6 +55,10 @@ pub struct Marked {
     equals: Option<Range<usize>>,
 }
 
+pub fn is_partly_covered(drawn: &FormulaOnPage) -> bool {
+    drawn.rows_shown < drawn.rows.len()
+}
+
 impl Marked {
     /// The formula in `$$` that stands in a block of the note. `drawn` is what the page shows for
     /// it: a derivation that is set like a page of a book may have it cut into rows, and then the
@@ -90,6 +94,14 @@ impl Marked {
                 source: drawn.source.to_string(),
                 marks,
                 // Its rows stay as they are on the page.
+                equals: None,
+            });
+        }
+        // Its other rows are under the sheet.
+        if let Some(drawn) = drawn.filter(|drawn| is_partly_covered(drawn)) {
+            return Some(Self {
+                source: drawn.source.to_string(),
+                marks: Vec::new(),
                 equals: None,
             });
         }

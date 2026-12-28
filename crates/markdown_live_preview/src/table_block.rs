@@ -285,15 +285,6 @@ pub(super) fn aligned(style: &MarkdownStyle, alignment: CellAlignment) -> Markdo
     style
 }
 
-/// A table's block as it was on the page, when a new one takes its place.
-pub(super) struct RemovedTable {
-    pub(super) rows: usize,
-    /// Its height in rows, as the page measured it.
-    pub(super) measured: u32,
-    /// The height it was first drawn at, before it was measured.
-    pub(super) estimate: u32,
-}
-
 /// The Markdown of the texts in one table's cells: the data row (`None` for the
 /// header), the column, and the index of the piece in the cell.
 pub(super) type TableCells = HashMap<(Option<usize>, usize, usize), Entity<Markdown>>;
@@ -692,7 +683,7 @@ pub(super) fn render_table_block(
         // A table wider than the text scrolls inside the block: replace
         // blocks never extend the editor's own scroll range, so content past
         // the viewport would be unreachable.
-        let room = TextRoom::of(&editor, indent_columns, block_cx);
+        let room = TextRoom::of(indent_columns, block_cx);
         let editable = !look.is_reading()
             && editor.upgrade().is_some_and(|editor| {
                 refusal(editor.read(block_cx.app), Asks::Control, block_cx.app).is_none()

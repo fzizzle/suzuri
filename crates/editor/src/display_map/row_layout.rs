@@ -303,7 +303,7 @@ impl DisplayMap {
         });
         let rows = heights
             .iter()
-            .map(|(id, height)| (*id, (height.ceil() as u32).max(1)))
+            .map(|(id, height)| (*id, crate::blocks_ahead::block_span(*height)))
             .filter(|(id, rows)| self.block_map.custom_block_rows(*id) != Some(*rows))
             .collect::<HashMap<_, _>>();
         if let Some(known) = &self.row_layout.block_heights {

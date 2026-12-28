@@ -13,8 +13,9 @@ use editor::{Editor, EditorEvent, display_map::Concealment};
 use gpui::{App, Context, Entity, RetainAllImageCache, Subscription, WeakEntity, Window};
 use language::Buffer;
 use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _};
-use project::Project;
+use project::{File, Project, Worktree};
 use suzuri_ink::DrawingCache;
+use util::rel_path::RelPath;
 
 #[derive(Default)]
 pub(crate) struct OtherViews {
@@ -31,52 +32,81 @@ impl gpui::Global for NoteCovers {}
 
 #[derive(PartialEq)]
 struct Cover {
-    buffer: gpui::EntityId,
+    note: NoteKey,
     ranges: Vec<Range<Anchor>>,
     edits: usize,
-    path: Option<PathBuf>,
+    /// Good Night lies on all of the page. What quotes the note stays as it is.
+    is_whole: bool,
 }
 
-/// A preview or a quoted passage can include anything in the note, even a hidden answer.
-pub fn note_is_covered(editor: &Editor, cx: &App) -> bool {
-    // A preview can keep its source editor alive after its tab closes.
-    // Only the covers still in use count.
-    let Some(buffer) = editor.buffer().read(cx).as_singleton() else {
-        return false;
-    };
-    buffer_is_covered(&buffer, editor.project(), cx)
+/// Which note it is, whichever name, window or copy of the text it is open in. It can be kept: a
+/// closed note is found again by its file.
+#[derive(Clone, PartialEq)]
+pub struct NoteKey {
+    /// A note read through a link is identified by its captured file.
+    text: Option<WeakEntity<Buffer>>,
+    /// The last one that was known. None as long as the note was never saved.
+    file: Option<PathBuf>,
 }
 
-fn buffer_is_covered(buffer: &Entity<Buffer>, project: Option<&Entity<Project>>, cx: &App) -> bool {
-    let Some(covers) = cx
-        .try_global::<NoteCovers>()
-        .filter(|covers| !covers.0.is_empty())
-    else {
-        return false;
-    };
-    if covers
-        .0
-        .values()
-        .any(|cover| cover.buffer == buffer.entity_id())
-    {
-        return true;
+impl NoteKey {
+    pub fn of(editor: &Editor, cx: &App) -> Self {
+        Self::of_text(editor.buffer().read(cx).as_singleton(), cx)
     }
-    let file = buffer.read(cx).file().and_then(|file| file.as_local());
-    file.is_some_and(|file| path_is_covered(&file.abs_path(cx), project, cx))
+
+    fn of_text(text: Option<Entity<Buffer>>, cx: &App) -> Self {
+        let buffer = text.as_ref().map(|text| text.read(cx));
+        let target = buffer.and_then(|buffer| buffer.read_link_target.as_deref());
+        Self {
+            file: buffer.and_then(|buffer| file_of(buffer, target, cx)),
+            text: text
+                .as_ref()
+                .filter(|_| target.is_none())
+                .map(Entity::downgrade),
+        }
+    }
+
+    /// A link identifies the file that supplied the text when this key was made.
+    pub fn file(&self, cx: &App) -> Option<PathBuf> {
+        match self.text.as_ref().and_then(WeakEntity::upgrade) {
+            Some(text) => file_of(text.read(cx), None, cx),
+            None => self.file.clone(),
+        }
+    }
+
+    pub fn is_same(&self, other: &Self, cx: &App) -> bool {
+        self.text.is_some() && self.text == other.text
+            || self
+                .file(cx)
+                .is_some_and(|file| Some(file) == other.file(cx))
+    }
+}
+
+fn file_of(buffer: &Buffer, target: Option<&Path>, cx: &App) -> Option<PathBuf> {
+    let file = File::from_dyn(buffer.file()).filter(|file| file.is_local)?;
+    let tree = file.worktree.read(cx);
+    let path = target.map_or_else(|| tree.absolutize(&file.path), Path::to_owned);
+    Some(fold_case(tree, path))
+}
+
+/// A preview or a quoted passage can include anything in the note, even a hidden answer. A preview
+/// can keep its source editor alive after its tab closes, so only the covers still in use count.
+pub fn note_is_covered(editor: &Editor, cx: &App) -> bool {
+    is_covered(&NoteKey::of(editor, cx), cx)
 }
 
 pub(crate) fn path_is_covered(path: &Path, project: Option<&Entity<Project>>, cx: &App) -> bool {
-    let Some(covers) = cx
-        .try_global::<NoteCovers>()
-        .filter(|covers| !covers.0.is_empty())
-    else {
-        return false;
+    let note = NoteKey {
+        text: None,
+        file: Some(note_path(path, project, cx)),
     };
-    let path = note_path(path, project, cx);
-    covers
-        .0
-        .values()
-        .any(|cover| cover.path.as_ref() == Some(&path))
+    is_covered(&note, cx)
+}
+
+fn is_covered(note: &NoteKey, cx: &App) -> bool {
+    let covers = cx.try_global::<NoteCovers>().into_iter();
+    let mut covers = covers.flat_map(|covers| covers.0.values());
+    covers.any(|cover| !cover.is_whole && cover.note.is_same(note, cx))
 }
 
 impl OtherViews {
@@ -103,7 +133,8 @@ fn forget(view: &WeakEntity<Editor>, cx: &mut App) {
 fn tell_others(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     let this = cx.weak_entity();
     let ranges = page_layer::ranges_kept_by_layers(editor);
-    if ranges.is_empty() && !sheet::is_laid(editor) {
+    let is_whole = ranges.is_empty() && !sheet::is_laid(editor);
+    if is_whole && !page_layer::is_wholly_off_page(editor) {
         forget(&this, cx);
         return;
     }
@@ -138,14 +169,11 @@ fn tell_others(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor
             return;
         }
     }
-    let Some(buffer) = editor.buffer().read(cx).as_singleton() else {
-        return;
-    };
     let cover = Cover {
-        buffer: buffer.entity_id(),
+        note: NoteKey::of(editor, cx),
         ranges,
         edits: editor.buffer().read(cx).read(cx).edit_count(),
-        path: path(editor, cx),
+        is_whole,
     };
     if cx
         .try_global::<NoteCovers>()
@@ -299,22 +327,30 @@ fn follow(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
 }
 
 /// The path as the worktree knows it, following a link in the name or any of its folders.
-/// Reading the worktree keeps file system calls off the drawing thread.
 pub fn note_path(path: &Path, project: Option<&Entity<Project>>, cx: &App) -> PathBuf {
-    let Some((tree, relative)) =
-        project.and_then(|project| project.read(cx).find_worktree(path, cx))
-    else {
-        return path.to_owned();
-    };
-    let tree = tree.read(cx);
+    match project.and_then(|project| project.read(cx).find_worktree(path, cx)) {
+        Some((tree, relative)) => file_behind(tree.read(cx), &relative, path.to_owned()),
+        None => path.to_owned(),
+    }
+}
+
+/// Reading the worktree keeps file system calls off the drawing thread. A link that leads nowhere
+/// any more is a name of its own.
+fn file_behind(tree: &Worktree, relative: &RelPath, path: PathBuf) -> PathBuf {
     let known = relative
         .ancestors()
         .find_map(|ancestor| {
             let target = tree.entry_for_path(ancestor)?.canonical_path.as_ref()?;
             let rest = relative.strip_prefix(ancestor).ok()?;
-            Some(target.join(rest.as_std_path()))
+            // `join` with nothing puts a slash at the end, and what is kept goes by the name as text.
+            let rest = rest.as_std_path().components();
+            Some(target.components().chain(rest).collect())
         })
-        .unwrap_or_else(|| path.to_owned());
+        .unwrap_or(path);
+    fold_case(tree, known)
+}
+
+fn fold_case(tree: &Worktree, known: PathBuf) -> PathBuf {
     if tree
         .as_local()
         .is_some_and(|tree| !tree.fs_is_case_sensitive())
@@ -325,19 +361,9 @@ pub fn note_path(path: &Path, project: Option<&Entity<Project>>, cx: &App) -> Pa
     known
 }
 
-fn path(editor: &Editor, cx: &App) -> Option<PathBuf> {
-    let buffer = editor.buffer().read(cx).as_singleton()?;
-    let path = buffer.read(cx).file()?.as_local()?.abs_path(cx);
-    Some(note_path(&path, editor.project(), cx))
-}
-
-/// Whether two editors show the same note: the same text, or the same file by whatever way it was
-/// reached, as from a window of its own, where it has another copy of the text. An editor that
-/// shows several files shows no note, and is the same as no other.
+/// Whether two editors show the same note, see [`NoteKey`].
 pub fn is_same_note(editor: &Editor, other: &Editor, cx: &App) -> bool {
-    let buffer = |editor: &Editor| editor.buffer().read(cx).as_singleton();
-    buffer(editor).is_some_and(|own| buffer(other) == Some(own))
-        || path(editor, cx).is_some_and(|own| Some(own) == path(other, cx))
+    NoteKey::of(editor, cx).is_same(&NoteKey::of(other, cx), cx)
 }
 
 /// The pictures and drawings that another view of the same note shows. A new view has them at once:
@@ -380,7 +406,7 @@ fn cover_excerpts(editor: &mut Editor, cx: &mut Context<Editor>) {
     let snapshot = text.read(cx);
     let mut hidden = text
         .all_buffers_iter()
-        .filter(|buffer| buffer_is_covered(buffer, editor.project(), cx))
+        .filter(|buffer| is_covered(&NoteKey::of_text(Some((*buffer).clone()), cx), cx))
         .filter_map(|buffer| snapshot.range_for_buffer(buffer.read(cx).remote_id()))
         .filter(|range| !range.is_empty())
         .collect::<Vec<_>>();

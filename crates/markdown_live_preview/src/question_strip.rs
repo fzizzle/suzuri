@@ -20,7 +20,7 @@ use crate::{
     formulas::{
         InlineMathLayout, MathCache, MathEntry, MathKey, at_editor_font_size, update_math_requests,
     },
-    heights, level_text,
+    level_text,
     links::replace_wikilinks,
     markers::BlockRenderKind,
     note_style::MarkdownLivePreviewSettings,
@@ -200,7 +200,6 @@ pub(crate) fn attach(editor: &mut Editor, cx: &mut Context<Editor>) -> Subscript
             move |context, window, cx| {
                 let editor = weak_editor.upgrade()?;
                 page::finish_frame(&editor, cx);
-                heights::follow_layout(&editor, context, window, cx);
                 let mut covered = px(0.);
                 let strip = render(&editor, context, &mut covered, window, cx);
                 editor.update(cx, |editor, _| {
@@ -1257,6 +1256,24 @@ pub fn names_solution(title: &str) -> bool {
                     | "correction"
             )
         })
+}
+
+/// Whether a callout holds an answer, as its kind or its title says.
+pub fn holds_answer(kind: &str, title: &str) -> bool {
+    is_of_kind(kind, &["solution", "answer", "success", "check", "done"]) || names_solution(title)
+}
+
+/// The same for a hint.
+pub(crate) fn holds_hint(kind: &str, title: &str) -> bool {
+    let title = fold(title);
+    let mut words = title.split(|character: char| !character.is_alphanumeric());
+    is_of_kind(kind, &["hint"]) || words.any(|word| matches!(word, "hint" | "hints"))
+}
+
+/// The kind can have more behind it, as in `hint|wide`.
+fn is_of_kind(written: &str, kinds: &[&str]) -> bool {
+    let kind = written.split('|').next().unwrap_or_default().trim();
+    kinds.iter().any(|name| kind.eq_ignore_ascii_case(name))
 }
 
 /// The `3` of `Exercise 3 (a)`.

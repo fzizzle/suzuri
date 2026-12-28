@@ -4,6 +4,7 @@
 //! Of files that are no notes it knows the names that the project has, and does not open them.
 
 use std::{
+    ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -17,8 +18,10 @@ use gpui::{
     App, AppContext as _, AsyncApp, BackgroundExecutor, Context, Entity, Global, Priority,
     Subscription, Task, WeakEntity,
 };
+use markdown_live_preview::{callout_bodies, folded_on_page, in_both, note_editors};
 use project::Project;
 use serde::{Deserialize, Serialize, de::IgnoredAny};
+pub use suzuri_note_text::is_markdown as is_note;
 use util::ResultExt as _;
 use workspace::Workspace;
 use worktree::{Snapshot, Worktree};
@@ -90,6 +93,8 @@ pub struct CourseReader {
     project: WeakEntity<Project>,
     fs: Arc<dyn Fs>,
     course: Course,
+    /// The notes that are open, as they were in the last [`Self::course_now`].
+    on_pages: Vec<Arc<Note>>,
     others: Arc<OtherWords>,
     files: Files,
     /// Changes with the names, and not with what stands in the files.
@@ -160,16 +165,6 @@ pub fn path_of(editor: &Entity<Editor>, cx: &App) -> Option<Arc<Path>> {
     is_note(&path).then(|| path.into())
 }
 
-pub fn is_note(path: &Path) -> bool {
-    path.extension()
-        .and_then(|ending| ending.to_str())
-        .is_some_and(|ending| {
-            ["md", "markdown", "qmd"]
-                .iter()
-                .any(|known| ending.eq_ignore_ascii_case(known))
-        })
-}
-
 impl CourseReader {
     fn new(project: &Entity<Project>, cx: &mut Context<Self>) -> Self {
         let subscription = cx.subscribe(project, |this, _, event, cx| {
@@ -186,6 +181,7 @@ impl CourseReader {
             project: project.downgrade(),
             fs: project.read(cx).fs().clone(),
             course: Course::default(),
+            on_pages: Vec::new(),
             others: Arc::default(),
             files: Files::default(),
             names: 0,
@@ -206,6 +202,47 @@ impl CourseReader {
     /// Cheap to clone, and it does not change while something is asked.
     pub fn course(&self) -> Course {
         self.course.clone()
+    }
+
+    /// The course as its pages show it now: a hint or an answer that is folded in every view of its
+    /// note is not in it, and one that is open in some view is. What no view has drawn is as its
+    /// own marks say.
+    pub fn course_now(&mut self, cx: &App) -> Course {
+        let mut pages = HashMap::<Arc<Path>, (String, Vec<Range<usize>>)>::default();
+        for page in note_editors(cx) {
+            if let Some(path) = path_of(&page, cx)
+                && let Some(folded) = folded_on_page(page.read(cx), cx)
+            {
+                let text = page.read(cx).text(cx);
+                pages
+                    .entry(path)
+                    .and_modify(|(first, in_all)| {
+                        // Another window can have other words. Where those are folded says nothing
+                        // of these.
+                        if *first == text {
+                            *in_all = in_both(in_all, &folded);
+                        }
+                    })
+                    .or_insert((text, folded));
+            }
+        }
+        let mut course = self.course.clone();
+        let before = std::mem::take(&mut self.on_pages);
+        for (path, (text, folded)) in pages {
+            let Some(read) = self.course.note(&path) else {
+                continue;
+            };
+            let kept = in_both(&folded, &callout_bodies(&text).answers);
+            let mut known = before.iter().filter(|note| note.path == path).chain([read]);
+            let known = known.find(|note| note.kept == kept && *note.text == *text);
+            let note = known.cloned().unwrap_or_else(|| {
+                let folder = read.folder.clone();
+                Arc::new(Note::read_without(path, folder, text.into(), kept))
+            });
+            course.put(note.clone());
+            self.on_pages.push(note);
+        }
+        course
     }
 
     pub fn files(&self) -> &Files {

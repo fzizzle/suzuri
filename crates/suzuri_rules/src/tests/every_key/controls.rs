@@ -346,11 +346,6 @@ async fn every_control_changes_the_note_or_says_why(cx: &mut TestAppContext) {
                     desk.does(ToggleReadingMode);
                 }
                 desk.one_key("ctrl-z");
-                if control == Letter {
-                    // The field's own letter, then the control that cleared the cells.
-                    assert_eq!(desk.look().text, EMPTY);
-                    desk.one_key("ctrl-z");
-                }
                 let undone = desk.look().text;
                 if undone != note {
                     faults.push(format!("{control:?} {state:?} undo {undone:?}"));

@@ -2,6 +2,7 @@
 //! be laid out in another measure.
 
 use std::{
+    ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -18,6 +19,7 @@ use super::{
     typeset::{Marked, Part, Typeset},
 };
 use crate::note;
+pub use crate::note::is_hidden;
 
 /// How many blocks are typeset on each side of the one that matters. A window has no room for more.
 const MOST_BLOCKS: usize = 16;
@@ -26,6 +28,8 @@ const MOST_ROWS_OF_CODE: usize = 24;
 /// A block of a page.
 pub struct Piece {
     pub piece: FoundPiece,
+    /// Where it is written.
+    pub range: Range<usize>,
     pub kind: PieceKind,
     /// Whether it belongs to the place that is shown, and is not only around it.
     pub is_lit: bool,
@@ -116,14 +120,15 @@ impl NotePage {
         study: &Study,
         line: usize,
         drawn: Option<&FormulaOnPage>,
+        folded: &[Range<usize>],
     ) -> Option<Self> {
         let block = blocks.all.get(line)?;
         let marked = marked(study, block, drawn);
         Some(Self {
-            above: above(note, blocks, 0, line, |_| false),
+            above: above(note, blocks, folded, 0, line, |_| false),
             line: Line::new(note, block, marked.as_ref(), &[]),
             callout: callout(blocks, block),
-            below: below(note, blocks, line, |_| false),
+            below: below(note, blocks, folded, line, |_| false),
         })
     }
 
@@ -143,6 +148,10 @@ impl BookPage {
         } = place;
         let at = formula.unwrap_or(*heading);
         let block = blocks.all.get(at)?;
+        let kept = &note.kept;
+        if is_hidden(kept, &block.range) {
+            return None;
+        }
         // The headings over it, without the title of the book.
         let mut over = blocks.headings_over(at).collect::<Vec<_>>();
         let is_title = |index: usize| {
@@ -178,7 +187,7 @@ impl BookPage {
             start: block.range.start,
             source: source.to_string(),
             whence: whence.into(),
-            above: above(&note.text, blocks, chapter, at, |index| {
+            above: above(&note.text, blocks, kept, chapter, at, |index| {
                 over.contains(&index)
             }),
             place: match picture {
@@ -191,7 +200,7 @@ impl BookPage {
             line: own.and_then(|own| own.typeset(&parts)),
             parts: parts.iter().map(|part| text(&part.means)).collect(),
             names: parts.iter().map(|part| words(&part.means)).collect(),
-            below: below(&note.text, blocks, at, is_below_lit),
+            below: below(&note.text, blocks, kept, at, is_below_lit),
         })
     }
 
@@ -229,21 +238,34 @@ fn pieces<'a>(
 fn above(
     note: &str,
     blocks: &Blocks,
+    folded: &[Range<usize>],
     first: usize,
     line: usize,
     is_lit: impl Fn(usize) -> bool,
 ) -> Vec<Piece> {
-    let first = first.max(line.saturating_sub(MOST_BLOCKS));
-    (first..line)
+    let near = near(blocks, folded, (first..line).rev());
+    (near.into_iter().rev())
         .filter_map(|index| piece(note, blocks, index, is_lit(index)))
         .collect()
 }
 
-fn below(note: &str, blocks: &Blocks, line: usize, is_lit: impl Fn(usize) -> bool) -> Vec<Piece> {
-    let end = blocks.all.len().min(line + 1 + MOST_BLOCKS);
-    (line + 1..end)
+fn below(
+    note: &str,
+    blocks: &Blocks,
+    folded: &[Range<usize>],
+    line: usize,
+    is_lit: impl Fn(usize) -> bool,
+) -> Vec<Piece> {
+    let near = near(blocks, folded, line + 1..blocks.all.len());
+    (near.into_iter())
         .filter_map(|index| piece(note, blocks, index, is_lit(index)))
         .collect()
+}
+
+/// Which blocks, from beside the line and away from it, are typeset: the first that can be seen.
+fn near(blocks: &Blocks, folded: &[Range<usize>], away: impl Iterator<Item = usize>) -> Vec<usize> {
+    let seen = away.filter(|index| !is_hidden(folded, &blocks.all[*index].range));
+    seen.take(MOST_BLOCKS).collect()
 }
 
 fn piece(note: &str, blocks: &Blocks, index: usize, is_lit: bool) -> Option<Piece> {
@@ -271,6 +293,7 @@ fn piece(note: &str, blocks: &Blocks, index: usize, is_lit: bool) -> Option<Piec
     };
     Some(Piece {
         piece: found_piece(note, block)?,
+        range: block.range.clone(),
         kind,
         is_lit,
         callout: callout(blocks, block),

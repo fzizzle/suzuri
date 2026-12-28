@@ -194,7 +194,8 @@ fn linked_note(destination: &str) -> Option<LinkTarget> {
                 .all(|character| character.is_ascii_alphanumeric() || "+-.".contains(character))
     });
     let path = without_part(destination);
-    (!has_scheme && has_extension(path, &["md", "qmd"])).then(|| LinkTarget::File(path.to_string()))
+    (!has_scheme && suzuri_note_text::is_markdown(Path::new(path)))
+        .then(|| LinkTarget::File(path.to_string()))
 }
 
 fn is_drawn(destination: &str) -> bool {
@@ -282,6 +283,8 @@ mod tests {
             - [b](<Epsilon Two.md>), [c](report.qmd) and [d][label]
 
             [label]: ../Zeta.md
+
+            [notes](More.MaRkDoWn#top) and [code](example.mdx)
         "};
         assert_eq!(
             links(text),
@@ -293,6 +296,7 @@ mod tests {
                 (9, file("Epsilon Two.md")),
                 (9, file("report.qmd")),
                 (9, file("../Zeta.md")),
+                (13, file("More.MaRkDoWn")),
             ]
         );
         assert_eq!(figures(text), []);
