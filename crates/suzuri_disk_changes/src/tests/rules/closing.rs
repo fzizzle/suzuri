@@ -38,6 +38,12 @@ const KNOWN: &[(&str, &str, &str)] = &[
         "A file in no folder of its window is never seen to be deleted: its worktree goes, and the \
          page stays as if the file were there.",
     ),
+    (
+        "a note alone beside the folder, deleted elsewhere, Window",
+        "there are 1 windows, not 2",
+        "A note alone in its window and deleted elsewhere closes without a question, as at the \
+         tab above.",
+    ),
 ];
 
 /// Keys of the program's keymap. `secondary` is Ctrl, and Cmd on a Mac.
@@ -1329,6 +1335,20 @@ fn one_note_closed(table: &mut Table) {
             asked(&mut app, "deleted somewhere else")
         },
     );
+    table.row("typed, a folder window beside another, Window", |cx| {
+        let mut app = folder(AutosaveSetting::Off, cx);
+        app.start(Start::Folder);
+        app.open("note.md");
+        type_mine(&mut app)?;
+        app.open_in_new_window("other.md");
+        app.window(0);
+        app.press(keys::WINDOW);
+        has_windows(&app, 1)?;
+        app.window(0);
+        not_asked(&mut app)?;
+        app.open_in_new_window("");
+        has_page(&mut app, "note.md", &mine)
+    });
     table.row("typed, a note alone, the folder in its place", |cx| {
         let mut app = folder(AutosaveSetting::Off, cx);
         app.turn_ai_off();

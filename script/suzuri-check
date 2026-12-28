@@ -54,6 +54,9 @@ FAIL_ANYWAY = {
     # The fork asks once more before a window closes over a save that failed, and the test gives no
     # answer. The fork's own tests hold that question.
     "workspace tests::test_failed_close_window_resets_removing",
+    # Its folder is the relative path "root", which is not there, so the window holds one missing
+    # file, and the fork asks before such a window closes with unsaved words.
+    "workspace tests::test_replace_window_with_worktrees_hot_exits",
 }
 # Tests of Zed that expect Zed's own defaults: no saving by itself, the panels on Zed's sides, and
 # use that is counted. They run with those, so that the question before something is lost stays tested.
