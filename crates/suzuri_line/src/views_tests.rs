@@ -1092,3 +1092,44 @@ async fn words_that_are_not_saved_yet_are_asked(cx: &mut TestAppContext) {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// Another window can have other words of the same note, and then the same hint stands elsewhere.
+#[gpui::test]
+async fn a_hint_stays_folded_beside_a_window_with_other_words(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    cx.update_global::<SettingsStore, _>(|store, cx| {
+        store.update_user_settings(cx, |settings| {
+            settings.workspace.autosave = Some(settings::AutosaveSetting::Off);
+        });
+    });
+    for changes_first in [true, false] {
+        let name = format!("Lead {changes_first}");
+        let path = format!("{}/{name}.md", path!("/course"));
+        let book = "# Lead\n\n> [!hint]- Try it\n> Zirconium.\n\nEnd.\n";
+        add(&desk, &path, book, cx).await;
+        let note = open_at(&desk, &path, cx).await;
+        if !note.read_with(cx, |note, _| is_reading(note)) {
+            cx.dispatch_action(ToggleReadingMode);
+        }
+        wait(800, cx);
+        let other = second_view(&desk, &note, &path, Way::OtherWindow, cx).await;
+        let other = other.upgrade().expect("open");
+        let is_found = asked(&desk, "zirconium", cx).contains(&name);
+        assert!(!is_found, "with the same words");
+        let changed = if changes_first { &note } else { &other };
+        changed.update(cx, |note, cx| {
+            note.buffer().update(cx, |buffer, cx| {
+                let at = MultiBufferOffset("# Lead".len());
+                buffer.edit([(at..at, "\n\nMore words.".repeat(9))], None, cx);
+            });
+        });
+        wait(800, cx);
+        let [here, there] = [&note, &other].map(|note| note.read_with(cx, |it, cx| it.text(cx)));
+        assert_ne!(here, there);
+        let is_found = asked(&desk, "zirconium", cx).contains(&name);
+        assert!(
+            !is_found,
+            "with other words, the first changed {changes_first}"
+        );
+    }
+}

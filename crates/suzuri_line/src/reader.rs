@@ -208,24 +208,30 @@ impl CourseReader {
     /// note is not in it, and one that is open in some view is. What no view has drawn is as its
     /// own marks say.
     pub fn course_now(&mut self, cx: &App) -> Course {
-        let mut pages = HashMap::<Arc<Path>, (Entity<Editor>, Vec<Range<usize>>)>::default();
+        let mut pages = HashMap::<Arc<Path>, (String, Vec<Range<usize>>)>::default();
         for page in note_editors(cx) {
             if let Some(path) = path_of(&page, cx)
                 && let Some(folded) = folded_on_page(page.read(cx), cx)
             {
+                let text = page.read(cx).text(cx);
                 pages
                     .entry(path)
-                    .and_modify(|(_, in_all)| *in_all = in_both(in_all, &folded))
-                    .or_insert((page, folded));
+                    .and_modify(|(first, in_all)| {
+                        // Another window can have other words. Where those are folded says nothing
+                        // of these.
+                        if *first == text {
+                            *in_all = in_both(in_all, &folded);
+                        }
+                    })
+                    .or_insert((text, folded));
             }
         }
         let mut course = self.course.clone();
         let before = std::mem::take(&mut self.on_pages);
-        for (path, (page, folded)) in pages {
+        for (path, (text, folded)) in pages {
             let Some(read) = self.course.note(&path) else {
                 continue;
             };
-            let text = page.read(cx).text(cx);
             let kept = in_both(&folded, &callout_bodies(&text).answers);
             let mut known = before.iter().filter(|note| note.path == path).chain([read]);
             let known = known.find(|note| note.kept == kept && *note.text == *text);
