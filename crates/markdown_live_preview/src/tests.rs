@@ -5684,8 +5684,11 @@ async fn markdown_vault_test_context<'a>(
         .await
         .expect("failed to create the vault");
     for (path, content) in files {
-        fs.insert_file(format!("/vault/{path}"), content.as_bytes().to_vec())
-            .await;
+        let path = Path::new("/vault").join(path);
+        fs.create_dir(path.parent().unwrap())
+            .await
+            .expect("failed to create the folder of a file");
+        fs.insert_file(path, content.as_bytes().to_vec()).await;
     }
     let project = project::Project::test(fs.clone(), ["/vault".as_ref()], cx).await;
 
@@ -5769,6 +5772,56 @@ async fn test_an_embed_loads_its_target_and_redraws(cx: &mut TestAppContext) {
         "a target edited on disk kept showing its old text: {:?}",
         sources[0]
     );
+}
+
+/// A new note can take the name of an embed from one in another folder.
+#[gpui::test]
+async fn test_an_embed_shows_the_note_that_its_name_leads_to(cx: &mut TestAppContext) {
+    shows_the_new_note(false, cx).await;
+}
+
+#[gpui::test]
+async fn test_an_undo_brings_back_the_note_that_the_name_leads_to_now(cx: &mut TestAppContext) {
+    shows_the_new_note(true, cx).await;
+}
+
+async fn shows_the_new_note(is_away_meanwhile: bool, cx: &mut TestAppContext) {
+    use project::Fs as _;
+
+    let note = "Opening line.\n\n![[Result]]\n";
+    let (editor, fs, cx) = markdown_vault_test_context(
+        cx,
+        &[("Note.md", note), ("Archive/Result.md", "The old one.\n")],
+        "Note.md",
+    )
+    .await;
+    assert!(embed_block_sources(&editor, cx)[0].contains("The old one."));
+    if is_away_meanwhile {
+        editor.update_in(cx, |editor, window, cx| {
+            editor.transact(window, cx, |editor, _, cx| {
+                let link = MultiBufferOffset(note.find("![[").unwrap());
+                editor.edit([(link..MultiBufferOffset(note.len()), "")], cx);
+            });
+        });
+        cx.run_until_parked();
+        assert!(embed_block_sources(&editor, cx).is_empty());
+    }
+    fs.save(
+        "/vault/Result.md".as_ref(),
+        &"The new one.\n".into(),
+        Default::default(),
+    )
+    .await
+    .expect("a new note");
+    cx.run_until_parked();
+    if is_away_meanwhile {
+        editor.update_in(cx, |editor, window, cx| {
+            editor.undo(&editor::actions::Undo, window, cx)
+        });
+        cx.run_until_parked();
+    }
+    let shown = embed_block_sources(&editor, cx);
+    assert!(shown[0].contains("The new one."), "{shown:?}");
 }
 
 #[gpui::test]

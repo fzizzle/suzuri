@@ -20,13 +20,16 @@ use ui::prelude::*;
 /// Drops the cached transclusions a set of changed notes invalidates, and
 /// reports whether anything was dropped. Creating a note also drops every
 /// `Missing` entry: that creation may be exactly what an unresolved target
-/// was waiting for.
+/// was waiting for. The name of an embed can lead to the new note as well, in
+/// place of one of that name in another folder.
 pub(super) fn evict_embeds(changed: &[PathBuf], note_created: bool, cx: &mut App) -> bool {
     let cache = cx.default_global::<EmbedCache>();
     let before = cache.entries.len();
     cache.entries.retain(|_, entry| match entry {
         EmbedEntry::Ready { absolute, .. } | EmbedEntry::Unreadable { absolute } => {
-            !changed.contains(absolute)
+            !changed.iter().any(|path| {
+                path == absolute || note_created && path.file_stem() == absolute.file_stem()
+            })
         }
         EmbedEntry::Missing => !note_created,
         EmbedEntry::Pending(_) => true,

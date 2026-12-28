@@ -1259,15 +1259,18 @@ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
             })
             .collect::<HashSet<_>>();
         // Read each of them while its source shows, or all below would jump when
-        // it is drawn.
-        for key in &keys {
-            embed_state(key.clone(), editor.project().cloned(), cx.weak_entity(), cx);
+        // it is drawn. Half of a name that is being typed is no note to read.
+        if !editor.buffer().read(cx).read(cx).is_dirty() {
+            for key in &keys {
+                embed_state(key.clone(), editor.project().cloned(), cx.weak_entity(), cx);
+            }
         }
         if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-            if markers.is_some() {
-                keys.extend(addon.embed_keys.iter().cloned());
-            }
             let cache = cx.default_global::<EmbedCache>();
+            if markers.is_some() {
+                let read = |key: &&EmbedKey| cache.entries.contains_key(*key);
+                keys.extend(addon.embed_keys.iter().filter(read).cloned());
+            }
             for key in addon.embed_keys.difference(&keys) {
                 cache.release(key);
             }
