@@ -2,7 +2,7 @@
 //! a page whether another window has already reported a later change.
 
 use crate::store::{Kept, OF_NOTE, Store, hash, names_in, write_flushed};
-use crate::{KeptEvent, Page, save::text_in};
+use crate::{KeptEvent, NoteHome, Page, save::text_in};
 use crate::{questions::QUESTIONS, unread::UNREAD};
 use anyhow::{Context as _, Result};
 use collections::HashSet;
@@ -247,12 +247,33 @@ impl Store {
         Ok(homes)
     }
 
-    /// Whose note this is, if the page could not tell when it opened. Nobody can tell while another
-    /// note may have taken the name. Opening it, or the rename, settles that.
-    pub(crate) async fn owner(&self, fs: &dyn Fs, note: &Path) -> Result<Option<Home>> {
-        let home = self.home(fs, note).await?;
-        let is_unsure = self.moving(note) || self.moved_away(fs, &home).await?;
-        Ok((!is_unsure).then_some(home))
+    /// Whose note a page shows, which saw the home `seen` when it opened. If it saw none, nobody can
+    /// tell while another note may have taken the name. Opening it, or the rename, settles that.
+    pub(crate) async fn owner(
+        &self,
+        fs: &dyn Fs,
+        seen: Option<Home>,
+        name: &Path,
+    ) -> Result<Option<NoteHome>> {
+        let home = match seen {
+            Some(home) => home,
+            None => {
+                let home = self.home(fs, name).await?;
+                if self.moving(name) || self.moved_away(fs, &home).await? {
+                    return Ok(None);
+                }
+                home
+            }
+        };
+        let mut owner = NoteHome::first(name);
+        if home.folder != owner.folder {
+            let is_taken = |table: Arc<Table>| table.homes.iter().any(|h| h.folder == owner.folder);
+            // If that cannot be read, nothing is claimed.
+            let is_taken = self.view(fs, Some(name)).await.map_or(true, is_taken);
+            owner.is_first_here = !is_taken && !self.known(fs, &Home::first(name)).await;
+            owner.folder = home.folder;
+        }
+        Ok(Some(owner))
     }
 
     pub(crate) async fn known(&self, fs: &dyn Fs, home: &Home) -> bool {

@@ -20,7 +20,7 @@ use gpui::{
 };
 use language::LocalFile;
 use multi_buffer::{Anchor, MultiBufferRow, MultiBufferSnapshot, ToPoint as _};
-use suzuri_kept::{KeptVersions, first_home};
+use suzuri_kept::{KeptVersions, NoteHome};
 use text::Point;
 use ui::prelude::*;
 use util::ResultExt as _;
@@ -247,8 +247,8 @@ struct Note {
     database: SuzuriAskedLinesDb,
     /// Where an older version of the app looks for the questions.
     abs_path: String,
-    first_home: String,
-    home: Task<Result<Option<String>>>,
+    first_home: NoteHome,
+    home: Task<Result<Option<NoteHome>>>,
     snapshot: MultiBufferSnapshot,
 }
 
@@ -260,24 +260,32 @@ impl Note {
             database: SuzuriAskedLinesDb::try_global(cx)?,
             // A lossy copy of a path that is not UTF-8 would name another file.
             abs_path: local_file(editor, cx)?.abs_path(cx).to_str()?.to_string(),
-            first_home: first_home(&read),
+            first_home: NoteHome::first(&read),
             home: KeptVersions::home_of(buffer.entity_id(), read, cx),
             snapshot: editor.buffer().read(cx).snapshot(cx),
         })
     }
 
+    /// What there is about the lines of the note, and its text. It is read in turn with what is
+    /// written, so that a box finds what the one before it left.
+    async fn read(self) -> Result<(Vec<AskedLine>, String)> {
+        let (text, abs_path) = (self.snapshot.text(), self.abs_path);
+        let Some(home) = self.home.await? else {
+            return Ok((Vec::new(), text));
+        };
+        let read = move |database: &Connection| {
+            let asked = asked_lines(database, &home, &abs_path, &text)?;
+            Ok((asked, text))
+        };
+        self.database.write(read).await
+    }
+
     /// The question that has been due the longest, with its line. It comes back with the day that
     /// was named when it was written, and not at the hour.
     async fn due(self, now: i64) -> Result<Option<Due>> {
-        let Some(home) = self.home.await? else {
-            return Ok(None);
-        };
-        let mut asked = asked_lines(&self.database, &home)?;
+        let snapshot = self.snapshot.clone();
+        let (mut asked, text) = self.read().await?;
         asked.retain(|asked| !asked.question.is_empty() && day(asked.due_at) <= day(now));
-        if asked.is_empty() {
-            return Ok(None);
-        }
-        let text = self.snapshot.text();
         Ok(asked.into_iter().find_map(|asked| {
             let (row, has_changed) = place_of(&text, &asked.mark)?;
             let line_text = text.split('\n').nth(row as usize)?.trim().to_string();
@@ -289,22 +297,17 @@ impl Note {
             Some(Due {
                 id: asked.id,
                 question,
-                line: self.snapshot.anchor_after(Point::new(row, 0)),
+                line: snapshot.anchor_after(Point::new(row, 0)),
                 line_text,
             })
         }))
     }
 
     /// The row about a line, or else `own`, and a row with unsaved words of which the line is gone.
-    /// Reads in turn with what is written, so that a box finds what the one before it left.
     async fn find(self, own: AskedLine, line: Anchor) -> Result<(AskedLine, Option<AskedLine>)> {
-        let Some(home) = self.home.await? else {
-            return Ok((own, None));
-        };
-        let read = move |database: &Connection| asked_lines(database, &home);
-        let mut asked = self.database.write(read).await?;
-        let text = self.snapshot.text();
-        if let Some(own) = about(&asked, &text, line.to_point(&self.snapshot).row) {
+        let row = line.to_point(&self.snapshot).row;
+        let (mut asked, text) = self.read().await?;
+        if let Some(own) = about(&asked, &text, row) {
             return Ok((own.clone(), None));
         }
         asked.retain(|asked| asked.unsaved.is_some() && row_now(&text, &asked.mark).is_none());
@@ -338,7 +341,7 @@ impl Note {
         let (home, abs_path) = (home.unwrap_or(self.first_home), self.abs_path);
         // Two windows with the same box meet in one row, as nothing comes in between.
         let write = move |database: &Connection| {
-            let asked = asked_lines(database, &home)?;
+            let asked = asked_lines(database, &home, &abs_path, &text)?;
             let row = asked.iter().find(|asked| asked.id == own.id);
             let row = row.or_else(|| about(&asked, &text, now.as_ref()?.row).filter(|_| is_sure));
             let mut asked = row.cloned().unwrap_or_default();
@@ -357,7 +360,7 @@ impl Note {
                 let due_at = due_at.filter(|_| !asked.question.is_empty());
                 asked.due_at = due_at.unwrap_or(NEVER);
             }
-            asked.id = put(database, &home, &abs_path, &asked)?;
+            asked.id = put(database, &home.folder, &abs_path, &asked)?;
             Ok(AskedLine { unsaved, ..asked })
         };
         self.database.write(write).await
