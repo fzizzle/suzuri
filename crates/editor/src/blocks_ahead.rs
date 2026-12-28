@@ -69,53 +69,6 @@ impl BlockSpace<'_> {
         prepare.is_some_and(|prepare| prepare(editor, self, window, cx))
     }
 
-    /// A mark in a line can change the wrapping of its body. Use the same
-    /// line layout as drawing, including a list's space after its checkbox.
-    pub fn prepare_lines(
-        self,
-        editor: &Entity<Editor>,
-        owner: TypeId,
-        font_changed: bool,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> bool {
-        use crate::display_map::ChunkRendererId;
-        use collections::HashSet;
-        let map = editor.update(cx, |editor, cx| editor.snapshot(window, cx));
-        let mut rows = HashSet::default();
-        let mut marks = HashSet::default();
-        for mark in map.fold_snapshot().marks_to_measure(owner, font_changed) {
-            rows.insert(mark.range.start.to_display_point(&map).row());
-            marks.insert(mark.id);
-        }
-        let mut widths = Vec::new();
-        window.with_id("before-wrap", |window| {
-            for row in rows {
-                if map.is_block_line(row) {
-                    continue;
-                }
-                let wrapped = map
-                    .row_infos(row)
-                    .next()
-                    .is_none_or(|info| info.buffer_row.is_none());
-                let line = crate::element::layout_line(
-                    row,
-                    &map,
-                    self.style,
-                    self.margins.text_width(),
-                    |_| wrapped,
-                    window,
-                    cx,
-                );
-                widths.extend(line.renderer_widths().filter(
-                    |(id, _)| matches!(id, ChunkRendererId::Fold(id) if marks.contains(id)),
-                ));
-            }
-        });
-        !widths.is_empty()
-            && editor.update(cx, |editor, cx| editor.update_renderer_widths(widths, cx))
-    }
-
     /// The enclosing block already knows the width of its auto-height editor.
     /// Once the layout engine asks for its height it is too late to lay out children.
     pub fn prepare_body(body: &Entity<Editor>, width: Pixels, window: &mut Window, cx: &mut App) {

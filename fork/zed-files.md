@@ -85,7 +85,7 @@ Files: `crates/editor/src/display_map/row_layout.rs`, `crates/editor/src/display
 
 Before the editor computes its scroll limits, the note measures the blocks near the window and the place it is going to. A box measures its own contents before reporting its height. A few milliseconds each frame go to the rest. The same text width and row rounding apply when drawing. `nested_heights_before_scroll`, `test_formulas_count_with_their_height_before_they_are_drawn`, `test_callouts_and_tables_are_measured_before_they_are_drawn` and `test_the_screen_stays_when_heights_above_become_known` fail if a merge drops it
 
-Files: `crates/editor/src/blocks_ahead.rs`, `crates/editor/src/editor.rs` (`Addon::before_layout`), `crates/editor/src/element.rs` (`prepaint`, `renderer_widths`, `render_block`), `crates/editor/src/display_map/row_layout.rs` (`set_block_heights_ahead`), `block_map.rs` (`custom_block_rows`), `fold_map.rs` and `wrap_map.rs` (widths of marks in a line), `crates/markdown_live_preview/src/heights.rs` and its modules
+Files: `crates/editor/src/blocks_ahead.rs`, `crates/editor/src/editor.rs` (`Addon::before_layout`), `crates/editor/src/element.rs` (`prepaint`, `render_block`), `crates/editor/src/display_map/row_layout.rs` (`set_block_heights_ahead`), `block_map.rs` (`custom_block_rows`), `fold_map.rs` and `wrap_map.rs` (widths of formulas in a line, told by an owner), `crates/markdown_live_preview/src/heights.rs` and its modules
 
 ### One baseline for a row
 

@@ -50,8 +50,8 @@ impl Version {
 struct Body {
     editor: WeakEntity<Editor>,
     revision: u64,
-    /// A settled box can leave the reserve without losing its total.
-    reusable: bool,
+    /// The height holds without the editor.
+    is_final: bool,
     _wrap: Option<Subscription>,
 }
 
@@ -75,14 +75,7 @@ impl Measured {
             let pending = is_parsing(child, cx);
             let addon = child.addon::<LivePreviewAddon>()?;
             let heights = &addon.heights;
-            let reusable = !pending
-                && !heights.has_live_inputs
-                && heights.inputs.values().all(|input| {
-                    input.cells.is_empty()
-                        && input.page != Some(Status::Pending)
-                        && input.link != Some(Status::Pending)
-                        && !input.formulas.contains(&Status::Pending)
-                });
+            let is_final = !heights.has_live_inputs && is_settled(child, cx);
             let outer = addon.callout.as_ref()?.editor.entity_id();
             let version = heights.version.clone();
             version.awaiting_parse.set(pending);
@@ -107,11 +100,17 @@ impl Measured {
             Some(Body {
                 editor,
                 revision: version.revision.get(),
-                reusable: reusable && wrap.is_none(),
+                is_final,
                 _wrap: wrap,
             })
         });
+        // What the box has told of itself while it was measured is in this height.
+        parent.dirty.borrow_mut().remove(&id);
         Self { resource, body }
+    }
+
+    pub(super) fn is_final(&self) -> bool {
+        self.body.as_ref().is_none_or(|body| body.is_final)
     }
 
     fn current(&self, cx: &App) -> bool {
@@ -119,7 +118,7 @@ impl Measured {
             return false;
         }
         self.body.as_ref().is_none_or(|body| {
-            body.editor.upgrade().map_or(body.reusable, |editor| {
+            body.editor.upgrade().map_or(body.is_final, |editor| {
                 editor
                     .read(cx)
                     .addon::<LivePreviewAddon>()

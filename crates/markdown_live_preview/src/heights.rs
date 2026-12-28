@@ -36,7 +36,8 @@ use crate::{
     equation_numbers::room_for_formula,
     field_source::{Asks, refusal},
     formulas::{
-        InlineMathLayout, MathCache, MathEntry, MathKey, fit_display_math, writing_padding,
+        InlineMathLayout, MathCache, MathEntry, MathKey, awaits_formulas, fit_display_math,
+        writing_padding,
     },
     markers::BlockRenderKind,
     reading::{
@@ -91,7 +92,6 @@ pub(crate) struct Heights {
     widths: HashMap<Range<Anchor>, Pixels>,
     /// Tells it the rest of them.
     more_widths: Option<Task<()>>,
-    new_marks: bool,
     /// Identity of this body across changes of width and contents.
     version: prepare::VersionLink,
     inputs: HashMap<CustomBlockId, prepare::Inputs>,
@@ -235,17 +235,23 @@ fn is_parsing(editor: &Editor, cx: &App) -> bool {
         .is_some_and(|buffer| buffer.read(cx).is_parsing())
 }
 
-/// An evicted editor cannot report the completion of its pending calculation.
-pub(crate) fn awaiting_text(editor: &Editor, cx: &App) -> bool {
-    is_parsing(editor, cx)
-        || editor.display_map.read(cx).is_rewrapping(cx)
-        || editor.addon::<LivePreviewAddon>().is_some_and(|addon| {
-            addon
-                .heights
-                .inputs
-                .values()
-                .any(|input| !input.cells.is_empty())
+/// Whether nothing is on its way that can still change the height of a box. Until then its editor
+/// is kept, to tell when it is there, and nobody relies on the height without it. If these two were
+/// ever answered differently, the box would be made and read anew for each frame.
+pub(crate) fn is_settled(editor: &Editor, cx: &App) -> bool {
+    let Some(addon) = editor.addon::<LivePreviewAddon>() else {
+        return true;
+    };
+    let heights = &addon.heights;
+    !is_parsing(editor, cx)
+        && !editor.display_map.read(cx).is_rewrapping(cx)
+        && !awaits_formulas(addon, cx)
+        && heights.inputs.values().all(|input| {
+            input.cells.is_empty()
+                && input.page != Some(Status::Pending)
+                && input.link != Some(Status::Pending)
         })
+        && heights.measured.values().all(prepare::Measured::is_final)
 }
 
 /// A reparse can change a text line inside a box without replacing any widget.
@@ -269,24 +275,11 @@ pub(crate) fn before_layout(
     if space.viewport.is_some() && addon.callout.is_some() {
         return false;
     }
-    if addon.applied_blocks.is_empty()
-        && addon.inline_math.is_empty()
-        && !addon
-            .concealments
-            .iter()
-            .any(|mark| mark.placeholder.collapsed_text.as_deref() != Some(""))
-    {
+    if addon.applied_blocks.is_empty() && addon.inline_math.is_empty() {
         return false;
     }
     let setting = Setting::of(note, space, window, cx);
     let changed = addon.heights.setting != Some(setting);
-    let font_changed = addon.heights.setting.is_some_and(|old| {
-        old.font != setting.font
-            || old.text_size != setting.text_size
-            || old.look != setting.look
-            || old.scale_factor != setting.scale_factor
-            || old.rem != setting.rem
-    });
     let pass = addon
         .callout
         .as_ref()
@@ -302,7 +295,6 @@ pub(crate) fn before_layout(
         return false;
     }
     let more = addon.heights.more_widths.is_some();
-    let marks = !addon.concealments.is_empty() && (changed || addon.heights.new_marks);
     if !addon.callout_bodies.is_empty() {
         let cache = addon.body_cache.clone();
         crate::CalloutBodyCache::after_frame(&cache, window, cx);
@@ -325,22 +317,7 @@ pub(crate) fn before_layout(
             }
         }
     });
-    let wrapped = marks
-        && space.prepare_lines(
-            editor,
-            TypeId::of::<LivePreviewFoldTag>(),
-            font_changed,
-            window,
-            cx,
-        );
-    if marks {
-        editor.update(cx, |editor, _| {
-            if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-                addon.heights.new_marks = false;
-            }
-        });
-    }
-    prepare::prepare(editor, space, window, cx) || changed || more || wrapped
+    prepare::prepare(editor, space, window, cx) || changed || more
 }
 
 /// The current measure of a reading page, including a freshly created body.
@@ -526,7 +503,6 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
         .collect();
     known.install.retain(|id, _| given.contains_key(id));
     known.install.extend(install);
-    known.new_marks = !addon.concealments.is_empty();
     known.given = given;
     known.inputs = inputs;
     known.cells = cells;

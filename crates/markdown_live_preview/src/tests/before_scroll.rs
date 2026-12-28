@@ -409,28 +409,32 @@ async fn hiding_bold_and_code_does_not_restart_the_layout(cx: &mut TestAppContex
     });
 }
 
-/// A table picture can change size without changing its Markdown. A box
-/// just outside the window must not be built and parsed again every frame.
-#[gpui::test]
-async fn a_box_measured_nearby_is_reused_until_it_is_far_away(cx: &mut TestAppContext) {
+/// A box above or below the screen, in a long note.
+async fn away<'a>(cx: &'a mut TestAppContext, body: &str) -> super::note_files::Vault<'a> {
+    let body = body.lines().map(|line| format!("> {line}\n"));
     let source = format!(
-        "{}\n> [!note] Forces\n> | Load | Sketch |\n> | --- | --- |\n> | 15 | ![](force.svg) |\n\n{}",
+        "{}\n> [!note] Forces\n{}\n{}",
         "Above.\n".repeat(220),
+        body.collect::<String>(),
         "Below.\n".repeat(300)
     );
     let svg = super::frames_page::svg(r#"<circle r="30" cx="70" cy="50"/>"#);
-    let mut vault = read(cx, &[("Test.md", &source), ("force.svg", &svg)], "Test.md").await;
+    read(cx, &[("Test.md", &source), ("force.svg", &svg)], "Test.md").await
+}
+
+fn scroll(vault: &mut super::note_files::Vault, row: f64) {
     let note = vault.editor.clone();
-    // Start beyond the largest initial window. Jump near the box without
-    // drawing it, so it is never in the reserve of recently drawn bodies.
-    let scroll = |row, vault: &mut super::note_files::Vault| {
-        note.update_in(vault.cx, |editor, window, cx| {
-            editor.set_scroll_position(gpui::point(0., row), window, cx);
-        });
-        frames(vault);
-    };
-    scroll(180., &mut vault);
-    let during_frame = |window: &mut gpui::Window, cx: &mut App| {
+    note.update_in(vault.cx, |editor, window, cx| {
+        editor.set_scroll_position(gpui::point(0., row), window, cx);
+    });
+    frames(vault);
+}
+
+/// The editor of the box, right after a frame in which the box is off the screen.
+fn body_after_a_frame(vault: &mut super::note_files::Vault) -> Option<gpui::EntityId> {
+    vault.cx.run_until_parked();
+    let note = vault.editor.clone();
+    vault.cx.update(|window, cx| {
         window.refresh();
         window.draw(cx).clear(cx);
         let addon = note.read(cx).addon::<LivePreviewAddon>().expect("a note");
@@ -440,12 +444,77 @@ async fn a_box_measured_nearby_is_reused_until_it_is_far_away(cx: &mut TestAppCo
             "the box is off screen"
         );
         Some(body.entity_id())
-    };
-    let first = vault.cx.update(during_frame).expect("a nearby body");
+    })
+}
+
+/// A table picture can change size without changing its Markdown. A box
+/// just outside the window must not be built and parsed again every frame.
+#[gpui::test]
+async fn a_box_measured_nearby_is_reused_until_it_is_far_away(cx: &mut TestAppContext) {
+    let picture = "| Load | Sketch |\n| --- | --- |\n| 15 | ![](force.svg) |";
+    let mut vault = away(cx, picture).await;
+    // Start beyond the largest initial window. Jump near the box without
+    // drawing it, so it is never in the reserve of recently drawn bodies.
+    scroll(&mut vault, 180.);
+    let first = body_after_a_frame(&mut vault).expect("a nearby body");
     for _ in 0..3 {
-        vault.cx.run_until_parked();
-        assert_eq!(vault.cx.update(during_frame), Some(first));
+        assert_eq!(body_after_a_frame(&mut vault), Some(first));
     }
-    scroll(450., &mut vault);
-    assert_eq!(vault.cx.update(during_frame), None);
+    scroll(&mut vault, 450.);
+    assert_eq!(body_after_a_frame(&mut vault), None);
+}
+
+/// On a busy computer the text of a box is read after the frame that asks for it, and what is in the
+/// box later still. Once all is there the height stands, and the box is not made again.
+#[gpui::test]
+async fn a_box_that_is_read_late_comes_to_rest(cx: &mut TestAppContext) {
+    cx.update(crate::frame_wait::have_boxes_come_late);
+    let words = "Some words of a box that is read late.\n\n".repeat(12);
+    let table = format!("{words}| Name | Load |\n| --- | --- |\n| Tube | $20$ |\n");
+    let inner = table.lines().map(|line| format!("> {line}\n"));
+    let nested = format!("> [!note] Inner\n{}", inner.collect::<String>());
+    for (kind, body) in [("text", words), ("a table", table), ("a box", nested)] {
+        let mut cx = cx.clone();
+        let mut vault = away(&mut cx, &body).await;
+        scroll(&mut vault, 180.);
+        let made = (0..10).filter_map(|_| body_after_a_frame(&mut vault));
+        assert_eq!(made.collect::<Vec<_>>(), [], "a box with {kind}");
+    }
+}
+
+/// Long lines are wrapped after the frame that asks for it. A box that is out of sight then still
+/// has to tell the boxes around it and the page.
+#[gpui::test]
+async fn a_long_box_out_of_sight_follows_the_width(cx: &mut TestAppContext) {
+    let long = "The load on the bar is known, and so is the stress in it. ".repeat(3);
+    let long = format!("{long}\n\n").repeat(60);
+    let inner = long.lines().map(|line| format!("> {line}\n"));
+    let nested = format!("> [!note] Inner\n{}", inner.collect::<String>());
+    for (kind, body) in [("a box", long), ("a box in a box", nested)] {
+        let mut cx = cx.clone();
+        let mut vault = away(&mut cx, &body).await;
+        vault.cx.executor().set_block_on_ticks(0..=0);
+        let note = vault.editor.clone();
+        let mut total = |vault: &mut super::note_files::Vault, row| {
+            scroll(vault, row);
+            vault.cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                note.update(cx, |editor, cx| {
+                    let map = editor.display_snapshot(cx);
+                    map.visual_y_for_row(f64::from(map.max_point().row().0))
+                })
+            })
+        };
+        let mut last = 0.;
+        for width in [500., 1000., 600.] {
+            vault.cx.simulate_resize(size(px(width), px(600.)));
+            let away = total(&mut vault, 0.);
+            let seen = total(&mut vault, 222.);
+            assert_eq!(away, seen, "{kind} at {width} px");
+            assert_ne!(seen, last, "{kind} at {width} px");
+            last = seen;
+            total(&mut vault, 0.);
+        }
+    }
 }

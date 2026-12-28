@@ -89,7 +89,8 @@ pub(crate) fn changed_pages(
             input.page = None;
             continue;
         };
-        input.page = Some(status);
+        // A box around it is kept until its drawing is there, also where the height stays the same.
+        dirty |= input.page.replace(status) != Some(status);
         if heights.given.insert(id, rows) != Some(rows) {
             heights.install.remove(&id);
             heights.measured.remove(&id);

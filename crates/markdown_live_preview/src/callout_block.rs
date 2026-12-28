@@ -4,9 +4,7 @@ use crate::{
     LivePreviewAddon, attach_live_preview,
     callout_text::{CalloutKind, quote_line_prefix_len},
     callout_title::{self, CalloutTitle},
-    clicked_in_sight, column,
-    formulas::awaits_formulas,
-    frame_wait, frames_page, leave_formula_cursor,
+    clicked_in_sight, column, frame_wait, frames_page, leave_formula_cursor,
     note_style::{MarkdownLivePreviewSettings, block_quote_border_color},
     page, pdf_page,
     reading::{self, page::Look},
@@ -111,12 +109,12 @@ impl CalloutBodyCache {
             let addon = editor.read(cx).addon::<LivePreviewAddon>();
             // Live sizes (for example a picture in a table) are measured on
             // every visit. Keep that editor only while it is being visited.
-            if needed && addon.is_some_and(|addon| addon.heights.has_live_inputs) {
+            let is_live = addon.is_some_and(|addon| addon.heights.has_live_inputs);
+            if needed && is_live {
                 return true;
             }
             if !Self::has_reader_state(editor, window, cx)
-                && !crate::heights::awaiting_text(editor.read(cx), cx)
-                && !addon.is_some_and(|addon| awaits_formulas(addon, cx))
+                && (is_live || crate::heights::is_settled(editor.read(cx), cx))
             {
                 state.editor = None;
             }

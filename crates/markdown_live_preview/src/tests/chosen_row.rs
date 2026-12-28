@@ -465,41 +465,6 @@ async fn test_a_row_goes_with_the_page_but_not_when_cut_by_the_edge(cx: &mut Tes
     assert_eq!(lines(&mut vault), []);
 }
 
-/// A page that is turned begins with a row, and the sum of the heights above it is not exact.
-#[gpui::test]
-async fn the_arrows_leave_a_row_at_the_very_edge_where_it_is(cx: &mut TestAppContext) {
-    let mut vault = open(cx).await;
-    let note = active(&mut vault);
-    let mut moved = Vec::new();
-    for width in [500., 560., 620., 700., 760., 860.] {
-        vault.cx.simulate_resize(size(px(width), px(600.)));
-        for (from, to) in [("p = q", "So $x"), ("r = s", "p = q")] {
-            let place = |vault: &mut Vault, rows: f64| {
-                note.update_in(vault.cx, |note, window, cx| {
-                    note.set_scroll_position(point(0., rows), window, cx);
-                });
-                frames(vault);
-            };
-            place(&mut vault, 0.);
-            let above = row(&mut vault, to).top() - page_seen(&mut vault).top();
-            let line_height = note.update_in(vault.cx, |note, window, cx| {
-                let text = &note.style(cx).text;
-                text.line_height_in_pixels(window.rem_size())
-            });
-            place(&mut vault, f64::from(above) / f64::from(line_height));
-            click(&mut vault, from);
-            let before = scrolled(&mut vault);
-            press(&mut vault, "up");
-            assert_chosen(&mut vault, Some(to));
-            let by = scrolled(&mut vault) - before;
-            if by != 0. {
-                moved.push(format!("{to} at {width} px: {by} rows"));
-            }
-        }
-    }
-    assert!(moved.is_empty(), "{}", moved.join("\n"));
-}
-
 #[gpui::test]
 async fn test_nothing_is_chosen_in_writing_view(cx: &mut TestAppContext) {
     let mut vault = read(cx, &[("Note.md", &note())], "Note.md").await;

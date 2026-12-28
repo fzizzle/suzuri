@@ -583,8 +583,7 @@ fn choose(
     }
     super::uncover(editor, range, cx);
     let distance = place::past_edge_of_row(editor, &row, window, cx).unwrap_or_default();
-    // A row at the very edge can be past it by a rounding, to which a step would add a line.
-    if distance.abs() < px(1.) {
+    if distance == px(0.) {
         // It would go on and take the row along.
         behaviour::end_glide(editor);
         return;
