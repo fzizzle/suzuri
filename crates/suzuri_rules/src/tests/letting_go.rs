@@ -3,10 +3,12 @@
 
 use editor::MultiBufferOffset;
 use gpui::{Modifiers, MouseButton, Pixels, Point, TestAppContext, point, px};
+use language::Bias;
 use markdown_live_preview::{
     ToggleSheet, covered_from, is_partly_off_page,
     reading::{ToggleReadingMode, chosen_row},
 };
+use multi_buffer::ToPoint as _;
 use project::FakeFs;
 use serde_json::json;
 
@@ -66,7 +68,7 @@ const PAGE: &str = "\
 
 ![[other]]
 
-Read [[other]] and [the maker](https://example.com) first.
+Read [[other]] or see https://example.com first.
 
 $$
 s = F
@@ -103,11 +105,11 @@ const ROWS: &[Row] = &[
     },
     Row {
         tool: Tool::Page,
-        place: "other]] and",
+        place: "mdlp-link",
     },
     Row {
         tool: Tool::Page,
-        place: "the maker",
+        place: "https://example.com",
     },
     Row {
         tool: Tool::Page,
@@ -219,16 +221,16 @@ fn middle_of(place: &'static str, desk: &mut Desk) -> Point<Pixels> {
         "the page of the exam" => point(px(300.), px(130.)),
         // In the middle of the row of a formula, which is in the middle of the column.
         "s = F" => point(px(660.), desk.y_of(place) + px(8.)),
-        "other]] and" | "the maker" => desk.editor.update_in(&mut desk.cx, |editor, window, cx| {
+        // A link written as its address stays text, which the editor itself opens.
+        "https://example.com" => desk.editor.update(&mut desk.cx, |editor, cx| {
             let at = editor.text(cx).find(place).expect(place);
-            let snapshot = editor.snapshot(window, cx);
-            let at = snapshot
-                .buffer_snapshot()
-                .anchor_after(MultiBufferOffset(at));
-            let at = editor.to_pixel_point(at, &snapshot, window, cx);
-            let text = editor.drawn_text().expect("the page is drawn").bounds();
-            let place = at.expect(place) + text.origin;
-            place + point(px(8.), px(8.))
+            let drawn = editor.drawn_text().expect("the page is drawn");
+            let map = drawn.snapshot();
+            let [start, end] = [at, at + 3].map(|at| {
+                let at = MultiBufferOffset(at).to_point(map.buffer_snapshot());
+                map.point_to_display_point(at, Bias::Left)
+            });
+            drawn.words(start..end)[0].bounds.center()
         }),
         _ => desk.cx.debug_bounds(place).expect(place).center(),
     }
