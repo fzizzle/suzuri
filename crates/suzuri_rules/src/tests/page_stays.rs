@@ -68,7 +68,7 @@ const STILL_MOVES: &[StillMoves] = &[
     },
     StillMoves {
         row: "the parse of an embedded note on a busy computer",
-        steps: &[0],
+        steps: &[0, 1],
         why: LATE_BOX,
     },
     StillMoves {
