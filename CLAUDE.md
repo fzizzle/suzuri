@@ -7,7 +7,7 @@ Rules for every agent that works in this repository. The Rust and GPUI rules are
 Where the two differ, this file counts.
 
 Suzuri is a fork of [Zed](https://github.com/zed-industries/zed) for writing and studying notes in
-Markdown with formulas. `fork/README.md` lists the fork's own crates; every other crate is Zed's.
+Markdown with formulas. `fork/README.md` lists the fork's own crates; the others are Zed's.
 
 **A note's words come before everything else.** The app never drops, changes or overwrites what
 somebody wrote unless that person said so in the app, and it never shows or sends what they keep
@@ -37,15 +37,15 @@ somebody's notes, in the code, the tests or a commit message.
 
 Two differences from `AGENTS.md`. A part with a job of its own gets its own file;
 `markdown_live_preview.rs` holds only the state, what is registered, and the order in which a note is
-read and drawn. And what it says about pull requests, `./script/clippy` and new rules is for work
-offered to Zed.
+read and drawn. And what it says about pull requests, `./script/clippy`, Sentry and new
+rules is for work offered to Zed.
 
 ## Commands
 
 ```sh
 script/suzuri-check tests <part of a test's name>   # while you work
 script/suzuri-check                                 # before a push: formatting, Clippy, tests
-script/check-rules                                  # enough for a change of words in these files
+script/check-rules                                  # after a change here, in fork/ or in a FORK.md
 gh run list -R fzizzle/suzuri -b <branch>           # GitHub's run after a push
 cargo run ~/path/to/a/folder                        # not this repository itself
 ```
@@ -56,7 +56,8 @@ wrong`; what it leaves to GitHub, such as `zed`, is only well when GitHub is gre
 has its own rule for cargo, `CARGO` names that program.
 
 GitHub runs the same script for each pushed branch `lane/c<number>-<word>` or `lane/zed-<version>`.
-Green means that nothing fails. A new push stops the run before it.
+Green means that nothing fails. A new push stops the run before it. A change of words alone, here, in
+`fork/` or in a `FORK.md`, needs only `script/check-rules` and no try in the app.
 
 Reuse the working copy and build folder that you were given. Each new one costs tens of gigabytes.
 
