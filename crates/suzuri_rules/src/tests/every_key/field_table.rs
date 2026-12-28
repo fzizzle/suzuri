@@ -232,11 +232,16 @@ async fn the_words_of_a_field_are_never_lost_in_a_new_property_name(cx: &mut Tes
 }
 
 #[gpui::test]
-async fn tab_in_properties_keeps_the_visit_as_one_undo_step(cx: &mut TestAppContext) {
+async fn tab_in_properties_keeps_letters_typed_together_as_one_step(cx: &mut TestAppContext) {
     init(false, cx);
     let mut faults = vec![];
     let note = "---\nfirst: one\nready: true\nlast: two\n---\n# Start\n";
     let mut desk = open_note(note, cx, Desk::settle).await;
+    desk.editor.update(&mut desk.cx, |editor, cx| {
+        editor.buffer().update(cx, |buffer, cx| {
+            buffer.set_group_interval(Duration::from_secs(5), cx)
+        });
+    });
     for (field, key, from, to) in [
         ("mdlp-property-field-0", "tab", "one", Some("two")),
         ("mdlp-property-field-2", "shift-tab", "two", Some("one")),
@@ -704,6 +709,7 @@ fn after(case: Case<'_>, expected: &str) -> String {
         | LateLock | DiskRow | RemoveRow => expected.to_owned(),
         Split => expected.replacen("---\n\nTop.", "---\nzx\n\nTop.", 1),
         MenuOnWords => expected.replace("Top.", "Top.zx"),
+        MenuOnPicture => expected.replace("(rod.png)", "(rod.png)zx"),
         DiskBlock | DiskName | RemoveBlock => format!("{expected}zx"),
         OtherField | ListClick | ListValue => {
             let target = if cell || way == ListValue {
@@ -740,9 +746,8 @@ fn after(case: Case<'_>, expected: &str) -> String {
         Click => unreachable!("only for a field that was not typed in"),
         DiskBefore | Save | Blur | OtherSheet => expected.replacen("j", "jzx", 1),
         DiskWords | OtherWords => expected.replacen("fresh", "freshzx", 1),
-        MenuCopy | F7Below | Last | ReadTwice | Ask | FocusAway | Line | MenuOnCell
-        | MenuOnPicture | ListF7 | ListF9 | ListRead | Sheet | Source | Enter | Escape
-        | OtherWordsEscape => after,
+        MenuCopy | F7Below | Last | ReadTwice | Ask | FocusAway | Line | MenuOnCell | ListF7
+        | ListF9 | ListRead | Sheet | Source | Enter | Escape | OtherWordsEscape => after,
     }
 }
 

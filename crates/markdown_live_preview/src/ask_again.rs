@@ -523,7 +523,9 @@ pub(crate) fn register(editor: &mut Editor, cx: &mut Context<Editor>) -> Vec<Sub
                 if phase == DispatchPhase::Bubble
                     && let Some(editor) = weak_editor.upgrade()
                 {
-                    if reading::chosen_row(editor.read(cx)).is_none() {
+                    if crate::keys::table(editor.read(cx)).is_none()
+                        && reading::chosen_row(editor.read(cx)).is_none()
+                    {
                         editor.update(cx, |editor, cx| reading::settle_cursor(editor, window, cx));
                     }
                     QuestionBox::open(editor, window, cx);
@@ -535,7 +537,11 @@ pub(crate) fn register(editor: &mut Editor, cx: &mut Context<Editor>) -> Vec<Sub
             .is_some_and(|addon| addon.sheet.is_some());
         // Nor while an exam has the page, which going to the question would move.
         let is_whole = !crate::page_layer::is_partly_off_page(editor);
-        if !has_sheet && is_whole && showing(editor).is_some() {
+        if !has_sheet
+            && is_whole
+            && crate::keys::table(editor).is_none()
+            && showing(editor).is_some()
+        {
             let weak_editor = weak_editor.clone();
             window.on_action(TypeId::of::<ToggleSheet>(), move |_, phase, window, cx| {
                 if phase != DispatchPhase::Bubble {
@@ -595,8 +601,9 @@ pub(crate) fn line_to_ask_about(editor: &Editor, cx: &App) -> Option<Anchor> {
     let position = match &addon.open {
         Some(OpenField::Property(_)) => return None,
         Some(OpenField::Cell(cell)) => cell.cell_range.start,
-        None => reading::chosen_row(editor)
-            .map(|row| row.range.start)
+        None => crate::keys::table(editor)
+            .map(|(range, _)| range.start)
+            .or_else(|| reading::chosen_row(editor).map(|row| row.range.start))
             .unwrap_or_else(|| editor.selections.newest_anchor().head()),
     };
     line_to_ask_about_at(editor, position, cx)
@@ -813,6 +820,16 @@ impl QuestionBox {
         let Some(line) = line_to_ask_about(editor.read(cx), cx) else {
             return;
         };
+        if let Some((range, _)) = crate::keys::table(editor.read(cx)) {
+            let table = crate::page::Thing {
+                range: range.clone(),
+                kind: crate::page::ThingKind::Table,
+            };
+            if let Some(bounds) = crate::page::bounds_of(&editor, &table, cx) {
+                Self::open_at(editor, line, bounds, Some(table.range.end), window, cx);
+            }
+            return;
+        }
         let cell = active_cell_editor(editor.read(cx));
         if cell.is_none()
             && let Some(chosen) = reading::chosen_row(editor.read(cx))

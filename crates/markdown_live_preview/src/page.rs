@@ -741,6 +741,18 @@ pub(crate) fn end_of_line(
     Some(Page::of(editor_id, editor, cx)?.end_of_line(widget, y, is_start))
 }
 
+/// Where the text of a callout or a quote was drawn last, which has an editor of its own.
+pub(crate) fn drawn_body(
+    editor_id: EntityId,
+    editor: &Editor,
+    widget: &AppliedBlock,
+    cx: &App,
+) -> Option<Bounds<Pixels>> {
+    let page = Page::of(editor_id, editor, cx)?;
+    let body = page.body_around(&page.offsets(&widget.range))?;
+    Some(body.page.drawn?.bounds())
+}
+
 /// Where the formula, picture or table of a block was drawn last.
 pub(crate) fn drawn_ink(
     editor: EntityId,

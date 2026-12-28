@@ -24,7 +24,7 @@ use gpui::{
 use language::{Language, LanguageRegistry};
 use session::{AppSession, Session};
 use std::rc::Rc;
-use workspace::{AppState, OpenOptions, WorkspaceDb, WorkspaceMatching};
+use workspace::{AppState, OpenOptions, OpenVisible, WorkspaceDb, WorkspaceMatching};
 
 const NOTES: &str = path!("/notes");
 
@@ -173,6 +173,17 @@ impl App {
     /// The same, in a window of its own.
     pub(super) fn open_in_new_window(&mut self, name: &str) {
         let options = OpenOptions {
+            workspace_matching: WorkspaceMatching::None,
+            add_dirs_to_sidebar: false,
+            ..Default::default()
+        };
+        self.ask_to_open(name, options);
+    }
+
+    /// A window of its own with this file and no folder, as a note opened from a file manager.
+    pub(super) fn open_apart(&mut self, name: &str) {
+        let options = OpenOptions {
+            visible: Some(OpenVisible::None),
             workspace_matching: WorkspaceMatching::None,
             add_dirs_to_sidebar: false,
             ..Default::default()
@@ -337,13 +348,16 @@ impl App {
         self.settle();
     }
 
+    /// A question is the program's: asking about one does not need a window in front.
     pub(super) fn is_asked(&mut self) -> bool {
-        self.front().cx.has_pending_prompt()
+        let running = self.running.as_ref().expect("the program is running");
+        running.cx.has_pending_prompt()
     }
 
     /// The question of the system: what it says, and below that what it is about.
     pub(super) fn question(&mut self) -> Option<String> {
-        let question = self.front().cx.pending_prompt();
+        let running = self.running.as_ref().expect("the program is running");
+        let question = running.cx.pending_prompt();
         question.map(|(said, about)| format!("{said}\n{about}"))
     }
 

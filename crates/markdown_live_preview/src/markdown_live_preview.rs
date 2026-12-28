@@ -177,25 +177,17 @@ fn attach_live_preview(
             }
             EditorEvent::TransactionBegun { transaction_id } => {
                 if editor.buffer().read(cx).last_transaction_id(cx) == Some(*transaction_id) {
-                    cell_steps::remember(editor, Some(*transaction_id), cx);
+                    cell_steps::remember(editor, *transaction_id, None, cx);
                 }
             }
             EditorEvent::Edited { transaction_id } => {
-                // Undo in this editor can take a step while a field is open.
-                let last = editor.buffer().read(cx).last_transaction_id(cx);
-                if let Some(field) = editor
-                    .addon_mut::<LivePreviewAddon>()
-                    .and_then(|addon| addon.open.as_mut())
-                {
-                    field.source_mut().opened_after = last;
-                }
                 // Consecutive letters can have been joined to the first step.
                 if editor
                     .addon::<LivePreviewAddon>()
                     .is_some_and(|addon| addon.own_steps.contains_key(transaction_id))
-                    && last == Some(*transaction_id)
+                    && editor.buffer().read(cx).last_transaction_id(cx) == Some(*transaction_id)
                 {
-                    cell_steps::remember(editor, Some(*transaction_id), cx);
+                    cell_steps::remember(editor, *transaction_id, None, cx);
                 }
                 cells::text_changed(editor, true, cx);
             }
@@ -871,7 +863,7 @@ struct LivePreviewAddon {
     /// The image widget currently selected (Obsidian-style click state),
     /// identified by its marker range.
     selected_image: Option<Range<Anchor>>,
-    own_steps: HashMap<text::TransactionId, usize>,
+    own_steps: HashMap<text::TransactionId, cell_steps::OwnStep>,
     open: Option<field_source::OpenField>,
     /// Where the table with an open cell starts, and how far it is from the left of the text.
     open_table_left: Rc<Cell<Option<(Anchor, Pixels)>>>,
