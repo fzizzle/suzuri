@@ -20,7 +20,7 @@ use crate::{
     keys,
     markers::BlockRenderKind,
     page::page_in_sight,
-    property_card::start_property_edit,
+    property_card::{PropertyAddress, start_property_edit},
     reading, table_arrows,
     tables::{TableCellPosition, TableStructure, parse_table_at},
 };
@@ -187,7 +187,7 @@ pub(super) fn change_note(
 /// Where a step of the note is to be seen.
 enum Shown {
     Cell(Range<Anchor>),
-    Property(Range<Anchor>, String),
+    Property(Range<Anchor>, PropertyAddress),
     /// The cursor is there, or else the place itself is given.
     Text(Option<Anchor>),
 }
