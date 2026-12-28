@@ -105,17 +105,7 @@ pub(super) fn keep(
     }
 }
 
-pub(crate) fn scroll_by(
-    editor: &mut Editor,
-    distance: Pixels,
-    window: &mut Window,
-    cx: &mut Context<Editor>,
-) {
-    let line_height = line_height(editor, window, cx);
-    super::behaviour::scroll_by_lines(editor, f64::from(distance / line_height), window, cx);
-}
-
-pub(crate) fn line_height(editor: &mut Editor, window: &Window, cx: &Context<Editor>) -> Pixels {
+fn line_height(editor: &mut Editor, window: &Window, cx: &Context<Editor>) -> Pixels {
     editor
         .style(cx)
         .text

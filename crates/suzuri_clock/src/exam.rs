@@ -768,7 +768,7 @@ fn go_on(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
         note_compared(editor, cx);
         keep_under_way(editor, cx);
         show(editor, false, window, cx);
-        arrive_at_answer(editor, window, cx);
+        hold_part(editor, true, cx);
         cx.notify();
         return;
     }
