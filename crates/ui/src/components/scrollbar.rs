@@ -1393,6 +1393,8 @@ impl<T: ScrollableHandle> Element for ScrollbarElement<T> {
         }
 
         prepaint_state.map(|state| {
+            // SUZURI: a bar with no thumb draws nothing, so it has nothing to fade and asks for no frame.
+            let has_nothing_to_fade = state.thumbs.is_empty();
             let autohide_delta = self
                 .state
                 .read(cx)
@@ -1404,7 +1406,7 @@ impl<T: ScrollableHandle> Element for ScrollbarElement<T> {
                         animation_duration: delta_duration,
                         showing: should_invert,
                     } => {
-                        if cx.reduce_motion() {
+                        if cx.reduce_motion() || has_nothing_to_fade {
                             self.state.update(cx, |state, _| {
                                 let has_border = state
                                     .track_color
