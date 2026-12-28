@@ -1683,9 +1683,9 @@ mod tests {
         let after = word(formula_card, "After.");
         let plain_before = word(plain_card, "Before.");
         let middle = word(plain_card, "Middle.");
-        let plain_gap = middle.top().0 - plain_before.bottom().0;
-        let above = formula.top().0 - before.bottom().0;
-        let below = after.top().0 - formula.bottom().0;
+        let plain_gap = f32::from(middle.top()) - f32::from(plain_before.bottom());
+        let above = f32::from(formula.top()) - f32::from(before.bottom());
+        let below = f32::from(after.top()) - f32::from(formula.bottom());
         eprintln!(
             "gap measure at zoom 1: plain {plain_gap}, above formula {above}, below formula {below}"
         );
