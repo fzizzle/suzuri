@@ -4,7 +4,7 @@
 use std::{iter, ops::Range};
 
 use editor::{
-    DisplayPoint, Editor, RowExt as _,
+    DisplayPoint, Editor, MeasuredPage, RowExt as _,
     display_map::{BlockId, DisplayRow, DisplaySnapshot, ToDisplayPoint as _},
 };
 use gpui::{App, Context, Entity, EntityId, Pixels, WeakEntity, Window, WindowId, px};
@@ -19,7 +19,7 @@ use crate::{
     diagram_tab,
     markers::BlockRenderKind,
     note_style::block_markdown_style,
-    page::{self, Page, Thing},
+    page::{self, Thing},
     page_layer, question_strip,
 };
 
@@ -229,23 +229,28 @@ fn is_on_screen(
         .is_some_and(|distance| distance.abs() <= px(1.))
 }
 
-/// The same for a row that can be chosen, with all its lines.
-pub(super) fn past_edge_of_row(
+/// How many lines the page has to move for all lines of a row that can be chosen.
+pub(super) fn lines_to_row(
     editor: &mut Editor,
     row: &Thing,
     window: &Window,
     cx: &mut Context<Editor>,
-) -> Option<Pixels> {
-    let height = Page::of(cx.entity_id(), editor, cx)?.height_of_formula(row);
-    let y = match height {
-        Some(y) => y,
-        None => {
-            let first = screen_y(editor, row.range.start, window, cx)?;
-            let last = screen_y(editor, row.range.end, window, cx)?;
-            first.start..last.end.max(first.end)
-        }
+) -> Option<f64> {
+    let map = editor.display_snapshot(cx);
+    let page = MeasuredPage {
+        map: &map,
+        window,
+        bounds: editor.last_bounds().copied()?,
+        line_height: line_height(editor, window, cx),
+        scrolled: map.visual_y_for_row(editor.scroll_position(cx).y),
     };
-    past_edge_of(editor, y)
+    let mut span = |at| editor.text_span(at, None, &map, page.line_height, window, cx);
+    let row = span(row.range.start).start..span(row.range.end).end;
+    let (above, below) = (
+        question_strip::covered(editor),
+        page_layer::covered_foot(editor),
+    );
+    Some(page.fit(row, above, below) - page.scrolled)
 }
 
 fn past_edge_of(editor: &Editor, y: Range<Pixels>) -> Option<Pixels> {

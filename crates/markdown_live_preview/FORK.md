@@ -60,6 +60,10 @@ measurements and returns a target in visual rows. It cannot move the page. Only
 `Editor::apply_hold` scrolls for a hold, after the blocks have reported their heights.
 A scroll or another request replaces the hold. Its owner can release it. A body
 that is out of sight still reports its old bounds. Ask `page::is_drawn` before using them.
+`Editor::also_show` adds what has to be in sight as well, and the page goes back without it.
+The hold does not have these, which scroll by themselves and stay there: `suzuri_stand/src/stand.rs`,
+`suzuri_disk_changes/src/spread.rs`, `suzuri_lines` (`suzuri_lines.rs`, `paper.rs`), `open_row/keys.rs`
+and `frames_page/block.rs`.
 
 ### Allowed movement between frames
 

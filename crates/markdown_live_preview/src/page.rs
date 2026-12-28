@@ -2111,22 +2111,6 @@ impl<'a> Page<'a> {
         is_beside.then(|| reason.right())
     }
 
-    /// From where to where a formula or a row of one is drawn, with what of it is out of sight.
-    /// `None` for a text.
-    pub(crate) fn height_of_formula(&self, row: &Thing) -> Option<Range<Pixels>> {
-        if row.kind == ThingKind::Text {
-            return None;
-        }
-        if let Some((body, row)) = self.in_body(row) {
-            return body.page.height_of_formula(&row);
-        }
-        let bounds = match row.kind {
-            ThingKind::FormulaRow { .. } => self.row_bounds(&row.range),
-            _ => self.whole_bounds(&row.range),
-        }?;
-        Some(bounds.top()..bounds.bottom())
-    }
-
     fn last_line_before(&self, end: usize) -> Option<Thing> {
         let (_, text) = self
             .pieces()
