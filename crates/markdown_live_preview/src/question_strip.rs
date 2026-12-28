@@ -20,7 +20,7 @@ use crate::{
     formulas::{
         InlineMathLayout, MathCache, MathEntry, MathKey, at_editor_font_size, update_math_requests,
     },
-    heights, level_text,
+    level_text,
     links::replace_wikilinks,
     markers::BlockRenderKind,
     note_style::MarkdownLivePreviewSettings,
@@ -200,7 +200,6 @@ pub(crate) fn attach(editor: &mut Editor, cx: &mut Context<Editor>) -> Subscript
             move |context, window, cx| {
                 let editor = weak_editor.upgrade()?;
                 page::finish_frame(&editor, cx);
-                heights::follow_layout(&editor, context, window, cx);
                 let mut covered = px(0.);
                 let strip = render(&editor, context, &mut covered, window, cx);
                 editor.update(cx, |editor, _| {

@@ -4,9 +4,9 @@
 
 use editor::Editor;
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, Context, Entity, EntityId, EventEmitter, Subscription,
-    WeakEntity,
+    AnyWindowHandle, App, AppContext as _, Context, Entity, EventEmitter, Subscription, WeakEntity,
 };
+use markdown_live_preview::{NoteKey, is_same_note};
 use pdf_viewer::PdfViewer;
 use workspace::{GlobalAnyActiveCall, MultiWorkspace, MultiWorkspaceEvent, Pane, Workspace, pane};
 
@@ -16,7 +16,7 @@ use crate::{can_be_talked_about, is_enabled, note_in_front};
 /// When it is dropped, nothing listens to the note any more.
 pub(crate) struct Following {
     note: WeakEntity<Editor>,
-    buffer: EntityId,
+    key: NoteKey,
     window: AnyWindowHandle,
     workspace: WeakEntity<Workspace>,
     _subscriptions: Vec<Subscription>,
@@ -40,7 +40,7 @@ impl Following {
         let following = cx.with_window(note.entity_id(), |window, cx| {
             let workspace = note.read(cx).workspace()?;
             let projects = window.root::<MultiWorkspace>().flatten()?;
-            let buffer = note.read(cx).buffer().read(cx).as_singleton()?.entity_id();
+            let key = NoteKey::of(note.read(cx), cx);
             let panes = workspace.read(cx).panes().to_vec();
             let window_handle = window.window_handle();
             Some(cx.new(|cx| {
@@ -76,7 +76,7 @@ impl Following {
                 ];
                 let mut following = Self {
                     note: note.downgrade(),
-                    buffer,
+                    key,
                     window: window_handle,
                     workspace: workspace.downgrade(),
                     _subscriptions: subscriptions,
@@ -107,12 +107,12 @@ impl Following {
 pub(crate) fn place_of_note(following: &Entity<Following>, cx: &mut App) -> Place {
     let Following {
         note,
-        buffer,
+        key,
         window,
         workspace,
         ..
     } = following.read(cx);
-    let (note, buffer, window) = (note.upgrade(), *buffer, *window);
+    let (note, key, window) = (note.upgrade(), key.clone(), *window);
     let workspace = workspace.upgrade();
     let place = window.update(cx, |_, window, cx| {
         let workspace = workspace?;
@@ -125,10 +125,7 @@ pub(crate) fn place_of_note(following: &Entity<Following>, cx: &mut App) -> Plac
         let is_project_seen = *projects.workspace() == workspace;
         let workspace = workspace.read(cx);
 
-        let has_note = |editor: &Entity<Editor>| {
-            let own_buffer = editor.read(cx).buffer().read(cx).as_singleton();
-            own_buffer.is_some_and(|own_buffer| own_buffer.entity_id() == buffer)
-        };
+        let has_note = |editor: &Entity<Editor>| NoteKey::of(editor.read(cx), cx).is_same(&key, cx);
         let panes = workspace.panes().iter();
         let editors: Vec<_> = panes
             .flat_map(|pane| pane.read(cx).items_of_type::<Editor>())
@@ -183,12 +180,6 @@ fn editor_in_front(
     same.or_else(|| beside.into_iter().next())
 }
 
-/// Whether two editors show the same note.
-pub(crate) fn is_same_note(note: &Entity<Editor>, other: &Entity<Editor>, cx: &App) -> bool {
-    let buffer = |note: &Entity<Editor>| note.read(cx).buffer().read(cx).as_singleton();
-    note == other || buffer(note).is_some_and(|own| buffer(other) == Some(own))
-}
-
 /// The editor with this note that the student has before them, if a talk aloud can
 /// begin there, also beside a PDF. Much can have changed since they asked for it.
 pub(crate) fn note_to_start_with(note: &Entity<Editor>, cx: &mut App) -> Option<Entity<Editor>> {
@@ -196,7 +187,7 @@ pub(crate) fn note_to_start_with(note: &Entity<Editor>, cx: &mut App) -> Option<
         let is_seen = is_enabled(cx) && window.is_window_active() && window.is_visible();
         let workspace = Workspace::for_window(window, cx).filter(|_| is_seen)?;
         let workspace = workspace.read(cx);
-        let has_note = |editor: &Entity<Editor>| is_same_note(editor, note, cx);
+        let has_note = |editor: &Entity<Editor>| is_same_note(editor.read(cx), note.read(cx), cx);
         note_in_front(workspace, cx)
             .filter(has_note)
             .or_else(|| editor_in_front(workspace, Some(note), has_note, cx))

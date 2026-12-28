@@ -33,7 +33,7 @@ use workspace::{
 const NOTES: &str = path!("/notes");
 
 /// What the program is asked to open when it is started. The note is `note.md`.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Start {
     Nothing,
     Folder,
@@ -61,6 +61,17 @@ pub(super) enum Change<'a> {
     Rename(&'a str, &'a str),
 }
 
+/// What one window has on its pages and says.
+pub(super) struct Seen {
+    pub(super) pages: Vec<(String, String)>,
+    /// The note in front.
+    pub(super) front: Option<(String, String)>,
+    /// Whether it says anything about a note below or on the page.
+    pub(super) speaks: bool,
+    /// Whether it says "not saved", and then whether of another note than the one in front.
+    pub(super) says_unsaved: Option<bool>,
+}
+
 pub(super) struct App {
     /// The test's own context. The disk runs on it, and no program does.
     disk: TestAppContext,
@@ -71,6 +82,8 @@ pub(super) struct App {
     restores: RestoreOnStartupBehavior,
     no_ai: bool,
     starts: usize,
+    /// A page whose tab was taken away.
+    held: Option<Box<dyn ItemHandle>>,
     running: Option<Running>,
 }
 
@@ -82,6 +95,7 @@ struct Running {
     quitting: Option<Task<bool>>,
 }
 
+#[allow(dead_code, reason = "each table uses a part of it")]
 impl App {
     /// `notes` is what the folder of notes holds. Each test says how notes are saved.
     pub(super) fn new(
@@ -104,6 +118,7 @@ impl App {
             restores: RestoreOnStartupBehavior::LastSession,
             no_ai: false,
             starts: 0,
+            held: None,
             running: None,
         }
     }
@@ -347,6 +362,7 @@ impl App {
 
     /// The program is gone from one moment to the next: nothing is asked, written or closed.
     pub(super) fn crash(&mut self) {
+        self.held = None;
         let running = self.running.take().expect("the program is running");
         let program = Rc::downgrade(&running.cx.app);
         drop(running);
@@ -967,4 +983,231 @@ fn quitting_that_waits_for_the_main_thread_fails_the_test(cx: &mut TestAppContex
         cx.on_app_quit(|cx| cx.spawn(async |_| {})).detach();
     });
     app.quit();
+}
+
+/// What the rows about two windows and restarts do and look at besides.
+impl App {
+    /// Whether a key that would lock the note comes in the same moment as a letter. The lock is
+    /// set on the page itself, as no key can be that quick in a test.
+    pub(super) fn lock_as_a_letter_comes(&mut self, letter: &str) {
+        self.front().update(|window, cx| {
+            let workspace = workspace_of(window, cx);
+            let editor = workspace.read(cx).active_item_as::<Editor>(cx);
+            let editor = editor.expect("a page is in front");
+            editor.update(cx, |editor, cx| {
+                editor.set_read_only(true);
+                cx.notify();
+            });
+            let key = Keystroke::parse_with_os(letter, cx.platform_info().os).expect("a key");
+            window.dispatch_keystroke(key, cx);
+        });
+        self.settle();
+    }
+
+    /// Clicks what is drawn with this selector in the window in front.
+    pub(super) fn click(&mut self, selector: &'static str) {
+        let place = self.front().debug_bounds(selector);
+        let place = place.unwrap_or_else(|| panic!("nothing with \"{selector}\" is drawn"));
+        self.front()
+            .simulate_click(place.center(), Default::default());
+        self.settle();
+    }
+
+    /// Whether a window draws something with this selector.
+    pub(super) fn any_window_shows(&mut self, selector: &'static str) -> bool {
+        let Some(running) = &self.running else {
+            return false;
+        };
+        let cx = &running.cx;
+        cx.read(windows).into_iter().any(|window| {
+            let mut window = VisualTestContext::from_window(window.into(), cx);
+            window.debug_bounds(selector).is_some()
+        })
+    }
+
+    /// Every file in the folder of notes, running or not.
+    pub(super) fn files(&self) -> Vec<(String, String)> {
+        let folder = Path::new(NOTES);
+        let mut files = Vec::new();
+        for path in self.fs.files() {
+            let Ok(name) = path.strip_prefix(folder) else {
+                continue;
+            };
+            let name = name.to_string_lossy().replace('\\', "/");
+            let loaded = self
+                .disk
+                .foreground_executor
+                .block_test(self.fs.load(&path));
+            files.push((name, loaded.expect("a file that can be read")));
+        }
+        files
+    }
+
+    /// Why and what was put aside of this file, running or not.
+    pub(super) fn put_aside(&self, name: &str) -> Vec<(Option<suzuri_kept::Why>, String)> {
+        let store = suzuri_kept::Store::new(path!("/kept").into());
+        let note = Path::new(NOTES).join(name);
+        self.disk.foreground_executor.block_test(async {
+            let versions = store.versions(self.fs.as_ref(), &note).await;
+            let mut put_aside = Vec::new();
+            for kept in versions.expect("the kept versions can be read") {
+                let text = self.fs.load(&kept.path).await.expect("a kept version");
+                put_aside.push((kept.why(), text));
+            }
+            put_aside
+        })
+    }
+
+    /// What another program writes next has the very time that this file has now.
+    pub(super) fn same_time_as(&self, name: &str) {
+        let path = Path::new(NOTES).join(name);
+        let metadata = self
+            .disk
+            .foreground_executor
+            .block_test(self.fs.metadata(&path));
+        let metadata = metadata.expect("can be asked").expect("the file is there");
+        let time = metadata.mtime.timestamp_for_user();
+        self.fs.set_next_mtime(time - Duration::from_nanos(100));
+    }
+
+    /// From now on this file or folder can be read and not written; `""` is the whole folder of
+    /// the notes. `None`: all can be written again.
+    pub(super) fn read_only(&self, name: Option<&str>) {
+        let folder = Path::new(path!("/notes"));
+        let path = name.map_or_else(|| folder.join("no such file"), |name| folder.join(name));
+        self.fs.set_read_only_path(&path);
+    }
+
+    /// While held, the program does not hear of what happens to the files.
+    pub(super) fn hold_news(&self, is_held: bool) {
+        if is_held {
+            self.fs.pause_events();
+        } else {
+            self.fs.unpause_events_and_flush();
+        }
+    }
+
+    /// No file is taken any more, though the database, which is elsewhere, still takes drafts.
+    pub(super) fn files_full(&self, is_full: bool) {
+        self.fs.set_full(is_full);
+    }
+}
+
+/// What the rows about notices and second views do and look at.
+impl App {
+    pub(super) fn seen(&mut self) -> Vec<Seen> {
+        let Some(running) = &mut self.running else {
+            return Vec::new();
+        };
+        let mut seen = Vec::new();
+        for window in running.cx.read(windows) {
+            let mut drawn = VisualTestContext::from_window(window.into(), &running.cx);
+            let mut shows = |selector| drawn.debug_bounds(selector).is_some();
+            let says_unsaved =
+                shows("suzuri-not-being-saved").then(|| shows("suzuri-answer-Show it"));
+            let speaks =
+                says_unsaved.is_some() || shows("suzuri-kept") || shows("suzuri-double-stroke");
+            let (pages, front) = window
+                .update(&mut running.cx, |window, _, cx| {
+                    let page = |editor: &Entity<Editor>, cx: &gpui::App| {
+                        (file_name(editor, cx), editor.read(cx).text(cx))
+                    };
+                    let mut pages = Vec::new();
+                    for workspace in window.workspaces() {
+                        for editor in workspace.read(cx).items_of_type::<Editor>(cx) {
+                            pages.push(page(&editor, cx));
+                        }
+                    }
+                    let front = window.workspace().read(cx).active_item_as::<Editor>(cx);
+                    (pages, front.map(|editor| page(&editor, cx)))
+                })
+                .expect("an open window");
+            seen.push(Seen {
+                pages,
+                front,
+                speaks,
+                says_unsaved,
+            });
+        }
+        seen
+    }
+
+    pub(super) fn front_note(&mut self) -> String {
+        self.front().update(|window, cx| {
+            let workspace = workspace_of(window, cx);
+            let item = workspace
+                .read(cx)
+                .active_item(cx)
+                .expect("a tab is in front");
+            file_name(item.as_ref(), cx)
+        })
+    }
+
+    /// Takes the tab in front away without closing its page, which this keeps.
+    pub(super) fn take_tab_away(&mut self) {
+        let item = self.front().update(|window, cx| {
+            let pane = workspace_of(window, cx).read(cx).active_pane().clone();
+            pane.update(cx, |pane, cx| {
+                let item = pane.active_item().expect("a tab is in front");
+                pane.remove_item(item.item_id(), false, false, window, cx);
+                item
+            })
+        });
+        self.held = Some(item);
+        self.settle();
+    }
+
+    pub(super) fn held_page(&self) -> Option<(String, String)> {
+        let cx = &self.running.as_ref()?.cx;
+        let item = self.held.as_ref()?;
+        cx.read(|cx| {
+            let editor = item.downcast::<Editor>()?;
+            Some((file_name(item.as_ref(), cx), editor.read(cx).text(cx)))
+        })
+    }
+
+    pub(super) fn put_tab_back(&mut self) {
+        let item = self.held.take().expect("a tab was taken away");
+        self.front().update(|window, cx| {
+            let pane = workspace_of(window, cx).read(cx).active_pane().clone();
+            pane.update(cx, |pane, cx| {
+                pane.add_item(item, true, true, None, window, cx);
+            });
+        });
+        self.settle();
+    }
+
+    /// Puts a view of the note in front to its right that takes no words.
+    pub(super) fn reading_beside(&mut self) {
+        self.front().update(|window, cx| {
+            let workspace = workspace_of(window, cx);
+            workspace.update(cx, |workspace, cx| {
+                let editor = workspace.active_item_as::<Editor>(cx).expect("a page");
+                let buffer = editor.read(cx).buffer().read(cx).as_singleton();
+                let buffer = buffer.expect("of one note");
+                let project = workspace.project().clone();
+                let reading = cx.new(|cx| {
+                    let mut editor = Editor::for_buffer(buffer, Some(project), window, cx);
+                    editor.set_read_only(true);
+                    editor
+                });
+                let right = workspace::SplitDirection::Right;
+                workspace.split_item(right, Box::new(reading), window, cx);
+            });
+        });
+        self.settle();
+    }
+
+    /// The paragraphs of this note that are noted as changed twice.
+    pub(super) fn noted_questions(&mut self, name: &str) -> Vec<String> {
+        let store = self.front().update(|_, cx| KeptVersions::store(cx));
+        let (store, fs) = store.expect("a store of kept versions");
+        let path = Path::new(NOTES).join(name);
+        let noted = self
+            .disk
+            .foreground_executor
+            .block_test(store.questions(fs.as_ref(), &path));
+        let open = noted.expect("the questions can be read").open;
+        open.into_iter().map(|question| question.theirs).collect()
+    }
 }

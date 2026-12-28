@@ -2,14 +2,14 @@
 //! the first thing that is wrong: where the text that a person looks at stood in every frame until
 //! the page came to rest, where it stood before the step, and what the frames took.
 
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
 use editor::{Bias, DisplayPoint, display_map::ToDisplayPoint as _, page_counts};
 use gpui::{Bounds, Pixels, px, size};
 use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _};
 
 use super::{Drawn, Find, Run, VSYNC, Widget, World};
-use crate::tests::any_note::{Seen, Stays};
+use crate::tests::any_note::{Kind, Seen, Stays, Step};
 
 /// A page that still asks for frames after so many does not come to rest.
 const RESTLESS: usize = 120;
@@ -19,6 +19,7 @@ const SAME: Pixels = px(1.);
 #[derive(Default)]
 pub(super) struct Watched {
     is_on: bool,
+    switching_views: bool,
     /// For each input of this step, each frame after it. A step such as leaving has a few inputs.
     inputs: Vec<Vec<Drawn>>,
     before: Option<Drawn>,
@@ -124,24 +125,30 @@ impl Drawn {
     }
 
     /// How far a page that was moved by so much had to be moved at the least, for the line of the
-    /// cursor to be whole on the screen.
-    fn had_to_move(&self, by: Pixels) -> Pixels {
+    /// cursor and, on F7, the instructions at the edge of the sheet to be whole on the screen.
+    fn had_to_move(&self, by: Pixels, hint_bottom: Option<Pixels>) -> Pixels {
         let map = &self.text.snapshot().display_snapshot;
         let line = self
             .text
             .height_of_row(self.cursor.to_display_point(map).row());
         let to_top = self.bounds.top() - (line.start - by);
-        let to_bottom = self.bounds.bottom() - (line.end - by);
+        let bottom = hint_bottom.map_or(line.end, |hint| hint.max(line.end));
+        let to_bottom = self.bounds.bottom() - (bottom - by);
         // A line that is higher than the screen shows its beginning.
         to_bottom.min(px(0.)).max(to_top)
     }
 
     /// Which of these lines stand elsewhere in the next frame, but for what it took to show the
     /// line of the cursor.
-    fn moved_lines(&self, lines: &[Anchor], next: &Drawn) -> Vec<String> {
+    fn moved_lines(
+        &self,
+        lines: &[Anchor],
+        next: &Drawn,
+        hint_bottom: Option<Pixels>,
+    ) -> Vec<String> {
         let moved = lines.iter().filter_map(|line| {
             let (was, is) = (self.row_top(*line), next.row_top(*line));
-            let least = next.had_to_move(is - was);
+            let least = next.had_to_move(is - was, hint_bottom);
             let words = self.words(*line);
             let beyond = (is - was) - (is - was).clamp(least.min(px(0.)), least.max(px(0.)));
             (beyond.abs() >= SAME)
@@ -198,6 +205,25 @@ fn changed_widgets(frames: &[Drawn]) -> usize {
     changed.iter().filter(is_in_both).count()
 }
 
+/// The first and last frames alone miss a block that takes two heights in turn.
+fn resized_twice(frames: &[Drawn]) -> Option<usize> {
+    let mut heights = BTreeMap::new();
+    for frame in frames {
+        for widget in &frame.widgets {
+            let at = (frame.editor, frame.edits, widget.start);
+            let (last, changed) = heights.entry(at).or_insert((widget, false));
+            if !last.is_as_high_as(widget) {
+                if *changed {
+                    return Some(widget.start);
+                }
+                *last = widget;
+                *changed = true;
+            }
+        }
+    }
+    None
+}
+
 impl World {
     /// Before the step.
     pub(super) fn watch(&mut self, run: &Run, step: usize) {
@@ -215,6 +241,7 @@ impl World {
         let seen = std::mem::take(&mut self.watched.seen);
         self.watched = Watched {
             is_on: true,
+            switching_views: run.steps[step] == Step::Reading,
             long_before: self.watched.before.take(),
             before,
             part_before,
@@ -224,9 +251,33 @@ impl World {
         page_counts::take();
     }
 
+    /// Include intermediate draws while waiting for the new view to settle.
+    pub(super) fn wait_frame(&mut self) -> usize {
+        let asked = self.desk.frame();
+        if self.watched.switching_views {
+            let frame = self.now();
+            self.watched.keep(frame.as_ref());
+        }
+        asked
+    }
+
     /// After the step, with nothing on its way any more.
     pub(super) fn has_watched(&mut self, run: &Run, step: usize) -> Result<(), Find> {
         let Some(stays) = run.watched.as_ref().and_then(|stays| stays.get(step)) else {
+            // The random runs do not collect a table, but they exercise
+            // the same rule as the recorded steps. Include nested editors.
+            let late: usize = page_counts::take()
+                .values()
+                .map(|counts| counts.new_heights)
+                .sum();
+            if late != 0 {
+                return Err(Find {
+                    kind: Kind::Jump,
+                    step,
+                    message: format!("{late} widget heights changed in layout"),
+                    moved: None,
+                });
+            }
             return Ok(());
         };
         let mut moved = std::mem::take(&mut self.watched.moved);
@@ -234,7 +285,7 @@ impl World {
             moved.clear();
         }
         let mut frames = self.watched.asked_frames;
-        while self.desk.frame() > 0 {
+        while self.wait_frame() > 0 {
             frames += 1;
             if frames > RESTLESS {
                 moved.push("the page does not come to rest".into());
@@ -247,6 +298,22 @@ impl World {
         if *stays != Stays::Glides {
             let inputs = &self.watched.inputs;
             moved.extend(inputs.iter().filter_map(|frames| moves_until_rest(frames)));
+        }
+        if self.watched.switching_views
+            && let Some(byte) = self
+                .watched
+                .inputs
+                .iter()
+                .find_map(|input| resized_twice(input))
+        {
+            return Err(Find {
+                kind: Kind::Jump,
+                step,
+                message: format!(
+                    "the widget at byte {byte} changed height twice while switching views"
+                ),
+                moved: None,
+            });
         }
         let before = match stays {
             Stays::LinesOfTheStepBefore => &self.watched.long_before,
@@ -267,12 +334,20 @@ impl World {
                     before.lines()
                 }
             };
+            let hint_bottom = if run.steps[step] == Step::Cover {
+                self.desk
+                    .cx
+                    .debug_bounds("sheet-hint")
+                    .map(|hint| hint.bottom())
+            } else {
+                None
+            };
             // Another cell can have the name on a page that had to scroll.
             has_to_scroll = lines.first().is_some_and(|line| {
                 let by = now.row_top(*line) - before.row_top(*line);
-                now.had_to_move(by).abs() >= SAME
+                now.had_to_move(by, hint_bottom).abs() >= SAME
             });
-            let lines = before.moved_lines(&lines, now);
+            let lines = before.moved_lines(&lines, now, hint_bottom);
             if let Some(first) = lines.first() {
                 let count = lines.len();
                 moved.push(format!(

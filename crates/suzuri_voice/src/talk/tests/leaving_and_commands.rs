@@ -150,6 +150,63 @@ fn coming_back_shows_what_stood_there() {
 }
 
 #[test]
+fn words_recognised_after_leaving_exclude_the_voice_and_split_commands() {
+    for (before, late, kept) in [
+        ("", "It is a cube.", ""),
+        ("Stop", "listening.", ""),
+        ("Be", "quiet.", ""),
+        ("Why?", "It is a cube.", "Why?"),
+        ("Why?", "And the plate?", "Why? And the plate?"),
+    ] {
+        for returned in [true, false] {
+            let mut script = asked_why();
+            script.sound(5);
+            script.on(Input::SpeechStarted);
+            if !before.is_empty() {
+                script.on(Input::SpeechStarted);
+                script.on(heard(before));
+            }
+            script.on(Input::NoteLeft);
+            if returned {
+                script.on(Input::NoteBack);
+            }
+            script.on(Input::InterruptedWords {
+                text: late.into(),
+                goes_on: false,
+            });
+            if !returned {
+                script.on(Input::NoteBack);
+            }
+            assert_eq!(
+                script.talk.not_sent.join(" "),
+                kept,
+                "{before} / {late}, returned {returned}"
+            );
+        }
+    }
+}
+
+#[test]
+fn both_halves_of_a_command_can_arrive_after_the_return() {
+    let mut script = Script::new();
+    script.on(Input::SpeechStarted);
+    script.on(Input::SpeechStarted);
+    script.on(Input::NoteLeft);
+    script.on(Input::NoteBack);
+    for text in ["Stop", "listening."] {
+        script.on(Input::InterruptedWords {
+            text: text.into(),
+            goes_on: false,
+        });
+    }
+    assert!(
+        script.talk.not_sent.is_empty(),
+        "{:?}",
+        script.talk.not_sent
+    );
+}
+
+#[test]
 fn leaving_in_the_middle_of_a_word() {
     let mut script = Script::new();
     script.on(Input::SpeechStarted);
@@ -159,12 +216,36 @@ fn leaving_in_the_middle_of_a_word() {
         script.on(Input::NoteLeft),
         ["microphone false", "show nothing"]
     );
-    assert_eq!(script.on(heard("is it cubed")), NOTHING);
+    assert_eq!(
+        script.on(Input::InterruptedWords {
+            text: "is it cubed".into(),
+            goes_on: false
+        }),
+        NOTHING
+    );
     assert_eq!(script.on(Input::SpeechStarted), NOTHING);
     assert_eq!(script.on(Input::NoteBack), ["microphone true"]);
+    assert_eq!(script.talk.not_sent.join(" "), "why is it cubed");
     assert_eq!(script.on(heard("is it cubed")), NOTHING);
     assert_eq!(script.talk.state(), State::Listening);
     assert_eq!(script.hear("now"), ["question: now", "ask 1: now"]);
+}
+
+#[test]
+fn leaving_keeps_only_the_new_words_of_a_longer_clip() {
+    let mut script = Script::new();
+    script.hear("Why is this?");
+    script.on(Input::SpeechStarted);
+    script.on(Input::SpeechStarted);
+    script.on(went_on("Why is this? And this?"));
+    for _ in 0..2 {
+        script.on(Input::NoteLeft);
+        assert_eq!(
+            script.on(Input::NoteBack),
+            ["microphone true", "question: Why is this?"]
+        );
+        assert_eq!(script.talk.not_sent, ["And this?"]);
+    }
 }
 
 #[test]

@@ -6,7 +6,7 @@ use crate::{
     beside,
     callout_block::{callout_parent, refocus_main_editor},
     cell_bars, cell_steps, copied_cells,
-    field_source::{self, Asks},
+    field_source::{self, Asks, Written},
     formulas::MathKey,
     found_piece::PieceFormulas,
     keys::{self, KeysAt},
@@ -82,7 +82,7 @@ pub(super) struct ActiveTableCell {
     pub(super) editor: Entity<Editor>,
     pub(super) source: field_source::FieldSource,
     pub(super) checked_at: usize,
-    /// The step that added this cell with Tab, and the cell the key was pressed in.
+    /// Undo of Tab or typing over a rectangle reopens the cell where it began.
     pub(super) came_from: Option<(text::TransactionId, Range<Anchor>)>,
     _subscriptions: Vec<Subscription>,
 }
@@ -590,15 +590,16 @@ fn copy_selected_table_cells(weak_editor: &WeakEntity<Editor>, cx: &mut App) -> 
 /// Empties every cell in the dragged rectangle, keeping the table's shape.
 /// Returns false when no cells are selected.
 pub(super) fn clear_selected_table_cells(weak_editor: &WeakEntity<Editor>, cx: &mut App) -> bool {
-    empty_cells(weak_editor, Asks::Control, cx).is_some()
+    replace_cells(weak_editor, None, cx).is_some()
 }
 
 // A refusal still takes the key. It must not delete at the note's cursor instead.
-fn empty_cells(
+fn replace_cells(
     weak_editor: &WeakEntity<Editor>,
-    asks: Asks,
+    text: Option<&str>,
     cx: &mut App,
-) -> Option<Result<text::TransactionId, field_source::Refusal>> {
+) -> Option<Result<Written, field_source::Refusal>> {
+    let asks = text.map_or(Asks::Control, |_| Asks::Field);
     weak_editor.upgrade()?.update(cx, |editor, cx| {
         let Some((grid_rows, columns, structure)) = selected_cells_in_table(editor, cx) else {
             // Reading can have taken the selection since a letter was typed.
@@ -610,22 +611,36 @@ fn empty_cells(
             return None;
         };
         let snapshot = editor.buffer().read(cx).snapshot(cx);
+        // Clearing and writing the first word are one step to undo.
+        let word = cell_bars::escape_new(text.unwrap_or_default().trim());
         let edits = grid_rows
             .flat_map(|grid_row| columns.clone().map(move |column| (grid_row, column)))
             .filter_map(|position| structure.cell_at(position))
             .filter(|range| !(range.start == Anchor::Min && range.end == Anchor::Min))
-            .map(|range| {
+            .enumerate()
+            .map(|(index, range)| {
                 let start = range.start.to_offset(&snapshot);
-                let bar = bar_before_empty_cell(&snapshot, start, "");
-                (start..range.end.to_offset(&snapshot), format!("{bar}  "))
+                let value = if index == 0 { word.as_str() } else { "" };
+                let bar = bar_before_empty_cell(&snapshot, start, value);
+                let range = start..range.end.to_offset(&snapshot);
+                (range, format!("{bar} {value} "))
+            })
+            .filter(|(range, value)| {
+                snapshot
+                    .bytes_in_range(range.clone())
+                    .flatten()
+                    .ne(value.as_bytes())
             })
             .collect::<Vec<_>>();
-        let cleared = cell_steps::change_note(editor, asks, cx, |note| note.replace(edits));
-        if cleared.is_ok() {
+        if edits.is_empty() && field_source::refusal(editor, asks, cx).is_none() {
+            return Some(Ok(Written::Already));
+        }
+        let written = cell_steps::change_note(editor, asks, cx, |note| note.replace(edits));
+        if written.is_ok() {
             copied_cells::keep_selection(editor, cx);
             cx.notify();
         }
-        Some(cleared)
+        Some(written.map(Written::Step))
     })
 }
 
@@ -706,12 +721,24 @@ pub(super) fn type_over_selected_cells(
             .cloned()
     });
     if let Some((first, text)) = first.zip(text.filter(|text| !text.is_empty())) {
-        let text = text.to_string();
+        let text = text.lines().collect::<Vec<_>>().join(" ");
         let weak_editor = cx.weak_entity();
         // Opening a cell needs the editor, which is taken here.
         window.defer(cx, move |window, cx| {
-            if let Some(Ok(_)) = empty_cells(&weak_editor, Asks::Field, cx) {
-                write_in_cell(&weak_editor, first, &text, window, cx);
+            let Some(Ok(written)) = replace_cells(&weak_editor, Some(&text), cx) else {
+                return;
+            };
+            table_arrows::enter(&weak_editor, first.clone(), false, window, cx);
+            if let Written::Step(step) = written {
+                weak_editor
+                    .update(cx, |editor, cx| {
+                        let cell = editor.addon_mut::<LivePreviewAddon>()?.open_cell_mut()?;
+                        cell.came_from = Some((step, first));
+                        let field = cell.editor.entity_id();
+                        cell_steps::remember(editor, step, Some(field), cx);
+                        Some(())
+                    })
+                    .log_err();
             }
         });
     }

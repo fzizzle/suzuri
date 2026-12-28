@@ -18,7 +18,7 @@ use fs::Fs as _;
 use gpui::{
     AnyEntity, FocusHandle, Modifiers, Subscription, Task, WeakEntity, Window, WindowVisibility,
 };
-use language::LanguageRegistry;
+use language::{Buffer, LanguageRegistry};
 use pretty_assertions::assert_eq;
 use project::Project;
 use task::SpawnInTerminal;
@@ -518,24 +518,121 @@ async fn test_a_note_that_is_renamed_keeps_its_talk(cx: &mut TestAppContext) {
     desk.has_ended();
 }
 
+impl Desk<'_> {
+    /// A note without a file.
+    async fn open_unsaved(&mut self) -> (Entity<Project>, Entity<Buffer>) {
+        let project = self.update_workspace(|workspace, _, _| workspace.project().clone());
+        let buffer = project
+            .update(self.cx, |project, cx| {
+                project.create_buffer(Some(language::markdown_lang()), false, cx)
+            })
+            .await
+            .expect("a note without a file");
+        self.note = self.update_workspace({
+            let (project, buffer) = (project.clone(), buffer.clone());
+            |workspace, window, cx| {
+                let note = cx.new(|cx| Editor::for_buffer(buffer, Some(project), window, cx));
+                workspace.add_item_to_active_pane(Box::new(note.clone()), None, true, window, cx);
+                note
+            }
+        });
+        (project, buffer)
+    }
+
+    /// The first note through a link in the folder, which gives it another copy of the text.
+    async fn open_link(&mut self) {
+        let target = path!("/notes/Cooling.md").into();
+        let files = &self.desk.file_system;
+        files.insert_symlink(path!("/notes/Twin.md"), target).await;
+        self.wait_a_moment();
+        let first = self.note.clone();
+        self.note = self.desk.open("Twin.md", self.cx).await;
+        let text = |note: &Entity<Editor>, cx: &App| note.read(cx).buffer().read(cx).as_singleton();
+        self.cx
+            .read(|cx| assert_ne!(text(&first, cx), text(&self.note, cx)));
+    }
+
+    fn keep_draft(&mut self, draft: &str) {
+        let note = self.note.clone();
+        self.desk.update_view(self.cx, |view, _, cx| {
+            view.keep_draft(&note, draft.into(), cx)
+        });
+    }
+}
+
+#[gpui::test]
+async fn test_a_draft_is_there_by_every_way_to_its_note(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx).await;
+    let first = desk.note.clone();
+    desk.keep_draft("Why");
+    desk.open_link().await;
+    assert_eq!(desk.draft(), "Why", "through a link");
+
+    let files = desk.desk.file_system.clone();
+    let (old, new) = (path!("/notes/Cooling.md"), path!("/notes/Plates.md"));
+    let renamed = files.rename(old.as_ref(), new.as_ref(), Default::default());
+    renamed.await.expect("it is renamed");
+    // A file that comes at once under the old name is the same note, put back by a sync.
+    desk.wait(3);
+    files.insert_file(old, b"It rains.\n".to_vec()).await;
+    desk.wait(1);
+    desk.note = desk.desk.open("Cooling.md", desk.cx).await;
+    assert_ne!(desk.note, first);
+    assert_eq!(desk.draft(), "", "another note has the old name");
+    desk.note = first;
+    assert_eq!(desk.draft(), "Why", "under the new name");
+    let removed = files.remove_file(new.as_ref(), Default::default());
+    removed.await.expect("it is deleted");
+    desk.wait(1);
+    assert_eq!(desk.draft(), "Why", "without its file");
+
+    desk.open_unsaved().await;
+    desk.keep_draft("How long");
+    desk.open_unsaved().await;
+    assert_eq!(desk.draft(), "", "neither of the two has a file");
+}
+
+#[gpui::test]
+async fn test_a_link_to_the_note_carries_the_talk(cx: &mut TestAppContext) {
+    let mut desk = Desk::first(cx).await;
+    let first = desk.note.clone();
+    desk.write("Why?");
+    desk.open_link().await;
+    let linked = desk.note.clone();
+    desk.write("How long?");
+    desk.press(NoticeAction::Agree);
+    let asked = desk.asked().into_iter().map(|(_, question)| question);
+    let asked = asked.collect::<String>();
+    assert!(
+        asked.contains("Why?") && asked.contains("How long?"),
+        "{asked}"
+    );
+    desk.answer("Very long.\n");
+
+    desk.note = desk.desk.open("Cooling.md", desk.cx).await;
+    assert_eq!(drawn_on(&mut desk), Some(first));
+    desk.write("Does it stop?");
+    desk.answer("No.\n");
+    desk.note = desk.desk.open("Twin.md", desk.cx).await;
+    assert_eq!(drawn_on(&mut desk), Some(linked));
+    assert_ne!(desk.talk_state(), AWAY);
+    desk.write("And then?");
+    desk.answer("Nothing.\n");
+    assert_eq!(desk.sessions(), 1);
+
+    // The next talk under either name goes on from this one.
+    let kept = questions(desk.stored("Cooling.md"));
+    assert_eq!(kept, ["Why? How long?", "Does it stop?", "And then?"]);
+    desk.ask_for(UserRequest::End);
+    desk.write("Really?");
+    desk.answer("Yes.\n");
+    assert_eq!(questions(desk.stored("Cooling.md")).len(), kept.len() + 1);
+}
+
 #[gpui::test]
 async fn test_a_note_saved_during_the_talk_is_kept_from_then_on(cx: &mut TestAppContext) {
     let mut desk = Desk::new(cx).await;
-    let project = desk.update_workspace(|workspace, _, _| workspace.project().clone());
-    let buffer = project
-        .update(desk.cx, |project, cx| {
-            project.create_buffer(Some(language::markdown_lang()), false, cx)
-        })
-        .await
-        .expect("a note without a file");
-    desk.note = desk.update_workspace({
-        let (project, buffer) = (project.clone(), buffer.clone());
-        |workspace, window, cx| {
-            let note = cx.new(|cx| Editor::for_buffer(buffer, Some(project), window, cx));
-            workspace.add_item_to_active_pane(Box::new(note.clone()), None, true, window, cx);
-            note
-        }
-    });
+    let (project, buffer) = desk.open_unsaved().await;
     desk.write("How long?");
     desk.answer("Very long.\n");
     let save = project.update(desk.cx, |project, cx| {
@@ -681,10 +778,10 @@ async fn test_a_download_finds_the_note_in_another_pane(cx: &mut TestAppContext)
 }
 
 #[derive(Clone, Default)]
-struct Call(Arc<AtomicBool>);
+pub(super) struct Call(Arc<AtomicBool>);
 
 impl Call {
-    fn set(&self, is_running: bool) {
+    pub(super) fn set(&self, is_running: bool) {
         self.0.store(is_running, Ordering::SeqCst);
     }
 }
@@ -805,7 +902,7 @@ impl AnyActiveCall for Calls {
 }
 
 impl Desk<'_> {
-    fn have_calls(&mut self) -> Call {
+    pub(super) fn have_calls(&mut self) -> Call {
         let call = Call::default();
         self.cx.update(|_, cx| {
             let calls = Calls {
@@ -1363,7 +1460,7 @@ async fn test_without_ai_nothing_is_open(cx: &mut TestAppContext) {
     assert_eq!(desk.devices().openings(), 1);
 }
 
-fn stand(desk: &mut Desk<'_>, open: bool) {
+pub(super) fn stand(desk: &mut Desk<'_>, open: bool) {
     use gpui::{IntoElement as _, Styled as _, div, px};
     use markdown_live_preview::{LayerElements, LayerOwner, PageLayer, set_page_layer};
     struct Stand;
@@ -1502,4 +1599,205 @@ async fn good_night_closes_the_microphone(cx: &mut TestAppContext) {
         markdown_live_preview::has_page_layer(note, markdown_live_preview::LayerOwner::Evening)
     }));
     assert!(desk.devices().are_closed());
+}
+
+mod review53 {
+    use super::*;
+    use markdown_live_preview::{LayerOwner, has_page_layer};
+    use pretty_assertions::assert_eq;
+    use std::path::Path;
+
+    #[gpui::test]
+    async fn link_retargeted(cx: &mut TestAppContext) {
+        let mut desk = Desk::first(cx).await;
+        let first = desk.note.clone();
+        desk.open_link().await;
+        let linked = desk.note.clone();
+        desk.keep_draft("Questions on cooling");
+        assert_eq!(desk.draft(), "Questions on cooling");
+        let fs = desk.desk.file_system.clone();
+        let link = path!("/notes/Twin.md");
+        fs.remove_file(link.as_ref(), Default::default())
+            .await
+            .unwrap();
+        desk.wait(3);
+        fs.insert_symlink(link, path!("/notes/Other.md").into())
+            .await;
+        desk.wait(3);
+        let other = desk.desk.open("Other.md", desk.cx).await;
+        desk.note = other.clone();
+        let under_other = desk.draft();
+        assert!(
+            under_other.is_empty(),
+            "Other got the draft {under_other:?}"
+        );
+        desk.note = first;
+        assert_eq!(desk.draft(), "Questions on cooling");
+
+        let text = linked.read_with(desk.cx, |editor, cx| {
+            editor.buffer().read(cx).as_singleton().unwrap()
+        });
+        text.update(desk.cx, |text, cx| text.reload(cx))
+            .await
+            .expect("the link is read again");
+        desk.note = linked;
+        assert!(desk.draft().is_empty());
+        desk.keep_draft("Questions on the other note");
+        desk.note = other;
+        assert_eq!(desk.draft(), "Questions on the other note");
+    }
+
+    #[cfg(unix)]
+    fn tree() -> TempDir {
+        use std::{fs, os::unix::fs::symlink};
+        let temp = std::env::var_os("RUNNER_TEMP")
+            .or_else(|| std::env::var_os("TMPDIR"))
+            .expect("test area");
+        let tree = tempfile::tempdir_in(temp).unwrap();
+        let dir = tree.path();
+        fs::create_dir(dir.join("notes")).unwrap();
+        fs::create_dir(dir.join("side")).unwrap();
+        let path = dir.join("notes/Rod.md");
+        fs::write(&path, NOTE).unwrap();
+        fs::write(dir.join("notes/Other.md"), "It rains.\n").unwrap();
+        symlink("Rod.md", dir.join("notes/Here.md")).unwrap();
+        symlink("../notes/Here.md", dir.join("side/Again.md")).unwrap();
+        symlink("notes", dir.join("linked")).unwrap();
+        tree
+    }
+
+    #[cfg(unix)]
+    async fn real_project(desk: &mut Desk<'_>, root: &Path) {
+        let project = Project::test(
+            project::RealFs::new(None, desk.cx.executor()),
+            [root],
+            desk.cx,
+        )
+        .await;
+        project.read_with(desk.cx, |project, _| {
+            project.languages().add(language::markdown_lang())
+        });
+        let projects = desk.projects();
+        let workspace = projects.update_in(desk.cx, |projects, window, cx| {
+            projects.test_add_workspace(project, window, cx)
+        });
+        desk.show_project(&workspace);
+        desk.desk.workspace = workspace;
+    }
+
+    #[cfg(unix)]
+    async fn privacy(cx: &mut TestAppContext, folder: &str, link: &str) {
+        use std::os::unix::fs::MetadataExt as _;
+        cx.executor().allow_parking();
+        let tree = tree();
+        let root = tree.path();
+        let mut desk = Desk::new(cx).await;
+        real_project(&mut desk, &root.join("notes")).await;
+        let path = root.join("notes/Rod.md");
+        desk.note = desk.desk.open(path.to_str().unwrap(), desk.cx).await;
+        desk.keep_draft("The bend");
+        let other = root.join(link);
+        let meta = |p: &Path| {
+            let m = std::fs::metadata(p).unwrap();
+            (m.dev(), m.ino())
+        };
+        assert_eq!(meta(&path), meta(&other));
+        let fs = project::RealFs::new(None, desk.cx.executor());
+        let (second, mut there) =
+            window_on_the_note(&mut desk, fs, &other, &root.join(folder)).await;
+        let draft = desk
+            .desk
+            .view
+            .read_with(&there, |view, cx| view.draft(&second, cx));
+        there.dispatch_action(suzuri_evening::GoodNight);
+        draw(&mut there);
+        assert!(second.read_with(&there, |note, _| has_page_layer(note, LayerOwner::Evening)));
+        let denied = desk
+            .cx
+            .read(|cx| crate::covers::no_help(&desk.note, cx).is_some());
+        desk.write("Why?");
+        desk.wait(2);
+        assert_eq!(
+            (draft.as_str(), denied, desk.questions()),
+            ("The bend", true, 0)
+        );
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn disk_folder(cx: &mut TestAppContext) {
+        privacy(cx, "linked", "linked/Rod.md").await;
+    }
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn disk_alone(cx: &mut TestAppContext) {
+        privacy(cx, "side/Again.md", "side/Again.md").await;
+    }
+    async fn window_on_the_note(
+        desk: &mut Desk<'_>,
+        fs: Arc<dyn fs::Fs>,
+        path: &Path,
+        root: &Path,
+    ) -> (Entity<Editor>, VisualTestContext) {
+        let project = Project::test(fs, [root], desk.cx).await;
+        project.read_with(desk.cx, |project, _| {
+            project.languages().add(language::markdown_lang())
+        });
+        let window = desk
+            .cx
+            .add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let mut there = VisualTestContext::from_window(window.into(), &desk.cx.cx);
+        let workspace = window
+            .read_with(&there, |root, _| root.workspace().clone())
+            .expect("the window is there");
+        let opened = workspace.update_in(&mut there, |workspace, window, cx| {
+            workspace.open_abs_path(path.into(), workspace::OpenOptions::default(), window, cx)
+        });
+        let note = opened.await.expect("it opens").downcast::<Editor>();
+        draw(&mut there);
+        (note.expect("in an editor"), there)
+    }
+
+    async fn check_night(
+        cx: &mut TestAppContext,
+        path: &str,
+        root: &str,
+        link: &str,
+        target: &str,
+    ) {
+        let mut desk = Desk::new(cx).await;
+        desk.desk
+            .file_system
+            .insert_symlink(link, target.into())
+            .await;
+        desk.wait(2);
+        let fs = desk.desk.file_system.clone();
+        let (other, mut there) =
+            window_on_the_note(&mut desk, fs, path.as_ref(), root.as_ref()).await;
+        there.dispatch_action(suzuri_evening::GoodNight);
+        draw(&mut there);
+        assert!(other.read_with(&there, |note, _| has_page_layer(note, LayerOwner::Evening)));
+        desk.write("Why?");
+        assert_eq!(desk.sessions(), 0);
+        assert_eq!(
+            desk.notice().as_deref(),
+            Some("No help under the Good Night sheet.")
+        );
+    }
+    #[gpui::test]
+    async fn night_linked_file(cx: &mut TestAppContext) {
+        let file = path!("/notes/ByLink.md");
+        check_night(cx, file, file, file, path!("/notes/Cooling.md")).await;
+    }
+    #[gpui::test]
+    async fn night_linked_folder(cx: &mut TestAppContext) {
+        check_night(
+            cx,
+            path!("/link/Cooling.md"),
+            path!("/link"),
+            path!("/link"),
+            path!("/notes"),
+        )
+        .await;
+    }
 }

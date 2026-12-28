@@ -784,19 +784,19 @@ fn with_mermaid_horizontal_scrollbar(
     // zoomed diagram can be scrolled. It only appears when the content
     // actually overflows, since the thumb isn't drawn when there's nothing to
     // scroll.
+    // SUZURI: It lies over the diagram's own margin and the padding of the box, and takes no room.
+    // Whether the diagram overflows is only known after the layout that needs its height.
     let scrollbars = Scrollbars::always_visible(ScrollAxes::Horizontal)
         .id(("mermaid-diagram-scrollbar", source_offset))
         .tracked_scroll_handle(scroll_handle)
-        .with_track_along(
-            ScrollAxes::Horizontal,
-            cx.theme().colors().editor_background,
-        )
         .notify_content();
 
     div()
         .w_full()
-        .custom_scrollbars(scrollbars, window, cx)
+        .pb(px(6.))
+        .mb(px(-6.))
         .child(body)
+        .custom_scrollbars(scrollbars, window, cx)
         .into_any_element()
 }
 

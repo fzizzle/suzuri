@@ -22,7 +22,7 @@ fn everything(script: &Script) -> Vec<Vec<Input>> {
         vec![Input::Tick],
         vec![Input::MicrophoneBack],
         vec![Input::LoudspeakerBack],
-        vec![Input::SpeechProgramRestarted],
+        vec![Input::SpeechProgramLost],
         vec![Input::SpeechReady],
         vec![Input::Partner(PartnerEvent::Ready)],
         vec![Input::Partner(PartnerEvent::Text {

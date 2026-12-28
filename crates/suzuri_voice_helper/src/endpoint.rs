@@ -103,6 +103,12 @@ impl Endpointer {
         self.speech >= samples(self.config.least_speech_ms)
     }
 
+    pub(crate) fn finish(&mut self) -> Option<Endpoint> {
+        let last = self.started.then(|| self.end());
+        self.forget();
+        last
+    }
+
     /// Drops the clip in progress. It gets no `Ended`.
     pub fn forget(&mut self) {
         self.wait_for_speech(0);

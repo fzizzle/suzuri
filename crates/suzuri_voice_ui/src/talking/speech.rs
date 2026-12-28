@@ -72,9 +72,10 @@ struct OpenSound {
 struct SpeechProgram {
     number: usize,
     helper: Helper,
-    /// How often it was told to forget what it heard.
+    /// How often it was told to finish what it heard.
     round: usize,
-    orders: UnboundedSender<Order>,
+    finishing: Option<Task<()>>,
+    players: UnboundedSender<Player>,
     _voice: Task<()>,
     _events: Task<()>,
 }
@@ -105,7 +106,7 @@ impl Speech {
         }
     }
 
-    pub(super) fn microphone_is_open(&self) -> bool {
+    pub(super) fn sound_is_open(&self) -> bool {
         self.sound.is_some()
     }
 
@@ -158,17 +159,7 @@ impl Speech {
         };
         // Both fail only when the other side has ended, which is told otherwise.
         open.new_sink.send(program.helper.microphone_sink()).ok();
-        let player = Order::PlayWith(open.sound.player());
-        program.orders.unbounded_send(player).ok();
-    }
-}
-
-impl SpeechProgram {
-    fn stop_hearing(&mut self) {
-        self.round += 1;
-        self.helper.stop_hearing();
-        // Fails only when the program has ended.
-        self.orders.unbounded_send(Order::ForgetHeard).ok();
+        program.players.unbounded_send(open.sound.player()).ok();
     }
 }
 
@@ -185,7 +176,17 @@ impl Talking {
                     self.view.update(cx, |view, cx| view.set_level(0., cx));
                 }
                 if let Some(program) = &mut speech.program {
-                    program.stop_hearing();
+                    program.round += 1;
+                    program.helper.finish_hearing();
+                    if program.finishing.is_none() {
+                        program.finishing = Some(cx.spawn(async move |this, cx| {
+                            cx.background_executor()
+                                .timer(Duration::from_secs(30))
+                                .await;
+                            this.update(cx, |this, cx| this.speech_has_stopped(cx))
+                                .log_err();
+                        }));
+                    }
                 }
             }
             Output::Listen(language) => {
@@ -323,9 +324,9 @@ impl Talking {
             return false;
         };
         let number = speech.number();
-        let (orders, received_orders) = unbounded();
+        let (players, received_players) = unbounded();
         let (others, mut received_others) = unbounded();
-        let voice = cx.background_spawn(hand_over(events, received_orders, others));
+        let voice = cx.background_spawn(hand_over(events, received_players, others));
         let events = cx.spawn(async move |this, cx| {
             while let Some((round, event)) = received_others.next().await {
                 let goes_on = this.update(cx, |this, cx| {
@@ -340,7 +341,8 @@ impl Talking {
             number,
             helper,
             round: 0,
-            orders,
+            finishing: None,
+            players,
             _voice: voice,
             _events: events,
         });
@@ -357,28 +359,33 @@ impl Talking {
         event: HelperEvent,
         cx: &mut Context<Self>,
     ) -> bool {
-        let round_now = |this: &Self| {
-            let speech = this.running.as_ref().map(|running| &running.speech);
-            let program = speech.and_then(|speech| speech.program.as_ref());
-            program
-                .filter(|program| program.number == number)
-                .map(|program| program.round)
-        };
-        let Some(round_now_is) = round_now(self) else {
+        let Some(running) = &mut self.running else {
             return false;
         };
+        let program = &mut running.speech.program;
+        let Some(program) = program.as_mut().filter(|program| program.number == number) else {
+            return false;
+        };
+        let current = round == program.round;
         match event {
-            HelperEvent::SpeechStarted if round == round_now_is => {
+            HelperEvent::SpeechStarted if current => {
                 self.handle(Input::SpeechStarted, cx);
+            }
+            HelperEvent::Heard { text, goes_on, .. } if !current => {
+                self.handle(Input::InterruptedWords { text, goes_on }, cx);
+            }
+            HelperEvent::HearingFinished => {
+                if current {
+                    program.finishing = None;
+                }
+                self.handle(Input::HearingFinished, cx);
             }
             HelperEvent::Heard {
                 text,
                 language,
                 goes_on,
-            } if round == round_now_is => {
-                if !text.is_empty()
-                    && let Some(running) = &mut self.running
-                {
+            } => {
+                if !text.is_empty() {
                     // Another program would begin in the language of before.
                     running.speech.language = language;
                 }
@@ -398,28 +405,22 @@ impl Talking {
                     // sentence shown, but not for as long as it takes to read. One
                     // sentence can be the fault of its words.
                     Component::Voice => {
-                        if let Some(running) = &mut self.running {
-                            running.speech.failures_of_voice += 1;
-                            if running.speech.failures_of_voice > 1 {
-                                self.handle(Input::Trouble(Trouble::NoVoice), cx);
-                            }
+                        running.speech.failures_of_voice += 1;
+                        if running.speech.failures_of_voice > 1 {
+                            self.handle(Input::Trouble(Trouble::NoVoice), cx);
                         }
                     }
                     Component::LanguageGuess => {}
                 }
             }
-            HelperEvent::Voice { .. } => {
-                if let Some(running) = &mut self.running {
-                    running.speech.failures_of_voice = 0;
-                }
-            }
+            HelperEvent::Voice { .. } => running.speech.failures_of_voice = 0,
             HelperEvent::Gone { before_ready } => self.speech_program_ended(before_ready, cx),
-            HelperEvent::Ready
-            | HelperEvent::SpeechStarted
-            | HelperEvent::Heard { .. }
-            | HelperEvent::Spoken { .. } => {}
+            HelperEvent::Ready | HelperEvent::SpeechStarted | HelperEvent::Spoken { .. } => {}
         }
-        round_now(self).is_some()
+        let speech = self.running.as_ref().map(|running| &running.speech);
+        speech
+            .and_then(|speech| speech.program.as_ref())
+            .is_some_and(|program| program.number == number)
     }
 
     fn speech_program_ended(&mut self, before_ready: bool, cx: &mut Context<Self>) {
@@ -434,15 +435,11 @@ impl Talking {
         if before_ready {
             self.speech_has_stopped(cx);
             self.look_for_damaged_files(cx);
-        } else if !is_first {
+        } else if !is_first || (speech.sound.is_some() && !self.start_speech_program(cx)) {
             self.speech_has_stopped(cx);
-        } else if speech.sound.is_some() {
-            // Without a microphone it can wait for the next one.
-            if self.start_speech_program(cx) {
-                self.handle(Input::SpeechProgramRestarted, cx);
-            } else {
-                self.speech_has_stopped(cx);
-            }
+        } else {
+            // With the microphone closed, the next program starts when it opens.
+            self.handle(Input::SpeechProgramLost, cx);
         }
     }
 
@@ -541,20 +538,18 @@ impl Talking {
     }
 }
 
-enum Order {
-    PlayWith(Player),
-    ForgetHeard,
-}
-
 /// Brings the voice from the speech program to the loudspeaker without the
 /// foreground thread, and hands everything else on with the round it is of.
 async fn hand_over(
     mut events: HelperEvents,
-    mut orders: UnboundedReceiver<Order>,
+    mut players: UnboundedReceiver<Player>,
     others: UnboundedSender<(usize, HelperEvent)>,
 ) {
     let mut player: Option<Player> = None;
     let mut round = 0;
+    let mut finished = 0;
+    // The listener can begin a new clip before the recogniser answers an old one.
+    let mut clips = VecDeque::new();
     let mut has_voice_failed = false;
     let mut hand_over_one = |event, player: &Option<Player>, round| match (event, player) {
         (
@@ -590,30 +585,33 @@ async fn hand_over(
         }
     };
     loop {
-        // The orders come first, as they were given before what they are about.
-        select_biased! {
-            order = orders.select_next_some() => match order {
-                Order::PlayWith(new) => player = Some(new),
-                Order::ForgetHeard => {
-                    round += 1;
-                    // The program sends nothing more of it, but these were sent.
-                    while let Ok(event) = events.try_recv() {
-                        let is_of_before = matches!(
-                            event,
-                            HelperEvent::SpeechStarted | HelperEvent::Heard { .. }
-                        );
-                        if !is_of_before {
-                            hand_over_one(event, &player, round);
-                        }
-                    }
-                }
+        let event = select_biased! {
+            new = players.select_next_some() => {
+                player = Some(new);
+                continue;
             },
-            event = events.next() => match event {
-                Some(event) => hand_over_one(event, &player, round),
-                None => return,
-            },
-            // The events can also end above, among those of before.
+            event = events.next() => event,
             complete => return,
+        };
+        let Some(event) = event else { return };
+        match event {
+            HelperEvent::HearingFinished => round += 1,
+            HelperEvent::Heard { .. } => {
+                if let Some(started) = clips.pop_front() {
+                    hand_over_one(event, &player, started);
+                }
+            }
+            _ => {
+                if matches!(event, HelperEvent::SpeechStarted) {
+                    clips.push_back(round);
+                }
+                hand_over_one(event, &player, round);
+            }
+        }
+        let through = clips.front().copied().unwrap_or(round);
+        while through > finished {
+            finished += 1;
+            hand_over_one(HelperEvent::HearingFinished, &player, finished);
         }
     }
 }
@@ -634,52 +632,43 @@ mod tests {
 
     use super::*;
 
-    /// Started again after a pause, the talk waits for the words of every clip that
-    /// began, and those of a forgotten one never come.
     #[gpui::test]
-    async fn test_what_was_sent_before_it_was_forgotten_is_dropped() {
+    async fn a_pause_separates_old_speech_from_new_even_when_the_program_ends() {
         let (events, received_events) = unbounded();
-        let (orders, received_orders) = unbounded();
-        let (others, mut received_others) = unbounded();
-        let failed = HelperEvent::Failed {
-            component: Component::Voice,
-            message: String::new(),
-        };
-        for event in [HelperEvent::SpeechStarted, failed.clone()] {
-            events.unbounded_send(event).expect("it is listened to");
-        }
-        orders
-            .unbounded_send(Order::ForgetHeard)
-            .expect("it is listened to");
-        let work = hand_over(received_events, received_orders, others);
-        let afterwards = async {
-            assert_eq!(received_others.next().await, Some((1, failed)));
-            events
-                .unbounded_send(HelperEvent::SpeechStarted)
-                .expect("it is listened to");
-            let started = Some((1, HelperEvent::SpeechStarted));
-            assert_eq!(received_others.next().await, started);
-            drop(events);
-        };
-        futures::join!(work, afterwards);
-    }
-
-    #[gpui::test]
-    async fn test_a_program_that_ends_at_a_pause_is_let_go_of() {
-        let (events, received_events) = unbounded();
-        let (orders, received_orders) = unbounded();
+        let (_players, received_players) = unbounded();
         let (others, mut received_others) = unbounded();
         let gone = HelperEvent::Gone {
             before_ready: false,
         };
-        events
-            .unbounded_send(gone.clone())
-            .expect("it is listened to");
-        orders
-            .unbounded_send(Order::ForgetHeard)
-            .expect("it is listened to");
-        drop((events, orders));
-        hand_over(received_events, received_orders, others).await;
+        let heard = HelperEvent::Heard {
+            text: "Why?".into(),
+            language: Language::English,
+            goes_on: false,
+        };
+        for event in [
+            HelperEvent::SpeechStarted,
+            HelperEvent::HearingFinished,
+            HelperEvent::SpeechStarted,
+            heard.clone(),
+            gone.clone(),
+        ] {
+            events.unbounded_send(event).expect("it is listened to");
+        }
+        drop(events);
+        hand_over(received_events, received_players, others).await;
+        assert_eq!(
+            received_others.next().await,
+            Some((0, HelperEvent::SpeechStarted))
+        );
+        assert_eq!(
+            received_others.next().await,
+            Some((1, HelperEvent::SpeechStarted))
+        );
+        assert_eq!(received_others.next().await, Some((0, heard)));
+        assert_eq!(
+            received_others.next().await,
+            Some((1, HelperEvent::HearingFinished))
+        );
         assert_eq!(received_others.next().await, Some((1, gone)));
         assert_eq!(received_others.next().await, None);
     }

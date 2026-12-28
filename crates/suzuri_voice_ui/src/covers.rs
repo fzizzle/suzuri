@@ -6,15 +6,13 @@ use std::ops::Range;
 use editor::Editor;
 use gpui::{App, Context, Entity, EntityId};
 use markdown_live_preview::{
-    covered_from, is_partly_off_page, is_wholly_off_page, note_editors, note_path,
+    covered_from, is_partly_off_page, is_same_note, is_wholly_off_page, note_editors,
     ranges_kept_from_view, sheet_is_laid,
 };
 use multi_buffer::{MultiBufferRow, ToPoint as _};
 use suzuri_study::outgoing::{self, Change};
 use suzuri_voice::context::Rows;
 use text::Point;
-
-use crate::follow::is_same_note;
 
 /// What stands in place of a covered line, so that its number still has a meaning.
 const COVERED: &str = "[Covered]";
@@ -34,13 +32,11 @@ pub(crate) fn no_help(note: &Entity<Editor>, cx: &App) -> Option<NoHelp> {
         return Some(NoHelp::Exam);
     }
     let editors = note_editors(cx);
-    let is_dark = |other: &Entity<Editor>| {
-        (other == note || is_same_note(other, note, cx)) && is_wholly_off_page(other.read(cx))
-    };
-    if is_dark(note) || editors.iter().any(is_dark) {
+    let own = note.read(cx);
+    let is_dark = |other: &Editor| is_wholly_off_page(other) && is_same_note(other, own, cx);
+    if is_dark(own) || editors.iter().any(|other| is_dark(other.read(cx))) {
         return Some(NoHelp::GoodNight);
     }
-    let own = note.read(cx);
     editors
         .iter()
         .filter(|other| *other != note)
@@ -60,20 +56,12 @@ fn relation(note: &Editor, other: &Entity<Editor>, cx: &App) -> Option<Relation>
     if !sheet_is_laid(other) && !is_partly_off_page(other) {
         return None;
     }
-    let own_buffer = note.buffer().read(cx).as_singleton()?;
-    let buffer = other.buffer().read(cx).as_singleton()?;
-    if buffer == own_buffer {
-        return Some(Relation::SameWords);
-    }
-    let path = |editor: &Editor| {
-        let buffer = editor.buffer().read(cx).as_singleton()?;
-        let path = buffer.read(cx).file()?.as_local()?.abs_path(cx);
-        Some(note_path(&path, editor.project(), cx))
-    };
-    if path(note)? != path(other)? {
+    if !is_same_note(note, other, cx) {
         return None;
     }
-    let has_same_words = own_buffer.read(cx).text() == buffer.read(cx).text();
+    let buffer = |editor: &Editor| editor.buffer().read(cx).as_singleton();
+    let (own, theirs) = buffer(note).zip(buffer(other))?;
+    let has_same_words = own == theirs || own.read(cx).text() == theirs.read(cx).text();
     Some(if has_same_words {
         Relation::SameWords
     } else {
