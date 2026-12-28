@@ -246,8 +246,11 @@ pub(super) fn resolve_property_value_span(
     address: &PropertyAddress,
 ) -> Option<(Range<MultiBufferOffset>, String)> {
     let row = resolve_property(snapshot, range, address)?;
-    let FrontmatterValue::Scalar(words) = row.value else {
-        return None;
+    let words = match row.value {
+        FrontmatterValue::Scalar(words) => words,
+        // Typing in an empty value can turn it into a flag during this visit.
+        FrontmatterValue::Flag(flag) => flag.to_string(),
+        _ => return None,
     };
     let span = row.value_span;
     Some((
@@ -285,18 +288,34 @@ fn written_value(original: &str, text: &str) -> String {
     if !quoted && text.is_empty() {
         return String::new();
     }
-    if matches!(old, "true" | "false")
-        || [old, text]
-            .iter()
-            .all(|word| word.parse::<serde_yaml::Number>().is_ok())
+    let same_kind = |is: fn(&str) -> bool| is(text) && (old.is_empty() || is(old));
+    if same_kind(|s| s.parse::<serde_yaml::Number>().is_ok())
+        || same_kind(|s| matches!(s, "true" | "false" | "True" | "False" | "TRUE" | "FALSE"))
+        || same_kind(|s| {
+            s.parse::<chrono::NaiveDate>().is_ok()
+                || chrono::DateTime::parse_from_rfc3339(s).is_ok()
+                || chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S%.f").is_ok()
+        })
     {
         return format!(" {text}");
     }
-    let quoted = serde_yaml::to_string(text)
-        .ok()
-        .filter(|value| !value.trim_end().contains([':', '\n', '\r']))
-        .unwrap_or_else(|| serde_json::Value::String(text.into()).to_string());
-    format!(" {}", quoted.trim_end())
+    if old.starts_with('\'') && !text.chars().any(char::is_control) {
+        return format!(" '{}'", text.replace('\'', "''"));
+    }
+    // A bare word must be text under both YAML schemas. Non-letter starts
+    // include timestamps, octal, binary and numbers with separators in 1.1.
+    if !quoted
+        && text.starts_with(char::is_alphabetic)
+        && !text.contains(':')
+        && !matches!(
+            text.to_ascii_lowercase().as_str(),
+            "y" | "n" | "yes" | "no" | "on" | "off"
+        )
+        && serde_yaml::to_string(text).is_ok_and(|plain| plain.trim_end() == text)
+    {
+        return format!(" {text}");
+    }
+    format!(" {}", serde_json::Value::String(text.into()))
 }
 
 fn set_property_value(
@@ -494,7 +513,8 @@ pub(super) fn write_active_value(
     let snapshot = buffer.read(cx).snapshot(cx);
     let span = active.source.offsets(&snapshot);
     let field = active.editor.read(cx).text(cx).replace('\n', " ");
-    let text = field.trim();
+    let (start, mut source) = card_source(&snapshot, &active.frontmatter_range).unwrap_or_default();
+    let block = card_block(&source).filter(|block| !block.toml);
     let replacement = match &active.target {
         PropertyEditTarget::Value { key } => {
             match active.value(&snapshot, key) {
@@ -508,15 +528,13 @@ pub(super) fn write_active_value(
             written_value(&active.source.original, &field)
         }
         PropertyEditTarget::NewKey => {
-            let key = field_source::name(text);
+            let key = field_source::name(&field);
             if field_source::new_key(&active.source.text) == Some(key.as_str()) {
                 return Ok(field_source::Written::Already);
             }
-            let (start, source) =
-                card_source(&snapshot, &active.frontmatter_range).unwrap_or_default();
-            if !card_block(&source)
-                .is_some_and(|block| !block.toml && start + block.body.end == span.end.0)
-            {
+            if !block.as_ref().is_some_and(|block| {
+                start + block.body.start <= span.start.0 && start + block.body.end == span.end.0
+            }) {
                 blocked = Some(field_source::Refusal::Changed);
             }
             if key.is_empty()
@@ -537,6 +555,17 @@ pub(super) fn write_active_value(
             }
         }
     };
+    if blocked.is_none()
+        && let Some(block) = block
+    {
+        let readable = |s: &str| serde_yaml::from_str::<serde_yaml::Value>(s).is_ok();
+        if readable(&source[block.body]) {
+            source.replace_range(span.start.0 - start..span.end.0 - start, &replacement);
+            if !card_block(&source).is_some_and(|after| readable(&source[after.body])) {
+                blocked = Some(field_source::Refusal::InvalidProperties);
+            }
+        }
+    }
     active.source.write(buffer, span, replacement, blocked, cx)
 }
 

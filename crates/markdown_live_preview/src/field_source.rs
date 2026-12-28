@@ -35,6 +35,7 @@ pub(super) enum Refusal {
     Locked,
     Covered,
     Changed,
+    InvalidProperties,
 }
 
 pub(super) fn refusal(editor: &Editor, asks: Asks, cx: &App) -> Option<Refusal> {
@@ -222,6 +223,7 @@ pub(super) fn explain(editor: &Editor, why: Refusal, cx: &mut Context<Editor>) {
         Refusal::Locked => "This note is locked.",
         Refusal::Covered => "Not while part of the note is covered.",
         Refusal::Changed => "The note has changed.",
+        Refusal::InvalidProperties => "The properties would no longer be readable.",
     };
     say(editor, Some(words.into()), false, cx);
 }
@@ -273,6 +275,9 @@ fn write(editor: &mut Editor, cx: &mut Context<Editor>) -> Result<Written, Refus
                 }
                 Refusal::Covered => {
                     "Part of this note is covered. The words in the open field are not in it yet."
+                }
+                Refusal::InvalidProperties => {
+                    "This would make the properties unreadable. Your words are still in the field. Change them or press Escape."
                 }
                 Refusal::Changed => {
                     "This place was changed somewhere else. Your words are still in the open field. Copy them, or press Escape to give them up."
