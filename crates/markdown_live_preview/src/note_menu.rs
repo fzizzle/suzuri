@@ -216,13 +216,10 @@ fn build_at(
         _ if is_drawn && !is_widget => Some(place..place),
         _ => None,
     }
-    .filter(|_| !is_body && !is_read)
-    .map(|range| {
-        (
-            range.clone(),
-            snapshot.text_for_range(range).collect::<String>(),
-        )
-    });
+    .filter(|_| !is_body && !is_read);
+    let text = at
+        .clone()
+        .map(|range| snapshot.text_for_range(range).collect::<String>());
     let place = match thing {
         Thing::Widget(start) => start,
         _ if is_drawn => place,
@@ -241,7 +238,7 @@ fn build_at(
     let focus_handle = editor.focus_handle(cx);
     let menu = ContextMenu::build(window, cx, move |menu, _, _| {
         let menu = menu.context(focus_handle.clone());
-        let menu = match at {
+        let menu = match at.zip(text) {
             Some((range, text)) => {
                 let place = range.start..range.start;
                 let cut = act_on(range, Box::new(Cut), &weak_editor, &focus_handle);
