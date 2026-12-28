@@ -2,7 +2,6 @@
 
 mod morning;
 mod paper;
-mod room;
 
 #[cfg(test)]
 mod tests;
@@ -195,11 +194,12 @@ impl Evening {
             }
             input
         });
-        let original_scroll = note.update(cx, |note, cx| note.scroll_position(cx));
-        let paper = Rc::new(Paper::new(&note, line, original_scroll));
         let words_before = note.update(cx, |note, _| morning::resting(note));
-        note.update(cx, |editor, cx| {
-            set_page_layer(editor, LayerOwner::Evening, Some(paper.clone()), cx);
+        let room = words_before.as_ref().map(|words| words.room.clone());
+        let paper = Rc::new(Paper::new(&note, line, room.unwrap_or_default()));
+        note.update(cx, |note, cx| {
+            paper.hold_page(note, window, cx);
+            set_page_layer(note, LayerOwner::Evening, Some(paper.clone()), cx);
         });
         let id = window.window_handle();
         let this = cx.weak_entity();
@@ -488,15 +488,17 @@ impl ModalView for Evening {
                 && !self.words.is_empty()
                 && let Some(line) = self.paper.line()
             {
-                morning::rest(note, line.range.start, window, cx);
+                morning::rest(note, line.range.start, self.paper.room.clone(), window, cx);
                 return;
             }
             if !is_said {
-                self.paper.put_page_back(note, window, cx);
+                note.show_no_longer::<Self>(cx);
             }
-            room::give_back(note, cx);
             // What was there before is there again.
             let before = self.words_before.take().filter(|_| !is_said);
+            if before.is_none() {
+                self.paper.room.close(note, cx);
+            }
             morning::put_back(note, before, cx);
         });
         DismissDecision::Dismiss(true)

@@ -14,8 +14,24 @@ use crate::{
 };
 
 pub(crate) struct Hold {
-    pub(crate) text: Anchor,
+    text: Anchor,
     goal: Goal,
+    also: Option<Also>,
+}
+
+/// What has to be in sight as well, for as long as its owner asks for it. The page moves from the
+/// goal by what that takes, and goes back to the goal without it.
+struct Also {
+    owner: TypeId,
+    text: Anchor,
+    measure: Measure,
+}
+
+impl Hold {
+    /// Around this the heights have to be right.
+    pub(crate) fn destination(&self) -> Anchor {
+        self.also.as_ref().map_or(self.text, |also| also.text)
+    }
 }
 
 /// Geometry for the current layout. All vertical positions are visual rows
@@ -60,12 +76,15 @@ enum Goal {
     Measured(TypeId, Measure),
     /// Text is coming in from elsewhere. Keep the line relative to the page.
     Incoming(ScrollOffset),
-    /// The bars above a note can come and go.
-    Window(Pixels),
+    /// At this height in the window, as the bars above a note can come and go. `None` is the very
+    /// top of the note.
+    Window(Option<Pixels>),
+    /// So many lines under the top of the page.
+    Page(ScrollOffset),
+    /// The row of the text so many lines under the top.
+    Row(ScrollOffset),
     /// Leave room to read the section under a heading.
     Heading,
-    /// Returning to writing can also require the cursor line to fit.
-    Page { y: Pixels, cursor: Option<Anchor> },
     /// Remember the last page for the next change of height, until an edit or scroll.
     Inside {
         y: Pixels,
@@ -148,7 +167,7 @@ impl Editor {
 
     /// Keeps the text at `y` in the window, clear of the bars above the editor.
     pub fn scroll_text_to_window_y(&mut self, text: Anchor, y: Pixels, cx: &mut Context<Self>) {
-        self.hold(text, Goal::Window(y), cx);
+        self.hold(text, Goal::Window(Some(y)), cx);
     }
 
     pub fn show_heading(&mut self, text: Anchor, cx: &mut Context<Self>) {
@@ -175,9 +194,78 @@ impl Editor {
         show_cursor: bool,
         cx: &mut Context<Self>,
     ) {
-        let (text, y) = place.unwrap_or((Anchor::Min, Pixels::ZERO));
-        let cursor = show_cursor.then(|| self.selections.newest_anchor().head());
-        self.hold(text, Goal::Page { y, cursor }, cx);
+        let (text, y) = place.map_or((Anchor::Min, None), |(text, y)| (text, Some(y)));
+        self.hold(text, Goal::Window(y), cx);
+        if show_cursor {
+            let cursor = self.selections.newest_anchor().head();
+            self.also_show::<Self>(cursor, cx, move |editor, page, cx| {
+                if !cursor.is_valid(page.map.buffer_snapshot()) {
+                    return Some(page.scrolled);
+                }
+                let line =
+                    editor.text_span(cursor, None, page.map, page.line_height, page.window, cx);
+                let height = page.lines(page.bounds.size.height);
+                Some(fit(page.scrolled, line, 0., height))
+            });
+        }
+    }
+
+    /// Keeps `line` where it is now, or the page if that is not in sight. A place where the page is
+    /// held already stays the goal, unless it depends on where the page is.
+    pub fn hold_here(&mut self, line: Anchor, window: &Window, cx: &mut Context<Self>) {
+        let hold = self.scroll_manager.hold.as_ref();
+        if hold.is_some_and(|hold| {
+            let is_relative = matches!(
+                hold.goal,
+                Goal::Inside { .. } | Goal::Measured(..) | Goal::Heading
+            );
+            hold.also.is_none() && !is_relative
+        }) {
+            return;
+        }
+        // As the page is now, which may not have been drawn yet.
+        let map = self.display_snapshot(cx);
+        let scroll = self.scroll_manager.native_anchor(&map, cx);
+        let scrolled = map.visual_y_for_row(self.scroll_position(cx).y);
+        let height = self.style(cx).text.line_height_in_pixels(window.rem_size());
+        let below = self.text_span(line, None, &map, height, window, cx).start - scrolled;
+        let is_seen = below >= 0. && below < self.visible_line_count().unwrap_or_default();
+        if is_seen {
+            self.hold(line, Goal::Page(below), cx);
+        } else {
+            let lines = -scroll.offset.y;
+            self.hold(scroll.anchor, Goal::Row(lines), cx);
+        }
+    }
+
+    /// Has the page show something as well, beside what it holds. `measure` starts from there, and
+    /// ends the hold with `None`: the page then stands where it is.
+    pub fn also_show<T: 'static>(
+        &mut self,
+        text: Anchor,
+        cx: &mut Context<Self>,
+        measure: impl Fn(&Editor, &MeasuredPage, &mut Context<Self>) -> Option<f64> + 'static,
+    ) {
+        if let Some(hold) = &mut self.scroll_manager.hold {
+            hold.also = Some(Also {
+                owner: TypeId::of::<T>(),
+                text,
+                measure: Box::new(measure),
+            });
+            cx.notify();
+        }
+    }
+
+    /// The page goes back to where it was, unless it was moved since.
+    pub fn show_no_longer<T: 'static>(&mut self, cx: &mut Context<Self>) {
+        if let Some(hold) = &mut self.scroll_manager.hold
+            && hold
+                .also
+                .take_if(|also| also.owner == TypeId::of::<T>())
+                .is_some()
+        {
+            cx.notify();
+        }
     }
 
     /// Remember a line drawn by a body. This never requests a scroll or another frame.
@@ -227,6 +315,7 @@ impl Editor {
                     body,
                     rows,
                 },
+                also: None,
             });
         }
     }
@@ -275,7 +364,11 @@ impl Editor {
         #[cfg(any(test, feature = "test-support"))]
         crate::page_counts::asked_to_scroll(cx.entity_id());
         self.scroll_manager.autoscroll_request = None;
-        self.scroll_manager.hold = Some(Hold { text, goal });
+        self.scroll_manager.hold = Some(Hold {
+            text,
+            goal,
+            also: None,
+        });
         cx.notify();
     }
 
@@ -355,19 +448,22 @@ impl Editor {
         };
         let text = hold.text;
         let mut position = self.scroll_manager.scroll_position(map, cx);
+        let page_at = |row| MeasuredPage {
+            map,
+            window,
+            bounds,
+            line_height,
+            scrolled: map.visual_y_for_row(row),
+        };
         let y = match hold.goal {
             Goal::Inside { ref rows, .. } if *rows == map.rows_id() => position.y,
+            Goal::Window(None) => 0.,
             Goal::Measured(_, ref measure) => {
-                let page = MeasuredPage {
-                    map,
-                    window,
-                    bounds,
-                    line_height,
-                    scrolled: map.visual_y_for_row(position.y),
-                };
-                map.row_for_visual_y(measure(self, &page, cx)?.max(0.))
+                let to = measure(self, &page_at(position.y), cx)?;
+                map.row_for_visual_y(to.max(0.))
             }
-            Goal::Opened {
+            Goal::Row(lines)
+            | Goal::Opened {
                 lines,
                 is_row: true,
             } => {
@@ -396,8 +492,11 @@ impl Editor {
                         .start
                 };
                 let below = match *goal {
-                    Goal::Measured(..) => unreachable!(),
-                    Goal::Incoming(lines) | Goal::Opened { lines, .. } => lines,
+                    Goal::Measured(..) | Goal::Window(None) => unreachable!(),
+                    Goal::Incoming(lines)
+                    | Goal::Page(lines)
+                    | Goal::Row(lines)
+                    | Goal::Opened { lines, .. } => lines,
                     Goal::Heading => {
                         let y = bounds.top()
                             + line_height * (top - map.visual_y_for_row(position.y)) as f32;
@@ -405,28 +504,21 @@ impl Editor {
                             (Self::heading_y(y, bounds, line_height) - bounds.top()) / line_height,
                         )
                     }
-                    Goal::Window(y) | Goal::Page { y, .. } | Goal::Inside { y, .. } => {
+                    Goal::Window(Some(y)) | Goal::Inside { y, .. } => {
                         f64::from((y - bounds.top()) / line_height)
                     }
                 };
-                let mut start = if text == Anchor::Min && matches!(goal, Goal::Page { .. }) {
-                    0.
-                } else {
-                    (top - below).max(0.)
-                };
-                if let Goal::Page {
-                    cursor: Some(cursor),
-                    ..
-                } = *goal
-                    && cursor.is_valid(map.buffer_snapshot())
-                {
-                    let span = self.text_span(cursor, None, map, line_height, window, cx);
-                    start = fit(start, span, 0., f64::from(bounds.size.height / line_height));
-                }
-                map.row_for_visual_y(start.max(0.))
+                map.row_for_visual_y((top - below).max(0.))
             }
         };
-        let y = y.min(max_scroll_top);
+        let mut y = y.min(max_scroll_top);
+        if let Some(also) = &hold.also {
+            let page = page_at(y);
+            let to = (also.measure)(self, &page, cx)?;
+            if to != page.scrolled {
+                y = map.row_for_visual_y(to.max(0.)).min(max_scroll_top);
+            }
+        }
         self.expect_bounds_change = None;
         let moved =
             if position.y == y || (y > 0. && y < max_scroll_top && (position.y - y).abs() < 1e-3) {

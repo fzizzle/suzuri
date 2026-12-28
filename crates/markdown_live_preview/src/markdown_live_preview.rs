@@ -105,6 +105,7 @@ pub use reading::{
     MeantBy, RowMeant, choose_row, chosen_row, is_page_on_its_way, let_go_of_row, row_meant,
     uncover, was_pressed_when_chosen,
 };
+pub use room::LentRoom;
 pub use sections::without_block_ids;
 pub use sheet::{
     CoveredFormula, came_from_elsewhere, cover_below, covered_formula, covered_from,
@@ -1362,6 +1363,7 @@ pub mod question_text {
     };
 }
 pub mod reading;
+mod room;
 mod sections;
 mod sheet;
 mod spaces;

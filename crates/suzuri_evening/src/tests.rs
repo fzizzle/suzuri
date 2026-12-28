@@ -1371,14 +1371,24 @@ async fn the_page_is_where_it_was_after_words_at_its_foot(cx: &mut TestAppContex
     let scrolled =
         |cx: &mut VisualTestContext| desk.note.update(cx, |note, cx| note.scroll_position(cx).y);
     let before = scrolled(cx);
-    cx.dispatch_action(GoodNight);
-    frames(cx);
-    cx.simulate_input(&"Check each reading. ".repeat(20));
-    frames(cx);
-    assert!(scrolled(cx) > before);
-    cx.simulate_keystrokes("escape");
-    frames(cx);
-    assert_eq!(scrolled(cx), before);
+    // Where the reader takes the page meanwhile, it stays.
+    for taken_to in [None, Some(before + 9.)] {
+        cx.dispatch_action(GoodNight);
+        frames(cx);
+        cx.simulate_input(&"Check each reading. ".repeat(20));
+        frames(cx);
+        assert!(scrolled(cx) > before);
+        if let Some(y) = taken_to {
+            desk.note.update_in(cx, |note, window, cx| {
+                note.set_scroll_position(gpui::point(0., y), window, cx);
+            });
+            cx.simulate_input("And again.");
+            frames(cx);
+        }
+        cx.simulate_keystrokes("escape");
+        frames(cx);
+        assert_eq!(scrolled(cx), taken_to.unwrap_or(before));
+    }
 }
 
 #[gpui::test]

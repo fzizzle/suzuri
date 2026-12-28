@@ -9,7 +9,7 @@ use std::{
 };
 
 use chrono::{DateTime, Local, TimeDelta, Timelike as _};
-use editor::{Addon, Editor, EditorEvent, TextOverlayContext, display_map::ToDisplayPoint as _};
+use editor::{Addon, Editor, EditorEvent, TextOverlayContext};
 use gpui::{
     AnyElement, App, Bounds, BoxShadow, ContentMask, Context, Corners, DispatchPhase, Entity,
     Focusable as _, IntoElement as _, MouseDownEvent, ParentElement as _, Pixels, Point,
@@ -17,21 +17,20 @@ use gpui::{
     px,
 };
 use markdown_live_preview::{
-    LayerElements, LayerOwner, PageLayer, book_step, evening_line_at, evening_line_bounds,
-    hint_words, is_partly_off_page, set_page_layer, text_font, tinted_boxes,
+    LayerElements, LayerOwner, LentRoom, PageLayer, Thing, ThingKind, book_step, evening_line_at,
+    evening_line_bounds, hint_words, is_partly_off_page, set_page_layer, text_font, tinted_boxes,
 };
 use multi_buffer::{Anchor, ToPoint as _};
 use theme::ActiveTheme as _;
 
-use super::paper::{Hint, Words, ease, night_ground, paint_band, paint_night, placement};
-use super::room::{self, Moves};
+use super::paper::{
+    Hint, Words, close_soon, ease, make_room, night_ground, paint_band, paint_night, placement,
+};
 
 const ARRIVE: Duration = Duration::from_millis(550);
 const HOLD: Duration = Duration::from_secs(2);
 const FADE: Duration = Duration::from_millis(700);
 const DISMISS: Duration = Duration::from_millis(120);
-/// How often the page is moved to a line that is not on it, while its widgets are measured.
-const MOST_TRIES: usize = 8;
 /// The hour until which it is still the night of the day before.
 const NIGHT_ENDS: u32 = 4;
 
@@ -80,10 +79,14 @@ fn open(note: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
         light: found.is_some(),
         words: work.words.unwrap_or_default().into(),
         when: work.worked_at.map(day_of_work),
-        moves: Cell::new(Moves::AsOpened),
         ..Morning::new(text.anchor_before(at), cx)
     };
-    lay(note, morning, window, cx);
+    // Nobody has moved the page yet.
+    let is_shown = note.is_as_opened(cx);
+    let morning = lay(note, morning, window, cx);
+    if is_shown {
+        morning.bring_into_sight(note, window, cx);
+    }
 }
 
 /// Shows the words that were left last, also when they were put away since.
@@ -100,20 +103,24 @@ pub(super) fn call_back(note: &mut Editor, window: &mut Window, cx: &mut Context
         light: found.is_some(),
         words: left.words.into(),
         when: left.left_at.map(day_of_work),
-        moves: Cell::new(Moves::Freely),
+        room: resting(note).map_or_else(LentRoom::default, |resting| resting.room.clone()),
         ..Morning::new(at, cx)
     };
-    room::give_back(note, cx);
-    lay(note, morning, window, cx);
-    go_to_line(note, at, Moves::Freely, window, cx);
+    lay(note, morning, window, cx).bring_into_sight(note, window, cx);
 }
 
-/// Leaves the words of this evening on the page.
-pub(super) fn rest(note: &mut Editor, at: Anchor, window: &mut Window, cx: &mut Context<Editor>) {
+/// Leaves the words of this evening on the page, which holds them in sight already.
+pub(super) fn rest(
+    note: &mut Editor,
+    at: Anchor,
+    room: LentRoom,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
     let words = note.note_work(cx).words.unwrap_or_default();
     let morning = Morning {
         words: words.into(),
-        moves: Cell::new(Moves::Freely),
+        room,
         ..Morning::new(at, cx)
     };
     morning.life.state.set(State::Resting);
@@ -145,22 +152,22 @@ pub(super) fn put_back(note: &mut Editor, resting: Option<Resting>, cx: &mut Con
     set_page_layer(note, LayerOwner::Evening, layer, cx);
 }
 
-fn lay(note: &mut Editor, morning: Morning, window: &mut Window, cx: &mut Context<Editor>) {
+fn lay(
+    note: &mut Editor,
+    morning: Morning,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> Resting {
     let morning = Rc::new(morning);
     let focus = note.focus_handle(cx);
     let weak = Rc::downgrade(&morning);
     let window_id = window.window_handle();
-    let held = cx.weak_entity();
     let key = cx.intercept_keystrokes(move |_, window, cx| {
         if window.window_handle() == window_id
             && focus.contains_focused(window, cx)
             && let Some(morning) = weak.upgrade()
         {
             morning.end_light(window, cx);
-            if !morning.has_words() {
-                // At once: what the key opens may want the room in the page.
-                held.update(cx, room::give_back).ok();
-            }
         }
     });
     morning.listeners.borrow_mut().push(key);
@@ -201,26 +208,8 @@ fn lay(note: &mut Editor, morning: Morning, window: &mut Window, cx: &mut Contex
         ));
     }
     note.register_addon(OnPage(morning.clone()));
-    set_page_layer(note, LayerOwner::Evening, Some(morning), cx);
-}
-
-/// Moves the page to where a line stands at reading height.
-fn go_to_line(
-    note: &mut Editor,
-    at: Anchor,
-    moves: Moves,
-    window: &mut Window,
-    cx: &mut Context<Editor>,
-) {
-    let Some(bounds) = note.last_bounds().copied() else {
-        return;
-    };
-    let line_height = note.style(cx).text.line_height_in_pixels(window.rem_size());
-    let map = note.display_snapshot(cx);
-    let row = f64::from(at.to_display_point(&map).row().0);
-    let above = f64::from(bounds.size.height / line_height) * 0.38;
-    let top = map.visual_y_for_row(note.scroll_position(cx).y);
-    moves.go_down(map.visual_y_for_row(row) - above - top, note, window, cx);
+    set_page_layer(note, LayerOwner::Evening, Some(morning.clone()), cx);
+    morning
 }
 
 fn day_of_work(when: SystemTime) -> SharedString {
@@ -331,9 +320,9 @@ pub(super) struct Morning {
     words: SharedString,
     when: Option<SharedString>,
     life: Rc<Life>,
-    tries: Cell<usize>,
-    /// Until the reader does something.
-    moves: Cell<Moves>,
+    /// The first layout can come before that of a widget.
+    has_waited: Cell<bool>,
+    pub(super) room: LentRoom,
     listeners: RefCell<Vec<Subscription>>,
 }
 
@@ -350,8 +339,8 @@ impl Morning {
                 hold: RefCell::default(),
                 way_out: Cell::new(None),
             }),
-            tries: Cell::new(0),
-            moves: Cell::new(Moves::Never),
+            has_waited: Cell::new(false),
+            room: LentRoom::default(),
             listeners: RefCell::default(),
         }
     }
@@ -360,9 +349,22 @@ impl Morning {
         !self.words.is_empty()
     }
 
+    /// Until somebody moves the page, or the words go.
+    fn bring_into_sight(&self, note: &mut Editor, window: &Window, cx: &mut Context<Editor>) {
+        if self.has_words() {
+            let line = Thing {
+                range: self.at..self.at,
+                kind: ThingKind::Text,
+            };
+            let life = self.life.clone();
+            let is_wanted = move || life.are_words_wanted();
+            self.room
+                .hold::<super::Evening>(note, line, is_wanted, window, cx);
+        }
+    }
+
     /// The same without its light, or nothing where it has no words.
     fn go_dark(&self) {
-        self.moves.set(Moves::Never);
         if !self.has_words() {
             self.life.finish();
         } else if self.life.are_words_wanted() {
@@ -385,7 +387,6 @@ impl Morning {
     }
 
     fn end_light(&self, window: &mut Window, cx: &App) {
-        self.moves.set(Moves::Never);
         match self.life.state.get() {
             State::Waiting => self.go_dark(),
             State::Showing(_) => self.leave(!self.has_words(), window, cx),
@@ -394,21 +395,12 @@ impl Morning {
     }
 
     fn end_words(&self, window: &mut Window, cx: &App) {
-        self.moves.set(Moves::Never);
         self.life.way_out.take();
         if self.life.state.get() == State::Waiting {
             self.life.finish();
         } else if self.life.are_words_wanted() {
             self.leave(true, window, cx);
         }
-    }
-
-    /// Whether the page is still to be moved to where the line and the words are.
-    fn moves_now(&self, note: &Editor, cx: &App) -> bool {
-        if self.moves.get() == Moves::AsOpened && !note.is_as_opened(cx) {
-            self.moves.set(Moves::Never);
-        }
-        self.moves.get() != Moves::Never
     }
 
     fn draw_hint(&self, note: &Entity<Editor>, opacity: f32, cx: &App) -> AnyElement {
@@ -430,25 +422,6 @@ impl Morning {
     fn takes(&self, position: Point<Pixels>) -> bool {
         let way_out = self.life.way_out.get();
         way_out.is_some_and(|way_out| way_out.contains(&position))
-    }
-
-    /// Moves the page on the next frame, as it is being drawn now.
-    fn move_soon(
-        &self,
-        window: &Window,
-        act: impl FnOnce(&mut Editor, Moves, &mut Window, &mut Context<Editor>) + 'static,
-    ) {
-        let (note, life, moves) = (self.note.clone(), self.life.clone(), self.moves.get());
-        window.on_next_frame(move |window, cx| {
-            note.update(cx, |note, cx| {
-                let is_moved = moves == Moves::AsOpened && !note.is_as_opened(cx);
-                if !is_moved && matches!(life.state.get(), State::Waiting | State::Showing(_)) {
-                    act(note, moves, window, cx);
-                    cx.notify();
-                }
-            })
-            .ok();
-        });
     }
 }
 
@@ -489,14 +462,14 @@ impl PageLayer for Morning {
         let now = cx.background_executor().now();
         self.life.way_out.take();
         if self.life.state.get() == State::Done {
-            room::give_back_soon(note, window, cx);
+            close_soon(&self.room, note, window);
             self.listeners.borrow_mut().clear();
             return LayerElements::default();
         }
         let is_waiting = self.life.state.get() == State::Waiting;
         // Nothing of the evening is over an exam, or over the stand.
         if self.has_words() && is_partly_off_page(note.read(cx)) {
-            room::give_back_soon(note, window, cx);
+            close_soon(&self.room, note, window);
             return LayerElements::default();
         }
         // Before the parse a row can be read that will lie in a table or a box. The end of the
@@ -510,22 +483,7 @@ impl PageLayer for Morning {
             .as_ref()
             .and_then(|line| Some((line, evening_line_bounds(note, line, cx)?)));
         let Some((line, bounds)) = shown else {
-            let tries = self.tries.get();
-            if line.is_some()
-                && self.has_words()
-                && tries < MOST_TRIES
-                && (is_waiting || matches!(self.life.state.get(), State::Showing(_)))
-                && self.moves_now(note.read(cx), cx)
-            {
-                self.tries.set(tries + 1);
-                let at = self.at;
-                self.move_soon(window, move |note, moves, window, cx| {
-                    go_to_line(note, at, moves, window, cx);
-                });
-            } else if is_waiting && tries == 0 {
-                // Inactive tabs do not lay out the note, and a widget can still be on its way at
-                // the first layout.
-                self.tries.set(1);
+            if is_waiting && !self.has_waited.replace(true) {
                 window.request_animation_frame();
             } else if is_waiting {
                 self.go_dark();
@@ -545,10 +503,10 @@ impl PageLayer for Morning {
                 frame.until_fade = None;
             }
         }
-        let has_words = frame.words > 0. && self.has_words() && !room::is_taken(note, line, cx);
+        let has_words = frame.words > 0. && self.has_words() && !self.room.is_taken(note, line, cx);
         if !frame.next_frame && frame.until_fade.is_none() && !has_words {
             if !(self.has_words() && self.life.are_words_wanted()) {
-                room::give_back_soon(note, window, cx);
+                close_soon(&self.room, note, window);
                 self.life.finish();
                 self.listeners.borrow_mut().clear();
             }
@@ -576,7 +534,18 @@ impl PageLayer for Morning {
         let reduce_motion = cx.reduce_motion();
         let (font, size) = text_font(note, cx);
         let boxes = tinted_boxes(note, cx);
-        let mut place = placement(page, bounds, step, note, &boxes, &font, size, window, cx);
+        let mut place = placement(
+            page,
+            bounds,
+            step,
+            note,
+            &boxes,
+            &font,
+            size,
+            self.room.is_open(),
+            window,
+            cx,
+        );
         let words = has_words.then(|| {
             let said = [
                 self.when
@@ -601,24 +570,11 @@ impl PageLayer for Morning {
         });
         let words = words.unwrap_or_default();
         if !self.life.are_words_wanted() {
-            room::give_back_soon(note, window, cx);
+            close_soon(&self.room, note, window);
         } else if has_words && place.wants_room() {
-            // The widgets above are still being measured, which moves the words.
-            let below = room::below_page(line, place);
-            if room::is_made(note, cx)
-                && below > px(1.)
-                && matches!(state, State::Showing(at) if now - at < ARRIVE + HOLD)
-                && self.moves_now(note.read(cx), cx)
-            {
-                let lines = f64::from(below / page.line_height);
-                self.move_soon(window, move |note, moves, window, cx| {
-                    moves.go_down(lines, note, window, cx);
-                });
-            }
-            let moves = self.moves.get();
             let life = Rc::downgrade(&self.life);
             let is_wanted = move || life.upgrade().is_some_and(|life| life.are_words_wanted());
-            room::make(note, line, place, moves, is_wanted, window, cx);
+            make_room(&self.room, note, line, place, is_wanted, window, cx);
         }
         let is_way_out = has_words && self.life.are_words_wanted();
         let end_of_hint = place.end_of_hint().filter(|_| is_way_out);

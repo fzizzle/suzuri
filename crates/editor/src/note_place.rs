@@ -625,19 +625,6 @@ impl Editor {
             || (scroll.anchor.to_point(&text) == Point::zero() && scroll.offset.y <= 0.)
     }
 
-    /// Opens the note so many lines further down than it was left, as for words that wait for the
-    /// reader there. That does not count as moving it either.
-    pub fn open_further_down(&mut self, lines: f64, window: &mut Window, cx: &mut Context<Self>) {
-        let map = self.display_snapshot(cx);
-        let mut position = self.scroll_manager.scroll_position(&map, cx);
-        position.y = map.row_after_visual_offset(position.y, lines);
-        self.set_scroll_position(position, window, cx);
-        let scroll = self
-            .scroll_manager
-            .native_anchor(&self.display_snapshot(cx), cx);
-        self.hold_opening(scroll, None, cx);
-    }
-
     /// The line and words last left in the note, including work from another tab.
     pub fn evening_place(&self, cx: &App) -> (Option<Spot>, Option<String>) {
         let work = self.note_work(cx);
