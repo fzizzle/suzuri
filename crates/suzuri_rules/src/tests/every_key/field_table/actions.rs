@@ -21,6 +21,11 @@ pub(super) async fn act(
     let cell = kind == Cell;
     let name = kind == Name;
     match way {
+        Click => {
+            let at = on_words("Top.", desk);
+            desk.cx.simulate_click(at, Default::default());
+            desk.settle(300);
+        }
         UndoCell => {
             desk.one_key("tab");
             desk.settle(150);
@@ -191,7 +196,10 @@ pub(super) async fn act(
             let target = match way {
                 DiskName => "title:",
                 DiskWords => "j",
-                DiskRow => saved.lines().find(|line| line.contains('j')).unwrap(),
+                DiskRow => saved
+                    .split_inclusive('\n')
+                    .find(|line| line.contains('j'))
+                    .unwrap(),
                 _ if cell => &saved[saved.find('|').unwrap()..saved.find("\n\n##").unwrap()],
                 _ => &saved[..saved.find("\n\nTop").unwrap()],
             };
@@ -201,26 +209,40 @@ pub(super) async fn act(
                 _ => "",
             };
             *expected = saved.replacen(target, replacement, 1);
+            if way == DiskWords {
+                desk.cx.deactivate_window();
+            }
             on_the_disk(desk, expected).await;
-            if way != DiskWords {
+            if way == DiskWords {
+                desk.cx.update(|window, _| window.activate_window());
+            } else {
                 assert_eq!(
                     desk.editor
                         .read_with(&desk.cx, |editor, _| open_kind(editor)),
                     None
                 );
-                desk.one_key("ctrl-end");
+                if way != DiskRow {
+                    desk.one_key("ctrl-end");
+                }
             }
         }
-        OtherWords | RemoveRow | RemoveBlock => {
+        OtherWords | OtherWordsEscape | RemoveRow | RemoveBlock => {
             let target = match way {
-                OtherWords => "j",
-                RemoveRow => expected.lines().find(|line| line.contains('j')).unwrap(),
+                OtherWords | OtherWordsEscape => "j",
+                RemoveRow => expected
+                    .split_inclusive('\n')
+                    .find(|line| line.contains('j'))
+                    .unwrap(),
                 _ if cell => {
                     &expected[expected.find('|').unwrap()..expected.find("\n\n##").unwrap()]
                 }
                 _ => &expected[..expected.find("\n\nTop").unwrap()],
             };
-            let replacement = if way == OtherWords { "fresh" } else { "" };
+            let replacement = if matches!(way, OtherWords | OtherWordsEscape) {
+                "fresh"
+            } else {
+                ""
+            };
             let start = MultiBufferOffset(expected.find(target).unwrap());
             desk.editor.update(&mut desk.cx, |editor, cx| {
                 editor.buffer().update(cx, |buffer, cx| {
@@ -228,10 +250,20 @@ pub(super) async fn act(
                 });
             });
             *expected = expected.replacen(target, replacement, 1);
-            if way != OtherWords {
-                // The source is gone. Resume at an explicit cursor (see outside_field_removed).
+            if way == OtherWordsEscape {
                 desk.settle(200);
-                desk.one_key("ctrl-end");
+                desk.one_key("y");
+                desk.one_key("escape");
+            } else if way != OtherWords {
+                desk.settle(200);
+                assert_eq!(
+                    desk.editor
+                        .read_with(&desk.cx, |editor, _| open_kind(editor)),
+                    None
+                );
+                if way != RemoveRow {
+                    desk.one_key("ctrl-end");
+                }
             }
         }
         Duplicate | DuplicateColon | Separator | Hash | Dash | Unclosed => {

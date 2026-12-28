@@ -42,9 +42,7 @@ pub(super) fn refusal(editor: &Editor, asks: Asks, cx: &App) -> Option<Refusal> 
         return Some(Refusal::Locked);
     };
     // Exams and paper covers follow the note. A reader's sheet belongs to this view alone.
-    if crate::page_layer::is_partly_off_page(editor)
-        || (asks == Asks::Field && addon.sheet.is_some())
-    {
+    if crate::page_layer::is_partly_off_page(editor) {
         return Some(Refusal::Covered);
     }
     // Reading itself makes the editor read-only. A task may still be ticked
@@ -96,7 +94,7 @@ pub(super) enum OpenField {
 }
 
 impl OpenField {
-    fn source_mut(&mut self) -> &mut FieldSource {
+    pub(super) fn source_mut(&mut self) -> &mut FieldSource {
         match self {
             Self::Cell(cell) => &mut cell.source,
             Self::Property(property) => &mut property.source,
@@ -208,20 +206,38 @@ pub(super) enum Written {
     Step(text::TransactionId),
 }
 
-fn say(editor: &Editor, words: Option<String>, stays: bool, cx: &mut Context<Editor>) {
+pub(super) fn explain_read_only(editor: &mut Editor, _: &mut Window, cx: &mut Context<Editor>) {
+    if let Some(reason) = refusal(editor, Asks::Control, cx) {
+        explain(editor, reason, cx);
+    }
+}
+
+pub(super) fn explain(editor: &Editor, why: Refusal, cx: &mut Context<Editor>) {
+    let words = match why {
+        Refusal::Locked => "This note is locked.",
+        Refusal::Covered => "Not while part of the note is covered.",
+        Refusal::Changed => "The note has changed.",
+    };
+    say(editor, Some(words.into()), false, cx);
+}
+
+pub(super) fn say(editor: &Editor, words: Option<String>, stays: bool, cx: &mut Context<Editor>) {
     let Some(workspace) = editor.workspace() else {
         return;
     };
     cx.defer(move |cx| {
         workspace.update(cx, |workspace, cx| {
-            // The duplicate-name timer dismisses by id, even after the toast
-            // has been replaced. It must never dismiss a later warning.
-            let duplicate = NotificationId::Named("existing-property".into());
+            // A drag can meet the same refusal many times. Its timer must
+            // never dismiss a later warning about words still in a field.
+            let brief = NotificationId::Named("refused-edit".into());
             let id = if stays {
-                workspace.dismiss_toast(&duplicate, cx);
+                workspace.dismiss_toast(&brief, cx);
                 NotificationId::Named("unwritten-field".into())
             } else {
-                duplicate
+                if workspace.has_notification(&brief) {
+                    return;
+                }
+                brief
             };
             if let Some(words) = words {
                 let toast = Toast::new(id, words);
@@ -265,6 +281,7 @@ fn write(editor: &mut Editor, cx: &mut Context<Editor>) -> Result<Written, Refus
                 say(editor, None, true, cx);
             }
             if let Ok(Written::Step(step)) = result {
+                crate::sheet::wrote_here(editor);
                 crate::cell_steps::remember(editor, Some(step), cx);
                 cx.notify();
             }
@@ -275,8 +292,13 @@ fn write(editor: &mut Editor, cx: &mut Context<Editor>) -> Result<Written, Refus
 }
 
 /// A click in another field must also finish the previous one.
-pub(super) fn begin(note: &Entity<Editor>, cx: &mut App) -> bool {
+pub(super) fn begin(note: &Entity<Editor>, at: Anchor, cx: &mut App) -> bool {
     note.update(cx, |editor, cx| {
+        if crate::sheet::covered_from(editor, cx)
+            .is_some_and(|from| at.to_point(&editor.buffer().read(cx).snapshot(cx)) >= from)
+        {
+            return false;
+        }
         refusal(editor, Asks::Field, cx).is_none() && leave(editor, Exit::Move, cx).is_some()
     })
 }
@@ -408,6 +430,7 @@ fn save_by_hand(editor: &mut Editor, cx: &mut Context<Editor>) {
     *source = FieldSource::new(
         &snapshot,
         span.start.to_offset(&snapshot)..span.end.to_offset(&snapshot),
+        source.opened_after,
     );
     field.update(cx, |field, cx| field.finalize_last_transaction(cx));
 }
@@ -429,13 +452,45 @@ fn on_save<A: gpui::Action>(
 /// Both kinds of field have the same lifetime. A blur of the previous field
 /// may arrive after Tab has opened the next one.
 pub(super) fn watch(
-    editor: &Editor,
+    editor: &mut Editor,
     field: &Entity<Editor>,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> Vec<Subscription> {
+    let opening = field.downgrade();
+    crate::reading::arrive(editor, window, cx, move |note, window, cx| {
+        let Some(field) = current(note.read(cx)).filter(|field| field.downgrade() == opening)
+        else {
+            return;
+        };
+        let Some((page, bounds)) =
+            crate::page_in_sight(note, cx).zip(field.read(cx).last_bounds().copied())
+        else {
+            return;
+        };
+        let distance =
+            (bounds.top() - page.top()).min((bounds.bottom() - page.bottom()).max(gpui::px(0.)));
+        if distance.abs() > gpui::px(0.5) {
+            note.update(cx, |editor, cx| {
+                crate::reading::scroll_by(editor, distance, window, cx)
+            });
+        }
+    });
     let mut watching = unwritten::watch(editor, window, cx);
+    let mut composing = false;
     watching.extend([
+        // An input method may commit by clearing the mark without editing
+        // the field again. This notifies the view but sends no BufferEdited.
+        cx.observe(field, move |editor, field, cx| {
+            let marked = field
+                .read(cx)
+                .text_highlights(HighlightKey::InputComposition, cx)
+                .is_some();
+            if composing && !marked && current(editor) == Some(&field) {
+                write(editor, cx).ok();
+            }
+            composing = marked;
+        }),
         on_save(field, |action: &Save| action.save_intent, cx),
         on_save(field, |action: &SaveAll| action.save_intent, cx),
         on_save(field, |_: &SaveWithoutFormat| None, cx),
@@ -498,16 +553,37 @@ pub(super) struct FieldSource {
     span: Range<Anchor>,
     pub(super) text: String,
     pub(super) original: String,
+    /// The last step when the field opened or its own editor took a step in the note.
+    pub(super) opened_after: Option<text::TransactionId>,
     transactions: Vec<text::TransactionId>,
 }
 
 impl FieldSource {
-    pub(super) fn new(snapshot: &MultiBufferSnapshot, span: Range<MultiBufferOffset>) -> Self {
+    pub(super) fn open(
+        editor: &Editor,
+        snapshot: &MultiBufferSnapshot,
+        span: Range<MultiBufferOffset>,
+        cx: &mut App,
+    ) -> Self {
+        let opened_after = editor.buffer().update(cx, |buffer, cx| {
+            // What is written elsewhere from now on is a step of its own.
+            buffer.finalize_last_transaction(cx);
+            buffer.last_transaction_id(cx)
+        });
+        Self::new(snapshot, span, opened_after)
+    }
+
+    fn new(
+        snapshot: &MultiBufferSnapshot,
+        span: Range<MultiBufferOffset>,
+        opened_after: Option<text::TransactionId>,
+    ) -> Self {
         let text: String = snapshot.text_for_range(span.clone()).collect();
         Self {
             span: snapshot.anchor_before(span.start)..snapshot.anchor_after(span.end),
             original: text.clone(),
             text,
+            opened_after,
             transactions: Vec::new(),
             pending: None,
         }
@@ -684,7 +760,7 @@ fn refresh_cell(
     if cell.source.pending.is_some() || cell.source.place(snapshot).is_some() {
         return Some(());
     }
-    cell.source = FieldSource::new(snapshot, start..end);
+    cell.source = FieldSource::new(snapshot, start..end, cell.source.opened_after);
     let raw = cell.source.text.trim();
     refill(&cell.editor, &raw.replace(r"\|", "|"), window, cx);
     cell.bars = cell_bars::OriginalBars::new(raw, cell.editor.read(cx), cx);
@@ -730,7 +806,7 @@ fn refresh_property(
             if source.text.is_empty() {
                 // Nothing has been inserted yet. Stay just above the closing line.
                 if property.source.pending.is_none() {
-                    property.source = FieldSource::new(snapshot, end..end);
+                    property.source = FieldSource::new(snapshot, end..end, source.opened_after);
                 }
                 return Some(());
             }
@@ -749,7 +825,7 @@ fn refresh_property(
     if property.source.pending.is_some() {
         return Some(());
     }
-    property.source = FieldSource::new(snapshot, span);
+    property.source = FieldSource::new(snapshot, span, source.opened_after);
     refill(&property.editor, &words, window, cx);
     cx.notify();
     Some(())

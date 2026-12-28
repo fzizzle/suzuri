@@ -48,6 +48,12 @@ drawing. Vim selects in the source, and what it chose there stays exactly that w
 returns, also in a macro, after `g v` or a search, and for `.` (`SourceForCommand::is_choice`). Only
 `j` or `k` onto a drawing of more than one line, and a selection of lines, take all of it.
 
+**Commands and the cursor.** Before an editing command uncovers the note, and again
+when the command reaches it, `Editor::refuses_command` asks the addons. The live preview
+answers in `keys.rs`. Its listeners for a table act on the selection there before trying
+the ordinary cursor. Typed text still goes through `Addon::typed_text`. Vim is off by
+default. Its own registrations in `Vim::action` bypass the command check.
+
 **Do not resize your own `BlockStyle::Flex` blocks from a render closure.** The editor
 measures and resizes them during prepaint; doing it yourself fights the editor. This
 invalidates the obvious-looking fix for image-sizing bugs.
@@ -68,7 +74,7 @@ the tests has a row. Who changes a thing stands apart from who reads or draws it
 | `markdown_live_preview.rs` | The state `LivePreviewAddon`, what is registered (`attach_live_preview`), the order of a new reading (`recompute`), what a press on a drawn block does, `is_note_extension` |
 | `extraction.rs`, `markers.rs` | Reads a note and says what is drawn, also whether it is Quarto's; the markers and their kinds that this produces |
 | `empty_rows.rs`, `quiet_letter.rs` | A table row with nothing in it, at which the grammar gives up; letters after which the note is not read anew at once |
-| `blocks.rs` | Which blocks are drawn and when one is drawn anew (`apply_decorations`, `clear_decorations`), the rows and places of the selections |
+| `blocks.rs` | What a widget is made from (`BlockInputs`), which are drawn and when one is made anew: when one of those has changed (`apply_decorations`, `clear_decorations`); the rows and places of the selections |
 | `column.rs`, `note_style.rs`, `highlights.rs`, `level_text.rs` | The column of a note; settings and fonts; colours and sizes of letters; text beside formulas on one baseline |
 | `folds.rs`, `list_hang.rs`, `line_break.rs`, `spaces.rs`, `comments.rs` | What stands in place of marks; the wrapped rows of a list item; `<br>`; signs without a picture of their own; text hidden between `%%` |
 | `deleting.rs`, `block_edge.rs` | What Backspace and Delete may not cut away beside something drawn; arrows, Backspace and Delete at the edge of a drawn block. For Backspace and Delete the selected cells of `cells.rs` come first, then `deleting.rs`, then `block_edge.rs` |
@@ -77,7 +83,7 @@ the tests has a row. Who changes a thing stands apart from who reads or draws it
 | `table_block.rs`, `tables.rs`, `table_scroll.rs`, `cell_text.rs` | A table as drawn, with what is dragged in it; the text of a table; its sideways scrolling; the text of a cell around its formulas |
 | `keys.rs` | Who has the keys, and where the first letter makes room after a drawing |
 | `cells.rs`, `table_arrows.rs`, `copied_cells.rs`, `cell_bars.rs` | Writing in a table and selecting in it, also changing its rows and columns; arrows at the edge of a cell; cells through the clipboard; bars `\|` in a cell |
-| `field_source.rs`, `cell_steps.rs` | An open cell or property writes to the note, and leaving it; Undo and Redo in an open cell |
+| `field_source.rs`, `cell_steps.rs` | An open cell or property writes to the note, and leaving it; Undo and Redo in an open field |
 | `property_card.rs` | The properties of a note: reading, drawing, changing |
 | `formulas.rs`, `display_lines.rs`, `formula_ink.rs`, `formula_text.rs` | Formulas: set, kept, drawn as blocks, the room their lines take; which `$$` belong together; the colour a formula is painted in; words and formulas for a layer |
 | `math_rows.rs`, `heights.rs`, `equation_numbers.rs`, `number_check.rs` | The height of a row with formulas; how high formulas and widgets are before they are drawn; numbers of formulas; the line under numbers that disagree |
@@ -90,6 +96,7 @@ the tests has a row. Who changes a thing stands apart from who reads or draws it
 | `embeds.rs`, `sections.rs`, `references.rs` | Notes inside a note; a note's own section inside it; quoted sources |
 | `reading.rs` | Reading mode. The page goes to its place through `reading/arrival.rs`, also while writing; `reading/stays.rs` holds a page that begins inside a widget |
 | `frame_wait.rs` | How long a frame waits for text and formulas that are new on it |
+| `awaited.rs` | What a page still waits for, asked by tests only |
 | `page.rs`, `page_layer.rs`, `found_piece.rs` | What a note is made of and where it is on screen; how other crates draw over a note; a piece of a note drawn on another page |
 | `sheet.rs`, `other_views.rs` | The sheet over what is below the cursor; which covers the views of a note share, and the pictures a second view takes over |
 | `question_strip.rs`, `ask_again.rs` | The question kept at the top; a question asked again a week later |
@@ -105,6 +112,8 @@ reader writes elsewhere.
 | A motion, even at an edge, or a press in the text | The note. A late report of the cursor already seen by `set` changes nothing |
 | Reading ends | The note |
 | A field gets focus | The field |
+| Tab after a new property name | Its value, as with Enter |
+| Tab in a property value or Shift+Tab in a property | The next or previous editable value, or nobody at the edge of the card |
 | A field gives up focus without a new choice in the note | Beside the table or card, if writing is allowed |
 | Cells are selected or pasted, or a grip is chosen | The rectangle, row or column |
 | A row or column is added | Its first cell |
@@ -155,7 +164,7 @@ When Escape changes the note, it makes one edit of its own, so Undo brings the w
 
 Use `begin` to open another field and `retire` to return to the note. `put_beside` finds a place
 beside the table or properties and keeps the page still for a command. Undo and a new paragraph
-use `put_cursor` to bring their destination into view. Once a cell's own undo history runs out,
+use `put_cursor` to bring their destination into view. Once a field's own undo history runs out,
 `cell_steps` can undo a note step only if this view owns the whole step.
 
 ## Tests
@@ -227,7 +236,7 @@ Files: `crates/markdown_live_preview/src/sheet.rs` (`is_text_from_elsewhere`, `b
 
 ## What the voice mode asks live preview
 
-What the voice mode asks live preview: which paragraph, formula, row of a derivation or picture is where on the page (`page.rs`), where the sheet begins, which file a link leads to, and room for another crate to draw over a note (`page_layer.rs`). That crate goes through the layer because the editor has room for one overlay, and Escape has to reach the topmost thing first
+What the voice mode asks live preview: which paragraph, formula, row of a derivation or picture is where on the page (`page.rs`), where the sheet begins, which file a link leads to, and room for another crate to draw over a note (`page_layer.rs`). The last tool opened has the foot of the page and hears Escape first. A question asked again and a notice about two versions wait their turn. A name or an offer goes away. A draft comes back with its words and a talk resumes only when it can be seen. The table in `only_one_thing_at_the_foot_and_one_escape` checks both orders of each pair. The voice tests also check the microphone while the window loses and regains focus.
 
 Files: `crates/markdown_live_preview/src/page.rs`, `page_layer.rs`, `formula_text.rs`, `sheet.rs` (`covered_from`), `note_files.rs` (`find_linked_file`), `question_strip.rs` (hands its strip to the layer), `markdown_live_preview.rs` (exports, fields of the addon), `formulas.rs`, `pictures.rs`, `pdf_page.rs`, `frames_page/block.rs`, `open_row/picture.rs` (`page::placed_ink` around drawn blocks), `table_block.rs` (`page::placed_ink_within`)
 

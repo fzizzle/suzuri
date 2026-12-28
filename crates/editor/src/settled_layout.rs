@@ -83,12 +83,16 @@ pub(crate) fn settled<T>(
     cx: &mut App,
     mut lay_out: impl FnMut(&mut Window, &mut App) -> T,
 ) -> T {
+    #[cfg(any(test, feature = "test-support"))]
+    let _frame = crate::page_counts::frame(editor.entity_id());
     let lays_out_again = editor.read(cx).lays_out_again();
     let mut attempt = |window: &mut Window, cx: &mut App| {
         let asked = editor.read(cx).scroll_manager.autoscroll_request;
         let layout = lay_out(window, cx);
         // Past the limit nothing moves the page any more, or it would go on for ever.
         if lays_out_again && let Some(act) = editor.read(cx).after_layout() {
+            #[cfg(any(test, feature = "test-support"))]
+            let _after_layout = crate::page_counts::after_layout();
             act(editor, window, cx);
         }
         let is_settled = editor.update(cx, |editor, cx| editor.is_settled(asked, cx));

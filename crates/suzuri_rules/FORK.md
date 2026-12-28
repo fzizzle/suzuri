@@ -25,10 +25,27 @@ seconds without a question, and that a letter typed in plain text stands where t
 that only types and moves must undo to the beginning. A find is shortened to the fewest steps and
 lines that show it. `any_note/known.rs` holds what is found and not mended, each with the piece of the
 note, the kind of step and the widgets or the move that its find shows: a mend takes its entry out, or
-the test fails. A move of the page that is mended becomes a row of `any_note/mended.rs`. A push takes one seed for each note and one more, and lets no move of the page
-through. A night takes 300 (`ANY_NOTE_RUNS`, `ANY_NOTE_SEED`) and goes on past a move that is held
+the test fails. A move of the page becomes a row of `page_stays/once.rs`, mended or not. A push takes
+one seed for each note and one more, and lets no move of the page through. A night takes 300 (`ANY_NOTE_RUNS`, `ANY_NOTE_SEED`) and goes on past a move that is held
 there, so that what comes after it is tried too.
 It is not compiled on a Mac, whose keys are others.
+
+`src/tests/page_stays.rs` is the table of the page: the everyday notes with what happens to a note, and
+each way in which the page once moved. After each step it asks that the text one looks at stood in one
+place in every frame until the page came to rest, five seconds later at the latest; that what is around
+it is where it was before the step; and that a page at rest is laid out once for a frame. The page may
+scroll only for a cursor whose line is not whole in sight, and only as far as shows that line: the table
+works out how far that is, and what goes beyond it is a move. `STILL_MOVES`
+holds what still moves and why, and a row that stays leaves it, or the test fails. Each step prints a
+line of what its frames took (`editor::page_counts`, built only for tests): layouts, widgets that got
+another height during one, widgets that were not yet as high in the first frame as in the last, late
+moves, frames asked for, and what the first frame still waited for (`markdown_live_preview::awaited`;
+a picture that is no drawing is not told, as GPUI does not say it). A widget is measured in pixels, as
+drawn: one that grows within a row pushes the text below it too. Each move is printed as well, with
+the widgets that changed when it happened. The rows with `parses_late` have the note and the boxes
+parsed only after the first frame. `PAGE_TIMES=1` has `what_a_frame_takes` print
+how long a frame of the long note takes. A window that becomes narrower is seen only from the frame
+after GPUI's own drawing on.
 
 In the four tables below, `mlp/` is `crates/markdown_live_preview/src/`, `rules/` is
 `crates/suzuri_rules/src/tests/` and `sdc/` is `crates/suzuri_disk_changes/src/`. "None yet" under
@@ -39,7 +56,7 @@ the rule; "in part" names tests that try some of it.
 
 | No. | Rule | Home | Test |
 | --- | --- | --- | --- |
-| 1 | What I type is in the note at once, and in the file however I leave | `mlp/field_source.rs` | in `rules/every_key/field_table.rs`: `the_words_of_a_field_are_never_lost_in_a_cell`, `the_words_of_a_field_are_never_lost_in_an_empty_cell`, `the_words_of_a_field_are_never_lost_in_a_property_value`, `the_words_of_a_field_are_never_lost_in_a_new_property_name`, the `refused_words_` cases in `rules/every_key/field_table/refused.rs`, `saving_an_open_field_before_leaving_the_note` in `rules/every_key/fields.rs`; `what_is_taken_back_during_a_save_stays_taken_back` and `a_save_that_stops_halfway_leaves_the_page_whole` in `rules/every_key/taken_back.rs` |
+| 1 | What I type is in the note at once, and in the file however I leave | `mlp/field_source.rs` | in `rules/every_key/field_table.rs`: `the_words_of_a_field_are_never_lost_in_a_cell`, `the_words_of_a_field_are_never_lost_in_an_empty_cell`, `the_words_of_a_field_are_never_lost_in_a_property_value`, `the_words_of_a_field_are_never_lost_in_a_new_property_name`, `the_words_of_a_field_are_never_lost_in_an_untouched_cell`, `the_words_of_a_field_are_never_lost_in_an_untouched_property`, `the_words_of_a_field_are_never_lost_in_what_was_just_added`, the `refused_words_` cases in `rules/every_key/field_table/refused.rs`, `saving_an_open_field_before_leaving_the_note` in `rules/every_key/fields.rs`; `what_is_taken_back_during_a_save_stays_taken_back` and `a_save_that_stops_halfway_leaves_the_page_whole` in `rules/every_key/taken_back.rs` |
 | 2 | A key acts where I see the cursor, or it changes nothing | `mlp/keys.rs` | `each_key_acts_in_sight_or_not_at_all` in `rules/every_key/keys.rs` and `rules/every_key/key_changes.rs`, `the_note_has_its_keys_again` |
 | 3 | Undo takes back my last step and only that | `mlp/cell_steps.rs` | none yet; in part: `the_note_undoes_one_visit_even_after_an_autosave`, `what_is_taken_back_during_a_save_stays_taken_back` |
 | 4 | A command or paste changes exactly what is selected | none yet | none yet; in part: `cell_paste_leaves_a_changed_destination_alone`, `cell_paste_stops_at_the_next_block_with_a_bar`, `no_selection_harms_a_note` |
@@ -74,7 +91,7 @@ the rule; "in part" names tests that try some of it.
 | --- | --- | --- | --- |
 | 19 | A menu offers what applies to the thing I clicked | the menu's one list, `mlp/note_menu.rs` | the tests in `mlp/tests/note_menu.rs` |
 | 20 | The page shows the whole note, cuts no line, and labels can be read | drawing in `crates/markdown_live_preview` | the tests of drawing in `mlp/tests` |
-| 21 | The page stays where I was | `crates/editor/src/settled_layout.rs` and `mlp/reading/arrival.rs` within a frame, `crates/editor/src/note_place` from one day to the next | `what_i_open_and_type_in_moves_nothing_around_it`, `any_note_and_any_key`; the tests in `mlp/tests/note_place.rs` |
+| 21 | The page stays where I was | `crates/editor/src/settled_layout.rs` and `mlp/reading/arrival.rs` within a frame, `crates/editor/src/note_place` from one day to the next | `the_page_stays_where_i_was`, `any_note_and_any_key`; the tests in `mlp/tests/note_place.rs` |
 | 22 | At rest nothing is drawn or read again | none yet | none yet; in part: `test_nothing_is_drawn_again_for_nothing`, `test_no_frame_is_asked_for_at_rest` |
 | 23 | Only an intended gesture starts a talk; an interruption keeps exactly what was said and shown | `crates/suzuri_voice/src/talk.rs` | the tests in that file |
 | 24 | An export writes no file I did not agree to, keeps the last good one when it fails, and changes no formula and no code | `crates/markdown_export` (`output.rs`) | none yet; in part: `an_export_replaces_only_what_the_note_was_exported_to` |

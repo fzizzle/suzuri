@@ -542,7 +542,7 @@ impl EditorElement {
         register_action(editor, window, Editor::split_selection_into_lines);
         register_action(editor, window, Editor::add_selection_above);
         register_action(editor, window, Editor::add_selection_below);
-        register_action(editor, window, Editor::insert_snippet_at_selections);
+        register_editing_action(editor, window, Editor::insert_snippet_at_selections);
         register_action(editor, window, |editor, action, window, cx| {
             editor.select_next(action, window, cx).log_err();
         });
@@ -670,7 +670,7 @@ impl EditorElement {
         if editor.read(cx).lsp_data_enabled() {
             register_action(editor, window, Editor::toggle_inlay_hints);
             if editor.read(cx).can_accept_inlay_hint(cx) {
-                register_action(editor, window, Editor::accept_inlay_hint);
+                register_editing_action(editor, window, Editor::accept_inlay_hint);
             }
             register_action(editor, window, Editor::toggle_code_lens_action);
             register_action(editor, window, Editor::toggle_semantic_highlights);
@@ -729,7 +729,7 @@ impl EditorElement {
         register_action(editor, window, Editor::restart_language_server);
         register_action(editor, window, Editor::stop_language_server);
         register_action(editor, window, Editor::show_character_palette);
-        register_action(editor, window, |editor, action, window, cx| {
+        register_editing_action(editor, window, |editor, action, window, cx| {
             if let Some(task) = editor.compose_completion(action, window, cx) {
                 editor.detach_and_notify_err(task, window, cx);
             } else {
@@ -9376,6 +9376,8 @@ impl Element for EditorElement {
             });
         }
         let _prepaint_depth_guard = request_layout.increment_prepaint_depth();
+        #[cfg(any(test, feature = "test-support"))]
+        crate::page_counts::laid_out(); // SUZURI
         let text_style = TextStyleRefinement {
             font_size: Some(self.style.text.font_size),
             line_height: Some(self.style.text.line_height),
@@ -10183,6 +10185,14 @@ impl Element for EditorElement {
                     } = blocks;
                     // SUZURI: `measured_blocks`, see `row_layout`.
                     if resized_blocks.is_some() || !measured_blocks.is_empty() {
+                        #[cfg(any(test, feature = "test-support"))]
+                        {
+                            let resized = resized_blocks.iter().flat_map(HashMap::keys);
+                            let changed = resized
+                                .chain(measured_blocks.keys())
+                                .collect::<HashSet<_>>();
+                            crate::page_counts::new_heights(self.editor.entity_id(), changed.len());
+                        }
                         let autoscroll = autoscroll_request.map(|(autoscroll, _)| autoscroll);
                         let resize = move |editor: &mut Editor, cx: &mut Context<Editor>| {
                             if !measured_blocks.is_empty() {
@@ -12416,8 +12426,20 @@ fn register_editing_action<T: Action>(
     window.on_action(TypeId::of::<T>(), move |action, phase, window, cx| {
         let action = action.downcast_ref::<T>().unwrap();
         editor.update(cx, |editor, cx| match phase {
-            DispatchPhase::Capture => editor.prepare_edit(Some(action), window, cx),
-            DispatchPhase::Bubble => listener(editor, action, window, cx),
+            // SUZURI: Capture reaches the note before the field. Leave the field
+            // free to handle its own action without uncovering the note.
+            DispatchPhase::Capture => {
+                if !editor.a_field_has_the_keys(window, cx)
+                    && !editor.refuses_command(action, window, cx)
+                {
+                    editor.prepare_edit(Some(action), window, cx);
+                }
+            }
+            DispatchPhase::Bubble => {
+                if !editor.refuses_command(action, window, cx) {
+                    listener(editor, action, window, cx);
+                }
+            }
         })
     })
 }

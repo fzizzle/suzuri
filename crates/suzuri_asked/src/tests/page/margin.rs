@@ -287,3 +287,23 @@ async fn a_small_page_ends_with_a_whole_line_above_the_answer(cx: &mut TestAppCo
     assert!(cuts > 0);
     assert_eq!(desk.text(), source);
 }
+
+#[gpui::test]
+async fn at_the_foot_a_question_replaces_what_a_line_leans_on(cx: &mut TestAppContext) {
+    let mut desk = Desk::open_with(cx, &lean(), LEAN_STUDY).await;
+    desk.show_the_line(true);
+    desk.cx.simulate_resize(size(px(640.), px(900.)));
+    desk.wait(Duration::from_secs(1));
+    let line = desk.words("We use").center();
+    desk.look_at(line);
+    desk.wait(Duration::from_secs(3));
+    let card = desk.told();
+    assert_eq!(card.len(), 1);
+    desk.keys("?");
+    desk.wait(Duration::from_secs(1));
+    let question = desk.cx.debug_bounds("asked").expect("the question");
+    assert!(question.intersects(&card[0]), "{question:?} and {card:?}");
+    assert_eq!(desk.told(), []);
+    desk.keys("escape");
+    assert_eq!(desk.told(), []);
+}

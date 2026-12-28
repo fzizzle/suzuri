@@ -149,7 +149,7 @@ pub(crate) fn append_row(note: &WeakEntity<Editor>, window: &mut Window, cx: &mu
     // Undo goes back to where Tab was pressed.
     note.update(cx, |editor, _| {
         let active = editor.addon_mut::<LivePreviewAddon>()?.open_cell_mut()?;
-        active.came_from = active.opened_after.map(|added| (added, previous));
+        active.came_from = active.source.opened_after.map(|added| (added, previous));
         Some(())
     })
     .ok();
