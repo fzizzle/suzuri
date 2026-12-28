@@ -1,6 +1,6 @@
 use super::*;
 use gpui::{App, Context, EntityInputHandler as _, InputEvent as _, MouseButton, Window, point};
-use markdown_live_preview::{LayerOwner, PageLayer, hide_on_page, reading, set_page_layer};
+use markdown_live_preview::{Cover, CoverOf, lay_cover, reading};
 use multi_buffer::Anchor;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -12,34 +12,7 @@ pub(super) enum State {
     Reading,
 }
 
-// Use the two ways study tools keep words off a page. Starting a whole exam
-// here would take the keys away before the control could hear the press.
-struct PaperCover(Range<Anchor>);
-
-impl PageLayer for PaperCover {
-    fn keeps_from_view(&self, _: &Editor) -> bool {
-        true
-    }
-
-    fn covered_ranges(&self, _: &Editor) -> Vec<Range<Anchor>> {
-        vec![self.0.clone()]
-    }
-
-    fn draw(
-        &self,
-        _: &editor::TextOverlayContext,
-        _: &Entity<Editor>,
-        _: &mut Window,
-        _: &mut App,
-    ) -> markdown_live_preview::LayerElements {
-        Default::default()
-    }
-
-    fn dismiss(&self, _: &mut Window, _: &mut App) -> bool {
-        false
-    }
-}
-
+// Starting a whole exam here would take the keys away before the control could hear the press.
 impl State {
     pub(super) fn lay(self, editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
         match self {
@@ -51,16 +24,11 @@ impl State {
                 let end = snapshot.anchor_before(MultiBufferOffset(
                     snapshot.text().rfind("\n\n").unwrap() + 2,
                 ))..Anchor::Max;
-                if self == Self::Exam {
-                    hide_on_page(editor, vec![end], window, cx);
-                } else {
-                    set_page_layer(
-                        editor,
-                        LayerOwner::Paper,
-                        Some(Rc::new(PaperCover(end))),
-                        cx,
-                    );
-                }
+                let (by, cover) = match self {
+                    Self::Exam => (CoverOf::Exam, Cover::parts(vec![end], vec![])),
+                    _ => (CoverOf::Paper, Cover::parts(vec![], vec![end])),
+                };
+                lay_cover(editor, by, cover, window, cx);
             }
         }
     }

@@ -536,7 +536,7 @@ pub(crate) fn register(editor: &mut Editor, cx: &mut Context<Editor>) -> Vec<Sub
             .addon::<LivePreviewAddon>()
             .is_some_and(|addon| addon.sheet.is_some());
         // Nor while an exam has the page, which going to the question would move.
-        let is_whole = !crate::page_layer::is_partly_off_page(editor);
+        let is_whole = !crate::covered::is_partly_off_page(editor);
         if !has_sheet
             && is_whole
             && crate::keys::table(editor).is_none()

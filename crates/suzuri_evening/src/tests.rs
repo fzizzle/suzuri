@@ -646,7 +646,13 @@ fn keep_off(note: &Entity<Editor>, cx: &mut VisualTestContext) {
     note.update_in(cx, |note, window, cx| {
         let text = note.buffer().read(cx).snapshot(cx);
         let hidden = text.anchor_before(Point::new(6, 0))..text.anchor_after(text.len());
-        markdown_live_preview::hide_on_page(note, vec![hidden], window, cx);
+        markdown_live_preview::lay_cover(
+            note,
+            markdown_live_preview::CoverOf::Exam,
+            markdown_live_preview::Cover::parts(vec![hidden], vec![]),
+            window,
+            cx,
+        );
     });
     draw(cx);
 }

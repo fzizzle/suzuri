@@ -2,7 +2,7 @@
 
 use super::super::controls::State;
 use super::*;
-use markdown_live_preview::{LayerOwner, hide_on_page, set_page_layer};
+use markdown_live_preview::{CoverOf, lay_cover};
 use suzuri_kept::{KeptEvent, KeptVersions, Why};
 use workspace::notifications::NotificationId;
 
@@ -30,8 +30,8 @@ async fn held(desk: &Desk) -> Vec<String> {
 fn lift(desk: &mut Desk, state: State) {
     desk.editor.update_in(&mut desk.cx, |editor, window, cx| {
         match state {
-            State::Exam => hide_on_page(editor, vec![], window, cx),
-            State::Paper => set_page_layer(editor, LayerOwner::Paper, None, cx),
+            State::Exam => lay_cover(editor, CoverOf::Exam, None, window, cx),
+            State::Paper => lay_cover(editor, CoverOf::Paper, None, window, cx),
             State::Locked => editor.set_read_only(false),
             _ => unreachable!(),
         }

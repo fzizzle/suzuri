@@ -1060,7 +1060,13 @@ async fn test_a_layer_can_keep_a_part_of_the_note_off_the_page(cx: &mut TestAppC
                     ..snapshot.anchor_after(MultiBufferOffset(range.end))
             };
             let hidden = ranges.iter().map(anchors).collect();
-            crate::page_layer::hide_on_page(editor, hidden, window, cx);
+            crate::lay_cover(
+                editor,
+                crate::CoverOf::Exam,
+                crate::Cover::parts(hidden, vec![]),
+                window,
+                cx,
+            );
         });
         draw(cx);
     };

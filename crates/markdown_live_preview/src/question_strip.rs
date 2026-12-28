@@ -604,7 +604,7 @@ fn strip_at(
 ) -> Option<Strip> {
     let addon = editor.addon::<LivePreviewAddon>()?;
     // The top row does not tell what is being read while a layer shows only a part of the note.
-    if !addon.hidden_by_layer.is_empty() || addon.other_views.keep_something_off() {
+    if addon.covers.off_page().next().is_some() {
         return None;
     }
     let strip = &addon.question_strip;

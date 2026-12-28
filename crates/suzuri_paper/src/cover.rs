@@ -13,9 +13,9 @@ use gpui::{
     actions, ease_out_quint, px,
 };
 use markdown_live_preview::{
-    FormulaOnPage, LayerElements, LayerOwner, LineMark, PageLayer, TextColumn, dismiss_page_layer,
-    formulas_on_page, hide_on_page, is_text_from_elsewhere, lay_sheet_again, on_a_click,
-    put_sheet_aside, reading::is_reading, set_page_layer, text_column,
+    CoverOf, FormulaOnPage, LayerElements, LayerOwner, LineMark, PageLayer, TextColumn,
+    dismiss_page_layer, formulas_on_page, is_text_from_elsewhere, lay_cover, lay_sheet_again,
+    on_a_click, put_sheet_aside, reading::is_reading, set_page_layer, text_column,
 };
 use multi_buffer::{
     Anchor, AnchorRangeExt as _, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _,
@@ -445,14 +445,13 @@ fn set_cover(
 
 /// Takes what is covered inside of quotes off the page.
 fn show(editor: &mut Editor, window: &Window, cx: &mut Context<Editor>) {
-    let hidden = covers(editor)
-        .map(|covers| covers.steps.iter())
-        .into_iter()
-        .flatten()
-        .filter(|step| step.is_laid && step.is_in_quote)
-        .map(|step| step.working.clone())
-        .collect();
-    hide_on_page(editor, hidden, window, cx);
+    let steps = covers(editor).into_iter().flat_map(|covers| &covers.steps);
+    let (in_quotes, others): (Vec<_>, Vec<_>) = steps
+        .filter(|step| step.is_laid)
+        .partition(|step| step.is_in_quote);
+    let ranges = |steps: Vec<&Cover>| steps.iter().map(|step| step.working.clone()).collect();
+    let cover = markdown_live_preview::Cover::parts(ranges(in_quotes), ranges(others));
+    lay_cover(editor, CoverOf::Paper, cover, window, cx);
     cx.notify();
 }
 
@@ -557,9 +556,9 @@ pub(crate) fn give_page_back(editor: &mut Editor, window: &mut Window, cx: &mut 
         return;
     }
     set_page_layer(editor, LayerOwner::Paper, None, cx);
+    lay_cover(editor, CoverOf::Paper, None, window, cx);
     // An exam that has begun keeps other things off the page.
     if !suzuri_clock::is_under_way(editor) {
-        hide_on_page(editor, Vec::new(), window, cx);
         lay_sheet_again(editor, window, cx);
     }
     cx.notify();
@@ -651,18 +650,6 @@ pub(crate) fn register(
 struct PaperLayer(WeakEntity<Editor>);
 
 impl PageLayer for PaperLayer {
-    fn keeps_from_view(&self, editor: &Editor) -> bool {
-        covers(editor).is_some_and(|covers| covers.steps.iter().any(|step| step.is_laid))
-    }
-
-    fn covered_ranges(&self, editor: &Editor) -> Vec<Range<Anchor>> {
-        let steps = covers(editor).into_iter().flat_map(|covers| &covers.steps);
-        steps
-            .filter(|step| step.is_laid)
-            .map(|step| step.working.clone())
-            .collect()
-    }
-
     fn draw(
         &self,
         page: &TextOverlayContext,

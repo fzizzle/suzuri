@@ -24,9 +24,9 @@ use gpui::{
     Window, actions, point, px,
 };
 use markdown_live_preview::{
-    FootHeight, LayerElements, LayerOwner, LineMark, NoteCovers, PageLayer, TextColumn,
-    covered_from, drawn_end, foot_below_line, hide_on_page, hint_words, is_live_preview_enabled,
-    is_same_note, lay_sheet_again, line_cut_at, note_editors, on_a_click,
+    Cover, CoverOf, FootHeight, LayerElements, LayerOwner, LineMark, NoteCovers, PageLayer,
+    TextColumn, covered_from, drawn_end, foot_below_line, hint_words, is_live_preview_enabled,
+    is_same_note, lay_cover, lay_sheet_again, line_cut_at, note_editors, on_a_click,
     reading::{ToggleReadingMode, follow_window, is_page_on_its_way, is_reading, read},
     set_page_layer, show_and_cover_below, text_column,
 };
@@ -624,7 +624,7 @@ fn show(editor: &mut Editor, from_its_top: bool, window: &mut Window, cx: &mut C
                 ..snapshot.anchor_after(MultiBufferOffset(range.end))
         })
         .collect();
-    hide_on_page(editor, hidden, window, cx);
+    cover(editor, hidden, window, cx);
     hang_layer(editor, cx);
     if from_its_top {
         editor.leave_opened_place();
@@ -819,7 +819,7 @@ fn end(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     exam.has_ended.set(true);
     forget_under_way(editor, exam.id, cx);
     set_page_layer(editor, LayerOwner::Exam, None, cx);
-    hide_on_page(editor, Vec::new(), window, cx);
+    lay_cover(editor, CoverOf::Exam, None, window, cx);
     exam.place_before.restore(editor, window, cx);
     // After the cursor is back, which would otherwise be under the sheet.
     lay_sheet_again(editor, window, cx);
@@ -1144,7 +1144,7 @@ fn take_over(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>)
         }
         let moving = exams.exam.take();
         set_page_layer(owner, LayerOwner::Exam, None, cx);
-        hide_on_page(owner, Vec::new(), window, cx);
+        lay_cover(owner, CoverOf::Exam, None, window, cx);
         moving
     });
     let Some(mut moving) = moving else { return };
@@ -1554,7 +1554,7 @@ fn follow(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
             show(editor, true, window, cx);
         } else {
             set_page_layer(editor, LayerOwner::Exam, None, cx);
-            hide_on_page(editor, Vec::new(), window, cx);
+            lay_cover(editor, CoverOf::Exam, None, window, cx);
         }
     }
     let has_come_back = editor
@@ -1607,7 +1607,21 @@ fn cover_all(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>)
     let snapshot = editor.buffer().read(cx).snapshot(cx);
     let start = snapshot.anchor_before(MultiBufferOffset(0));
     let all = start..snapshot.anchor_after(snapshot.len());
-    hide_on_page(editor, vec![all], window, cx);
+    cover(editor, vec![all], window, cx);
+}
+
+/// The page is that of the exam, even while nothing is off it.
+fn cover(
+    editor: &mut Editor,
+    off_page: Vec<Range<Anchor>>,
+    window: &Window,
+    cx: &mut Context<Editor>,
+) {
+    let cover = Cover::Parts {
+        off_page,
+        drawn_over: Vec::new(),
+    };
+    lay_cover(editor, CoverOf::Exam, Some(cover), window, cx);
 }
 
 // --- Drawing ---
@@ -1799,10 +1813,6 @@ impl ExamLayer {
 }
 
 impl PageLayer for ExamLayer {
-    fn keeps_from_view(&self, editor: &Editor) -> bool {
-        exam(editor).is_some_and(|exam| exam.is_on_page)
-    }
-
     fn ends_the_page(&self) -> bool {
         true
     }

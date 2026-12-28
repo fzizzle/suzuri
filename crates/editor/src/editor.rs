@@ -1010,11 +1010,6 @@ pub trait Addon: 'static {
         false
     }
 
-    // SUZURI: Where a sheet starts, including in the middle of a drawing.
-    fn copy_limit(&self, _editor: &Editor, _cx: &mut App) -> Option<Point> {
-        None
-    }
-
     // SUZURI: Whether the keys are for something this addon has over the text, so that no
     // command may change the text under it. It looks as before and can be saved.
     fn holds_text(&self) -> bool {

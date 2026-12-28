@@ -22,7 +22,8 @@ use gpui::{
     WeakEntity, Window, actions, canvas, div, prelude::FluentBuilder as _,
 };
 use markdown_live_preview::{
-    LayerOwner, Thing, dismiss_page_layer, evening_line, set_page_layer, text_font,
+    Cover, CoverOf, LayerOwner, Thing, dismiss_page_layer, evening_line, lay_cover, set_page_layer,
+    text_font,
 };
 use multi_buffer::ToPoint as _;
 use workspace::{DismissDecision, ModalView, Workspace};
@@ -200,6 +201,7 @@ impl Evening {
         let words_before = note.update(cx, |note, _| morning::resting(note));
         note.update(cx, |editor, cx| {
             set_page_layer(editor, LayerOwner::Evening, Some(paper.clone()), cx);
+            lay_cover(editor, CoverOf::GoodNight, Some(Cover::All), window, cx);
         });
         let id = window.window_handle();
         let this = cx.weak_entity();
@@ -483,6 +485,7 @@ impl ModalView for Evening {
         }
         note.update(cx, |note, cx| {
             self.paper.stop();
+            lay_cover(note, CoverOf::GoodNight, None, window, cx);
             let is_said = !matches!(self.phase, Phase::Asking);
             if is_said
                 && !self.words.is_empty()

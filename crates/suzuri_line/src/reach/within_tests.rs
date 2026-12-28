@@ -5,7 +5,8 @@ use gpui::{
 };
 use language::{Language, LanguageConfig};
 use markdown_live_preview::{
-    LayerOwner, formulas_on_page, reading::ToggleReadingMode, set_page_layer, text_on_page,
+    Cover, CoverOf, LayerOwner, formulas_on_page, lay_cover, reading::ToggleReadingMode,
+    text_on_page,
 };
 use pdf_viewer::PdfViewer;
 use project::Project;
@@ -755,32 +756,6 @@ const ON_THE_PAGE: [&str; 9] = [
 
 const NO_SHEET: [&str; 1] = ["no sheet"];
 
-struct Covers(Vec<Range<Anchor>>);
-
-impl markdown_live_preview::PageLayer for Covers {
-    fn keeps_from_view(&self, _: &Editor) -> bool {
-        true
-    }
-
-    fn covered_ranges(&self, _: &Editor) -> Vec<Range<Anchor>> {
-        self.0.clone()
-    }
-
-    fn draw(
-        &self,
-        _: &editor::TextOverlayContext,
-        _: &Entity<Editor>,
-        _: &mut Window,
-        _: &mut App,
-    ) -> markdown_live_preview::LayerElements {
-        Default::default()
-    }
-
-    fn dismiss(&self, _: &mut Window, _: &mut App) -> bool {
-        false
-    }
-}
-
 impl Desk<'_> {
     /// Holds Space at the line until the sheet is beside it, if it comes at all.
     fn hold_for_the_sheet(&mut self) -> bool {
@@ -977,11 +952,18 @@ async fn the_old_copy_goes_with_its_visibility(cx: &mut TestAppContext) {
                     ..snapshot.anchor_after(snapshot.len());
                 match change {
                     "cover" => markdown_live_preview::cover_below(note, rest.start, window, cx),
-                    "exam" => markdown_live_preview::hide_on_page(note, vec![rest], window, cx),
-                    _ => set_page_layer(
+                    "exam" => lay_cover(
                         note,
-                        LayerOwner::Paper,
-                        Some(Rc::new(Covers(vec![rest]))),
+                        CoverOf::Exam,
+                        Cover::parts(vec![rest], vec![]),
+                        window,
+                        cx,
+                    ),
+                    _ => lay_cover(
+                        note,
+                        CoverOf::Paper,
+                        Cover::parts(vec![], vec![rest]),
+                        window,
                         cx,
                     ),
                 }
@@ -1048,11 +1030,22 @@ async fn test_what_is_folded_or_covered_on_the_page_is_so_beside_a_sheet(cx: &mu
     // Nothing comes to a page that a layer keeps something of, and what has come already goes.
     let below = "> [!hint]- Hint below";
     let exam = |note: &mut Editor, rest, window: &mut Window, cx: &mut Context<Editor>| {
-        markdown_live_preview::hide_on_page(note, vec![rest], window, cx)
+        lay_cover(
+            note,
+            CoverOf::Exam,
+            Cover::parts(vec![rest], vec![]),
+            window,
+            cx,
+        )
     };
-    let paper = |note: &mut Editor, rest, _: &mut Window, cx: &mut Context<Editor>| {
-        let paper = Rc::new(Covers(vec![rest]));
-        set_page_layer(note, LayerOwner::Paper, Some(paper), cx)
+    let paper = |note: &mut Editor, rest, window: &mut Window, cx: &mut Context<Editor>| {
+        lay_cover(
+            note,
+            CoverOf::Paper,
+            Cover::parts(vec![], vec![rest]),
+            window,
+            cx,
+        )
     };
     for is_exam in [true, false] {
         let name = if is_exam { "exam" } else { "paper" };
@@ -1070,8 +1063,8 @@ async fn test_what_is_folded_or_covered_on_the_page_is_so_beside_a_sheet(cx: &mu
         desk.let_go();
         check(name, desk.beside_the_sheet(&all), &NO_SHEET);
         desk.note.update_in(desk.cx, |note, window, cx| {
-            markdown_live_preview::hide_on_page(note, Vec::new(), window, cx);
-            set_page_layer(note, LayerOwner::Paper, None, cx);
+            lay_cover(note, CoverOf::Exam, None, window, cx);
+            lay_cover(note, CoverOf::Paper, None, window, cx);
         });
         desk.wait(300);
     }

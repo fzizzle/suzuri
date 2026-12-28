@@ -477,10 +477,6 @@ impl PageLayer for Paper {
         self.active.get()
     }
 
-    fn keeps_from_view(&self, _: &Editor) -> bool {
-        self.active.get()
-    }
-
     fn draw(
         &self,
         page: &TextOverlayContext,

@@ -531,7 +531,13 @@ async fn two_covers_do_not_hold_each_other_down(cx: &mut TestAppContext) {
     let hide = |note: &Entity<Editor>, start: &str, end: &str, cx: &mut VisualTestContext| {
         let range = between(note, start, end, cx);
         note.update_in(cx, |note, window, cx| {
-            hide_on_page(note, vec![range], window, cx)
+            lay_cover(
+                note,
+                CoverOf::Exam,
+                markdown_live_preview::Cover::parts(vec![range], vec![]),
+                window,
+                cx,
+            )
         });
         wait(200, cx);
     };
@@ -546,7 +552,7 @@ async fn two_covers_do_not_hold_each_other_down(cx: &mut TestAppContext) {
     }
     for view in [&note, &other] {
         view.update_in(cx, |note, window, cx| {
-            hide_on_page(note, vec![], window, cx)
+            lay_cover(note, CoverOf::Exam, None, window, cx)
         });
         wait(200, cx);
     }
@@ -659,12 +665,18 @@ async fn a_sheet_kept_aside_in_a_split_explains_itself(cx: &mut TestAppContext) 
     let (note, path) = covered(&desk, Cover::Sheet, "Aside", cx).await;
     let range = between(&note, "Step 1", "Step 2", cx);
     note.update_in(cx, |note, window, cx| {
-        hide_on_page(note, vec![range], window, cx)
+        lay_cover(
+            note,
+            CoverOf::Exam,
+            markdown_live_preview::Cover::parts(vec![range], vec![]),
+            window,
+            cx,
+        )
     });
     wait(200, cx);
     let second = second_view(&desk, &note, &path, Way::SplitKey, cx).await;
     note.update_in(cx, |note, window, cx| {
-        hide_on_page(note, vec![], window, cx)
+        lay_cover(note, CoverOf::Exam, None, window, cx)
     });
     wait(300, cx);
     assert!(!shown(&second, cx).contains("walrus"));

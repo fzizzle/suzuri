@@ -167,10 +167,6 @@ const RED: &[(&[Cover], &[Place], &str)] = &[
         "almond mango papaya quasar quince walnut"),
     // An older version opens beside, without the cover.
     (&[Cover::Exam, Cover::Paper], &[Place::Older], "almond mango quasar quince walnut"),
-    // Select all and copy under "Cover this step" takes the covered words.
-    (&[Cover::Paper], &[Place::Copied, Place::MenuAfter], "almond mango quasar quince walnut"),
-    // So does a selection dragged across the edge of its cover.
-    (&[Cover::Paper], &[Place::Dragged], "mango quasar quince walnut"),
     // The outline panel names every heading.
     (&[Cover::Sheet, Cover::Exam, Cover::Paper], &[Place::Outline], "almond quince"),
 ];

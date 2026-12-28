@@ -7,35 +7,23 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{LivePreviewAddon, folds::hidden_placeholder, is_enabled, page_layer, reading, sheet};
-use collections::HashMap;
+use crate::{
+    LivePreviewAddon,
+    covered::{self, NoteCovers, is_covered},
+    folds::hidden_placeholder,
+    is_enabled, page_layer, reading, sheet,
+};
 use editor::{Editor, EditorEvent, display_map::Concealment};
-use gpui::{App, Context, Entity, RetainAllImageCache, Subscription, WeakEntity, Window};
+use gpui::{App, Context, Entity, EntityId, RetainAllImageCache, Subscription, WeakEntity, Window};
 use language::Buffer;
-use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _};
+use multi_buffer::{Anchor, ToOffset as _};
 use project::{File, Project, Worktree};
 use suzuri_ink::DrawingCache;
 
 #[derive(Default)]
 pub(crate) struct OtherViews {
-    hidden: Vec<Range<Anchor>>,
-    covered_by: Vec<WeakEntity<Editor>>,
+    covered_by: Vec<EntityId>,
     watching_workspace: Option<Subscription>,
-}
-
-/// Only the covers a view laid itself. A borrowed cover must never be passed back to its owner.
-#[derive(Default)]
-pub struct NoteCovers(HashMap<WeakEntity<Editor>, Cover>);
-
-impl gpui::Global for NoteCovers {}
-
-#[derive(PartialEq)]
-struct Cover {
-    note: NoteKey,
-    ranges: Vec<Range<Anchor>>,
-    edits: usize,
-    /// Good Night lies on all of the page. What quotes the note stays as it is.
-    is_whole: bool,
 }
 
 /// Which note it is, whichever name, window or copy of the text it is open in. It can be kept: a
@@ -72,6 +60,13 @@ impl NoteKey {
         }
     }
 
+    pub(crate) fn of_file(file: PathBuf) -> Self {
+        Self {
+            text: None,
+            file: Some(file),
+        }
+    }
+
     /// A link identifies the file that supplied the text when this key was made.
     pub fn file(&self, cx: &App) -> Option<PathBuf> {
         match self.text.as_ref().and_then(WeakEntity::upgrade) {
@@ -93,99 +88,33 @@ fn file_of(buffer: &Buffer, cx: &App) -> Option<PathBuf> {
     Some(fold_case(file.worktree.read(cx), buffer.file_read(cx)?))
 }
 
-/// A preview or a quoted passage can include anything in the note, even a hidden answer. A preview
-/// can keep its source editor alive after its tab closes, so only the covers still in use count.
-pub fn note_is_covered(editor: &Editor, cx: &App) -> bool {
-    is_covered(&NoteKey::of(editor, cx), cx)
-}
-
-pub(crate) fn path_is_covered(path: &Path, project: Option<&Entity<Project>>, cx: &App) -> bool {
-    let note = NoteKey {
-        text: None,
-        file: Some(note_path(path, project, cx)),
+/// A closed tab may live on in the history. It no longer has a say in which words the line can
+/// find, nor in what is covered.
+fn watch_workspace(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    let Some(workspace) = editor.workspace() else {
+        return;
     };
-    is_covered(&note, cx)
-}
-
-fn is_covered(note: &NoteKey, cx: &App) -> bool {
-    let covers = cx.try_global::<NoteCovers>().into_iter();
-    let mut covers = covers.flat_map(|covers| covers.0.values());
-    covers.any(|cover| !cover.is_whole && cover.note.is_same(note, cx))
-}
-
-impl OtherViews {
-    pub(crate) fn hidden(&self) -> &[Range<Anchor>] {
-        &self.hidden
-    }
-
-    pub(crate) fn keep_something_off(&self) -> bool {
-        !self.hidden.is_empty()
-    }
-}
-
-fn forget(view: &WeakEntity<Editor>, cx: &mut App) {
-    if cx
-        .try_global::<NoteCovers>()
-        .is_some_and(|covers| covers.0.contains_key(view))
-    {
-        cx.global_mut::<NoteCovers>().0.remove(view);
-    }
-}
-
-/// A clock tick, a scroll or a blinking cursor says nothing new about a cover. Only tell the
-/// other views when the cover, its text or the note it belongs to has changed.
-fn tell_others(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
-    let this = cx.weak_entity();
-    let ranges = page_layer::ranges_kept_by_layers(editor);
-    let is_whole = ranges.is_empty() && !sheet::is_laid(editor);
-    if is_whole && !page_layer::is_wholly_off_page(editor) {
-        forget(&this, cx);
+    let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
+        return;
+    };
+    if addon.other_views.watching_workspace.is_some() {
         return;
     }
-    if let Some(workspace) = editor.workspace() {
-        if let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
-            && addon.other_views.watching_workspace.is_none()
-        {
-            addon.other_views.watching_workspace = Some(cx.subscribe_in(
-                &workspace,
-                window,
-                |editor, _, event, window, cx| {
-                    match event {
-                        workspace::Event::ItemAdded { item }
-                            if item.item_id() == cx.entity_id() =>
-                        {
-                            page_layer::remember_note_editor(cx.weak_entity(), cx);
-                            tell_others(editor, window, cx);
-                        }
-                        workspace::Event::ItemRemoved { item_id } if *item_id == cx.entity_id() => {
-                            // A closed tab may live on in the history. It no longer
-                            // has a say in which words the line can find.
-                            page_layer::forget_note_editor(&cx.weak_entity(), cx);
-                            forget(&cx.weak_entity(), cx);
-                        }
-                        _ => {}
-                    }
-                },
-            ));
-        }
-        if workspace.read(cx).pane_for(&cx.entity()).is_none() {
-            forget(&this, cx);
-            return;
-        }
-    }
-    let cover = Cover {
-        note: NoteKey::of(editor, cx),
-        ranges,
-        edits: editor.buffer().read(cx).read(cx).edit_count(),
-        is_whole,
-    };
-    if cx
-        .try_global::<NoteCovers>()
-        .and_then(|covers| covers.0.get(&this))
-        != Some(&cover)
-    {
-        cx.default_global::<NoteCovers>().0.insert(this, cover);
-    }
+    addon.other_views.watching_workspace =
+        Some(
+            cx.subscribe_in(&workspace, window, |editor, _, event, _, cx| match event {
+                workspace::Event::ItemAdded { item } if item.item_id() == cx.entity_id() => {
+                    page_layer::remember_note_editor(cx.weak_entity(), cx);
+                    covered::tell(editor, cx);
+                }
+                workspace::Event::ItemRemoved { item_id } if *item_id == cx.entity_id() => {
+                    page_layer::forget_note_editor(&cx.weak_entity(), cx);
+                    covered::forget(*item_id, cx);
+                }
+                _ => {}
+            }),
+        );
+    covered::tell(editor, cx);
 }
 
 pub(crate) fn take_covers(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
@@ -223,7 +152,7 @@ pub(crate) fn take_covers(editor: &mut Editor, window: &mut Window, cx: &mut Con
 
     cx.observe_global_in::<NoteCovers>(window, follow).detach();
     cx.observe_in(&this, window, |editor, _, window, cx| {
-        tell_others(editor, window, cx);
+        watch_workspace(editor, window, cx);
     })
     .detach();
     cx.subscribe_in(&this, window, |editor, _, event, window, cx| {
@@ -231,77 +160,53 @@ pub(crate) fn take_covers(editor: &mut Editor, window: &mut Window, cx: &mut Con
             event,
             EditorEvent::BufferEdited | EditorEvent::FileHandleChanged
         ) {
-            tell_others(editor, window, cx);
+            covered::tell(editor, cx);
             follow(editor, window, cx);
         }
     })
     .detach();
-    let weak = this.downgrade();
+    let id = this.entity_id();
     let here = window.window_handle().window_id();
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-        let view = weak.clone();
+        let view = this.downgrade();
         addon
             ._subscriptions
             .push(cx.on_window_closed(move |cx, closed| {
                 if here == closed {
-                    forget(&view, cx);
+                    covered::forget(id, cx);
                     page_layer::forget_note_editor(&view, cx);
                 }
             }));
     }
-    cx.on_release(move |_, cx| forget(&weak, cx)).detach();
+    cx.on_release(move |_, cx| covered::forget(id, cx)).detach();
     follow(editor, window, cx);
 }
 
+/// Takes off this page what is covered in the other views of the note.
 fn follow(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
-    let Some(covers) = cx.try_global::<NoteCovers>() else {
-        return;
-    };
     let this = cx.entity_id();
     let Some(addon) = editor.addon::<LivePreviewAddon>() else {
         return;
     };
+    let note = NoteKey::of(editor, cx);
     // Two windows do not hear of a new name at the same moment. The answers of an exam must not
     // show in between.
     let covered_by = &addon.other_views.covered_by;
-    let others = covers
-        .0
-        .iter()
-        .filter(|(view, cover)| view.entity_id() != this && !cover.ranges.is_empty())
-        .filter_map(|(view, cover)| Some((view.upgrade()?, cover)))
-        .filter(|(view, _)| {
-            let other = view.read(cx);
-            is_same_note(editor, other, cx)
-                || page_layer::ends_the_page(other) && covered_by.contains(&view.downgrade())
+    let others = covered::covers_told(cx)
+        .filter(|(view, told)| **view != this && told.lent().next().is_some())
+        .filter(|(view, told)| {
+            note.is_same(&told.note, cx) || told.has_exam() && covered_by.contains(view)
         })
         .collect::<Vec<_>>();
-    if others.is_empty() && !addon.other_views.keep_something_off() {
+    if others.is_empty() && addon.covers.from_others().is_empty() {
         return;
     }
-    let covered_by = others.iter().map(|(view, _)| view.downgrade()).collect();
+    let covered_by = others.iter().map(|(view, _)| **view).collect();
     let text = editor.buffer().read(cx).snapshot(cx);
     let mut hidden = Vec::new();
     if !page_layer::ends_the_page(editor) {
-        for (view, cover) in others {
-            let view = view.read(cx);
-            let theirs = view.buffer().read(cx).snapshot(cx);
-            let ranges = cover
-                .ranges
-                .iter()
-                .map(|range| range.start.to_offset(&theirs).0..range.end.to_offset(&theirs).0)
-                .filter(|range| !range.is_empty());
-            if editor.buffer().read(cx).as_singleton() == view.buffer().read(cx).as_singleton() {
-                hidden.extend(ranges);
-            } else {
-                let (old, new) = (theirs.text(), text.text());
-                if old == new {
-                    hidden.extend(ranges);
-                } else if let Some(first) = ranges.map(|range| range.start).min() {
-                    // One window has unsaved changes. Nothing that may be covered shows.
-                    let (from, _) = sheet::boundary_in(&old, first, None, &new);
-                    hidden.push(from..text.len().0);
-                }
-            }
+        for (_, told) in others {
+            hidden.extend(told.lent_to(&text));
         }
     }
     let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
@@ -310,21 +215,9 @@ fn follow(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     addon.other_views.covered_by = covered_by;
     let offsets =
         |range: &Range<Anchor>| range.start.to_offset(&text).0..range.end.to_offset(&text).0;
-    if !addon
-        .other_views
-        .hidden
-        .iter()
-        .map(offsets)
-        .eq(hidden.iter().cloned())
-    {
-        addon.other_views.hidden = hidden
-            .into_iter()
-            .map(|range| {
-                text.anchor_before(MultiBufferOffset(range.start))
-                    ..text.anchor_after(MultiBufferOffset(range.end))
-            })
-            .collect();
-        page_layer::off_page_changed(editor, window, cx);
+    let before = addon.covers.from_others().iter().map(offsets);
+    if !before.eq(hidden.iter().map(offsets)) {
+        covered::borrow(editor, hidden, window, cx);
         sheet::lay_sheet_again(editor, window, cx);
     }
     reading::follow_window(editor, window, cx);

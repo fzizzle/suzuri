@@ -25,6 +25,7 @@ use zed_actions::editor::MoveDown;
 use crate::{
     LivePreviewAddon, ToggleSheet, ask_again,
     blocks::apply_decorations,
+    covered,
     field_source::{self, Exit},
     folds::hidden_placeholder,
     formulas::{MathCache, MathEntry, MathKey, render_math_entry},
@@ -279,7 +280,7 @@ pub(crate) fn toggle(
 ) {
     if !lift_sheet(editor, window, cx) {
         // What a layer keeps from view is covered already, and the keys are the layer's.
-        if page_layer::is_partly_off_page(editor) {
+        if covered::is_partly_off_page(editor) {
             return;
         }
         let Some(left) = field_source::retire(editor, Exit::Command, window, cx) else {
@@ -352,7 +353,7 @@ fn lay(
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) {
-    if page_layer::is_partly_off_page(editor) {
+    if covered::is_partly_off_page(editor) {
         return;
     }
     if let Some(mut sheet) = sheet_below(editor, below, cx) {
@@ -525,7 +526,7 @@ pub fn put_sheet_aside(editor: &mut Editor, window: &Window, cx: &mut Context<Ed
 /// Lays the sheet that [`put_sheet_aside`] took off the page where it was, once
 /// nothing else keeps a part of the note from view.
 pub fn lay_sheet_again(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
-    if page_layer::is_partly_off_page(editor) {
+    if covered::is_partly_off_page(editor) {
         return;
     }
     let Some(aside) = editor
@@ -633,6 +634,7 @@ fn set_sheet(
     apply_decorations(editor, cx);
     ask_again::sheet_changed(editor, cx);
     see_text(editor, cx);
+    covered::put_sheet(editor, cx);
     if is_laid {
         reading::follow_sheet(editor, cx);
     }
@@ -901,7 +903,7 @@ fn bring_back(
 ) {
     // What a layer keeps off the page is covered already, and the keys are the
     // layer's. The sheet waits for it to end.
-    if page_layer::is_partly_off_page(editor) {
+    if covered::is_partly_off_page(editor) {
         if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
             let sheet = partial.map(|(_, sheet)| sheet);
             addon.sheet_aside = sheet.or(Some(provisional));
@@ -917,6 +919,7 @@ fn bring_back(
     show_hint(editor);
     finish_restore(editor, cx);
     see_text(editor, cx);
+    covered::put_sheet(editor, cx);
     apply_decorations(editor, cx);
     let through = sheet(editor).map_or(from, |sheet| sheet.first_covered(text));
     if editor

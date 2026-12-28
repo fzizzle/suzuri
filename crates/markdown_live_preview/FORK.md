@@ -106,7 +106,8 @@ A folder in `src/` belongs to the file of the same name.
 | `frame_wait.rs` | How long a frame waits for text and formulas that are new on it |
 | `awaited.rs` | What a page still waits for, asked by tests only |
 | `page.rs`, `page_layer.rs`, `found_piece.rs` | What a note is made of and where it is on screen; how other crates draw over a note; a piece of a note drawn on another page |
-| `sheet.rs`, `other_views.rs` | The sheet over what is below the cursor; which covers the views of a note share, and the pictures a second view takes over |
+| `covered.rs` | What of a note is covered now. Every cover is laid here, and every reader asks here |
+| `sheet.rs`, `other_views.rs` | The sheet over what is below the cursor; how views of a note share covers and pictures |
 | `question_strip.rs`, `ask_again.rs` | The question kept at the top; a question asked again a week later |
 
 ## Where the next key goes
@@ -247,7 +248,7 @@ Files: `crates/markdown_live_preview/src/column.rs` (who has a column; `TextRoom
 
 What the exam asks live preview: to keep a part of a note off the page, also inside a callout, while the text and what is saved stay as they are, and how the question strip reads a note. `test_a_layer_can_keep_a_part_of_the_note_off_the_page` fails if a merge drops it. The reader's own sheet that an exam or the covers of a paper lift is put aside, stays remembered with the note and is laid again when they end (`put_sheet_aside`, `lay_sheet_again` in `sheet.rs`); `test_a_note_left_during_an_exam_keeps_the_readers_sheet` (suzuri_clock) fails if a merge drops it
 
-Files: `crates/markdown_live_preview/src/page_layer.rs` (`hide_on_page`, `OffPage`), `markdown_live_preview.rs` (`question_text`), `blocks.rs` (`apply_decorations`) and `highlights.rs` (`apply_heading_line_styles`), which both ask `OffPage`, `reading/page.rs` (`Plan::new`), `sheet.rs` (`show_and_cover_below`), `ask_again.rs` (`LineMark`), `reading.rs` (`read`)
+Files: `crates/markdown_live_preview/src/covered.rs` (`lay_cover`), `page_layer.rs` (`OffPage`), `markdown_live_preview.rs` (`question_text`), `blocks.rs` (`apply_decorations`) and `highlights.rs` (`apply_heading_line_styles`), which both ask `OffPage`, `reading/page.rs` (`Plan::new`), `sheet.rs` (`show_and_cover_below`), `ask_again.rs` (`LineMark`), `reading.rs` (`read`)
 
 ## Text from elsewhere uncovers nothing
 

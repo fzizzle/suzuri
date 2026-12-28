@@ -2,7 +2,7 @@
 //! chosen. Afterwards one Undo has both again.
 
 use markdown_live_preview::{
-    hide_on_page, is_live_preview_enabled, lay_sheet, lift_sheet, sheet_is_laid,
+    Cover, CoverOf, is_live_preview_enabled, lay_cover, lay_sheet, lift_sheet, sheet_is_laid,
 };
 use suzuri_kept::Store;
 
@@ -508,7 +508,13 @@ async fn nothing_is_shown_while_a_part_is_kept_from_view(cx: &mut TestAppContext
     desk.editor.update_in(&mut desk.cx, |editor, window, cx| {
         let note = editor.buffer().read(cx).snapshot(cx);
         let hidden = note.anchor_after(MultiBufferOffset(0))..note.anchor_before(note.len());
-        hide_on_page(editor, vec![hidden], window, cx);
+        lay_cover(
+            editor,
+            CoverOf::Exam,
+            Cover::parts(vec![hidden], vec![]),
+            window,
+            cx,
+        );
     });
     assert_eq!(desk.asks(), DrawnVersions::default());
     desk.frames(50);
@@ -517,7 +523,7 @@ async fn nothing_is_shown_while_a_part_is_kept_from_view(cx: &mut TestAppContext
     desk.cx.dispatch_action(Switch);
     assert_eq!(desk.asks(), DrawnVersions::default());
     desk.editor.update_in(&mut desk.cx, |editor, window, cx| {
-        hide_on_page(editor, Vec::new(), window, cx)
+        lay_cover(editor, CoverOf::Exam, None, window, cx)
     });
     assert_eq!(desk.asks().look, None);
     desk.assert_asks(HERE).await;

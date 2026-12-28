@@ -43,7 +43,7 @@ pub(super) fn refusal(editor: &Editor, asks: Asks, cx: &App) -> Option<Refusal> 
         return Some(Refusal::Locked);
     };
     // Exams and paper covers follow the note. A reader's sheet belongs to this view alone.
-    if crate::page_layer::is_partly_off_page(editor) {
+    if crate::covered::is_partly_off_page(editor) {
         return Some(Refusal::Covered);
     }
     // Reading itself makes the editor read-only. A task may still be ticked
@@ -520,7 +520,7 @@ pub(super) fn watch(
         cx.observe_in(&cx.entity(), window, |editor, _, window, cx| {
             check(editor, window, cx)
         }),
-        cx.observe_global_in::<crate::other_views::NoteCovers>(window, check),
+        cx.observe_global_in::<crate::covered::NoteCovers>(window, check),
         cx.subscribe_in(
             field,
             window,

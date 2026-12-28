@@ -1574,7 +1574,7 @@ impl Editor {
 
     /// SUZURI: A new cover applies to a selection already on the page. If
     /// that selection still owns the primary clipboard, shorten it there too.
-    pub fn set_excluded_ranges(&mut self, mut ranges: Vec<Range<Anchor>>, cx: &mut Context<Self>) {
+    pub fn set_covered(&mut self, mut ranges: Vec<Range<Anchor>>, cx: &mut Context<Self>) {
         let buffer = self.buffer.read(cx).snapshot(cx);
         ranges.sort_by_key(|range| range.start.to_offset(&buffer));
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -1583,7 +1583,7 @@ impl Editor {
         } else {
             None
         };
-        self.selections.set_excluded_ranges(ranges, &buffer);
+        self.selections.set_covered(ranges, &buffer);
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         if let Some(previous) = previous {
             let shown = self.primary_text(cx).unwrap_or_default();
