@@ -2,7 +2,9 @@
 //! nothing.
 
 use gpui::{Modifiers, MouseButton, Pixels, Point, TestAppContext, point, px};
-use markdown_live_preview::{ToggleSheet, covered_from, reading::ToggleReadingMode};
+use markdown_live_preview::{
+    ToggleSheet, covered_from, is_partly_off_page, reading::ToggleReadingMode,
+};
 use project::FakeFs;
 use serde_json::json;
 
@@ -57,6 +59,7 @@ enum Tool {
     Sheet,
     Exam,
     Stand,
+    Paper,
 }
 
 struct Row {
@@ -110,13 +113,17 @@ const ROWS: &[Row] = &[
         tool: Tool::Stand,
         place: "stand-close",
     },
+    Row {
+        tool: Tool::Paper,
+        place: "suzuri-paper-cover",
+    },
 ];
 
 async fn brought_to(row: &Row, folder: &str, cx: &mut TestAppContext) -> Desk {
     let note = match row.tool {
         Tool::Sheet => PARAGRAPHS,
         Tool::Exam => EXAM,
-        Tool::Stand => STEPS,
+        Tool::Stand | Tool::Paper => STEPS,
     };
     let fs = FakeFs::new(cx.executor());
     fs.insert_tree(folder, json!({ "note.md": note })).await;
@@ -133,6 +140,11 @@ async fn brought_to(row: &Row, folder: &str, cx: &mut TestAppContext) -> Desk {
             desk.cx.simulate_keystrokes("enter");
         }
         Tool::Stand => desk.cx.dispatch_action(suzuri_stand::TheStand),
+        Tool::Paper => {
+            desk.cx.dispatch_action(ToggleReadingMode);
+            desk.pause(600);
+            desk.cx.dispatch_action(suzuri_paper::CoverThisStep);
+        }
     }
     desk.pause(600);
     // There is nothing to go back from at the first step. And the first click on the words that
@@ -168,7 +180,8 @@ fn seen(desk: &mut Desk) -> String {
         let cursor = editor.selections.disjoint_anchors_arc();
         let scrolled = editor.scroll_position(cx);
         let text = editor.display_text(cx);
-        format!("{text}\n{covered:?}\n{cursor:?}\n{scrolled:?}")
+        let is_kept = is_partly_off_page(editor);
+        format!("{text}\n{covered:?}\n{cursor:?}\n{scrolled:?}\n{is_kept}")
     });
     let stand = ["stand-step-1", "stand-step-2", "stand-clue", "stand-result"]
         .map(|part| desk.cx.debug_bounds(part).is_some());
