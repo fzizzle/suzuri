@@ -294,10 +294,13 @@ async fn every_command_acts_in_sight_or_not_at_all_completion(cx: &mut TestAppCo
     ] {
         desk.reset_field_note(&note);
         leave_a_selection_behind(&mut desk, &note, at..at);
+        // Of a covered note no words are offered. These are there when the sheet is laid. That
+        // they stay is a known gap: who closes the list then takes this half out.
+        offer_words(&mut desk, name);
         lay_over_end(&desk.editor.clone(), note.find("| x |").unwrap(), &mut desk);
         let before = desk.see();
         assert!(before.covered.is_some(), "{name}");
-        offer_words(&mut desk, name);
+        assert!(has_words(&desk), "{name}: the menu is still there");
         send(&mut desk, name);
         let after = desk.see();
         if after.text != before.text || after.covered != before.covered {
@@ -319,11 +322,12 @@ async fn every_command_acts_in_sight_or_not_at_all_completion(cx: &mut TestAppCo
 fn offer_words(desk: &mut Desk, name: &str) {
     send(desk, "editor::ShowWordCompletions");
     desk.settle(400);
-    assert!(
-        desk.editor
-            .read_with(&desk.cx, |editor, _| editor.has_visible_completions_menu()),
-        "{name}: completion menu"
-    );
+    assert!(has_words(desk), "{name}: completion menu");
+}
+
+fn has_words(desk: &Desk) -> bool {
+    desk.editor
+        .read_with(&desk.cx, |editor, _| editor.has_visible_completions_menu())
 }
 
 fn lay_over_end(editor: &Entity<Editor>, offset: usize, desk: &mut Desk) {
@@ -803,11 +807,9 @@ async fn every_command_acts_in_sight_or_not_at_all_predictions(cx: &mut TestAppC
             });
             send(&mut desk, "editor::ShowEditPrediction");
             let before = desk.see();
-            assert!(
-                desk.editor
-                    .read_with(&desk.cx, |editor, _| editor.has_active_edit_prediction()),
-                "{name}"
-            );
+            let is_there = |editor: &Editor, _: &gpui::App| editor.has_active_edit_prediction();
+            // None is there under a cover.
+            assert_eq!(desk.editor.read_with(&desk.cx, is_there), visible, "{name}");
             send(&mut desk, name);
             let after = desk.see();
             let mut expected = before.text;

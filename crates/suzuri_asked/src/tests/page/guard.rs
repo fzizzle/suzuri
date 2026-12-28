@@ -1,6 +1,6 @@
 //! What must not be sent, and what must not be lost.
 
-use markdown_live_preview::LayerOwner;
+use markdown_live_preview::{Cover, CoverOf, lay_cover};
 use pretty_assertions::assert_eq;
 
 use super::{
@@ -21,40 +21,13 @@ fn keep_from_view(
         let text = note.buffer().read(cx).snapshot(cx);
         let from = text.text().find("## Step 1").expect("the step");
         let anchor = |at| text.anchor_before(multi_buffer::MultiBufferOffset(at));
-        if is_exam {
-            let step = anchor(from)..anchor(text.len().0);
-            markdown_live_preview::hide_on_page(note, vec![step], window, cx);
-        } else {
-            markdown_live_preview::set_page_layer(
-                note,
-                LayerOwner::Paper,
-                Some(std::rc::Rc::new(CoversLaid)),
-                cx,
-            );
-        }
+        let step = vec![anchor(from)..anchor(text.len().0)];
+        let (by, cover) = match is_exam {
+            true => (CoverOf::Exam, Cover::parts(step, vec![])),
+            false => (CoverOf::Paper, Cover::parts(vec![], step)),
+        };
+        lay_cover(note, by, cover, window, cx);
     });
-}
-
-struct CoversLaid;
-
-impl markdown_live_preview::PageLayer for CoversLaid {
-    fn draw(
-        &self,
-        _: &editor::TextOverlayContext,
-        _: &Entity<Editor>,
-        _: &mut gpui::Window,
-        _: &mut gpui::App,
-    ) -> markdown_live_preview::LayerElements {
-        Default::default()
-    }
-
-    fn keeps_from_view(&self, _: &Editor) -> bool {
-        true
-    }
-
-    fn dismiss(&self, _: &mut gpui::Window, _: &mut gpui::App) -> bool {
-        false
-    }
 }
 
 /// A part can be covered while a question is open. The page closes it when it is drawn next, and
@@ -107,8 +80,8 @@ async fn nothing_is_asked_before_the_page_is_drawn(is_exam: bool, cx: &mut TestA
         // All is there again.
         desk.cx.update(|window, cx| {
             note.update(cx, |note, cx| {
-                markdown_live_preview::hide_on_page(note, Vec::new(), window, cx);
-                markdown_live_preview::set_page_layer(note, LayerOwner::Paper, None, cx);
+                lay_cover(note, CoverOf::Exam, None, window, cx);
+                lay_cover(note, CoverOf::Paper, None, window, cx);
             })
         });
         desk.wait(Duration::from_secs(1));
@@ -127,8 +100,7 @@ async fn nothing_is_sent_of_an_exam_that_begins_meanwhile(cx: &mut TestAppContex
     nothing_is_asked_before_the_page_is_drawn(true, cx).await;
 }
 
-/// A shared exam cover can close the question before the next Enter.
-/// Even if it is still offered, nothing may leave the note.
+/// A cover that another view shares closes the question, and Enter can still be on its way.
 async fn nothing_is_sent_once_it_is_covered_elsewhere(is_exam: bool, cx: &mut TestAppContext) {
     let mut desk = Desk::open(cx, NOTE).await;
     let claude = StandIn::new(&mut desk);
@@ -144,14 +116,8 @@ async fn nothing_is_sent_once_it_is_covered_elsewhere(is_exam: bool, cx: &mut Te
     desk.cx
         .update(|window, cx| keep_from_view(is_exam, &other, window, cx));
     let asked = desk.asked();
-    let (is_kept, is_open) = desk.cx.read(|cx| {
-        let asked = asked.read(cx);
-        (asked.is_kept_from_view(cx), asked.question.is_some())
-    });
+    let is_kept = desk.cx.read(|cx| asked.read(cx).is_kept_from_view(cx));
     assert!(is_kept, "the other view has covered the note");
-    if !is_exam {
-        assert!(is_open, "the question is still offered over a step");
-    }
     desk.cx
         .update(|window, cx| asked.update(cx, |asked, cx| asked.enter(window, cx)));
     desk.cx.run_until_parked();

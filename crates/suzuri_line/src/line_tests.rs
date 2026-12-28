@@ -7,7 +7,8 @@ use gpui::{
 };
 use language::{Language, LanguageConfig};
 use markdown_live_preview::{
-    MeantBy, bounds_of, choose_row, chosen_row, covered_formula, covered_from, hide_on_page,
+    Cover, CoverOf, MeantBy, bounds_of, choose_row, chosen_row, covered_formula, covered_from,
+    is_partly_off_page, lay_cover,
     reading::{ToggleReadingMode, is_reading},
     row_meant, text_font, thing_containing,
 };
@@ -598,7 +599,13 @@ fn keep_off(note: &Entity<Editor>, is_kept: bool, cx: &mut VisualTestContext) {
         let ranges = is_kept.then(|| {
             snapshot.anchor_before(MultiBufferOffset(from))..snapshot.anchor_after(snapshot.len())
         });
-        hide_on_page(note, ranges.into_iter().collect(), window, cx);
+        lay_cover(
+            note,
+            CoverOf::Exam,
+            Cover::parts(ranges.into_iter().collect(), vec![]),
+            window,
+            cx,
+        );
     });
     wait(100, cx);
 }
@@ -721,6 +728,20 @@ async fn test_a_note_kept_off_is_opened_by_its_name_alone(cx: &mut TestAppContex
     wait(1000, cx);
     assert!(desk.line(cx).is_none(), "it is opened");
     assert_eq!(before(&pipes, cx).cursor, was.cursor);
+
+    // Another note that has the name in it does not stand in its place.
+    desk.open_note(cx).await;
+    let plan = Path::new(path!("/course/Plan.md"));
+    let words = "# Plan\n\nThe pipes come after the walls.\n";
+    desk.file_system.insert_file(plan, words.into()).await;
+    wait(3000, cx);
+    assert_eq!(ask("pipes", cx), [pipes_name.as_str(), "Plan"]);
+    press("enter", cx);
+    wait(1000, cx);
+    let shown = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.active_item_as::<Editor>(cx).expect("a note")
+    });
+    assert_eq!(shown, pipes, "it opens where its cover is");
 
     desk.open_note(cx).await;
     keep_off(&pipes, false, cx);
@@ -1628,33 +1649,6 @@ const EXCHANGER: &str = "# Heat exchanger\n\n\
     Verify the outlet temperature.\n";
 const EXCHANGER_PATH: &str = path!("/course/Exchanger.md");
 
-/// A sheet of paper on the body of a step, which leaves the text where it is.
-struct LaidPaper(Range<Anchor>);
-
-impl markdown_live_preview::PageLayer for LaidPaper {
-    fn draw(
-        &self,
-        _: &editor::TextOverlayContext,
-        _: &Entity<Editor>,
-        _: &mut Window,
-        _: &mut App,
-    ) -> markdown_live_preview::LayerElements {
-        Default::default()
-    }
-
-    fn keeps_from_view(&self, _: &Editor) -> bool {
-        true
-    }
-
-    fn covered_ranges(&self, _: &Editor) -> Vec<Range<Anchor>> {
-        vec![self.0.clone()]
-    }
-
-    fn dismiss(&self, _: &mut Window, _: &mut App) -> bool {
-        false
-    }
-}
-
 /// The range of `note` from `from` up to `to`.
 fn between(
     note: &Entity<Editor>,
@@ -1729,7 +1723,13 @@ async fn test_a_covered_note_is_searched_by_the_headings_that_show(cx: &mut Test
     // As in an exam: a part is off the page, its heading with it.
     let off = between(&note, "## Step 3", "## Step 4", cx);
     note.update_in(cx, |note, window, cx| {
-        hide_on_page(note, vec![off], window, cx)
+        lay_cover(
+            note,
+            CoverOf::Exam,
+            Cover::parts(vec![off], vec![]),
+            window,
+            cx,
+        )
     });
     wait(100, cx);
 
@@ -1786,7 +1786,13 @@ async fn test_a_letter_more_leaves_the_offer_of_a_new_note(cx: &mut TestAppConte
     wait(3000, cx);
     let off = between(&note, "## Step 3", "## Step 4", cx);
     note.update_in(cx, |note, window, cx| {
-        hide_on_page(note, vec![off], window, cx)
+        lay_cover(
+            note,
+            CoverOf::Exam,
+            Cover::parts(vec![off], vec![]),
+            window,
+            cx,
+        )
     });
     wait(100, cx);
 
@@ -1806,10 +1812,14 @@ async fn test_a_letter_more_leaves_the_offer_of_a_new_note(cx: &mut TestAppConte
 async fn test_a_covered_step_keeps_its_heading_in_the_line(cx: &mut TestAppContext) {
     let (desk, note, cx) = covered_exchanger(cx).await;
     let body = between(&note, "Balance the", "## Step 3", cx);
-    note.update(cx, |note, cx| {
-        let layer = std::rc::Rc::new(LaidPaper(body));
-        let owner = markdown_live_preview::LayerOwner::Paper;
-        markdown_live_preview::set_page_layer(note, owner, Some(layer), cx);
+    note.update_in(cx, |note, window, cx| {
+        lay_cover(
+            note,
+            CoverOf::Paper,
+            Cover::parts(vec![], vec![body]),
+            window,
+            cx,
+        );
     });
     wait(100, cx);
 
@@ -1891,7 +1901,13 @@ async fn test_a_wish_comes_before_a_note_of_its_name(cx: &mut TestAppContext) {
     wait(300, cx);
     let off = between(&note, "The flux", "The layers", cx);
     note.update_in(cx, |note, window, cx| {
-        hide_on_page(note, vec![off], window, cx)
+        lay_cover(
+            note,
+            CoverOf::Exam,
+            Cover::parts(vec![off], vec![]),
+            window,
+            cx,
+        )
     });
     wait(100, cx);
     ask(&desk, "exam", cx);

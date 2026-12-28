@@ -1,4 +1,5 @@
 use super::*;
+use project::project_search::LeftOut; // SUZURI
 
 impl Editor {
     pub fn set_completion_provider(&mut self, provider: Option<Rc<dyn CompletionProvider>>) {
@@ -490,6 +491,8 @@ impl Editor {
                     query_chars.take(words_min_length).count() == words_min_length
                 })
         };
+        // SUZURI: Of a partly covered note no words are offered.
+        let load_word_completions = load_word_completions && !LeftOut::contains(&buffer, cx);
 
         let mut words = if load_word_completions {
             cx.background_spawn({

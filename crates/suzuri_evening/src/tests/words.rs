@@ -263,7 +263,13 @@ async fn the_words_make_way_and_come_back(cx: &mut TestAppContext) {
     frames(cx);
     assert!(!has_room(&note, cx));
     note.update_in(cx, |note, window, cx| {
-        markdown_live_preview::hide_on_page(note, Vec::new(), window, cx);
+        markdown_live_preview::lay_cover(
+            note,
+            markdown_live_preview::CoverOf::Exam,
+            None,
+            window,
+            cx,
+        );
     });
     frames(cx);
     frames(cx);

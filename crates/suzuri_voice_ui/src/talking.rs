@@ -727,7 +727,7 @@ impl Talking {
             return;
         };
         let snapshot = note.read(cx).buffer().read(cx).snapshot(cx);
-        let covers = note.update(cx, |note, cx| Covers::of(note, cx));
+        let covers = Covers::of(note.read(cx), cx);
         let sent = covers.for_talk(&snapshot.text());
         let Some(row) = context.row_of(at.line, &sent) else {
             return;

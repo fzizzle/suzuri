@@ -24,8 +24,8 @@ use gpui::{
 use language::TransactionId;
 use markdown_live_preview::{
     FormulaOnPage, FormulaText, LayerElements, LayerOwner, LitFormula, LitPart, PageLayer, RowLine,
-    TextPart, Thing, bounds_of, choose_row, covered_from, dismiss_page_layer, formulas_on_page,
-    has_page_layer, is_a_click, layer_takes_click, light_formulas, ranges_kept_from_view,
+    TextPart, Thing, bounds_of, choose_row, covered_in_any_view, dismiss_page_layer,
+    formulas_on_page, has_page_layer, is_a_click, layer_takes_click, light_formulas,
     reading::{default_study_row, is_reading, row_for_study},
     set_layer_formulas, set_page_layer, was_pressed_when_chosen,
 };
@@ -1335,31 +1335,10 @@ impl NoteAsked {
     }
 
     /// What of the note is covered here or in another view.
-    pub(crate) fn covered(&self, cx: &mut App) -> Vec<Range<usize>> {
-        let Some(editor) = self.editor.upgrade() else {
-            return Vec::new();
-        };
-        let note = editor.read(cx);
-        let buffer = note.buffer().read(cx).as_singleton();
-        let snapshot = note.buffer().read(cx).snapshot(cx);
-        let mut covered = ranges_kept_from_view(note)
-            .into_iter()
-            .map(|range| range.start.to_offset(&snapshot).0..range.end.to_offset(&snapshot).0)
-            .collect::<Vec<_>>();
-        // A sheet may be lower in this view than in another view of the same note.
-        let mut others = markdown_live_preview::note_editors(cx);
-        others.retain(|other| other != &editor);
-        for view in std::iter::once(&editor).chain(&others) {
-            if view != &editor
-                && (buffer.is_none() || view.read(cx).buffer().read(cx).as_singleton() != buffer)
-            {
-                continue;
-            }
-            if let Some(from) = view.update(cx, |view, cx| covered_from(view, cx)) {
-                covered.push(from.to_offset(&snapshot).0..snapshot.len().0);
-            }
-        }
-        covered
+    pub(crate) fn covered(&self, cx: &App) -> Vec<Range<usize>> {
+        let editor = self.editor.upgrade().into_iter();
+        let parts = editor.flat_map(|editor| covered_in_any_view(editor.read(cx), cx));
+        parts.map(|part| part.range).collect()
     }
 
     /// Opens the page of the program in the browser, from a terminal of the app.

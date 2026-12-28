@@ -1,4 +1,5 @@
 use super::*;
+use project::project_search::LeftOut;
 
 pub fn make_suggestion_styles(cx: &App) -> EditPredictionStyles {
     EditPredictionStyles {
@@ -159,11 +160,15 @@ impl Editor {
         T: EditPredictionDelegate,
     {
         self.edit_prediction_provider = provider.map(|provider| RegisteredEditPredictionDelegate {
-            _subscription: cx.observe_in(&provider, window, |this, _, window, cx| {
-                if this.focus_handle.is_focused(window) {
-                    this.update_visible_edit_prediction(window, cx);
-                }
-            }),
+            _subscription: Subscription::join(
+                cx.observe_in(&provider, window, |this, _, window, cx| {
+                    if this.focus_handle.is_focused(window) {
+                        this.update_visible_edit_prediction(window, cx);
+                    }
+                }),
+                // SUZURI: What is on the page goes when a cover comes.
+                cx.observe_global::<LeftOut>(Self::update_edit_prediction_settings),
+            ),
             provider: Arc::new(provider),
         });
         self.update_edit_prediction_settings(cx);
@@ -293,7 +298,7 @@ impl Editor {
     }
 
     pub fn update_edit_prediction_settings(&mut self, cx: &mut Context<Self>) {
-        if self.edit_prediction_provider.is_none() {
+        if self.provider_to_ask(cx).is_none() {
             self.edit_prediction_settings = EditPredictionSettings::Disabled;
             self.discard_edit_prediction(EditPredictionDiscardReason::Ignored, cx);
             return;
@@ -628,6 +633,15 @@ impl Editor {
         Some(self.edit_prediction_provider.as_ref()?.provider.clone())
     }
 
+    /// SUZURI: None while a note of the project is partly covered.
+    fn provider_to_ask(&self, cx: &App) -> Option<Arc<dyn EditPredictionDelegateHandle>> {
+        let is_covered = |project| LeftOut::count(project, cx) > 0;
+        if self.selections.has_covered() || self.project.as_ref().is_some_and(is_covered) {
+            return None;
+        }
+        self.edit_prediction_provider()
+    }
+
     pub(super) fn preview_edit_prediction_keystroke(
         &self,
         window: &mut Window,
@@ -856,7 +870,7 @@ impl Editor {
         }
 
         self.take_active_edit_prediction(true, cx);
-        let Some(provider) = self.edit_prediction_provider() else {
+        let Some(provider) = self.provider_to_ask(cx) else {
             self.edit_prediction_settings = EditPredictionSettings::Disabled;
             return None;
         };
@@ -1609,7 +1623,7 @@ impl Editor {
             if self.read_only(cx) || self.leader_id.is_some() {
                 return Some(false);
             }
-            let provider = self.edit_prediction_provider()?;
+            let provider = self.provider_to_ask(cx)?;
             if !provider.is_enabled(buffer, buffer_position, cx) {
                 return Some(false);
             }

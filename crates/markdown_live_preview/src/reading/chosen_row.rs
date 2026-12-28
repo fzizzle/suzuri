@@ -21,11 +21,13 @@ use theme::ActiveTheme as _;
 
 use super::{behaviour, is_reading, place};
 use crate::{
-    LivePreviewAddon, is_a_click,
+    LivePreviewAddon,
+    covered::is_partly_off_page,
+    is_a_click,
     page::{Page, RowLinePlace, Thing},
     page_layer::{
-        self, LayerElements, LayerOwner, PageLayer, RowLine, has_page_layer, is_partly_off_page,
-        note_editors, set_page_layer,
+        self, LayerElements, LayerOwner, PageLayer, RowLine, has_page_layer, note_editors,
+        set_page_layer,
     },
 };
 

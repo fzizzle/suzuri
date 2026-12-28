@@ -20,8 +20,8 @@ use gpui::{
     Pixels, Priority, SharedString, Size, Subscription, Task, WeakEntity, Window,
 };
 use markdown_live_preview::{
-    FormulaOnPage, FoundPiece, LinkedFile, PieceFormulas, find_linked_file, find_picture_of,
-    formulas_on_page,
+    FormulaOnPage, FoundPiece, LinkedFile, NoteCovers, PieceFormulas, find_linked_file,
+    find_picture_of, formulas_on_page,
 };
 use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _};
 use theme::ActiveTheme as _;
@@ -145,7 +145,7 @@ pub struct WithinReach {
     preparing: Option<Task<()>>,
     /// The sheet that is being drawn. It is finished also when another line is asked for.
     drawing: Option<(SheetKey, Shared<Task<Option<Rc<Sheet>>>>)>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 impl WithinReach {
@@ -176,17 +176,8 @@ impl WithinReach {
                     }
                 }),
                 // The notes of the course are read a while after the window has opened.
-                cx.observe(&reader, |this, reader, cx| {
-                    let course = reader.update(cx, |reader, cx| reader.course_now(cx));
-                    let is_new = this
-                        .prepared
-                        .as_ref()
-                        .is_some_and(|prepared| !prepared.course.is_same(&course));
-                    if is_new && !reader.read(cx).is_reading() {
-                        this.revision += 1;
-                        this.redraw(cx);
-                    }
-                }),
+                cx.observe(&reader, |this, _, cx| this.look_at_course(cx)),
+                cx.observe_global::<NoteCovers>(Self::look_at_course),
             ],
             editor: editor.downgrade(),
             reader,
@@ -209,6 +200,27 @@ impl WithinReach {
             preparing: None,
             drawing: None,
         }))
+    }
+
+    fn look_at_course(&mut self, cx: &mut Context<Self>) {
+        let course = self.reader.update(cx, |reader, cx| reader.course_now(cx));
+        let before = self.prepared.as_ref().map(|prepared| &prepared.course);
+        let Some(before) = before.filter(|before| !before.is_same(&course)) else {
+            return;
+        };
+        // A hint may have been opened or closed in the book since, or the book covered.
+        let book = self.book.as_ref().map(|book| &book.path);
+        let note = |course: &Course| course.note(book?).map(Arc::as_ptr);
+        if note(before) != note(&course) {
+            self.held.retain(|thing| *thing != Thing::Book);
+            if self.shown == Some(Thing::Book) {
+                self.put_away(cx);
+            }
+        }
+        if !self.reader.read(cx).is_reading() {
+            self.revision += 1;
+            self.redraw(cx);
+        }
     }
 
     /// Another number when more is known of the note than before.
@@ -347,20 +359,7 @@ impl WithinReach {
         {
             self.held.retain(|thing| *thing != Thing::Question);
         }
-        let course = self.reader.update(cx, |reader, cx| reader.course_now(cx));
-        let prepared = self.prepared.as_ref();
-        if let Some(before) = prepared.map(|prepared| &prepared.course)
-            && !before.is_same(&course)
-        {
-            // A hint may have been opened or closed in the book since.
-            let book = self.book.as_ref().map(|book| &book.path);
-            let note = |course: &Course| course.note(book?).map(Arc::as_ptr);
-            if note(before) != note(&course) {
-                self.held.retain(|thing| *thing != Thing::Book);
-            }
-            self.revision += 1;
-            self.redraw(cx);
-        }
+        self.look_at_course(cx);
         &self.held
     }
 

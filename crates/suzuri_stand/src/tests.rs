@@ -4,7 +4,7 @@
 use markdown_live_preview::reading::measures::Measures;
 use std::{cell::RefCell, path::Path, rc::Rc, sync::Arc, time::Duration};
 
-use editor::{Editor, TextOverlayContext, display_map::ToDisplayPoint as _};
+use editor::{Editor, display_map::ToDisplayPoint as _};
 use fs::{FakeFs, Fs as _};
 use gpui::{
     App, AppContext as _, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
@@ -15,10 +15,10 @@ use gpui::{
 use indoc::indoc;
 use language::{Language, LanguageConfig};
 use markdown_live_preview::{
-    LayerElements, LayerOwner, PageLayer, ToggleSheet, bounds_of, cached_display_formula,
-    choose_row, chosen_row, covered_from, hide_on_page, lay_sheet,
+    Cover, CoverOf, ToggleSheet, bounds_of, cached_display_formula, choose_row, chosen_row,
+    covered_from, lay_cover, lay_sheet,
     reading::{ToggleReadingMode, is_reading},
-    set_page_layer, thing_containing,
+    thing_containing,
 };
 use multi_buffer::{MultiBufferOffset, ToOffset as _};
 use pretty_assertions::assert_eq;
@@ -1881,29 +1881,6 @@ async fn a_new_question_waits_for_the_old_step_to_go(cx: &mut TestAppContext) {
     assert!(height(cx) > short * 1.5, "it is another question");
 }
 
-/// Lies on all of the page without saying which part, as Good Night does.
-struct Night;
-
-impl PageLayer for Night {
-    fn keeps_from_view(&self, _: &Editor) -> bool {
-        true
-    }
-
-    fn draw(
-        &self,
-        _: &TextOverlayContext,
-        _: &Entity<Editor>,
-        _: &mut Window,
-        _: &mut App,
-    ) -> LayerElements {
-        LayerElements::default()
-    }
-
-    fn dismiss(&self, _: &mut Window, _: &mut App) -> bool {
-        false
-    }
-}
-
 /// The stand shows the whole note, so it goes when another window covers any of it, or when the
 /// text is another one. The reader is then where they were before it, wherever the keys that are
 /// not the stand's own have taken the page meanwhile.
@@ -1930,14 +1907,21 @@ async fn the_stand_goes_with_the_reader_where_they_were(cx: &mut TestAppContext)
     let cover = |is_on: bool, is_night: bool, there: &mut VisualTestContext| {
         other.update_in(there, |editor, window, cx| {
             if is_night {
-                let night = is_on.then(|| Rc::new(Night) as Rc<dyn PageLayer>);
-                return set_page_layer(editor, LayerOwner::Evening, night, cx);
+                let night = is_on.then_some(Cover::All);
+                return lay_cover(editor, CoverOf::GoodNight, night, window, cx);
             }
             let text = editor.buffer().read(cx).snapshot(cx);
             let from = text.text().find("$$").expect("a result");
             let covered = text.anchor_after(MultiBufferOffset(from))
                 ..text.anchor_before(MultiBufferOffset(text.len().0));
-            hide_on_page(editor, Vec::from_iter(is_on.then_some(covered)), window, cx);
+            let covered = Vec::from_iter(is_on.then_some(covered));
+            lay_cover(
+                editor,
+                CoverOf::Exam,
+                Cover::parts(covered, vec![]),
+                window,
+                cx,
+            );
         });
         draw(there);
     };
@@ -1972,6 +1956,28 @@ async fn the_stand_goes_with_the_reader_where_they_were(cx: &mut TestAppContext)
             assert_eq!(place(cx), before, "{row}");
         }
     }
+
+    // A sheet lies on its own view only, also when that has other words.
+    open_stand(cx);
+    other.update_in(&mut there, |editor, window, cx| {
+        editor.insert("Mine. ", window, cx);
+    });
+    draw(&mut there);
+    other.update_in(&mut there, |editor, window, cx| {
+        let text = editor.buffer().read(cx).snapshot(cx);
+        let from = text.text().find("### Step 2").expect("a step");
+        lay_sheet(
+            editor,
+            text.anchor_before(MultiBufferOffset(from)),
+            window,
+            cx,
+        );
+    });
+    draw(&mut there);
+    draw(cx);
+    assert!(covered(&other, &mut there).is_some());
+    assert!(is_open(cx), "a sheet in another window");
+    key("escape", cx);
 
     open_stand(cx);
     key("ctrl-end", cx);

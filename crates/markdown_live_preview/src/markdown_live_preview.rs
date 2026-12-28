@@ -64,6 +64,11 @@ pub use callout_block::{Excerpt, PageExcerpt, folded_on_page};
 pub use callout_text::{callout_bodies, in_both};
 pub use cells::leave_note_field;
 pub use citations::{Bibliography, CitationCompletionProvider, CitationSemanticsProvider};
+pub use covered::{
+    Cover, CoverOf, CoveredBy, CoveredPart, NoteCovers, covered_files, covered_in_any_view,
+    covered_in_view, is_anything_covered, is_note_partly_off_page, is_partly_off_page, lay_cover,
+    note_is_covered, note_is_dark, text_is_covered,
+};
 pub use display_lines::unclosed_dollars;
 pub use field_source::{FieldKind, open_kind};
 pub use formula_ink::LitPart;
@@ -81,7 +86,7 @@ pub use note_files::{LinkedFile, find_linked_file, find_picture_of};
 pub use note_style::{
     MarkdownHeadingStyle, MarkdownHeadingStyles, MarkdownLivePreviewSettings, note_font,
 };
-pub use other_views::{NoteCovers, NoteKey, is_same_note, note_is_covered, note_path};
+pub use other_views::{NoteKey, is_same_note, note_path};
 pub use page::{
     BookStep, FigureOnPage, FormulaOnPage, TextOnPage, Thing, ThingKind, TintedBox, book_step,
     bounds_of, drawn_end, drawn_in, evening_line, evening_line_as_drawn, evening_line_at,
@@ -92,10 +97,9 @@ pub use page::{
 pub use page_layer::{
     FootHeight, LayerElements, LayerOwner, LitFormula, PageLayer, RowLine, SheetToast, TextColumn,
     bring_to_foot, dismiss_above, dismiss_page_layer, drawn_beside, drawn_column, empty_column,
-    foot_below_line, formula_em, has_page_layer, hide_on_page, hint_words, is_note_partly_off_page,
-    is_partly_off_page, is_wholly_off_page, layer_at_foot, layer_takes_click, light_formulas,
-    margin_below, note_editors, prepare_for_study, ranges_kept_from_view, set_page_layer,
-    text_column, text_font,
+    foot_below_line, formula_em, has_page_layer, hint_words, layer_at_foot, layer_takes_click,
+    light_formulas, margin_below, note_editors, prepare_for_study, set_page_layer, text_column,
+    text_font,
 };
 /// For a picture of a note that another crate draws, so that the lamp lights it as on the page.
 pub use pdf_viewer::lamp_pictures::{page_colors, paint_figure};
@@ -133,6 +137,7 @@ const MARKDOWN_INLINE: &str = "Markdown-Inline";
 
 pub fn init(cx: &mut App) {
     cx.observe_new(register_editor).detach();
+    covered::init(cx);
     held_space::init(cx);
     reading::init(cx);
 }
@@ -310,8 +315,7 @@ fn attach_live_preview(
             note_editor(&weak_editor, cx)
                 .update(cx, |editor, cx| {
                     // Source would show what the paper or the exam conceals.
-                    if page_layer::is_partly_off_page(editor) && is_live_preview_enabled(editor, cx)
-                    {
+                    if covered::is_partly_off_page(editor) && is_live_preview_enabled(editor, cx) {
                         return;
                     }
                     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
@@ -527,7 +531,7 @@ fn attach_live_preview(
         // semantics surface working.
         if let Some(semantics) = editor.semantics_provider() {
             editor.set_semantics_provider(Some(Rc::new(CitationSemanticsProvider::new(
-                semantics, cx,
+                semantics, &project, cx,
             ))));
         }
         subscriptions.push(cx.subscribe_in(&project, window, {
@@ -727,7 +731,7 @@ fn attach_live_preview(
             .then_some(true)
             .or(quarantined.then_some(false)),
         note_font_family: None,
-        hidden_by_layer: Vec::new(),
+        covers: covered::Covers::default(),
         other_views: Default::default(),
         sheet: None,
         sheet_hint: None,
@@ -939,9 +943,7 @@ struct LivePreviewAddon {
     /// The formulas those layers show, which the note keeps typeset for them,
     /// each under the owner that asked.
     layer_formulas: HashSet<(LayerOwner, MathKey)>,
-    /// What one of them keeps off the page. See [`hide_on_page`].
-    hidden_by_layer: Vec<Range<Anchor>>,
-    /// What is off the page because another view of the note covers it.
+    covers: covered::Covers,
     other_views: other_views::OtherViews,
     /// The formulas in the text that a layer has lit.
     lit_formulas: Vec<LitFormula>,
@@ -1051,11 +1053,6 @@ impl Addon for LivePreviewAddon {
 
     fn shows_selected_blocks(&self) -> bool {
         self.markers.is_some()
-    }
-
-    fn copy_limit(&self, editor: &Editor, cx: &mut App) -> Option<Point> {
-        self.sheet.as_ref()?;
-        sheet::covered_from(editor, cx)
     }
 
     fn first_text_on_screen(&self) -> Option<editor::FirstTextOnScreen> {
@@ -1173,6 +1170,19 @@ pub fn show_version_of(editor: &mut Editor, note: PathBuf, cx: &mut Context<Edit
     recompute(editor, cx);
 }
 
+/// [`show_version_of`] for an older version of the whole note. While anything of the note is covered
+/// it shows none of its words: no rule can say which of them would tell what is covered.
+pub fn show_older_version(
+    editor: &mut Editor,
+    note: PathBuf,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    covered::remember_older_version(editor, &note, cx);
+    show_version_of(editor, note, cx);
+    other_views::follow(editor, window, cx);
+}
+
 fn is_enabled(addon: &LivePreviewAddon, cx: &App) -> bool {
     addon
         .enabled_override
@@ -1279,6 +1289,7 @@ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
     reading::page::set_room_above_title(editor, markers.as_deref(), cx);
     question_strip::refresh(editor, cx);
     sheet::finish_restore(editor, cx);
+    covered::put_sheet(editor, cx);
     apply_decorations(editor, cx);
     ask_again::refresh(editor, cx);
     reading::mark_matches(editor, cx);
@@ -1316,6 +1327,7 @@ mod cells;
 mod column;
 mod comments;
 mod copied_cells;
+mod covered;
 mod deleting;
 mod diagram_tab;
 mod display_lines;

@@ -7,7 +7,7 @@ use git::{
 };
 use gpui::{Bounds, Focusable as _, Pixels, size};
 use language::Language;
-use markdown_live_preview::{hide_on_page, reading::ToggleReadingMode};
+use markdown_live_preview::{Cover, CoverOf, lay_cover, reading::ToggleReadingMode};
 use text::Bias;
 
 use super::*;
@@ -520,7 +520,13 @@ async fn nothing_is_said_of_a_page_that_is_partly_covered(cx: &mut TestAppContex
                 text.anchor_after(MultiBufferOffset(start))
                     ..text.anchor_before(MultiBufferOffset(start + words.len()))
             });
-            hide_on_page(editor, ranges.collect(), window, cx);
+            lay_cover(
+                editor,
+                CoverOf::Exam,
+                Cover::parts(ranges.collect(), vec![]),
+                window,
+                cx,
+            );
         });
         desk.frames(100);
     };

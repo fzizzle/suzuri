@@ -21,12 +21,7 @@ struct Pair {
 
 /// The source of all that is selected in `editor`, and whether that is more or less than its
 /// selections hold.
-pub(super) fn selected_source(
-    editor: &Editor,
-    snapshot: &MultiBufferSnapshot,
-    cx: &mut gpui::App,
-) -> (String, bool) {
-    let limit = crate::sheet::covered_from(editor, cx).map(|point| point.to_offset(snapshot).0);
+pub(super) fn selected_source(editor: &Editor, snapshot: &MultiBufferSnapshot) -> (String, bool) {
     let addon = editor.addon::<LivePreviewAddon>();
     let markers = addon.and_then(|addon| addon.markers.as_deref());
     let mut is_mended = false;
@@ -49,15 +44,11 @@ pub(super) fn selected_source(
                 }
             }
         }
-        // A copy with added Markdown marks does not pass through the editor.
-        if let Some(limit) = limit {
-            range.end = range.end.min(limit);
-        }
         is_mended |= *range != original;
     }
 
     // A block or a line can contain both the question and its covered answer.
-    if editor.selections.has_excluded_ranges() {
+    if editor.selections.has_covered() {
         ranges = ranges
             .into_iter()
             .flat_map(|range| {

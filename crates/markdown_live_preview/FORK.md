@@ -106,7 +106,8 @@ A folder in `src/` belongs to the file of the same name.
 | `frame_wait.rs` | How long a frame waits for text and formulas that are new on it |
 | `awaited.rs` | What a page still waits for, asked by tests only |
 | `page.rs`, `page_layer.rs`, `found_piece.rs` | What a note is made of and where it is on screen; how other crates draw over a note; a piece of a note drawn on another page |
-| `sheet.rs`, `other_views.rs` | The sheet over what is below the cursor; which covers the views of a note share, and the pictures a second view takes over |
+| `covered.rs` | What of a note is covered now. Every cover is laid here, and every reader asks here |
+| `sheet.rs`, `other_views.rs` | The sheet over what is below the cursor; how views of a note share covers and pictures |
 | `question_strip.rs`, `ask_again.rs` | The question kept at the top; a question asked again a week later |
 
 ## Where the next key goes
@@ -264,7 +265,37 @@ Files: `crates/markdown_live_preview/src/column.rs` (who has a column; `TextRoom
 
 What the exam asks live preview: to keep a part of a note off the page, also inside a callout, while the text and what is saved stay as they are, and how the question strip reads a note. `test_a_layer_can_keep_a_part_of_the_note_off_the_page` fails if a merge drops it. The reader's own sheet that an exam or the covers of a paper lift is put aside, stays remembered with the note and is laid again when they end (`put_sheet_aside`, `lay_sheet_again` in `sheet.rs`); `test_a_note_left_during_an_exam_keeps_the_readers_sheet` (suzuri_clock) fails if a merge drops it
 
-Files: `crates/markdown_live_preview/src/page_layer.rs` (`hide_on_page`, `OffPage`), `markdown_live_preview.rs` (`question_text`), `blocks.rs` (`apply_decorations`) and `highlights.rs` (`apply_heading_line_styles`), which both ask `OffPage`, `reading/page.rs` (`Plan::new`), `sheet.rs` (`show_and_cover_below`), `ask_again.rs` (`LineMark`), `reading.rs` (`read`)
+Files: `crates/markdown_live_preview/src/covered.rs` (`lay_cover`), `page_layer.rs` (`OffPage`), `markdown_live_preview.rs` (`question_text`), `blocks.rs` (`apply_decorations`) and `highlights.rs` (`apply_heading_line_styles`), which both ask `OffPage`, `reading/page.rs` (`Plan::new`), `sheet.rs` (`show_and_cover_below`), `ask_again.rs` (`LineMark`), `reading.rs` (`read`)
+
+## One place says what is covered
+
+Whoever shows or sends words of a note asks `covered.rs`, and has no rule of its own. What draws beside one view asks what that view does not show (`covered_in_view`). What has no view, such as the line, the voice mode and a question to an agent, asks what any view covers (`covered_in_any_view`): a sheet lies on one view only, but it counts here. Where another window has other words in it, nobody can say which lines its covers mean, so all of the note counts as covered. `covered_files` names the notes that answer nothing until the cover is gone. The name of a note is no secret: the line finds a covered note by it and opens the note with its cover on. Good Night covers a window and no note; who sends the whole page asks for it besides (`note_is_dark`, `is_note_partly_off_page`). A new reader gets a row in `what_is_covered_shows_nowhere` (suzuri_rules)
+
+Files: `crates/markdown_live_preview/src/covered.rs` (`covered_in_view`, `covered_in_any_view`, `covered_files`, `note_is_dark`, `is_note_partly_off_page`), `crates/suzuri_line/src/reader.rs` (`covered`, `course_now`), `line.rs` (`here_covered`, `hidden_in_view`), `crates/suzuri_voice_ui/src/covers.rs`, `crates/suzuri_asked/src/asked.rs` (`covered`), `chat.rs` (`project_is_covered`)
+
+## Zed's own search and outline keep to what shows
+
+While something is covered in a view, its search finds and replaces only what shows, and says so: "Only what shows is searched." The outline panel and the path over the page name no covered heading. The search, the panel and the path look again when a cover is laid or lifted, and what they had before is left alone. `what_is_covered_shows_nowhere` (suzuri_rules) and `test_a_match_from_before_the_cover_is_left_alone` fail if a merge drops it
+
+Files: `crates/editor/src/items.rs` (`find_matches`, `replace`, `replace_all`, `activate_match`, `select_matches`), `editor.rs` (`breadcrumbs_inner`), `document_symbols.rs` (`buffer_outline_items`), `selection.rs` (`set_covered`), `selections_collection.rs` (`is_covered`), `crates/search/src/buffer_search.rs` (`covered_line`), `crates/outline_panel/src/outline_panel.rs` (the tagged lines at `MatchesInvalidated`)
+
+## The search in all files leaves covered notes out
+
+The search in all files gives out no note that is partly covered in any view, nor the list of names beside it: not on the page of results, not in the pop-up and not to an agent. So "Replace all" does not reach it either. The page and the pop-up say how many covered notes the project has, but neither which ones nor whether they have the word; the number is right at once when a cover comes or goes. An agent hears it with what was found too, and gets nothing of a note that is covered while it searches. In a list that was open before, the note is folded, and nothing is copied or replaced in it. A pop-up that was open before drops its lines and searches again. The card of a canvas says that the note is covered. `what_is_covered_shows_nowhere` (suzuri_rules), `test_the_bar_hears_of_a_cover` (search) and `test_grep_leaves_out_a_note_that_is_covered_meanwhile` (agent) fail if a merge drops it
+
+Files: `crates/markdown_live_preview/src/covered.rs` (`text_is_covered`), `other_views.rs` (`cover_excerpts`), `crates/project/src/project_search.rs` (`LeftOut`), `crates/search/src/project_search.rs` (`left_out_line`), `crates/search/src/text_finder/delegate.rs` (`render_footer`), `crates/agent/src/tools/grep_tool.rs`, `crates/json_canvas/src/json_canvas.rs`
+
+## The helper for links quotes nothing while a note is covered
+
+The helper for links reads the files itself and does not say which notes its words are from. So while any note of the project is partly covered, its suggestions and the lists of symbols, also that of the chat, keep only the names of notes, without the text beside them, and a link says nothing under the mouse. The list of the words of a note (Ctrl+Shift+Space) stays shut in a covered one. Known gaps: such a list that is already open when a cover is laid keeps its words until it closes; only the pop-up search lets go at once. And the hints that stand inside the text, which are off until somebody switches them on (Ctrl+:), quote a linked block in full. `what_is_covered_shows_nowhere` (suzuri_rules, "Suggested", "Hovered", "Symbols", "OwnWordsLaid") and `test_context_completion_provider_mentions` (agent_ui) fail if a merge drops it
+
+Files: `crates/citations/src/bibliography.rs` (`is_a_note_covered`, `is_a_name`), `crates/project/src/project.rs` (`symbols`), `crates/editor/src/completions.rs` (`load_word_completions`)
+
+## An older version of a covered note is covered too
+
+While anything of a note is covered, an older version that is open beside it shows none of its words, only "Part of this note is covered." The passages of the two can not be matched for certain, so the whole is covered, as in an embed and in the preview. It comes back when the sheet is lifted or the exam ends. It follows the note through a new name, and the search in all files leaves it out with the note. `what_is_covered_shows_nowhere` (suzuri_rules, "Older", "OlderRenamed", "OlderLaid", "FoundInOlder") fails if a merge drops it
+
+Files: `crates/markdown_live_preview/src/covered.rs` (`remember_older_version`, `older_version_of`, `note_of`), `other_views.rs` (`follow`), `page_layer.rs` (`draw_covered_version`), `markdown_live_preview.rs` (`show_older_version`), `crates/suzuri_disk_changes/src/kept.rs` (`show_to_be_read`)
 
 ## Text from elsewhere uncovers nothing
 

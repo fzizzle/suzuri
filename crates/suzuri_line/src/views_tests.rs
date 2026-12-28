@@ -437,9 +437,7 @@ async fn test_a_second_view_of_an_older_text_shows_nothing_covered(cx: &mut Test
             }),
             _ => cx.dispatch_action(suzuri_paper::CoverThisStep),
         }
-        assert!(cx.update(|_, cx| {
-            is_partly_off_page(note.read(cx)) || under_sheet(&note, cx).is_some()
-        }));
+        assert!(cx.update(|_, cx| !covered_in_view(note.read(cx), cx).is_empty()));
         let saved = desk.file_system.load(Path::new(&path)).await;
         assert_eq!(saved.expect("it is there"), WORKBOOK);
         let known = views(&path, cx);
@@ -531,7 +529,13 @@ async fn two_covers_do_not_hold_each_other_down(cx: &mut TestAppContext) {
     let hide = |note: &Entity<Editor>, start: &str, end: &str, cx: &mut VisualTestContext| {
         let range = between(note, start, end, cx);
         note.update_in(cx, |note, window, cx| {
-            hide_on_page(note, vec![range], window, cx)
+            lay_cover(
+                note,
+                CoverOf::Exam,
+                markdown_live_preview::Cover::parts(vec![range], vec![]),
+                window,
+                cx,
+            )
         });
         wait(200, cx);
     };
@@ -546,7 +550,7 @@ async fn two_covers_do_not_hold_each_other_down(cx: &mut TestAppContext) {
     }
     for view in [&note, &other] {
         view.update_in(cx, |note, window, cx| {
-            hide_on_page(note, vec![], window, cx)
+            lay_cover(note, CoverOf::Exam, None, window, cx)
         });
         wait(200, cx);
     }
@@ -659,12 +663,18 @@ async fn a_sheet_kept_aside_in_a_split_explains_itself(cx: &mut TestAppContext) 
     let (note, path) = covered(&desk, Cover::Sheet, "Aside", cx).await;
     let range = between(&note, "Step 1", "Step 2", cx);
     note.update_in(cx, |note, window, cx| {
-        hide_on_page(note, vec![range], window, cx)
+        lay_cover(
+            note,
+            CoverOf::Exam,
+            markdown_live_preview::Cover::parts(vec![range], vec![]),
+            window,
+            cx,
+        )
     });
     wait(200, cx);
     let second = second_view(&desk, &note, &path, Way::SplitKey, cx).await;
     note.update_in(cx, |note, window, cx| {
-        hide_on_page(note, vec![], window, cx)
+        lay_cover(note, CoverOf::Exam, None, window, cx)
     });
     wait(300, cx);
     assert!(!shown(&second, cx).contains("walrus"));
@@ -935,6 +945,51 @@ async fn the_line_hears_of_a_cover_in_a_window_opened_later(cx: &mut TestAppCont
     other.update_in(cx, |note, window, cx| uncover_below(note, window, cx));
     wait(900, cx);
     assert!(desk.found(cx).contains(&"Beach".to_string()));
+}
+
+/// Nor does Enter go there, when it was pressed before the answer came.
+#[gpui::test]
+async fn a_search_under_way_gives_nothing_from_before_a_cover(cx: &mut TestAppContext) {
+    let (desk, cx) = covering_desk(false, cx).await;
+    let first = desk.open_note(cx).await;
+    let path = path!("/course/Beach.md");
+    add(&desk, path, &WORKBOOK.replace("walrus", "ocelot"), cx).await;
+    assert_eq!(ask(&desk, "ocelot", cx), ["Beach"]);
+    let other = second_view(&desk, &first, path, Way::OtherWindow, cx)
+        .await
+        .upgrade()
+        .expect("other window");
+    let line = desk.line(cx).expect("the line is open");
+    for is_confirmed in [false, true] {
+        for typed in ["", "ocelot"] {
+            line.update_in(cx, |line, window, cx| {
+                let input = line.input.clone();
+                input.update(cx, |input, cx| input.set_text(typed, window, cx));
+            });
+        }
+        line.update_in(cx, |line, window, cx| {
+            assert!(line.is_asking, "the answer is not there yet");
+            if is_confirmed {
+                line.confirm_in(Opens::Here, window, cx);
+            }
+        });
+        other.update_in(cx, |note, window, cx| {
+            let text = note.buffer().read(cx).snapshot(cx);
+            let from = text.text().find("It is $2").expect("the first step");
+            lay_sheet(
+                note,
+                text.anchor_before(MultiBufferOffset(from)),
+                window,
+                cx,
+            );
+        });
+        wait(1500, cx);
+        let found = desk.found(cx);
+        assert!(!found.contains(&"Beach".to_string()), "{found:?}");
+        other.update_in(cx, |note, window, cx| uncover_below(note, window, cx));
+        wait(900, cx);
+        assert_eq!(desk.found(cx), ["Beach"]);
+    }
 }
 
 /// A window on the note alone has its own copy of the text, and is the same note all the same.

@@ -2352,7 +2352,7 @@ mod tests {
     use language_model::LanguageModelRegistry;
     use lsp::{CompletionContext, CompletionTriggerKind};
     use parking_lot::RwLock;
-    use project::{AgentId, CompletionIntent, Project, ProjectPath};
+    use project::{AgentId, CompletionIntent, Project, ProjectPath, project_search::LeftOut};
     use serde_json::{Value, json};
 
     use text::Point;
@@ -3834,6 +3834,20 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(contents.len(), 3);
+
+        // SUZURI: While a note is covered, no heading of a note is offered here.
+        cx.update(|_, cx| {
+            cx.set_global(LeftOut {
+                contains: |_, _| false,
+                count: |_, _| 1,
+            })
+        });
+        cx.simulate_input("@symbol ");
+        editor.read_with(&cx, |editor, _| {
+            let offered = editor.current_completions().unwrap_or_default();
+            let mut offered = offered.iter().map(|it| &it.label.text);
+            assert!(!offered.any(|it| it.contains("MySymbol")));
+        });
     }
 
     fn fold_ranges(editor: &Editor, cx: &mut App) -> Vec<Range<Point>> {

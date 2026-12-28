@@ -193,7 +193,7 @@ pub fn thing_of_attention(editor: &Entity<Editor>, cx: &mut App) -> Option<Thing
 /// The last paragraph above the sheet, the one being attended to, or the one at reading height.
 pub fn evening_line(editor: &Entity<Editor>, cx: &mut App) -> Option<Thing> {
     // The evening shows one line over all else, and what covers a part of the note keeps the keys.
-    if crate::page_layer::is_partly_off_page(editor.read(cx)) {
+    if crate::covered::is_partly_off_page(editor.read(cx)) {
         return None;
     }
     evening_line_as_drawn(editor, cx)
@@ -241,7 +241,7 @@ pub fn evening_line_as_drawn(editor: &Entity<Editor>, cx: &mut App) -> Option<Th
 /// The paragraph at a saved source position, using the current layout of the note.
 pub fn evening_line_at(editor: &Entity<Editor>, at: Anchor, cx: &App) -> Option<Thing> {
     let page = Page::new(editor, cx)?;
-    if page.is_covered(&at) || crate::page_layer::is_partly_off_page(editor.read(cx)) {
+    if page.is_covered(&at) || crate::covered::is_partly_off_page(editor.read(cx)) {
         return None;
     }
     let offset = at.to_offset(&page.snapshot).0;

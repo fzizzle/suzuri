@@ -532,7 +532,13 @@ async fn test_nothing_is_chosen_where_text_is_kept_away(cx: &mut TestAppContext)
     let from = at(&mut vault, "Plain words.");
     let to = at(&mut vault, "p = q");
     active(&mut vault).update_in(vault.cx, |note, window, cx| {
-        crate::page_layer::hide_on_page(note, vec![from..to], window, cx);
+        crate::lay_cover(
+            note,
+            crate::CoverOf::Exam,
+            crate::Cover::parts(vec![from..to], vec![]),
+            window,
+            cx,
+        );
         assert!(chosen_row(note).is_none(), "at once");
     });
     frames(&mut vault);
@@ -541,7 +547,7 @@ async fn test_nothing_is_chosen_where_text_is_kept_away(cx: &mut TestAppContext)
     assert_chosen(&mut vault, None);
     assert!(!choose(&mut vault, 1));
     active(&mut vault).update_in(vault.cx, |note, window, cx| {
-        crate::page_layer::hide_on_page(note, Vec::new(), window, cx);
+        crate::lay_cover(note, crate::CoverOf::Exam, None, window, cx);
     });
     frames(&mut vault);
     assert_chosen(&mut vault, None);

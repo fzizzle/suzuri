@@ -14,13 +14,13 @@ use crate::{
     blocks::apply_decorations,
     callout_block::{note_editor, range_in_note},
     comments,
+    covered::{self, is_partly_off_page},
     folds::hidden_placeholder,
     formula_ink::LitPart,
     highlights::apply_heading_line_styles,
     let_go::PageClick as _,
     markers::MarkerSet,
     math_rows::InlineMath,
-    other_views::is_same_note,
     question_strip::DrawnStrip,
     reading::{self, measures::Measures, page::Look},
     sheet,
@@ -180,12 +180,6 @@ pub enum RowLine {
 
 /// Something drawn over a note that moves none of its text.
 pub trait PageLayer: 'static {
-    /// Whether what it draws over the note keeps a part of it from view now. See
-    /// [`is_partly_off_page`]. `editor` is its note.
-    fn keeps_from_view(&self, _editor: &Editor) -> bool {
-        false
-    }
-
     /// While a line is being written, its paper takes the place of the blank sheet.
     fn draws_sheet(&self, _cx: &App) -> bool {
         false
@@ -207,12 +201,6 @@ pub trait PageLayer: 'static {
     /// of it. Escape is then first for all other layers.
     fn rests_on_page(&self) -> bool {
         false
-    }
-
-    /// The parts of the note that it covers now, besides what it keeps off the page with
-    /// [`hide_on_page`]. See [`ranges_kept_from_view`].
-    fn covered_ranges(&self, _editor: &Editor) -> Vec<Range<Anchor>> {
-        Vec::new()
     }
 
     /// Some tools put their words in the page itself, or show only a line.
@@ -301,38 +289,13 @@ pub fn set_page_layer(
         layers.hung.push(owner);
     }
     *slot = layer;
-    if owner == LayerOwner::Exam {
-        limit_selections(editor, cx);
-    }
     cx.notify();
-}
-
-/// Whether a layer keeps a part of the note from the reader now: off the page, see
-/// [`hide_on_page`], or under what it draws, see [`PageLayer::keeps_from_view`].
-pub fn is_partly_off_page(editor: &Editor) -> bool {
-    editor.addon::<LivePreviewAddon>().is_some_and(|addon| {
-        !addon.hidden_by_layer.is_empty()
-            || addon.other_views.keep_something_off()
-            || addon
-                .page_layer
-                .lowest_first()
-                .any(|layer| layer.keeps_from_view(editor))
-    })
-}
-
-/// Whether a layer keeps the page from the reader without a word about which part of it, as Good
-/// Night does with all of it.
-pub fn is_wholly_off_page(editor: &Editor) -> bool {
-    editor.addon::<LivePreviewAddon>().is_some_and(|addon| {
-        let mut layers = addon.page_layer.lowest_first();
-        layers.any(|layer| layer.keeps_from_view(editor) && layer.covered_ranges(editor).is_empty())
-    })
 }
 
 /// See [`PageLayer::keeps_reading`].
 pub(crate) fn keeps_reading(addon: &LivePreviewAddon) -> bool {
     let mut layers = addon.page_layer.lowest_first();
-    addon.other_views.keep_something_off() || layers.any(|layer| layer.keeps_reading())
+    !addon.covers.from_others().is_empty() || layers.any(|layer| layer.keeps_reading())
 }
 
 /// See [`PageLayer::ends_the_page`].
@@ -341,43 +304,6 @@ pub(crate) fn ends_the_page(editor: &Editor) -> bool {
         let mut layers = addon.page_layer.lowest_first();
         layers.any(|layer| layer.ends_the_page())
     })
-}
-
-/// Which parts of the note are kept from the reader now, off the page or under what a layer
-/// draws. See [`is_partly_off_page`].
-pub fn ranges_kept_from_view(editor: &Editor) -> Vec<Range<Anchor>> {
-    let mut ranges = ranges_kept_by_layers(editor);
-    if let Some(addon) = editor.addon::<LivePreviewAddon>() {
-        ranges.extend_from_slice(addon.other_views.hidden());
-    }
-    ranges
-}
-
-/// The same without what is off this page because it is covered in another view.
-pub(crate) fn ranges_kept_by_layers(editor: &Editor) -> Vec<Range<Anchor>> {
-    let Some(addon) = editor.addon::<LivePreviewAddon>() else {
-        return Vec::new();
-    };
-    let layers = addon.page_layer.lowest_first();
-    let covered = layers.flat_map(|layer| layer.covered_ranges(editor));
-    addon
-        .hidden_by_layer
-        .iter()
-        .cloned()
-        .chain(covered)
-        .collect()
-}
-
-/// Whether the note of `editor` is partly kept from the reader, in this view of it or in another.
-/// What quotes a note asks this, since what it shows could be what is kept. No view of the note may
-/// be in an update.
-pub fn is_note_partly_off_page(editor: &Entity<Editor>, cx: &App) -> bool {
-    let editor = editor.read(cx);
-    is_partly_off_page(editor)
-        || note_editors(cx).iter().any(|other| {
-            let other = other.read(cx);
-            is_partly_off_page(other) && is_same_note(editor, other, cx)
-        })
 }
 
 /// Whether the layer of `owner` takes a click at `position`, see [`PageLayer::takes_click`].
@@ -538,32 +464,8 @@ pub fn dismiss_page_layer(
     layer.is_some_and(|layer| layer.dismiss(window, cx))
 }
 
-/// Keeps `ranges` off the page until the next call, for a layer that shows only a part of the
-/// note. The text, its folds and what is saved stay as they are. A sheet on the page is put
-/// aside, since it would cover the part that shows. See [`crate::lay_sheet_again`].
-pub fn hide_on_page(
-    editor: &mut Editor,
-    ranges: Vec<Range<Anchor>>,
-    window: &Window,
-    cx: &mut Context<Editor>,
-) {
-    let Some(addon) = editor
-        .addon_mut::<LivePreviewAddon>()
-        .filter(|addon| addon.callout.is_none() && addon.hidden_by_layer != ranges)
-    else {
-        return;
-    };
-    addon.hidden_by_layer = ranges;
-    off_page_changed(editor, window, cx);
-}
-
-fn limit_selections(editor: &mut Editor, cx: &mut Context<Editor>) {
-    editor.set_excluded_ranges(ranges_kept_from_view(editor), cx);
-}
-
 /// Draws the page anew once something else of it is off the page.
 pub(crate) fn off_page_changed(editor: &mut Editor, window: &Window, cx: &mut Context<Editor>) {
-    limit_selections(editor, cx);
     let markers = sheet::markers(editor);
     reading::forget_screens(editor);
     sheet::put_sheet_aside(editor, window, cx);
@@ -583,12 +485,7 @@ impl OffPage {
         let mut ranges: Vec<Range<usize>> = editor
             .addon::<LivePreviewAddon>()
             .into_iter()
-            .flat_map(|addon| {
-                addon
-                    .hidden_by_layer
-                    .iter()
-                    .chain(addon.other_views.hidden())
-            })
+            .flat_map(|addon| addon.covers.off_page())
             .map(|range| range.start.to_offset(snapshot).0..range.end.to_offset(snapshot).0)
             .filter(|range| !range.is_empty())
             .collect();
@@ -1100,6 +997,25 @@ fn draw_sheet(
     )
 }
 
+/// The words in place of an older version that shows nothing now.
+fn draw_covered_version(
+    editor: &Editor,
+    page: &TextOverlayContext,
+    cx: &App,
+) -> Option<AnyElement> {
+    let note = covered::older_version_of(editor, cx)?;
+    covered::is_covered(note, cx).then(|| {
+        div()
+            .absolute()
+            .top(page.line_height)
+            .left(page.margin)
+            .right_0()
+            .text_color(cx.theme().colors().text_muted)
+            .child("Part of this note is covered.")
+            .into_any_element()
+    })
+}
+
 /// The overlay of a note: the question strip, with the layers if there are any.
 pub(crate) fn draw(
     editor: &Entity<Editor>,
@@ -1111,6 +1027,7 @@ pub(crate) fn draw(
     let mut over_page = Vec::new();
     over_page.extend(crate::ask_again::kept(editor.read(cx), cx));
     over_page.extend(draw_sheet(editor, page, window, cx));
+    over_page.extend(draw_covered_version(editor.read(cx), page, cx));
     over_page.extend(reading::draw_edge(editor, page, window, cx));
     let layers = layers(editor.read(cx));
     let mut drawn = Vec::new();

@@ -432,6 +432,20 @@ impl Render for BufferSearchBar {
                 .ml_2()
         });
 
+        // SUZURI: "0/0" would say that a covered word is not in the note.
+        let is_partly_covered = self
+            .active_searchable_item
+            .as_ref()
+            .and_then(|item| item.act_as_type(TypeId::of::<Editor>(), cx))
+            .and_then(|item| item.downcast::<Editor>().ok())
+            .is_some_and(|editor| editor.read(cx).selections.has_covered());
+        let covered_line = is_partly_covered.then(|| {
+            Label::new("Only what shows is searched.")
+                .size(LabelSize::Small)
+                .color(Color::Muted)
+                .ml_2()
+        });
+
         let search_line =
             h_flex()
                 .relative()
@@ -511,6 +525,7 @@ impl Render for BufferSearchBar {
             })
             .child(search_line)
             .children(query_error_line)
+            .children(covered_line)
             .children(replace_line)
             .into_any_element()
     }
