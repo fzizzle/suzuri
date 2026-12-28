@@ -278,13 +278,9 @@ impl Model {
 
     /// A new page ends what could be done again. The same page is no edit at all.
     fn write(&mut self, page: Page, by_another: bool) {
-        if *self.page() != page {
-            self.record(page, by_another);
+        if *self.page() == page {
+            return;
         }
-    }
-
-    /// Takes the page into the history, even if it is as before.
-    fn record(&mut self, page: Page, by_another: bool) {
         self.history.truncate(self.now + 1);
         self.history.push((page, by_another));
         self.now += 1;
@@ -298,14 +294,6 @@ impl Model {
         let mut page = self.page().clone();
         change(&mut page);
         self.write(page, false);
-    }
-
-    /// A change to selected cells. KNOWN FAULT, reported and not mended: where it leaves the page
-    /// as it was, the program still makes a step to undo, as pasting the same cells does.
-    fn change_cells(&mut self, change: impl FnOnce(&mut Page)) {
-        let mut page = self.page().clone();
-        change(&mut page);
-        self.record(page, false);
     }
 
     fn visit(&self, at: (usize, usize)) -> Keys {
@@ -322,12 +310,14 @@ impl Model {
         self.keys = self.visit((self.page().cells.len() - 1, 0));
     }
 
-    /// The selected cells are emptied, and the first opens with these words. These are two edits.
+    /// The selected cells are emptied and the first gets these words, as one edit, and opens.
     fn type_over(&mut self, selected: Cells, words: &str) {
-        self.change_cells(|page| page.empty(selected));
-        self.keys = self.visit(selected.0);
         let (row, column) = selected.0;
-        self.change(|page| page.cells[row][column] = words.to_string());
+        self.change(|page| {
+            page.empty(selected);
+            page.cells[row][column] = words.to_string();
+        });
+        self.keys = self.visit(selected.0);
     }
 
     /// Undo goes one page back in the history and Redo one page on, no more and no less.
@@ -408,7 +398,7 @@ fn paste_cells(vault: &mut Vault, model: &mut Model, first: (usize, usize)) {
     }
     act(vault, Paste);
     model.keys = Keys::Selected((first, last));
-    model.record(page, false);
+    model.write(page, false);
 }
 
 /// The note as another program writes it, with a letter more at one place.
@@ -526,7 +516,7 @@ async fn step(vault: &mut Vault<'_>, model: &mut Model, step: Step) -> Result<()
         }
         (Step::Backspace, Keys::Selected(selected)) => {
             act(vault, Backspace);
-            model.change_cells(|page| page.empty(selected));
+            model.change(|page| page.empty(selected));
         }
         (Step::Backspace, Keys::Cell(visit)) => {
             vault.cx.dispatch_action(MoveToEnd);
@@ -798,6 +788,21 @@ async fn any_steps_in_a_table_leave_the_note_as_it_has_to_be(cx: &mut TestAppCon
     let mut vault = open(cx, "").await;
     // Three frames a draw would make this run twice as long.
     FRAMES.set(1);
+    // Rows that once left a step to undo which showed nothing. The last one pastes in an open
+    // cell, and the cells have to be selected all the same.
+    let cells = Step::Drag((1, 0), (2, 0));
+    let paste_again = [Step::Copy, Step::Click(1, 0), Step::Paste, Step::Type('i')];
+    for mut steps in [
+        vec![cells, Step::Backspace, Step::Backspace],
+        vec![cells, Step::Backspace, Step::Type('s')],
+        [vec![cells], paste_again.to_vec()].concat(),
+        // A row that was added is written with other blanks than an emptied cell.
+        vec![Step::AddRow, Step::Drag((3, 0), (3, 1)), Step::Backspace],
+    ] {
+        if let Err(why) = run(&mut vault, &mut steps).await {
+            panic!("{steps:?}\n{why}");
+        }
+    }
     for seed in first..first + runs {
         eprintln!("seed {seed}");
         let mut steps = any_steps(&mut StdRng::seed_from_u64(seed));

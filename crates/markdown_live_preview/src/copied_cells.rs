@@ -12,7 +12,7 @@ use crate::{
     LivePreviewAddon,
     callout_block::refocus_main_editor,
     cell_bars, cell_steps,
-    cells::{TableCellSelection, TableStructuralChange, rewrite_table},
+    cells::{TableCellSelection, TableStructuralChange, rewrite_table, same},
     field_source::Asks,
     keys::{self, KeysAt},
     tables::{TableCellPosition, TableStructure, bar_before_empty_cell, parse_table_at, table_in},
@@ -196,6 +196,7 @@ fn write_cells(
         })
         .collect::<Vec<_>>();
 
+    let mut nothing_new = false;
     let written = cell_steps::change_note(editor, Asks::Control, cx, |note| {
         let mut snapshot = note.snapshot();
         let Some((_, mut structure)) = table_in(&snapshot, table) else {
@@ -224,10 +225,13 @@ fn write_cells(
                 let bar = bar_before_empty_cell(&snapshot, range.start, cell);
                 Some((range, format!("{bar} {cell} ")))
             })
+            .filter(|edit| !same(&snapshot, edit))
             .collect::<Vec<_>>();
+        nothing_new = edits.is_empty();
         note.replace(edits);
     });
-    if written.is_err() {
+    // With nothing new there is no step, and the cells are selected all the same.
+    if written.is_err() && !nothing_new {
         return;
     }
     refocus_main_editor(editor, window, cx);
