@@ -20,6 +20,7 @@ enum Control {
     Picture,
     Row,
     Column,
+    CellPress,
     Cells,
     Menu,
     Question,
@@ -48,12 +49,16 @@ async fn escape_leaves_the_note_and_enter_acts_once(cx: &mut TestAppContext) {
             TABLE,
             "Top.\n\n| b | a |\n| --- | --- |\n| 2 | 1 |\n| 4 | 3 |\n\nEnd.".into(),
         ),
+        (CellPress, TABLE, TABLE.into()),
         (Cells, TABLE, TABLE.into()),
         (Menu, TABLE, TABLE.replace("| 1 | 2 |\n", "")),
         (Question, WORDS, WORDS.into()),
     ] {
         let release_alone = matches!(control, Row | Column | Resize | Picture).then_some("release");
         for key in ["escape", "enter"].into_iter().chain(release_alone) {
+            if control == CellPress && key != "escape" {
+                continue;
+            }
             let name = format!("{control:?}-{key}.md");
             let mut desk = open_in(note, &name, cx, Desk::settle).await;
             let right = field_table::split(&mut desk);
@@ -98,7 +103,9 @@ async fn escape_leaves_the_note_and_enter_acts_once(cx: &mut TestAppContext) {
             if after.text != expected
                 || after.clipboard != before.clipboard
                 || (cancel && (after.scroll != before.scroll || after.field.is_some()))
-                || (cancel && control == Picture && after.selections != before.selections)
+                || (cancel
+                    && matches!(control, Picture | CellPress | Cells)
+                    && after.selections != before.selections)
                 || after.covered != before.covered
                 || covered.is_none()
                 || (cancel && covered != edge)
@@ -151,12 +158,10 @@ async fn escape_leaves_the_note_and_enter_acts_once(cx: &mut TestAppContext) {
             if last(&desk) != step {
                 faults.push(format!("{name}: extra undo step"));
             }
-            if cancel && matches!(control, Cells | Picture) {
+            if cancel && matches!(control, CellPress | Cells | Picture) {
                 desk.one_key("q");
                 let written = desk.seen().text;
-                if (control == Picture && written != format!("q{note}"))
-                    || (control == Cells && !written.contains("| 1 | 2 |"))
-                {
+                if written != format!("q{note}") {
                     faults.push(format!("{name}: next letter gave {written:?}"));
                 }
             }
@@ -203,6 +208,13 @@ fn try_control(control: Control, desk: &mut Desk) -> Option<Point<Pixels>> {
             }
             bounds(desk, "MENU_ITEM-Delete");
             return None;
+        }
+        CellPress => {
+            let from = center(desk, "mdlp-cell-0-0");
+            let to = center(desk, "mdlp-cell-1-1");
+            desk.cx.simulate_mouse_down(from, Left, Default::default());
+            desk.settle(150);
+            return Some(to);
         }
         Cells => return Some(controls::drag_cells(desk)),
         Resize | Picture => return Some(controls::drag_picture(desk, control == Resize, |_| {})),
@@ -251,11 +263,18 @@ async fn a_drag_outlives_its_drawing(cx: &mut TestAppContext) {
         desk.settle(400);
     };
     for control in [Picture, Resize] {
-        for key in ["enter", "release", "scroll away"] {
+        let gone = "Top.\n\nEnd.";
+        let replaced = "Top.\n\n![Other](b.png)\n\nEnd.";
+        for (key, changed) in [
+            ("enter", gone),
+            ("release", gone),
+            ("enter", replaced),
+            ("release", replaced),
+            ("scroll away", long.as_str()),
+        ] {
             let away = key == "scroll away";
             let mut desk = open_note(if away { &long } else { IMAGE }, cx, Desk::settle).await;
             let mut at = try_control(control, &mut desk).unwrap();
-            let changed = "Top.\n\nEnd.";
             if away {
                 scroll(&mut desk, 60.);
                 assert!(desk.cx.debug_bounds("MDLP-IMAGE-a.png").is_none());
@@ -270,9 +289,9 @@ async fn a_drag_outlives_its_drawing(cx: &mut TestAppContext) {
             }
             desk.cx.simulate_mouse_up(at, Left, Default::default());
             desk.settle(500);
-            let mut expected = if away { long.clone() } else { changed.into() };
+            let mut expected = changed.to_string();
             if desk.seen().text != expected {
-                faults.push(format!("{control:?} {key} moved another line"));
+                faults.push(format!("{control:?} {key} changed {expected:?}"));
             }
             if away {
                 scroll(&mut desk, 0.);

@@ -222,11 +222,42 @@ pub(super) fn beside_table(
     set(editor, Nowhere, cx);
 }
 
+/// Escape reaches the cell editor before the pointer leaves the first cell,
+/// and the note afterwards. Neither may leave a press for the next move.
+pub(super) fn cancel_cell_press(
+    editor: &mut Editor,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> bool {
+    let press = editor
+        .addon_mut::<LivePreviewAddon>()
+        .and_then(|a| a.cell_press.take());
+    let Some((_, _, Some(cursor))) = press else {
+        return false;
+    };
+    if !matches!(at(editor), Field | Cells(_))
+        || editor.selections.newest_anchor().head() != cursor
+        || field_source::refusal(editor, Asks::Control, cx).is_some()
+    {
+        return false;
+    }
+    if matches!(at(editor), Field) {
+        field_source::leave(editor, Exit::Cancel, cx);
+        crate::callout_block::refocus_main_editor(editor, window, cx);
+    }
+    set(editor, Note, cx);
+    cx.notify();
+    true
+}
+
 pub(super) fn clear_selection(
     editor: &mut Editor,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> bool {
+    if cancel_cell_press(editor, window, cx) {
+        return true;
+    }
     let Some((range, _)) = table(editor) else {
         return false;
     };

@@ -1141,8 +1141,15 @@ pub(super) fn render_table_block(
                                 return;
                             }
                             weak.update(cx, |editor, _| {
+                                let selection = editor.selections.newest_anchor();
+                                let cursor = (keys::in_note(editor)
+                                    && !keys::at_end(editor)
+                                    && editor.selections.count() == 1
+                                    && selection.start == selection.end)
+                                    .then(|| selection.head());
                                 if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-                                    addon.cell_press = Some((cell_table_range.clone(), position));
+                                    addon.cell_press =
+                                        Some((cell_table_range.start, position, cursor));
                                 }
                             })
                             .log_err();

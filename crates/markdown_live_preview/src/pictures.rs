@@ -112,6 +112,15 @@ pub(super) fn image_width_range(image_markdown: &str) -> Option<Range<usize>> {
     Some(alt_start + width.start..alt_start + width.end)
 }
 
+fn press_image(editor: &mut Editor, range: &Range<Anchor>, cx: &App) {
+    let before = editor.selections.disjoint_anchors_arc();
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        let source = snapshot.text_for_range(range.clone()).collect();
+        addon.image_press = Some((before, source));
+    }
+}
+
 /// Selects a picture that was pressed. The cursor goes after it on its line, or what is typed next
 /// would go to where the cursor was before. A callout's body hands it on to the note.
 fn select_image(
@@ -125,13 +134,8 @@ fn select_image(
         .is_some_and(|addon| addon.callout.is_some());
     if is_body || refusal(editor, Asks::Control, cx).is_none() {
         refocus_main_editor(editor, window, cx);
-        let snapshot = editor.buffer().read(cx).snapshot(cx);
-        let place = range.end.to_offset(&snapshot);
-        let before = editor.selections.disjoint_anchors_arc();
-        if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-            let source = snapshot.text_for_range(range.clone()).collect();
-            addon.image_press = Some((before, source));
-        }
+        press_image(editor, &range, cx);
+        let place = range.end;
         let effects = editor::SelectionEffects::no_scroll();
         editor.change_selections(effects, window, cx, |selections| {
             selections.select_ranges([place..place]);
@@ -489,8 +493,15 @@ pub(super) fn render_image_block(
                             .border_color(accent)
                             .bg(surface)
                             .cursor_col_resize()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                cx.stop_propagation();
+                            .on_mouse_down(MouseButton::Left, {
+                                let editor = sizing.clone();
+                                let image = drag_range.clone();
+                                move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    editor
+                                        .update(cx, |e, cx| press_image(e, &image, cx))
+                                        .log_err();
+                                }
                             })
                             .on_drag(
                                 ImageResizeDrag {
@@ -749,12 +760,26 @@ fn finish_image_move(editor: &mut Editor, image: &Range<Anchor>, cx: &mut Contex
     {
         return;
     }
-    if let Some((range, width)) = addon.image_resize.take() {
-        resize_image_to_width(editor, &range, width, cx);
-    } else if let Some((_, source)) = addon.image_press.take()
-        && let Some((range, Some(row))) = addon.image_move.take()
-    {
+    let Some((_, source)) = addon.image_press.take() else {
+        return;
+    };
+    let resize = addon.image_resize.take();
+    let moving = addon.image_move.take();
+    if moving.is_some() {
         editor.clear_row_highlights::<ImageDropTarget>();
+    }
+    // A replacement can still have the same anchors.
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    if snapshot
+        .bytes_in_range(image.clone())
+        .flatten()
+        .ne(source.as_bytes())
+    {
+        return;
+    }
+    if let Some((range, width)) = resize {
+        resize_image_to_width(editor, &range, width, cx);
+    } else if let Some((range, Some(row))) = moving {
         move_image_to_row(editor, &range, &source, row, cx);
     }
 }
@@ -771,7 +796,7 @@ fn finish_image_move(editor: &mut Editor, image: &Range<Anchor>, cx: &mut Contex
 pub(super) fn move_image_to_row(
     editor: &mut Editor,
     range: &Range<Anchor>,
-    source: &str,
+    line_text: &str,
     target_row: u32,
     cx: &mut Context<Editor>,
 ) {
@@ -791,8 +816,9 @@ pub(super) fn move_image_to_row(
         snapshot.text_for_range(start..end).collect()
     };
     let is_blank = |row: u32| line(row).trim().is_empty();
-    let line_text = line(row);
-    if line_text != source || row != range.end.to_point(&snapshot).row {
+    if range.start.to_point(&snapshot).column != 0
+        || range.end.to_point(&snapshot) != Point::new(row, snapshot.line_len(MultiBufferRow(row)))
+    {
         return;
     }
 

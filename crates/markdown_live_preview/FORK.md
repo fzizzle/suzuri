@@ -170,7 +170,8 @@ Reading allows only ticks. Success lifts only the writer’s sheet. Then choose 
 Pictures and table grips give `keys::drag` the same edit for Enter and mouse release.
 A changed picture line or stale table cancels the drop. When the preview ends, even
 off screen, `keys::end_drag` clears the trial and restores the cursor on cancellation.
-Cell rectangles use a button press outside `keys::drag`. Escape clears that press too.
+Cell rectangles use a button press outside `keys::drag`. Until release, Escape clears
+that press even in the first cell and returns to a still available note cursor.
 Test in `suzuri_rules/src/tests/every_key/{controls,escape,commands}.rs`.
 
 ## Tests

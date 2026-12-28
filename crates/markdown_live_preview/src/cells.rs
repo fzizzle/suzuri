@@ -307,7 +307,9 @@ pub(super) fn start_cell_edit(
         subscriptions.push(editor.register_action::<editor::actions::Cancel>(
             move |_, window, cx| {
                 weak.update(cx, |editor, cx| {
-                    field_source::retire(editor, field_source::Exit::Cancel, window, cx);
+                    if !keys::cancel_cell_press(editor, window, cx) {
+                        field_source::retire(editor, field_source::Exit::Cancel, window, cx);
+                    }
                 })
                 .log_err();
             },
@@ -435,8 +437,8 @@ pub(super) fn extend_cell_selection(
             let Some(anchor) = addon
                 .cell_press
                 .as_ref()
-                .filter(|(press_table, _)| press_table.start == table_range.start)
-                .map(|(_, anchor)| *anchor)
+                .filter(|(table, ..)| *table == table_range.start)
+                .map(|(_, anchor, _)| *anchor)
             else {
                 return;
             };

@@ -870,9 +870,8 @@ struct LivePreviewAddon {
     /// Where the table with an open cell starts, and how far it is from the left of the text.
     open_table_left: Rc<Cell<Option<(Anchor, Pixels)>>>,
     keys: keys::Keys,
-    /// The table cell the left button went down on, so dragging out of it
-    /// into another cell starts a cell selection. Cleared on mouse up.
-    cell_press: Option<(Range<Anchor>, TableCellPosition)>,
+    /// Table, cell and any note cursor to return to until mouse up.
+    cell_press: Option<(Anchor, TableCellPosition, Option<Anchor>)>,
     /// Unit being dragged (outlined in place, Obsidian-style) and the unit
     /// the pointer is currently over (gets the insertion line). Rendered
     /// only while a drag is active.
