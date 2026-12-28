@@ -1599,6 +1599,29 @@ pub(crate) fn fold(text: &str) -> String {
         .to_ascii_lowercase()
 }
 
+/// The lists of what is given that showed something while the question was asked. With the
+/// answer they show whole.
+pub(crate) fn given_lists(text: &str, shown: &[Range<usize>]) -> Vec<Range<usize>> {
+    let lines = lines(text);
+    let lists = lines
+        .chunk_by(|_, next| next.heading().is_none())
+        .filter_map(|section| {
+            let heading = section.first()?.heading();
+            heading.filter(|(_, title)| heads_givens(title))?;
+            // With what stands further in under an item.
+            let items = blocks(section).into_iter();
+            let mut items = items.filter(|block| block.is_item || block.indent > 0);
+            let first = items.next()?.range;
+            Some(first.start..items.last().map_or(first.end, |block| block.range.end))
+        });
+    let is_showing = |list: &Range<usize>| {
+        shown
+            .iter()
+            .any(|part| part.start < list.end && list.start < part.end)
+    };
+    lists.filter(is_showing).collect()
+}
+
 /// Everything of `text` but `shown`. What is hidden between two parts that show
 /// ends with its line break, so that each part starts a line, and the blank lines before it stay,
 /// for the room between them.

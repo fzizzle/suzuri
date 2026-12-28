@@ -2796,14 +2796,18 @@ fn every_assumption_shows_by_its_name_on_a_line_of_its_own() {
         );
         for question in find(&note) {
             let part = question.part.as_deref().unwrap_or_default();
-            let answered = [&question.shown[..], &question.answer[..]].concat();
-            for (when, shown) in [("asked", &question.shown), ("answered", &answered)] {
+            let lists = crate::questions::given_lists(&note, &question.shown);
+            let answered = [&question.shown[..], &question.answer[..], &lists[..]].concat();
+            for (when, shown, listed) in [
+                ("asked", &question.shown, &items),
+                ("answered", &answered, &list),
+            ] {
                 let mut page = note.clone();
                 for hidden in crate::questions::all_but(&note, shown).into_iter().rev() {
                     page.replace_range(hidden, "");
                 }
                 let heading = (when == "answered").then(|| format!("## ({part}) "));
-                let lost: Vec<&str> = items
+                let lost: Vec<&str> = listed
                     .iter()
                     .chain(&heading)
                     .filter(|start| !page.lines().any(|line| line.starts_with(start.as_str())))
