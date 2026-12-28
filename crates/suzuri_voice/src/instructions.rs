@@ -33,6 +33,7 @@ mod tests {
         ] {
             assert!(instructions.contains(form), "{form} is not explained");
         }
+        assert!(instructions.contains("Never say \"stop listening\""));
     }
 
     #[test]
