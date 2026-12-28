@@ -489,9 +489,11 @@ Files: `crates/worktree/src/worktree.rs` (`run`, `report_root_moved_or_deleted`,
 
 ### A page knows which file it read
 
-A link can be pointed at another file while its note is open. Zed asks the name again whenever it wants the file, so a kept question moved to the new file. Now each read, the first and every reload, follows the link once, reads that file and gives its path along with the bytes. `Buffer::read_link_target` holds it, and is empty for a file that is no link. Who asks which note a page shows compares this, never the link of the moment. Writing does not ask it yet: a save still goes to where the name leads
+A link can lead to another file while a note is open or while Suzuri is closed. Each read follows the link once and returns the file it read with the text. The page and its draft keep that name. Kept versions, questions and covers use it too. When a file moves, the project looks at its old and new folders so these follow the file even through a link.
 
-Files: `crates/language/src/buffer.rs` (`Buffer::read_link_target`, `LocalFile::load_bytes_with_link_target`, `reload_impl`), `crates/worktree/src/worktree.rs` (`read_link_target`, `LoadedFile`, `load_file`), `crates/project/src/buffer_store.rs` (`open_buffer`), tagged
+Before saving, the page checks that its name still leads to that file. Only that file is written. If the link leads elsewhere or goes nowhere, the page offers Save As. When the link leads back, saving works again. The rows in `when_a_link_changes` of `suzuri_disk_changes` check this across a restart too.
+
+Files: `crates/language/src/buffer.rs` (`file_read`, `read_link_target`, `check_link`, `link_changed`, `load_bytes_with_link_target`, `reload_impl`), `crates/worktree/src/worktree.rs` (`read_link_target`, `LoadedFile`, `load_file`, root entry), `crates/project/src/buffer_store.rs` (opening, saving and following moves), `crates/project/src/suzuri_note.rs` (checking and saving), `crates/editor/src/items.rs` (`look_at_files`, `serialize`, `restore_draft`), `crates/editor/src/persistence.rs` (`file_read`), `crates/workspace/src/pane.rs` (`KeepsBoth`, `save_item`)
 
 ## zed
 

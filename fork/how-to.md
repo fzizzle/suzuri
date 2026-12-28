@@ -58,6 +58,9 @@ K then V on Windows and Linux (`ctrl-k ctrl-v`). In Markdown, releasing Ctrl
 before V opens the preview beside the note.
 On macOS, `cmd-alt-v` opens the last kept version.
 
+Versions that older releases kept under a link’s own name stay on disk but
+are left out of the list because the link may have led to a different note.
+
 ## Adding a setting
 
 The chain is spread across crates and the compiler only catches part of it:
