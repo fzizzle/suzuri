@@ -566,7 +566,7 @@ async fn a_page_stays_when_its_real_file_is_put_aside(cx: &mut TestAppContext) {
     let folder = TempTree::new(json!({ "note.md": NOTE }));
     let note = folder.path().join("note.md");
     let aside = folder.path().join("note.old.md");
-    keep_in(&folder, cx);
+    let _kept = keep_elsewhere(cx);
     let real_fs = RealFs::new(None, cx.executor());
     let (_workspace, editor, mut cx) = open_window(real_fs, folder.path(), "note.md", cx).await;
     let cx = &mut cx;
@@ -783,7 +783,7 @@ async fn a_file_is_never_half_written(cx: &mut TestAppContext) {
     let folder = TempTree::new(json!({ "note.md": NOTE }));
     let note = folder.path().join("note.md");
     let mut open = fs::File::open(&note).unwrap();
-    keep_in(&folder, cx);
+    let _kept = keep_elsewhere(cx);
     let real_fs = RealFs::new(None, cx.executor());
     let (workspace, editor, mut cx) = open_window(real_fs, folder.path(), "note.md", cx).await;
     let cx = &mut cx;
@@ -839,13 +839,6 @@ pub(super) async fn pass_time(cx: &VisualTestContext) {
         .await;
 }
 
-/// What is kept of real files is to be on a real disk too.
-pub(super) fn keep_in(folder: &TempTree, cx: &mut TestAppContext) {
-    let folder = folder.path().join(".kept");
-    let fs = RealFs::new(None, cx.executor());
-    cx.update(|cx| KeptVersions::init(folder, fs, cx));
-}
-
 /// Needs a small disk of its own, and fills it:
 ///
 /// ```sh
@@ -862,7 +855,7 @@ async fn a_full_disk_leaves_the_old_note_and_is_told(cx: &mut TestAppContext) {
     let note = format!("{NOTE}\n{}", "A sentence of the note.\n\n".repeat(2000));
     let folder = TempTree::new(json!({ "note.md": note }));
     let path = folder.path().join("note.md");
-    keep_in(&folder, cx);
+    let _kept = keep_elsewhere(cx);
     let real_fs = RealFs::new(None, cx.executor());
     let (_workspace, editor, mut cx) = open_window(real_fs, folder.path(), "note.md", cx).await;
     let cx = &mut cx;

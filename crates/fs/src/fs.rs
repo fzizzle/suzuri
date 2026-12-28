@@ -2,7 +2,7 @@ mod change_places; // SUZURI
 pub mod fs_watcher;
 mod git_clone_progress;
 
-pub use change_places::{label_beside, path_beside, process_beside}; // SUZURI
+pub use change_places::{label_beside, path_beside}; // SUZURI
 use parking_lot::Mutex;
 use slotmap::{KeyData, SlotMap};
 use std::ffi::OsString;
@@ -575,12 +575,12 @@ pub struct RealFs {
 }
 
 pub trait FileHandle: Send + Sync + std::fmt::Debug {
-    fn current_path(&self, fs: &Arc<dyn Fs>) -> Result<PathBuf>;
+    fn current_path(&self, fs: &dyn Fs) -> Result<PathBuf>; // SUZURI: Took an `Arc`.
 }
 
 impl FileHandle for std::fs::File {
     #[cfg(target_os = "macos")]
-    fn current_path(&self, _: &Arc<dyn Fs>) -> Result<PathBuf> {
+    fn current_path(&self, _: &dyn Fs) -> Result<PathBuf> {
         use std::{
             ffi::{CStr, OsStr},
             os::unix::ffi::OsStrExt,
@@ -600,7 +600,7 @@ impl FileHandle for std::fs::File {
     }
 
     #[cfg(target_os = "linux")]
-    fn current_path(&self, _: &Arc<dyn Fs>) -> Result<PathBuf> {
+    fn current_path(&self, _: &dyn Fs) -> Result<PathBuf> {
         let fd = self.as_fd();
         let fd_path = format!("/proc/self/fd/{}", fd.as_raw_fd());
         let new_path = std::fs::read_link(fd_path)?;
@@ -615,7 +615,7 @@ impl FileHandle for std::fs::File {
     }
 
     #[cfg(target_os = "freebsd")]
-    fn current_path(&self, _: &Arc<dyn Fs>) -> Result<PathBuf> {
+    fn current_path(&self, _: &dyn Fs) -> Result<PathBuf> {
         use std::{
             ffi::{CStr, OsStr},
             os::unix::ffi::OsStrExt,
@@ -636,7 +636,7 @@ impl FileHandle for std::fs::File {
     }
 
     #[cfg(target_os = "windows")]
-    fn current_path(&self, _: &Arc<dyn Fs>) -> Result<PathBuf> {
+    fn current_path(&self, _: &dyn Fs) -> Result<PathBuf> {
         use std::ffi::OsString;
         use std::os::windows::ffi::OsStringExt;
         use std::os::windows::io::AsRawHandle;
@@ -3403,7 +3403,7 @@ struct FakeHandle {
 
 #[cfg(feature = "test-support")]
 impl FileHandle for FakeHandle {
-    fn current_path(&self, fs: &Arc<dyn Fs>) -> Result<PathBuf> {
+    fn current_path(&self, fs: &dyn Fs) -> Result<PathBuf> {
         let fs = fs.as_fake();
         let state = fs.state.lock();
         let mut queue = collections::VecDeque::new();

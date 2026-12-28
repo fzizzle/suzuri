@@ -8,12 +8,13 @@ use crate::{
 };
 use anyhow::{Context as _, Result, bail};
 use encoding_rs::Encoding;
-use fs::{Fs, MTime};
+use fs::{FileHandle, Fs, MTime};
 use gpui::BackgroundExecutor;
 use std::{
     borrow::Cow,
     io,
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, SystemTime},
 };
 use text::LineEnding;
@@ -171,6 +172,7 @@ pub async fn save(
             executor,
             store,
             note,
+            folder: None,
             bytes: &bytes,
             new: &new,
             last_saved: &last_saved,
@@ -208,6 +210,8 @@ struct Saving<'a> {
     executor: &'a BackgroundExecutor,
     store: &'a Store,
     note: &'a Path,
+    /// Held open, so that it is found under another name too.
+    folder: Option<Arc<dyn FileHandle>>,
     new: &'a NewText,
     bytes: &'a [u8],
     last_saved: &'a LastSaved,
@@ -247,6 +251,7 @@ impl Saving<'_> {
         }
         *self.recorded &= self.store.note_folder(self.fs, folder).await.is_ok();
         let beside = fs::path_beside(self.note, &self.label());
+        self.folder = self.fs.open_handle(folder).await.ok();
         if is_new {
             return self.make(&beside, kept).await;
         }
@@ -257,8 +262,15 @@ impl Saving<'_> {
         let Some(mtime) = written.map_err(say_gone)? else {
             return self.write_over(kept).await;
         };
+        // Afterwards the note can have another name at once, and nobody could ask for its number.
+        let placed = self.fs.metadata(&beside).await.ok().flatten();
         match self.fs.change_places(&beside, self.note).await {
-            Ok(()) => self.look_at_old(&beside, mtime, kept).await,
+            Ok(()) => {
+                if let (Some(tell), Some(file)) = (&self.store.placed, placed) {
+                    tell(file.inode, mtime);
+                }
+                self.look_at_old(beside, mtime, kept).await
+            }
             Err(error) => {
                 remove(self.fs, &beside).await?;
                 if error.kind() == io::ErrorKind::NotFound {
@@ -280,7 +292,8 @@ impl Saving<'_> {
             .format
             .write(expected)
             .unwrap_or_else(|_| expected.into());
-        format!("{}-{}", hash(name.as_encoded_bytes()), hash(&expected))
+        let name = hash(name.as_encoded_bytes());
+        format!("{name}-{}-{}", hash(&expected), self.store.run())
     }
 
     async fn make(&mut self, beside: &Path, kept: &mut Vec<Kept>) -> Result<MTime> {
@@ -293,7 +306,7 @@ impl Saving<'_> {
                 if is_already_there(&error)
                     && self.fs.change_places(beside, self.note).await.is_ok()
                 {
-                    return self.look_at_old(beside, mtime, kept).await;
+                    return self.look_at_old(beside.into(), mtime, kept).await;
                 }
                 remove(self.fs, beside).await?;
                 Err(error)
@@ -301,39 +314,57 @@ impl Saving<'_> {
         }
     }
 
+    /// The name of the file `beside` the note, if the folder of the note has another one by now.
+    fn moved_to(&self, beside: &Path) -> Option<PathBuf> {
+        let folder = self.folder.as_ref()?.current_path(self.fs).ok()?;
+        Some(folder.join(beside.file_name()?)).filter(|moved| moved != beside)
+    }
+
     /// The two have changed places, and `beside` has what was in the file until then.
     async fn look_at_old(
         &mut self,
-        beside: &Path,
+        mut beside: PathBuf,
         mtime: MTime,
         kept: &mut Vec<Kept>,
     ) -> Result<MTime> {
-        let (old, unseen) = loop {
-            let (old, written_at) =
-                self.fs
-                    .read_with_mtime(beside)
-                    .await
-                    .map_err(|error| fs::HalfWritten {
-                        at: Some(mtime),
-                        error: error.into(),
-                    })?;
+        let (mut known, mut is_done) = (None, false);
+        // Another program can have it open and write on in it, here where nobody looks for it. So it
+        // is removed only as it was read last, and where it was read.
+        loop {
+            if let Some(moved) = self.moved_to(&beside) {
+                beside = moved;
+            } else if is_done {
+                return Ok(mtime);
+            }
+            let read = self.fs.read_with_mtime(&beside).await;
+            if read.is_err() && self.moved_to(&beside).is_some() {
+                continue;
+            }
+            // It was removed before the folder moved.
+            if is_done && matches!(&read, Err(error) if error.kind() == io::ErrorKind::NotFound) {
+                return Ok(mtime);
+            }
+            let (old, written_at) = read.map_err(|error| fs::HalfWritten {
+                at: Some(mtime),
+                error: error.into(),
+            })?;
+            is_done = false;
             let unseen = self.unseen_in(&old);
-            // Another program that had it open writes on in it, here where nobody looks for it.
+            let is_known = matches!(unseen, Unseen::AsExpected) || known.as_ref() == Some(&old);
             let age = SystemTime::now().duration_since(written_at.timestamp_for_user());
             let is_being_written = age.is_ok_and(|age| age < AT_REST);
-            if matches!(unseen, Unseen::AsExpected) || !is_being_written {
-                break (old, unseen);
+            if !is_known && is_being_written {
+                self.executor.timer(AT_REST).await;
+            } else if is_known || unseen.is_nothing() {
+                self.finish_with(&beside).await;
+                is_done = true;
+            } else if let Err(error) = self.keep(&old, &unseen, kept).await {
+                self.put_back(&beside, mtime).await?;
+                return Err(error);
+            } else {
+                known = Some(old);
             }
-            self.executor.timer(AT_REST).await;
-        };
-        if !unseen.is_nothing()
-            && let Err(error) = self.keep(&old, &unseen, kept).await
-        {
-            self.put_back(beside, mtime).await?;
-            return Err(error);
         }
-        self.finish_with(beside).await;
-        Ok(mtime)
     }
 
     async fn keep(&mut self, old: &[u8], unseen: &Unseen, all: &mut Vec<Kept>) -> Result<()> {
