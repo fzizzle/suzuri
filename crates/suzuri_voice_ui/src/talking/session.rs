@@ -102,13 +102,14 @@ impl Talking {
                 .waiting
                 .as_ref()
                 .map(|(_, question)| question);
-            if let Some(question) = asking.or(waiting).filter(|question| !question.typed) {
-                let key = key.clone();
+            let question = asking.or(waiting).cloned();
+            let key = key.clone();
+            self.handle(Input::End, cx);
+            if let Some(question) = question {
                 self.view.update(cx, |view, cx| {
-                    view.keep_unanswered(key, question.text.clone(), cx)
+                    view.return_question(key, &question.text, question.typed, cx)
                 });
             }
-            self.handle(Input::End, cx);
             return false;
         }
         !self.ends_without_help(cx)

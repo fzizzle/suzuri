@@ -206,7 +206,7 @@ impl KeptVersions {
                         return Ok(None);
                     }
                 }
-                let is_from_here = store.is_from_here(fs, &note, &page, &new).await;
+                let is_from_here = store.is_from_here(&note, &page, &new).await;
                 let gone = store.keep_before(fs, &note, &page, &new, Why::GaveWay);
                 let mut kept = Vec::from_iter(gone.await?);
                 match store.ask_about(fs, &note, None, &new).await {

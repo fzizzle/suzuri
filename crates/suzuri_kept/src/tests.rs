@@ -1120,13 +1120,13 @@ mod on_disk {
     }
 
     #[gpui::test]
-    async fn a_link_stays_and_its_file_is_written(cx: &mut TestAppContext) {
+    async fn a_link_cannot_replace_the_checked_destination(cx: &mut TestAppContext) {
         let disk = Disk::new(cx);
         let link = disk.folder.path().join("link.md");
         std::os::unix::fs::symlink("notes/note.md", &link).unwrap();
-        disk.save(&link, OURS, OLD).await.unwrap();
+        assert!(disk.save(&link, OURS, OLD).await.is_err());
         assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
-        assert_eq!(read(disk.note()), OURS);
+        assert_eq!(read(disk.note()), OLD);
     }
 
     /// The folder above it can be open to everybody on the computer.

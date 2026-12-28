@@ -516,6 +516,11 @@ impl Worktree {
             .context("failed to stat worktree path")?;
 
         let fs_case_sensitive = fs.is_case_sensitive().await;
+        // SUZURI: A parent above the project can itself be a link.
+        let root_target = read_link_target(fs.as_ref(), &abs_path)
+            .await
+            .ok()
+            .flatten();
 
         let root_file_handle = if metadata.as_ref().is_some() {
             fs.open_handle(&abs_path)
@@ -589,7 +594,7 @@ impl Worktree {
                     &metadata,
                     ProjectEntryId::new(&next_entry_id),
                     snapshot.root_char_bag,
-                    None,
+                    root_target.map(Into::into),
                 );
                 if metadata.is_dir {
                     if !scanning_enabled {
@@ -2730,6 +2735,13 @@ impl Snapshot {
         }
     }
 
+    pub fn unloaded_ancestor_hides_path(&self, path: &RelPath) -> bool {
+        path.ancestors()
+            .skip(1)
+            .find_map(|ancestor| self.entry_for_path(ancestor))
+            .is_some_and(|entry| entry.kind.is_unloaded())
+    }
+
     pub fn absolutize(&self, path: &RelPath) -> PathBuf {
         if path.file_name().is_some() {
             let mut abs_path = self.abs_path.to_string();
@@ -4118,7 +4130,7 @@ impl language::LocalFile for File {
 }
 
 // SUZURI: The path kept for the text is the path the read itself uses.
-async fn read_link_target(fs: &dyn Fs, path: &Path) -> Result<Option<PathBuf>> {
+pub async fn read_link_target(fs: &dyn Fs, path: &Path) -> Result<Option<PathBuf>> {
     let target = fs.canonicalize(path).await?;
     Ok((target.as_path() != path).then_some(target))
 }
@@ -6030,7 +6042,9 @@ impl BackgroundScanner {
                         &metadata,
                         entry_id,
                         state.snapshot.root_char_bag,
-                        if metadata.is_symlink {
+                        if metadata.is_symlink
+                            || (path.is_empty() && canonical_path.as_path() != abs_path.as_ref())
+                        {
                             Some(canonical_path.as_path().to_path_buf().into())
                         } else {
                             None

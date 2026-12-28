@@ -1986,6 +1986,21 @@ mod a_link_to_a_note {
         let project = workspace.read_with(&cx, |w, _| w.project().clone());
         let buffer = editor.read_with(&cx, |e, cx| e.buffer().read(cx).as_singleton().unwrap());
         write(&editor, "The beam", "Our beam", &mut cx);
+        project
+            .update(&mut cx, |p, cx| p.save_buffer(buffer.clone(), cx))
+            .await
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join(N)).unwrap(),
+            NOTE.replace("The beam", "Our beam")
+        );
+        assert_eq!(fs::read_link(root.join(LINK)).unwrap(), Path::new("middle"));
+        write(&editor, "Our beam", "The beam", &mut cx);
+        project
+            .update(&mut cx, |p, cx| p.save_buffer(buffer.clone(), cx))
+            .await
+            .unwrap();
+        write(&editor, "The beam", "Our beam", &mut cx);
         symlink(NEW, root.join("next")).unwrap();
         fs::rename(root.join("next"), root.join("middle")).unwrap();
         let saved = project

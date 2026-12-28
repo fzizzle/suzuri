@@ -1685,35 +1685,68 @@ mod review53 {
     #[gpui::test]
     async fn link_changes_after_a_spoken_question(cx: &mut TestAppContext) {
         use suzuri_voice::talk::Input;
-        let mut desk = Desk::aloud(cx).await;
-        let first = desk.note.clone();
-        desk.open_link().await;
-        desk.start_aloud();
-        let question = "Why is it so?";
-        desk.driver().update(desk.cx, |talk, cx| {
-            talk.handle(Input::SpeechStarted, cx);
-            talk.handle(
-                Input::Heard {
-                    text: question.into(),
-                    language: Language::English,
-                    goes_on: false,
-                },
-                cx,
-            );
-        });
-        desk.redirect_link().await;
-        let buffer = desk.note.read_with(desk.cx, |note, cx| {
-            note.buffer().read(cx).as_singleton().unwrap()
-        });
-        buffer
-            .update(desk.cx, |buffer, cx| buffer.reload(cx))
-            .await
-            .unwrap();
-        desk.wait(4);
-        assert_eq!((desk.sessions(), desk.questions()), (0, 0));
-        assert!(desk.draft().is_empty());
-        desk.note = first;
-        assert_eq!(desk.draft(), question);
+        let mut failed = Vec::new();
+        for (case, expected) in [
+            ("alone", "Why is it so?"),
+            ("draft", "Half a word\nWhy is it so?"),
+            ("typed", "What is it?\nWhy is it so?"),
+            ("twice", "Why is it so? And then what?"),
+        ] {
+            if case != "alone" {
+                cx.update(|cx| cx.remove_global::<Voice>());
+            }
+            let mut desk = Desk::aloud(cx).await;
+            let first = desk.note.clone();
+            desk.open_link().await;
+            if case == "draft" {
+                desk.keep_draft("Half a word");
+            }
+            desk.start_aloud();
+            let page = desk.note.clone();
+            // The page changes while the linked notes are still being gathered.
+            let links: String = (0..32).map(|i| format!("See [[Note {i}]]. ")).collect();
+            desk.change("The air is still.", &links);
+            desk.redirect_link().await;
+            let buffer = page.read_with(desk.cx, |note, cx| {
+                note.buffer().read(cx).as_singleton().unwrap()
+            });
+            let reload = buffer.update(desk.cx, |buffer, cx| buffer.reload(cx));
+            if case == "typed" {
+                desk.desk.view.update(desk.cx, |view, cx| {
+                    view.write(&page, "What is it?".into(), cx)
+                });
+            }
+            let hear = |desk: &mut Desk, words: &str| {
+                desk.driver().update(desk.cx, |talk, cx| {
+                    talk.handle(Input::SpeechStarted, cx);
+                    talk.handle(
+                        Input::Heard {
+                            text: words.into(),
+                            language: Language::English,
+                            goes_on: false,
+                        },
+                        cx,
+                    );
+                });
+            };
+            hear(&mut desk, "Why is it so?");
+            if case == "twice" {
+                hear(&mut desk, "And then what?");
+            }
+            reload.await.unwrap();
+            desk.wait(4);
+            assert_eq!((desk.sessions(), desk.questions()), (0, 0), "{case}");
+            assert!(desk.draft().is_empty(), "{case}");
+            desk.note = first;
+            if desk.draft() != expected
+                || desk.notice().as_deref() == Some("No questions in under a minute.")
+            {
+                failed.push((case, desk.draft(), desk.notice()));
+            }
+            desk.cx.update(|window, _| window.remove_window());
+            desk.cx.run_until_parked();
+        }
+        assert!(failed.is_empty(), "{failed:?}");
     }
 
     #[gpui::test]

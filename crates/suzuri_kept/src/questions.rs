@@ -8,7 +8,7 @@
 use crate::{
     join::{self, Apart},
     names::Home,
-    save::{text_in, where_it_leads},
+    save::text_in,
     store::{Kept, Store, Why, hash, names_in, remove, write_flushed},
 };
 use anyhow::{Context as _, Result, ensure};
@@ -447,11 +447,10 @@ impl Store {
             question.kept = name_of(&self.keep_other_version(fs, note, theirs, None).await?);
         }
         // The page can be saved at this moment, or not yet.
-        let file = where_it_leads(fs, note).await?;
-        let last_saved = self.last_saved(&file).await;
+        let last_saved = self.last_saved(note).await;
         let _saved = last_saved.lock().await;
         let mut text = page.to_string();
-        if let Some(file) = text_in(fs, &file).await
+        if let Some(file) = text_in(fs, note).await
             && let Some(place) = join::follow(page, &file, &question.place)
         {
             question.place = place;

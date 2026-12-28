@@ -1010,7 +1010,10 @@ fn note_key(item: &dyn ItemHandle, cx: &App) -> EntityId {
 }
 
 fn link_changed(item: &dyn ItemHandle, cx: &App) -> bool {
-    note_buffer(item, cx).is_some_and(|buffer| buffer.read(cx).link_changed)
+    note_buffer(item, cx).is_some_and(|buffer| {
+        let buffer = buffer.read(cx);
+        buffer.link_changed || (buffer.read_link_target.is_some() && item.has_deleted_file(cx))
+    })
 }
 
 fn note_name(item: &dyn ItemHandle, cx: &App) -> SharedString {
@@ -1125,14 +1128,15 @@ impl Notice {
     }
 
     fn answers(&self, link_changed: bool) -> Vec<Answer> {
+        let save_as: Answer = ("Save As", |keeper, key, window, cx| {
+            if let Some(item) = keeper.notes[&key].item.upgrade() {
+                keeper.save_by_hand(item, SaveIntent::SaveAs, window, cx);
+            }
+        });
         match self {
             Self::Changed { can_keep_both, .. } => {
                 let keep: Answer = if link_changed {
-                    ("Save As", |keeper, key, window, cx| {
-                        if let Some(item) = keeper.notes[&key].item.upgrade() {
-                            keeper.save_by_hand(item, SaveIntent::SaveAs, window, cx);
-                        }
-                    })
+                    save_as
                 } else if *can_keep_both {
                     ("Keep both", |keeper, key, window, cx| {
                         keeper.keep_both(key, true, window, cx)
@@ -1142,6 +1146,7 @@ impl Notice {
                 };
                 vec![keep, ("Take the other one", Keeper::take_the_other)]
             }
+            Self::Gone if link_changed => vec![save_as],
             Self::Gone => vec![("Keep it", Keeper::keep_this)],
             Self::NotSaved {
                 has_old_encoding: true,
@@ -1196,7 +1201,7 @@ impl Keeper {
                         message.push_str(&format!(" {more} more notes are not being saved either."))
                     }
                 }
-                let changed = buffer.is_some_and(|b| b.read(cx).link_changed);
+                let changed = link_changed(item.as_ref(), cx);
                 (key, message, notice.answers(changed))
             }
             None => {

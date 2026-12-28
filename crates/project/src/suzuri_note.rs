@@ -59,17 +59,31 @@ pub fn check_note_link(page: &Entity<Buffer>, cx: &App) -> Option<Task<Result<Pa
     let file = File::from_dyn(buffer.file())?;
     let tree = file.worktree.read(cx).as_local()?;
     let name = tree.absolutize(&file.path);
-    let deleted = file.disk_state.is_deleted() && buffer.read_link_target.is_none();
-    if deleted || !suzuri_kept::is_note(&name) {
+    let linked = buffer.read_link_target.is_some();
+    let deleted = file.disk_state.is_deleted();
+    if !suzuri_kept::is_note(&name) {
         return None;
     }
     let fs = tree.fs().clone();
     let page = page.clone();
+    let mut file = file.clone();
     Some(cx.spawn(async move |cx| {
-        let path = fs.canonicalize(&name).await?;
-        let target = (path != name).then(|| path.clone());
+        let target = match worktree::read_link_target(fs.as_ref(), &name).await {
+            Err(_) if linked => {
+                page.update(cx, |page, cx| {
+                    if File::from_dyn(page.file()) == Some(&file) {
+                        file.disk_state = DiskState::Deleted;
+                        page.file_updated(Arc::new(file), cx);
+                        page.check_link(&None, cx).ok();
+                    }
+                });
+                anyhow::bail!("Suzuri cannot find the linked file. Use Save As.");
+            }
+            Err(_) if deleted => None,
+            result => result?,
+        };
         page.update(cx, |page, cx| page.check_link(&target, cx))?;
-        Ok(path)
+        Ok(target.unwrap_or(name))
     }))
 }
 
@@ -186,6 +200,68 @@ mod tests {
     use settings::SettingsStore;
     use std::path::Path;
     use util::path;
+
+    #[gpui::test]
+    async fn save_after_a_move_through_a_link(cx: &mut gpui::TestAppContext) {
+        let mut failures = Vec::new();
+        for root_moves in [true, false] {
+            let fs = FakeFs::new(cx.executor());
+            fs.insert_tree(
+                path!("/house"),
+                serde_json::json!({"notes":{"A.md":"Before."}}),
+            )
+            .await;
+            fs.insert_symlink(path!("/door"), path!("/house").into())
+                .await;
+            fs.insert_symlink(path!("/house/notes/link.md"), "A.md".into())
+                .await;
+            cx.update(|cx| {
+                let settings = SettingsStore::test(cx);
+                cx.set_global(settings);
+                KeptVersions::init(path!("/kept").into(), fs.clone(), cx);
+            });
+            let (folder, name) = if root_moves {
+                (path!("/house/notes"), "link.md")
+            } else {
+                (path!("/door/notes"), "A.md")
+            };
+            let folder = Path::new(folder);
+            let project = crate::Project::test(fs.clone(), [folder], cx).await;
+            let page = project
+                .update(cx, |p, cx| p.open_local_buffer(folder.join(name), cx))
+                .await
+                .unwrap();
+            cx.run_until_parked();
+            let destination = if root_moves {
+                fs.rename(folder, Path::new(path!("/moved")), Default::default())
+                    .await
+                    .unwrap();
+                cx.run_until_parked();
+                cx.executor()
+                    .advance_clock(worktree::ROOT_PATH_CHECK_INTERVAL);
+                path!("/moved/A.md")
+            } else {
+                project
+                    .update(cx, |p, cx| {
+                        let file = page.read(cx).file().unwrap();
+                        let worktree_id = file.worktree_id(cx);
+                        let entry = File::from_dyn(Some(file)).unwrap().entry_id.unwrap();
+                        let path = util::rel_path::rel_path("B.md").into();
+                        p.rename_entry(entry, crate::ProjectPath { worktree_id, path }, cx)
+                    })
+                    .await
+                    .unwrap();
+                path!("/house/notes/B.md")
+            };
+            cx.run_until_parked();
+            page.update(cx, |page, cx| page.set_text("After.", cx));
+            let saved = project.update(cx, |p, cx| p.save_buffer(page, cx)).await;
+            if saved.is_err() || fs.load(Path::new(destination)).await.unwrap() != "After." {
+                failures.push((destination, saved));
+            }
+        }
+        assert!(failures.is_empty(), "{failures:?}");
+    }
 
     #[gpui::test]
     async fn save_keeps_an_unseen_change_to_each_kind_of_standalone_note(

@@ -49,6 +49,14 @@ pub struct NoteKey {
 }
 
 impl NoteKey {
+    /// Keep the exact name for disk access, folding only the key used for comparison.
+    pub fn path_key(path: PathBuf, case_sensitive: bool) -> PathBuf {
+        if !case_sensitive && let Some(name) = path.to_str() {
+            return PathBuf::from(name.to_lowercase());
+        }
+        path
+    }
+
     pub fn of(editor: &Editor, cx: &App) -> Self {
         Self::of_text(editor.buffer().read(cx).as_singleton(), cx)
     }
@@ -334,14 +342,11 @@ pub fn note_path(path: &Path, project: Option<&Entity<Project>>, cx: &App) -> Pa
 }
 
 fn fold_case(tree: &Worktree, known: PathBuf) -> PathBuf {
-    if tree
-        .as_local()
-        .is_some_and(|tree| !tree.fs_is_case_sensitive())
-        && let Some(name) = known.to_str()
-    {
-        return PathBuf::from(name.to_lowercase());
-    }
-    known
+    NoteKey::path_key(
+        known,
+        tree.as_local()
+            .is_none_or(|tree| tree.fs_is_case_sensitive()),
+    )
 }
 
 /// Whether two editors show the same note, see [`NoteKey`].
