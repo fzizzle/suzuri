@@ -1,6 +1,6 @@
 use super::*;
 use fs::{FakeFs, Fs as _};
-use gpui::{Modifiers, TestAppContext, VisualTestContext};
+use gpui::{Modifiers, ScrollDelta, ScrollSource, TestAppContext, TouchPhase, VisualTestContext};
 use serde_json::json;
 use std::path::Path;
 use util::{path, rel_path::rel_path};
@@ -416,6 +416,86 @@ async fn changes_during_an_index_pass_do_not_restart_it(cx: &mut TestAppContext)
         assert!(!view.indexing && !view.index_stale, "the passes ran out");
     });
     assert!(shown(&view, cx).contains(&("Late".to_string(), 1)));
+}
+
+#[gpui::test]
+async fn wheel_zoom_keeps_the_point_under_the_pointer_and_reverses(cx: &mut TestAppContext) {
+    let Fixture { workspace, cx, .. } = open_vault(cx).await;
+    let view = open_graph("Hub.md", &workspace, cx).await;
+    let viewport = view.read_with(cx, |view, _| view.viewport.get());
+    assert!(viewport.size.width > px(0.0) && viewport.size.height > px(0.0));
+    let pointer = point(
+        viewport.origin.x + viewport.size.width * 0.25,
+        viewport.origin.y + viewport.size.height * 0.35,
+    );
+    let state = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, _| {
+            let local = view.to_viewport(pointer);
+            let on_graph = point(
+                (local.x - view.offset.x) / view.zoom,
+                (local.y - view.offset.y) / view.zoom,
+            );
+            (view.zoom, on_graph)
+        })
+    };
+    let ctrl_scroll = |delta: ScrollDelta, cx: &mut VisualTestContext| {
+        cx.simulate_event(ScrollEvent {
+            position: pointer,
+            delta,
+            modifiers: Modifiers::control(),
+            touch_phase: TouchPhase::Moved,
+            source: ScrollSource::Pointer,
+        });
+        redraw(cx);
+    };
+
+    let (zoom_before, point_before) = state(cx);
+    assert!(zoom_before > 0.1 && zoom_before < 3.0);
+
+    ctrl_scroll(ScrollDelta::Lines(point(0.0, 3.0)), cx);
+    let (zoom_after, point_after) = state(cx);
+    let ratio = zoom_after / zoom_before;
+    assert!(
+        (1.10..=1.20).contains(&ratio),
+        "one wheel notch zoomed by {ratio:.3}x (expected 1.10x..=1.20x)"
+    );
+    assert!(
+        (point_after.x - point_before.x).abs() < 1e-3
+            && (point_after.y - point_before.y).abs() < 1e-3,
+        "point under pointer drifted from {point_before:?} to {point_after:?}"
+    );
+
+    ctrl_scroll(ScrollDelta::Lines(point(0.0, -3.0)), cx);
+    let (zoom_back, point_back) = state(cx);
+    assert!(
+        (zoom_back - zoom_before).abs() < 1e-4,
+        "zoom did not return: {zoom_before} -> {zoom_back}"
+    );
+    assert!(
+        (point_back.x - point_before.x).abs() < 1e-3
+            && (point_back.y - point_before.y).abs() < 1e-3,
+        "point under pointer drifted on zoom out: {point_before:?} -> {point_back:?}"
+    );
+
+    ctrl_scroll(ScrollDelta::Pixels(point(px(0.0), px(10.0))), cx);
+    let (zoom_pixel, point_pixel) = state(cx);
+    let pixel_ratio = zoom_pixel / zoom_before;
+    assert!(
+        pixel_ratio > 1.0 && pixel_ratio < 1.10,
+        "small trackpad delta zoomed by {pixel_ratio:.3}x (expected smooth < 1.10x)"
+    );
+    assert!(
+        (point_pixel.x - point_before.x).abs() < 1e-3
+            && (point_pixel.y - point_before.y).abs() < 1e-3,
+        "point under pointer drifted on trackpad zoom: {point_before:?} -> {point_pixel:?}"
+    );
+
+    ctrl_scroll(ScrollDelta::Pixels(point(px(0.0), px(-10.0))), cx);
+    let (zoom_pixel_back, _) = state(cx);
+    assert!(
+        (zoom_pixel_back - zoom_before).abs() < 1e-4,
+        "trackpad zoom did not return: {zoom_before} -> {zoom_pixel_back}"
+    );
 }
 
 #[gpui::test]
