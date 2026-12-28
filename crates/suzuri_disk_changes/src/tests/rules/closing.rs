@@ -1431,6 +1431,19 @@ fn projects_at_quit(table: &mut Table) {
         },
     );
 
+    table.row("the project disconnects while Quit asks to save", |cx| {
+        let mut app = two_notes_without_drafts(cx);
+        type_mine(&mut app)?;
+        app.quit();
+        asked(&mut app, "note.md")?;
+        app.disconnect();
+        app.answer("Save");
+        asked(&mut app, "could not be saved")?;
+        asked(&mut app, "note.md")?;
+        app.answer("Cancel");
+        has_page(&mut app, "note.md", &format!("{MINE}{NOTE}"))
+    });
+
     table.row("a project loses its connection after typing", |cx| {
         let mut app = two_notes(AutosaveSetting::Off, cx);
         type_mine(&mut app)?;
