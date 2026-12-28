@@ -231,18 +231,40 @@ pub(super) fn clear_selection(
         return false;
     };
     let range = range.clone();
+    end_drag(editor, window, cx);
     beside_table(editor, &range, window, cx);
     cx.notify();
     true
+}
+
+// The block where the press began may no longer be on screen at release.
+fn end_drag(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.cell_press = None;
+        addon.handle_press = None;
+        addon.drag_source = None;
+        addon.drop_boundary = None;
+        addon.image_resize = None;
+        let press = addon.image_press.take();
+        if addon.image_move.take().is_some() {
+            editor.clear_row_highlights::<crate::pictures::ImageDropTarget>();
+        }
+        if let Some((before, _)) = press {
+            let effects = editor::SelectionEffects::no_scroll();
+            editor.change_selections(effects, window, cx, |s| s.select_anchors(before.to_vec()));
+        }
+        cx.notify();
+    }
 }
 
 /// A key can arrive before mouse up. GPUI stops testing hover on a keypress,
 /// so Enter must use the same target as the drop while it is still known.
 pub(super) fn drag<T: gpui::Render + 'static>(
     preview: T,
+    editor: WeakEntity<Editor>,
     window: &Window,
     cx: &mut App,
-    finish: impl Fn(bool, &mut App) + 'static,
+    confirm: impl Fn(&mut App) + 'static,
 ) -> gpui::Entity<T> {
     let owner = window.window_handle();
     let keys = cx.intercept_keystrokes(move |event, window, cx| {
@@ -253,11 +275,17 @@ pub(super) fn drag<T: gpui::Render + 'static>(
             && cx.stop_active_drag(window)
         {
             cx.stop_propagation();
-            finish(key.key == "enter", cx);
+            if key.key == "enter" {
+                confirm(cx);
+            }
         }
     });
     cx.new(|cx| {
-        cx.on_release(move |_, _| drop(keys)).detach();
+        cx.on_release_in(window, move |_, window, cx| {
+            drop(keys);
+            editor.update(cx, |e, cx| end_drag(e, window, cx)).ok();
+        })
+        .detach();
         preview
     })
 }

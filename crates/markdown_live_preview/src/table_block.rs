@@ -1506,10 +1506,6 @@ pub(super) fn render_table_block(
                     }
                     let selection =
                         TableUnitSelection::new(editor, container_table_range.clone(), unit, cx);
-                    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-                        addon.drag_source = None;
-                        addon.drop_boundary = None;
-                    }
                     keys::set(editor, KeysAt::Unit(selection), cx);
                     cx.notify();
                 })
@@ -1522,11 +1518,7 @@ pub(super) fn render_table_block(
             move |window: &Window, cx: &mut App| {
                 record_drag_source(&weak, &table, unit, cx);
                 let place = apply_boundary_drop(weak.clone(), table.clone(), unit);
-                keys::drag(EmptyDragPreview, window, cx, move |confirmed, cx| {
-                    if confirmed {
-                        place(cx);
-                    }
-                })
+                keys::drag(EmptyDragPreview, weak.clone(), window, cx, place)
             }
         };
         let mut grid = v_flex().flex_none().w(grid_width);

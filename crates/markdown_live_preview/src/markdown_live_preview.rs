@@ -782,6 +782,7 @@ fn attach_live_preview(
         handle_press: None,
         source_revealed: None,
         last_resize_at: None,
+        image_press: None,
         image_move: None,
         image_resize: None,
         callout_collapse: Vec::new(),
@@ -890,6 +891,8 @@ struct LivePreviewAddon {
     source_revealed: Option<Range<Anchor>>,
     /// Keep the picture selected when its new width or position reaches the note.
     last_resize_at: Option<std::time::Instant>,
+    /// The selections before pressing the picture and the line the reader took hold of.
+    image_press: Option<(Arc<[language::Selection<Anchor>]>, String)>,
     /// The image widget currently being dragged to a new position, with the
     /// row its line will land above (`None` while the pointer is outside the
     /// text area). Set from `on_drag_move`, consumed on mouse up.

@@ -102,15 +102,15 @@ pub(super) const TABLE: &str = "Top.\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n| 3
 pub(super) const EMPTY: &str = "Top.\n\n| a | b |\n| --- | --- |\n|  |  |\n|  |  |\n\nEnd.";
 pub(super) const IMAGE: &str = "Top.\n\n![Plot](a.png)\n\nEnd.";
 
-pub(super) fn drag_cells(desk: &mut Desk) {
+pub(super) fn drag_cells(desk: &mut Desk) -> gpui::Point<gpui::Pixels> {
     use MouseButton::Left;
     let from = desk.cx.debug_bounds("mdlp-cell-0-0").unwrap().center();
     let to = desk.cx.debug_bounds("mdlp-cell-1-1").unwrap().center();
     desk.cx.simulate_mouse_down(from, Left, Default::default());
     desk.settle(150);
     desk.cx.simulate_mouse_move(to, Left, Default::default());
-    desk.cx.simulate_mouse_up(to, Left, Default::default());
     desk.settle(150);
+    to
 }
 
 /// The permission to write can change while the mouse is down.
@@ -214,7 +214,9 @@ fn press(desk: &mut Desk, control: Control, state: State) {
             });
         }
         Clear | Paste | Letter => {
-            drag_cells(desk);
+            let to = drag_cells(desk);
+            desk.cx.simulate_mouse_up(to, Left, Default::default());
+            desk.settle(150);
             desk.one_key("ctrl-c");
             assert_eq!(desk.look().clipboard.as_deref(), Some("1\t2\n3\t4"));
             if control == Letter {

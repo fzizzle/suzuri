@@ -52,7 +52,7 @@ async fn escape_leaves_the_note_and_enter_acts_once(cx: &mut TestAppContext) {
         (Menu, TABLE, TABLE.replace("| 1 | 2 |\n", "")),
         (Question, WORDS, WORDS.into()),
     ] {
-        let release_alone = matches!(control, Row | Column).then_some("release");
+        let release_alone = matches!(control, Row | Column | Resize | Picture).then_some("release");
         for key in ["escape", "enter"].into_iter().chain(release_alone) {
             let name = format!("{control:?}-{key}.md");
             let mut desk = open_in(note, &name, cx, Desk::settle).await;
@@ -85,7 +85,11 @@ async fn escape_leaves_the_note_and_enter_acts_once(cx: &mut TestAppContext) {
                     faults.push(format!("{name}: key had no effect until mouse up"));
                 }
             }
-            if let Some(at) = release {
+            if let Some(mut at) = release {
+                if key != "release" {
+                    at = at + point(px(2.), px(0.));
+                    desk.cx.simulate_mouse_move(at, Left, Default::default());
+                }
                 desk.cx.simulate_mouse_up(at, Left, Default::default());
             }
             desk.settle(500);
@@ -94,6 +98,7 @@ async fn escape_leaves_the_note_and_enter_acts_once(cx: &mut TestAppContext) {
             if after.text != expected
                 || after.clipboard != before.clipboard
                 || (cancel && (after.scroll != before.scroll || after.field.is_some()))
+                || (cancel && control == Picture && after.selections != before.selections)
                 || after.covered != before.covered
                 || covered.is_none()
                 || (cancel && covered != edge)
@@ -146,6 +151,15 @@ async fn escape_leaves_the_note_and_enter_acts_once(cx: &mut TestAppContext) {
             if last(&desk) != step {
                 faults.push(format!("{name}: extra undo step"));
             }
+            if cancel && matches!(control, Cells | Picture) {
+                desk.one_key("q");
+                let written = desk.seen().text;
+                if (control == Picture && written != format!("q{note}"))
+                    || (control == Cells && !written.contains("| 1 | 2 |"))
+                {
+                    faults.push(format!("{name}: next letter gave {written:?}"));
+                }
+            }
             desk.cx.update(|window, _| window.remove_window());
         }
     }
@@ -190,10 +204,7 @@ fn try_control(control: Control, desk: &mut Desk) -> Option<Point<Pixels>> {
             bounds(desk, "MENU_ITEM-Delete");
             return None;
         }
-        Cells => {
-            controls::drag_cells(desk);
-            return None;
-        }
+        Cells => return Some(controls::drag_cells(desk)),
         Resize | Picture => return Some(controls::drag_picture(desk, control == Resize, |_| {})),
         Row => {
             let target = bounds(desk, "mdlp-cell-1-0");
@@ -221,4 +232,60 @@ fn try_control(control: Control, desk: &mut Desk) -> Option<Point<Pixels>> {
     assert!(desk.cx.update(|_, cx| cx.has_active_drag()), "{control:?}");
     desk.cx.simulate_mouse_move(to, Left, Default::default());
     Some(to)
+}
+
+/// The block that started the drag can disappear before the drop.
+#[gpui::test]
+async fn a_drag_outlives_its_drawing(cx: &mut TestAppContext) {
+    init(false, cx);
+    let mut faults = Vec::new();
+    let long = TABLE
+        .replace("Top.", "Top.\n\n![Plot](a.png)")
+        .replace("End.", &"Line.\n\n".repeat(60));
+    let scroll = |desk: &mut Desk, row| {
+        desk.editor
+            .clone()
+            .update_in(&mut desk.cx, |editor, window, cx| {
+                editor.set_scroll_position(gpui::point(0., row), window, cx);
+            });
+        desk.settle(400);
+    };
+    for control in [Picture, Resize] {
+        for key in ["enter", "release", "scroll away"] {
+            let away = key == "scroll away";
+            let mut desk = open_note(if away { &long } else { IMAGE }, cx, Desk::settle).await;
+            let mut at = try_control(control, &mut desk).unwrap();
+            let changed = "Top.\n\nEnd.";
+            if away {
+                scroll(&mut desk, 60.);
+                assert!(desk.cx.debug_bounds("MDLP-IMAGE-a.png").is_none());
+                at = at + point(px(0.), px(90.));
+                desk.cx.simulate_mouse_move(at, Left, Default::default());
+            } else {
+                desk.comes_in(changed).await;
+                desk.settle(400);
+                if key == "enter" {
+                    desk.one_key(key);
+                }
+            }
+            desk.cx.simulate_mouse_up(at, Left, Default::default());
+            desk.settle(500);
+            let mut expected = if away { long.clone() } else { changed.into() };
+            if desk.seen().text != expected {
+                faults.push(format!("{control:?} {key} moved another line"));
+            }
+            if away {
+                scroll(&mut desk, 0.);
+                let at = try_control(Row, &mut desk).unwrap();
+                desk.cx.simulate_mouse_up(at, Left, Default::default());
+                desk.settle(500);
+                expected = expected.replace("| 1 | 2 |\n| 3 | 4 |", "| 3 | 4 |\n| 1 | 2 |");
+                if desk.seen().text != expected {
+                    faults.push(format!("{control:?} changed a later row drag"));
+                }
+            }
+            desk.cx.update(|window, _| window.remove_window());
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
 }

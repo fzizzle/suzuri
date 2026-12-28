@@ -46,7 +46,7 @@ struct ImageMoveDrag {
 
 /// Type tag scoping the row highlight that marks where a dragged image will
 /// land, so clearing it cannot disturb any other row highlight.
-struct ImageDropTarget;
+pub(super) struct ImageDropTarget;
 
 /// Shows that an image is selected, and is there unseen all the time.
 pub(super) const IMAGE_BORDER: gpui::Pixels = gpui::px(2.);
@@ -125,7 +125,13 @@ fn select_image(
         .is_some_and(|addon| addon.callout.is_some());
     if is_body || refusal(editor, Asks::Control, cx).is_none() {
         refocus_main_editor(editor, window, cx);
-        let place = range.end.to_offset(&editor.buffer().read(cx).snapshot(cx));
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let place = range.end.to_offset(&snapshot);
+        let before = editor.selections.disjoint_anchors_arc();
+        if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+            let source = snapshot.text_for_range(range.clone()).collect();
+            addon.image_press = Some((before, source));
+        }
         let effects = editor::SelectionEffects::no_scroll();
         editor.change_selections(effects, window, cx, |selections| {
             selections.select_ranges([place..place]);
@@ -276,12 +282,15 @@ pub(super) fn render_image_block(
         let move_editor = editor.clone();
         let finish = {
             let editor = editor.clone();
-            move |dropped, cx: &mut App| {
+            let image = range.clone();
+            move |cx: &mut App| {
                 editor
-                    .update(cx, |editor, cx| finish_image_move(editor, dropped, cx))
+                    .update(cx, |editor, cx| finish_image_move(editor, &image, cx))
                     .log_err();
             }
         };
+        let moving = editor.clone();
+        let sizing = editor.clone();
         let moved = finish.clone();
         let resized = finish.clone();
         let move_drag_range = range.clone();
@@ -411,6 +420,7 @@ pub(super) fn render_image_block(
                                 name: preview_name.clone(),
                                 grab_offset,
                             },
+                            moving.clone(),
                             window,
                             cx,
                             moved.clone(),
@@ -489,7 +499,13 @@ pub(super) fn render_image_block(
                                     middle: room.left + room.width / 2.,
                                 },
                                 move |_, _, window, cx| {
-                                    crate::keys::drag(EmptyDragPreview, window, cx, resized.clone())
+                                    crate::keys::drag(
+                                        EmptyDragPreview,
+                                        sizing.clone(),
+                                        window,
+                                        cx,
+                                        resized.clone(),
+                                    )
                                 },
                             ),
                     )
@@ -603,11 +619,9 @@ pub(super) fn render_image_block(
             // than through `on_drop`, which only fires over this block.
             .on_mouse_up(MouseButton::Left, {
                 let finish = finish.clone();
-                move |_, _, cx| finish(cx.has_active_drag(), cx)
+                move |_, _, cx| finish(cx)
             })
-            .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
-                finish(cx.has_active_drag(), cx)
-            })
+            .on_mouse_up_out(MouseButton::Left, move |_, _, cx| finish(cx))
             .into_any_element()
     })
 }
@@ -719,28 +733,30 @@ fn track_image_drop_target(
     cx.notify();
 }
 
-/// Enter or Escape can take the pending drag before mouse up reaches every image.
-fn finish_image_move(editor: &mut Editor, dropped: bool, cx: &mut Context<Editor>) {
+/// Only Enter or a release while the picture is drawn can take the pending edit.
+fn finish_image_move(editor: &mut Editor, image: &Range<Anchor>, cx: &mut Context<Editor>) {
     let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
         return;
     };
-    if let Some((range, width)) = addon.image_resize.take() {
-        if dropped {
-            resize_image_to_width(editor, &range, width, cx);
-        }
-        cx.notify();
-        return;
-    }
-    let Some((range, target_row)) = addon.image_move.take() else {
-        return;
-    };
-    editor.clear_row_highlights::<ImageDropTarget>();
-    if let Some(target_row) = target_row
-        && dropped
+    if addon
+        .image_move
+        .as_ref()
+        .is_some_and(|(own, _)| own != image)
+        || addon
+            .image_resize
+            .as_ref()
+            .is_some_and(|(own, _)| own != image)
     {
-        move_image_to_row(editor, &range, target_row, cx);
+        return;
     }
-    cx.notify();
+    if let Some((range, width)) = addon.image_resize.take() {
+        resize_image_to_width(editor, &range, width, cx);
+    } else if let Some((_, source)) = addon.image_press.take()
+        && let Some((range, Some(row))) = addon.image_move.take()
+    {
+        editor.clear_row_highlights::<ImageDropTarget>();
+        move_image_to_row(editor, &range, &source, row, cx);
+    }
 }
 
 /// Moves an image's whole line so it lands above `target_row`, as one undo
@@ -755,6 +771,7 @@ fn finish_image_move(editor: &mut Editor, dropped: bool, cx: &mut Context<Editor
 pub(super) fn move_image_to_row(
     editor: &mut Editor,
     range: &Range<Anchor>,
+    source: &str,
     target_row: u32,
     cx: &mut Context<Editor>,
 ) {
@@ -775,6 +792,9 @@ pub(super) fn move_image_to_row(
     };
     let is_blank = |row: u32| line(row).trim().is_empty();
     let line_text = line(row);
+    if line_text != source || row != range.end.to_point(&snapshot).row {
+        return;
+    }
 
     // The line's own newline travels with it, or the one in front of it when
     // the image is the last line in the buffer.

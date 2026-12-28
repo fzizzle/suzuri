@@ -1517,7 +1517,8 @@ fn drop_image_on_row(cx: &mut EditorTestContext, row: u32, target_row: u32) {
         let snapshot = editor.buffer().read(cx).snapshot(cx);
         let range = snapshot.anchor_before(Point::new(row, 0))
             ..snapshot.anchor_after(Point::new(row, snapshot.line_len(MultiBufferRow(row))));
-        move_image_to_row(editor, &range, target_row, cx);
+        let source: String = snapshot.text_for_range(range.clone()).collect();
+        move_image_to_row(editor, &range, &source, target_row, cx);
     });
     cx.executor().run_until_parked();
 }
