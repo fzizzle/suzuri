@@ -10,7 +10,6 @@
 //! first one when it is opened again.
 
 use std::{
-    ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -27,7 +26,6 @@ use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext as _, AsyncWindowContext, Context, Entity,
     MouseButton, RenderImage, Size, Task, WeakEntity, Window,
 };
-use multi_buffer::Anchor;
 use pdf_viewer::{NoSuchPage, PageImage, PdfPageTarget, lamp_pictures};
 use project::{FS_WATCH_LATENCY, Fs, PathChange, UpdatedEntriesSet, Worktree};
 use ui::prelude::*;
@@ -40,7 +38,7 @@ use crate::{
     markers::{BlockRenderKind, LinkDestination},
     missing_links::say_missing,
     note_files::{self, Lookup, OpenIn},
-    page, reading, reveal_source_on_mouse_down,
+    page, reading,
 };
 
 /// Close to the size A4 has on paper, so that a page can be read without
@@ -795,7 +793,6 @@ pub(crate) fn render_page_block(
     file_name: SharedString,
     is_missing: bool,
     editor: WeakEntity<Editor>,
-    range: Range<Anchor>,
     indent_columns: u32,
 ) -> RenderBlock {
     Arc::new(move |block_cx| {
@@ -809,12 +806,7 @@ pub(crate) fn render_page_block(
             }
         };
         let content = page::placed_ink(&editor, content, block_cx.block_id, block_cx.app);
-        room.in_the_middle(content)
-            .on_mouse_down(
-                MouseButton::Left,
-                reveal_source_on_mouse_down(editor.clone(), range.start),
-            )
-            .into_any_element()
+        room.in_the_middle(content).into_any_element()
     })
 }
 

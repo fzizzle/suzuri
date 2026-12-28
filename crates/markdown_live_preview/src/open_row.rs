@@ -1052,7 +1052,7 @@ impl OpenFormula {
 }
 
 /// A press on a formula that is drawn as a whole: opens the row that was pressed, with the cursor
-/// at the sign. Returns whether it did.
+/// at the sign.
 pub(crate) fn press_whole(
     editor: &WeakEntity<Editor>,
     range: &Range<Anchor>,
@@ -1061,21 +1061,21 @@ pub(crate) fn press_whole(
     event: &MouseDownEvent,
     window: &mut Window,
     cx: &mut App,
-) -> bool {
+) {
     if !aim::shows_source(editor, event, window, cx)
         || picture.size.width <= Pixels::ZERO
         || picture.size.height <= Pixels::ZERO
     {
-        return false;
+        return;
     }
     let at = event.position - picture.origin;
     let Some((note, place)) = PlaceInNote::find(editor, range, cx) else {
-        return false;
+        return;
     };
     note.update(cx, |editor, cx| {
         let snapshot = editor.buffer().read(cx).snapshot(cx);
         if !is_on(editor, cx) {
-            return false;
+            return;
         }
         let mut point = None;
         let formula = OpenFormula::read(&place, source, &snapshot, cx, |_, places, _| {
@@ -1087,18 +1087,18 @@ pub(crate) fn press_whole(
             Some(row)
         });
         let (Some(formula), Some((x, y))) = (formula, point) else {
-            return false;
+            return;
         };
         let row = &formula.rows[formula.open];
         let Some(offset) = row
             .certain_drawing()
             .and_then(|drawing| drawing.offset_at(x - row.x_em, y))
         else {
-            return false;
+            return;
         };
         let place = formula.offset_in_note(formula.open, offset, &snapshot);
         let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
-            return false;
+            return;
         };
         // It is drawn already, so the change of the selection only has to follow it.
         for other in &mut addon.open_row.formulas {
@@ -1118,10 +1118,8 @@ pub(crate) fn press_whole(
         });
         window.prevent_default();
         cx.stop_propagation();
-        true
     })
-    .log_err()
-    .unwrap_or(false)
+    .log_err();
 }
 
 fn whole_size(source: &SharedString, cx: &App) -> Option<(f32, f32)> {

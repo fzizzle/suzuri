@@ -50,14 +50,15 @@ use editor::{
 };
 use gpui::{
     Action, ClipboardItem, Font, FontWeight, HighlightStyle, ImageSource, IntoElement, Modifiers,
-    MouseButton, TestAppContext, TextStyleRefinement, UpdateGlobal as _,
+    MouseButton, MouseDownEvent, TestAppContext, TextStyleRefinement, UpdateGlobal as _,
+    WeakEntity,
 };
 use language::{
     Buffer, Language, LanguageConfig, LanguageName, LanguageRegistry, language_settings::SoftWrap,
 };
 use markdown::{MarkdownFont, MarkdownStyle};
 use math_render::MathStyle;
-use multi_buffer::{MultiBuffer, MultiBufferRow, ToPoint as _};
+use multi_buffer::{MultiBuffer, MultiBufferRow, ToOffset as _, ToPoint as _};
 use project::Project;
 use settings::SettingsStore;
 use std::{

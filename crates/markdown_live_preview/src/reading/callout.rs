@@ -16,7 +16,6 @@ use crate::{
     callout_text::CalloutKind,
     callout_title::CalloutTitle,
     page::tinted_box,
-    reveal_source_on_mouse_down,
     title_press::DrawnTitle,
 };
 
@@ -116,10 +115,6 @@ pub(crate) fn render(
     div()
         .pl(left)
         .w(width)
-        .on_mouse_down(
-            gpui::MouseButton::Left,
-            reveal_source_on_mouse_down(editor.clone(), range.start),
-        )
         .child(
             v_flex()
                 .debug_selector({

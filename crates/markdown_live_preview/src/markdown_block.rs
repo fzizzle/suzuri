@@ -7,7 +7,6 @@ use crate::{
     note_style::block_markdown_style,
     pictures::resolve_image_source,
     reading::{self, page::Look},
-    reveal_source_on_mouse_down,
 };
 use editor::{Editor, display_map::RenderBlock};
 use gpui::{App, Entity, MouseButton, RetainAllImageCache, SharedString, WeakEntity, Window};
@@ -83,8 +82,6 @@ pub(super) fn render_markdown_block(
                         }),
                 )
         });
-        let editor = editor.clone();
-        let start = range.start;
         let range = range.clone();
         let base_directory = base_directory.clone();
         let image_cache = image_cache.clone();
@@ -93,15 +90,12 @@ pub(super) fn render_markdown_block(
             block_cx.margins.gutter.full_width() + block_cx.em_width * indent_columns as f32;
         let max_width = crate::column::prose_width(block_cx);
         let source_click_editor = editor.clone();
+        let is_diagram = diagram.is_some();
         div()
             .debug_selector(|| "mdlp-prose-block".into())
             .pl(gutter_width)
             .w(max_width)
             .cursor(reading::widget_cursor(&editor, block_cx.app))
-            .on_mouse_down(
-                MouseButton::Left,
-                reveal_source_on_mouse_down(editor, start),
-            )
             .child(
                 MarkdownElement::new(markdown.clone(), style)
                     .image_resolver(move |destination, _cx| {
@@ -114,12 +108,13 @@ pub(super) fn render_markdown_block(
                     })
                     .paint_images_as(Rc::new(lamp_pictures::paint_figure))
                     // A click on the widget's own text never reaches the
-                    // wrapper's mouse-down handler: `MarkdownElement` claims
-                    // it for text selection and prevents default, which the
-                    // wrapper honors (it must, for code block copy buttons).
-                    // Claiming the click here instead reveals the source with
-                    // the cursor at the clicked character, Obsidian-style.
+                    // editor: `MarkdownElement` claims it for text selection
+                    // and prevents default. Claiming the click here instead
+                    // reveals the source with the cursor at the clicked
+                    // character, Obsidian-style. The words of a diagram are
+                    // no text, so there it is the start.
                     .on_source_click(move |source_index, _click_count, window, cx| {
+                        let source_index = if is_diagram { 0 } else { source_index };
                         // A prevented default at this point is a button
                         // consuming the click (e.g. a code block's copy
                         // button); revealing would tear the button down
@@ -282,14 +277,8 @@ pub(super) fn code_span_ranges(text: &str) -> Vec<Range<usize>> {
     spans
 }
 
-pub(super) fn render_rule_block(
-    editor: WeakEntity<Editor>,
-    range: Range<Anchor>,
-    indent_columns: u32,
-) -> RenderBlock {
+pub(super) fn render_rule_block(editor: WeakEntity<Editor>, indent_columns: u32) -> RenderBlock {
     Arc::new(move |block_cx| {
-        let editor = editor.clone();
-        let start = range.start;
         let look = Look::of_weak(&editor, block_cx.app);
         let height = match look {
             Look::Writing => block_cx.line_height,
@@ -307,10 +296,6 @@ pub(super) fn render_rule_block(
             .flex()
             .items_center()
             .cursor(reading::widget_cursor(&editor, block_cx.app))
-            .on_mouse_down(
-                MouseButton::Left,
-                reveal_source_on_mouse_down(editor, start),
-            )
             .child(
                 div()
                     .debug_selector(|| "mdlp-rule".into())

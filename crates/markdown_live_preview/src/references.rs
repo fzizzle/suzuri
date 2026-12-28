@@ -4,7 +4,6 @@ use crate::{
     column::TextRoom,
     markers::{BlockRenderKind, InlineKind, InlineMarker, MarkerSet, ReferencesNote},
     reading::{self, measures::Measures, page::Look},
-    reveal_source_on_mouse_down,
 };
 use citations::Bibliography;
 use editor::{Editor, display_map::RenderBlock};
@@ -18,7 +17,6 @@ const REFERENCES_LEVEL: u8 = 2;
 
 pub(super) fn render_references_block(
     editor: WeakEntity<Editor>,
-    range: Range<Anchor>,
     heading: String,
     items: Vec<(SharedString, SharedString)>,
     note: Option<ReferencesNote>,
@@ -26,8 +24,6 @@ pub(super) fn render_references_block(
 ) -> RenderBlock {
     let heading = SharedString::from(heading);
     Arc::new(move |block_cx| {
-        let editor = editor.clone();
-        let start = range.start;
         let note = note.clone();
         let text_color = block_cx.app.theme().colors().text;
         let link_color = block_cx.app.theme().colors().text_accent;
@@ -48,10 +44,6 @@ pub(super) fn render_references_block(
             .flex_col()
             .cursor(reading::widget_cursor(&editor, block_cx.app))
             .text_color(text_color)
-            .on_mouse_down(
-                MouseButton::Left,
-                reveal_source_on_mouse_down(editor, start),
-            )
             .child(
                 div()
                     .w(text_width)

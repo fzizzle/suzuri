@@ -30,8 +30,8 @@ use embeds::{EmbedCache, EmbedKey, evict_embeds};
 use extraction::{QUARTO_EXTENSION, extract_markers};
 use formulas::{MathCache, MathKey};
 use gpui::{
-    App, Context, Entity, Focusable as _, MouseDownEvent, Resource, RetainAllImageCache,
-    SharedString, Subscription, WeakEntity, Window, actions,
+    App, Context, Entity, Focusable as _, Resource, RetainAllImageCache, SharedString,
+    Subscription, Window, actions,
 };
 use highlights::{apply_emphasis_highlights, apply_heading_line_styles, recolor_highlights};
 use keys::KeysAt;
@@ -40,7 +40,7 @@ use links::buffer_base_directory;
 use markdown::Markdown;
 use markers::{BlockRenderKind, MarkerSet};
 use missing_links::MissingLinks;
-use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _};
+use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot};
 use note_style::apply_note_font;
 use pictures::is_image_extension;
 use project::PathChange;
@@ -1277,38 +1277,6 @@ fn leave_formula_cursor(editor: &mut Editor, cx: &mut Context<Editor>) {
 /// its place: not at all, unless that has moved the cursor out of the window.
 fn clicked_in_sight() -> editor::SelectionEffects {
     editor::SelectionEffects::scroll(editor::scroll::Autoscroll::in_sight())
-}
-
-/// Click-to-reveal for a block widget: puts the cursor at the block's first
-/// offset, which makes `recompute` drop the widget and show the raw markdown.
-///
-/// Clicks that a child button already claimed are skipped. `ButtonLike` calls
-/// `window.prevent_default()` on left mouse down for exactly this reason, and
-/// the editor's own `mouse_left_down` honors it — without the same check here,
-/// pressing a rendered code block's copy button tore the widget down before
-/// the mouse up could complete the click, so it revealed source instead of
-/// copying.
-fn reveal_source_on_mouse_down(
-    editor: WeakEntity<Editor>,
-    start: Anchor,
-) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
-    move |_, window, cx| {
-        if window.default_prevented() {
-            return;
-        }
-        if reading::is_read(&editor, cx) {
-            return reading::press_widget(&editor, window, cx);
-        }
-        editor
-            .update(cx, |editor, cx| {
-                let snapshot = editor.buffer().read(cx).snapshot(cx);
-                let offset = start.to_offset(&snapshot);
-                editor.change_selections(clicked_in_sight(), window, cx, |selections| {
-                    selections.select_ranges([offset..offset]);
-                });
-            })
-            .log_err();
-    }
 }
 
 /// Extensions of the files that are notes: what wikilinks resolve to and

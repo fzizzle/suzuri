@@ -17,8 +17,8 @@ use editor::{
     display_map::{BlockId, CustomBlockId, DisplayRow, RenderBlock},
 };
 use gpui::{
-    Action, AnyElement, App, AppContext as _, Context, Entity, Focusable as _, MouseButton, Size,
-    Subscription, Task, WeakEntity, Window, point, px, size,
+    Action, AnyElement, App, AppContext as _, Context, Entity, Focusable as _, Size, Subscription,
+    Task, WeakEntity, Window, point, px, size,
 };
 use language::{Bias, SelectionGoal};
 use multi_buffer::{Anchor, MultiBufferRow, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
@@ -47,7 +47,7 @@ use crate::{
     pdf_page::{TextMetrics, UNKNOWN_METRICS},
     pictures::image_destination,
     reading::{self, page::Look},
-    recompute, reveal_source_on_mouse_down,
+    recompute,
 };
 
 /// A provisional canvas until the file supplies its own. It fits the same
@@ -774,10 +774,6 @@ pub(crate) fn render_page_block(
             .when(Look::of_weak(&editor, block_cx.app).is_reading(), |room| {
                 room.h(height)
             })
-            .on_mouse_down(
-                MouseButton::Left,
-                reveal_source_on_mouse_down(editor.clone(), range.start),
-            )
             .into_any_element()
     })
 }

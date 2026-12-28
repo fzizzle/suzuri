@@ -5,14 +5,13 @@ use crate::{
     callout_block::{CalloutBodyEditor, note_editor},
     links::{open_wikilink, resolve_embed_target},
     note_files::{self, OpenIn},
-    reading, recompute, reveal_source_on_mouse_down, sections,
+    reading, recompute, sections,
 };
 use collections::HashMap;
 use editor::{Editor, display_map::RenderBlock};
 use gpui::{App, AppContext as _, Entity, MouseButton, SharedString, WeakEntity, Window};
-use multi_buffer::Anchor;
 use project::Project;
-use std::{ops::Range, path::Path, path::PathBuf, sync::Arc};
+use std::{path::Path, path::PathBuf, sync::Arc};
 use ui::prelude::*;
 
 /// Identity of a rendered formula. Two formulas that agree on every field
@@ -339,7 +338,6 @@ pub(super) fn render_embed_block(
     label: SharedString,
     body: Option<CalloutBodyEditor>,
     editor: WeakEntity<Editor>,
-    range: Range<Anchor>,
     indent_columns: u32,
 ) -> RenderBlock {
     Arc::new(move |block_cx| {
@@ -350,7 +348,6 @@ pub(super) fn render_embed_block(
         let gutter_width =
             block_cx.margins.gutter.full_width() + block_cx.em_width * indent_columns as f32;
         let header_id = block_cx.block_id;
-        let start = range.start;
         let width = crate::column::prose_width(block_cx);
         let body_element = body.as_ref().map(|body| {
             let inset = block_cx.window.rem_size() * 0.75;
@@ -387,10 +384,6 @@ pub(super) fn render_embed_block(
             .pl(gutter_width)
             .w(width)
             .cursor(reading::widget_cursor(&editor, block_cx.app))
-            .on_mouse_down(
-                MouseButton::Left,
-                reveal_source_on_mouse_down(editor.clone(), start),
-            )
             .child(
                 v_flex()
                     .gap_1()

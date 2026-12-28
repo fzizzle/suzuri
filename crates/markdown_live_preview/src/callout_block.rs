@@ -8,7 +8,7 @@ use crate::{
     note_style::{MarkdownLivePreviewSettings, block_quote_border_color},
     page, pdf_page,
     reading::{self, page::Look},
-    recompute, reveal_source_on_mouse_down,
+    recompute,
     title_press::DrawnTitle,
 };
 use collections::HashMap;
@@ -179,7 +179,6 @@ pub(super) fn render_callout_block(
         // block's own id is enough to keep it distinct from every other
         // callout on screen.
         let title_id = block_cx.block_id;
-        let start = range.start;
         if Look::of_weak(&editor, block_cx.app).is_reading() {
             return reading::callout::render(
                 kind,
@@ -234,10 +233,6 @@ pub(super) fn render_callout_block(
             .pl(gutter_width)
             .w(width)
             .cursor(reading::widget_cursor(&editor, block_cx.app))
-            .on_mouse_down(
-                MouseButton::Left,
-                reveal_source_on_mouse_down(editor.clone(), start),
-            )
             .child(
                 v_flex()
                     .debug_selector({
@@ -296,7 +291,6 @@ pub(super) fn render_callout_block(
 pub(super) fn render_quote_block(
     body: Option<CalloutBodyEditor>,
     editor: WeakEntity<Editor>,
-    range: Range<Anchor>,
     indent_columns: u32,
 ) -> RenderBlock {
     Arc::new(move |block_cx| {
@@ -304,7 +298,6 @@ pub(super) fn render_quote_block(
         let border_width = quote_settings.block_quote_border_width.map(gpui::px);
         let gap = quote_settings.block_quote_gap.map(gpui::px);
         let border_color = block_quote_border_color(block_cx.app);
-        let start = range.start;
         let gutter_width =
             block_cx.margins.gutter.full_width() + block_cx.em_width * indent_columns as f32;
         let max_width = crate::column::prose_width(block_cx);
@@ -329,10 +322,6 @@ pub(super) fn render_quote_block(
             .pl(gutter_width)
             .w(max_width)
             .cursor(reading::widget_cursor(&editor, block_cx.app))
-            .on_mouse_down(
-                MouseButton::Left,
-                reveal_source_on_mouse_down(editor.clone(), start),
-            )
             .child(
                 v_flex()
                     .debug_selector(|| "markdown-quote".into())
