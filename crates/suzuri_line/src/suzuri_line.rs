@@ -18,6 +18,8 @@ mod note;
 mod page;
 mod reach;
 mod reader;
+#[cfg(test)]
+mod readers_tests;
 mod reply;
 mod row;
 mod signs;

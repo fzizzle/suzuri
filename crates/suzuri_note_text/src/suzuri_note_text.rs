@@ -7,6 +7,9 @@ use std::borrow::Cow;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod awkward;
+
 const QUARTO_EXTENSION: &str = "qmd";
 
 /// The part after the last dot of a note's name.

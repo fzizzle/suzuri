@@ -12,6 +12,9 @@ workspace = true
 path = "src/suzuri_note_text.rs"
 doctest = false
 
+[features]
+test-support = []
+
 [dev-dependencies]
 tree-sitter.workspace = true
 tree-sitter-md.workspace = true

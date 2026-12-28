@@ -13,6 +13,8 @@ mod draw;
 mod fit;
 mod motion;
 mod needs;
+#[cfg(test)]
+mod readers_tests;
 mod results;
 mod stand;
 mod statements;
