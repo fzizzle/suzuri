@@ -294,6 +294,7 @@ fn written_value(original: &str, text: &str) -> String {
         || same_kind(|s| {
             s.parse::<chrono::NaiveDate>().is_ok()
                 || chrono::DateTime::parse_from_rfc3339(s).is_ok()
+                || s.parse::<chrono::NaiveDateTime>().is_ok()
                 || chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S%.f").is_ok()
         })
     {

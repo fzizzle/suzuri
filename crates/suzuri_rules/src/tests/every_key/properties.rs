@@ -207,6 +207,11 @@ async fn a_property_keeps_its_kind_in_other_readers(cx: &mut TestAppContext) {
             "2026-06-01 11:00:00",
             "2026-06-01 11:00:00",
         ),
+        (
+            "2026-05-31T10:30:00",
+            "2026-06-01T11:00:00",
+            "2026-06-01T11:00:00",
+        ),
         ("'one'", "it's", "'it''s'"),
         ("\"one\"", "two", "\"two\""),
     ]
