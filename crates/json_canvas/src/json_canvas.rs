@@ -1407,7 +1407,7 @@ impl workspace::item::ProjectItem for CanvasView {
 mod tests {
     use super::*;
     use fs::FakeFs;
-    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use gpui::{Bounds, Modifiers, Pixels, TestAppContext, VisualTestContext};
     use serde_json::json;
     use std::sync::Arc;
     use util::{path, rel_path::rel_path};
@@ -1631,6 +1631,81 @@ mod tests {
         }
         assert!(heights[1] > heights[0], "{heights:?}");
         assert!(!painted_text(cx).contains("$$"));
+    }
+
+    /// The words painted in the window, each with the box it is drawn in.
+    fn painted_words(cx: &mut VisualTestContext) -> Vec<(Bounds<Pixels>, String)> {
+        cx.update(|window, _| {
+            window
+                .painted_text()
+                .into_iter()
+                .map(|(bounds, text, _)| (bounds, text.to_string()))
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    async fn a_formula_stands_apart_from_the_text_around_it(cx: &mut TestAppContext) {
+        let canvas = json!({
+            "nodes": [
+                {"id":"formula","type":"text","x":0,"y":0,"width":600,"height":400,
+                 "text":"Before.\n\n$$v = \\sqrt{2 g h}$$\n\nAfter."},
+                {"id":"plain","type":"text","x":650,"y":0,"width":600,"height":400,
+                 "text":"Before.\n\nMiddle.\n\nAfter."}
+            ]
+        })
+        .to_string();
+        let Fixture { view, cx, .. } = open_canvas_in(json!({"map.canvas": canvas}), cx).await;
+        view.update(cx, |view, cx| {
+            view.zoom = 1.0;
+            view.fitted = true;
+            cx.notify();
+        });
+        redraw(cx);
+        let formula_card = cx
+            .debug_bounds("canvas-content-formula")
+            .expect("the formula card is laid out");
+        let plain_card = cx
+            .debug_bounds("canvas-content-plain")
+            .expect("the plain card is laid out");
+        let formula = cx
+            .debug_bounds("mdlp-layer-formula")
+            .expect("the formula is typeset");
+        let words = painted_words(cx);
+        let word = |card: Bounds<Pixels>, text: &str| -> Bounds<Pixels> {
+            words
+                .iter()
+                .find(|(bounds, painted)| painted.contains(text) && card.contains(&bounds.center()))
+                .unwrap_or_else(|| panic!("{text} is drawn in its card"))
+                .0
+        };
+        let before = word(formula_card, "Before.");
+        let after = word(formula_card, "After.");
+        let plain_before = word(plain_card, "Before.");
+        let middle = word(plain_card, "Middle.");
+        let plain_gap = middle.top().0 - plain_before.bottom().0;
+        let above = formula.top().0 - before.bottom().0;
+        let below = after.top().0 - formula.bottom().0;
+        eprintln!(
+            "gap measure at zoom 1: plain {plain_gap}, above formula {above}, below formula {below}"
+        );
+        assert!(above >= plain_gap / 2., "above {above}, plain {plain_gap}");
+        assert!(below >= plain_gap / 2., "below {below}, plain {plain_gap}");
+    }
+
+    #[gpui::test]
+    async fn a_reference_link_whose_definition_is_below_a_formula_is_drawn_as_a_link(
+        cx: &mut TestAppContext,
+    ) {
+        let canvas = json!({
+            "nodes": [{"id":"text","type":"text","x":0,"y":0,"width":600,"height":400,
+                "text":"See [words][a].\n\n$$v = \\sqrt{2 g h}$$\n\n[a]: https://example.com"}]
+        })
+        .to_string();
+        let Fixture { cx, .. } = open_canvas_in(json!({"map.canvas": canvas}), cx).await;
+        redraw(cx);
+        let painted = painted_text(cx);
+        assert!(!painted.contains("[words]"), "{painted}");
     }
 
     #[gpui::test]
