@@ -871,7 +871,7 @@ struct LivePreviewAddon {
     open_table_left: Rc<Cell<Option<(Anchor, Pixels)>>>,
     keys: keys::Keys,
     /// Table, cell and any note cursor to return to until mouse up.
-    cell_press: Option<(Anchor, TableCellPosition, Option<Anchor>)>,
+    cell_press: Option<(Anchor, TableCellPosition, Option<(Anchor, usize)>)>,
     /// Unit being dragged (outlined in place, Obsidian-style) and the unit
     /// the pointer is currently over (gets the insertion line). Rendered
     /// only while a drag is active.
@@ -891,7 +891,7 @@ struct LivePreviewAddon {
     /// Keep the picture selected when its new width or position reaches the note.
     last_resize_at: Option<std::time::Instant>,
     /// The selections before pressing the picture and the line the reader took hold of.
-    image_press: Option<(Arc<[language::Selection<Anchor>]>, String)>,
+    image_press: Option<(Arc<[language::Selection<Anchor>]>, String, usize)>,
     /// The image widget currently being dragged to a new position, with the
     /// row its line will land above (`None` while the pointer is outside the
     /// text area). Set from `on_drag_move`, consumed on mouse up.
