@@ -49,7 +49,7 @@ fn settle(cx: &mut TestAppContext) {
 
 /// The notes that a question finds.
 fn found(reader: &Entity<CourseReader>, typed: &str, cx: &mut TestAppContext) -> Vec<String> {
-    let course = reader.read_with(cx, |reader, _| reader.course());
+    let course = reader.read_with(cx, |reader, _| reader.course.clone());
     let answer = course.ask(typed, None, &[], &OtherWords::default());
     let notes = answer.found.iter().map(|found| found.note.name.clone());
     notes.collect()

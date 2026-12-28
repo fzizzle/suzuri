@@ -199,11 +199,6 @@ impl CourseReader {
         this
     }
 
-    /// Cheap to clone, and it does not change while something is asked.
-    pub fn course(&self) -> Course {
-        self.course.clone()
-    }
-
     /// The course as its pages show it now: a hint or an answer that is folded in every view of its
     /// note is not in it, and one that is open in some view is. What no view has drawn is as its
     /// own marks say.
