@@ -697,6 +697,9 @@ fn is_file(word: &str) -> bool {
     let Some((_, suffix)) = file.rsplit_once('.') else {
         return false;
     };
+    if suzuri_note_text::is_note_ending(suffix) {
+        return true;
+    }
     let suffix = suffix.to_ascii_lowercase();
     // Alone it could be a word, as "Node.js", or a part of something in code, as "a.c".
     let needs_folder = matches!(suffix.as_str(), "c" | "h" | "js" | "ts" | "m" | "r" | "doc");
@@ -706,8 +709,7 @@ fn is_file(word: &str) -> bool {
     }
     matches!(
         suffix.as_str(),
-        "md" | "markdown"
-            | "study"
+        "study"
             | "pdf"
             | "svg"
             | "png"
@@ -1026,6 +1028,8 @@ After. %%secret%%";
             "The table (see)/a/secret.md is old.",
             "$x$/srv/secret",
             "Look in src/secret/ for it.",
+            "See Folder/secret.qmd for it.",
+            "Read secret.QMD first.",
             "Look in .config/secret for it.",
             "`cd notes/secret`",
             "```sh\n$ mkdir -p notes/secret\ncp notes/secret other/secret && ls a/secret\n```",

@@ -4667,6 +4667,31 @@ fn test_embed_section_extraction() {
     assert!(embed_section(note, "Nowhere").is_none());
 }
 
+#[test]
+fn preview_and_saving_recognize_the_same_notes() {
+    for (name, note) in [
+        ("a.md", true),
+        ("a.MD", true),
+        ("a.markdown", true),
+        ("a.qmd", true),
+        ("a.QmD", true),
+        ("a.mdx", false),
+        ("a.study", false),
+        ("a", false),
+        (".md", false),
+    ] {
+        let path = Path::new(name);
+        let ending = path.extension().and_then(|ending| ending.to_str());
+        assert_eq!(ending.is_some_and(is_note_extension), note, "{name}");
+        assert_eq!(suzuri_kept::is_markdown(path), note, "{name}");
+        assert_eq!(
+            suzuri_kept::is_note(path),
+            note || name == "a.study",
+            "{name}"
+        );
+    }
+}
+
 #[gpui::test]
 async fn test_resolve_embed_target(cx: &mut TestAppContext) {
     init_test(cx);
@@ -4690,6 +4715,7 @@ async fn test_resolve_embed_target(cx: &mut TestAppContext) {
         "/vault/archive/Index.md",
         "/vault/Index.qmd",
         "/vault/notes/Analysis.qmd",
+        "/vault/notes/Results.markdown",
     ] {
         fs.insert_file(path, Vec::new()).await;
     }
@@ -4724,6 +4750,10 @@ async fn test_resolve_embed_target(cx: &mut TestAppContext) {
     assert_eq!(
         resolve(None, "notes/Method.md", cx),
         Some(PathBuf::from("/vault/notes/Method.md"))
+    );
+    assert_eq!(
+        resolve(None, "notes/Results.markdown", cx),
+        Some(PathBuf::from("/vault/notes/Results.markdown"))
     );
     // Quarto documents are notes too. A bare name still prefers the `.md`
     // note, whose path matches it in full; spelling out `.qmd` picks the
@@ -11006,8 +11036,8 @@ async fn test_embed_reuses_body_editor_until_target_changes(cx: &mut TestAppCont
     let (editor, fs, cx) = markdown_vault_test_context(
         cx,
         &[
-            ("Note.md", "Opening line.\n\n![[Method]]\n"),
-            ("Method.md", "First version $x^2$.\n"),
+            ("Note.md", "Opening line.\n\n![[Part.MD]]\n"),
+            ("Part.MD", "First version $x^2$.\n"),
         ],
         "Note.md",
     )
@@ -11035,7 +11065,7 @@ async fn test_embed_reuses_body_editor_until_target_changes(cx: &mut TestAppCont
 
     // Editing the embedded file on disk builds a fresh body with the new text.
     fs.save(
-        "/vault/Method.md".as_ref(),
+        "/vault/Part.MD".as_ref(),
         &"Second version $y^2$.\n".into(),
         Default::default(),
     )

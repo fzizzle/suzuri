@@ -28,6 +28,7 @@ use multi_buffer::{
     Anchor, MultiBufferOffset, MultiBufferRow, MultiBufferSnapshot, ToOffset as _, ToPoint as _,
 };
 use std::{borrow::Cow, ops::Range, path::Path};
+use suzuri_note_text::QUARTO_EXTENSION;
 use text::Point;
 
 pub(super) fn is_quarto_path(path: &Path) -> bool {
@@ -53,8 +54,6 @@ pub(super) fn is_quarto_editor(editor: &Editor, cx: &App) -> bool {
                 .is_some_and(|extension| extension == QUARTO_EXTENSION)
         })
 }
-
-pub(super) const QUARTO_EXTENSION: &str = "qmd";
 
 // --- Marker extraction ---
 

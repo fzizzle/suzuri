@@ -2,6 +2,7 @@ use std::{cmp::Reverse, time::SystemTime};
 
 use gpui::App;
 use project::{EntryKind, Project, ProjectPath};
+use suzuri_note_text::is_note_ending;
 use util::rel_path::RelPath;
 
 /// Enough to tell notes from code. A folder of code can hold far more files, and
@@ -13,8 +14,6 @@ const MOST_NEWEST_NOTES: usize = 100;
 
 /// Obsidian keeps its settings in this folder at the top of a vault.
 const VAULT_MARKER: &str = ".obsidian";
-
-const NOTES: &[&str] = &["md", "markdown", "qmd"];
 
 /// Files a student collects beside notes, or instead of them.
 const DOCUMENTS: &[&str] = &[
@@ -106,7 +105,7 @@ impl Files {
         self.counted += 1;
         let extension = extension.unwrap_or_default().to_ascii_lowercase();
         let extension = extension.as_str();
-        if NOTES.contains(&extension) {
+        if is_note_ending(extension) {
             self.notes += 1;
         } else if CODE.contains(&extension) {
             self.code += 1;
@@ -133,12 +132,8 @@ pub fn newest_notes(project: &Project, cx: &App) -> Vec<ProjectPath> {
             continue;
         }
         for entry in worktree.files(false, 0) {
-            let is_note = entry
-                .path
-                .extension()
-                .is_some_and(|extension| NOTES.contains(&extension.to_ascii_lowercase().as_str()));
             // Obsidian keeps deleted notes in a hidden folder.
-            if !is_note || entry.is_hidden {
+            if entry.is_hidden || !entry.path.extension().is_some_and(is_note_ending) {
                 continue;
             }
             let changed = entry
@@ -264,7 +259,11 @@ mod tests {
             json!({
                 ".trash": { "deleted.md": "" },
                 "a.md": "",
-                "b.md": "",
+                "b.MD": "",
+                "c.markdown": "",
+                "d.Qmd": "",
+                "article.mdx": "",
+                "a.study": "",
                 "code.py": "",
                 "Lectures": { "L05.md": "" },
             }),
@@ -284,7 +283,10 @@ mod tests {
                 .map(|note| note.path.as_unix_str())
                 .collect::<Vec<_>>();
             assert_eq!(names[0], "a.md");
-            assert_eq!(names.len(), 3, "{names:?}");
+            assert_eq!(names.len(), 5, "{names:?}");
+            for name in ["b.MD", "c.markdown", "d.Qmd"] {
+                assert!(names.contains(&name), "{names:?}");
+            }
         });
     }
 
