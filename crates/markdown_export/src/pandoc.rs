@@ -1537,6 +1537,80 @@ svg { --ink: #e4e3ec; --page: #121314; fill: none; stroke: var(--ink); }
     }
 
     #[test]
+    fn quotes_and_callouts_have_visible_left_rules_in_pdf() {
+        let (Some(pandoc), Some(typst)) = (tool("pandoc"), tool("typst")) else {
+            return;
+        };
+        let directory = tempfile::tempdir().expect("note directory");
+        let vault = crate::ProjectVault::for_directory(directory.path());
+        let mut missing = Vec::new();
+        for (name, note) in [
+            (
+                "quote",
+                "> First paragraph.\n>\n> Second paragraph.\n>\n> Third paragraph.\n",
+            ),
+            (
+                "callout",
+                "> [!note] Title\n> First paragraph.\n>\n> Second paragraph.\n>\n> Third paragraph.\n",
+            ),
+        ] {
+            let processed = crate::preprocess::preprocess(
+                note,
+                Some(directory.path()),
+                &vault,
+                &Default::default(),
+            );
+            let output = directory.path().join(format!("{name}.pdf"));
+            let conversion = Conversion {
+                format: Format::Pdf,
+                source: processed.text,
+                drawings: processed.drawings,
+                pictures: processed.pictures,
+                svg_renderer: test_svg_renderer(),
+                output: output.clone(),
+                resource_directory: directory.path().to_path_buf(),
+                bibliography: None,
+                csl: None,
+                pdf_engine: "typst".to_string(),
+            };
+            smol::block_on(convert(
+                conversion,
+                Tools {
+                    pandoc: pandoc.clone(),
+                    pdf_engine: Some(typst.clone()),
+                },
+                |_| true,
+            ))
+            .expect("PDF typeset");
+            let pdf = std::fs::read(output).expect("read PDF");
+            let image = pdf_viewer::render_page_image(&pdf, 0, 800)
+                .expect("render PDF")
+                .image;
+            let pixels = image.as_bytes(0).expect("page pixels");
+            let height = pixels.len() / (800 * 4);
+            let mut longest = 0;
+            for x in 50..400 {
+                let mut run = 0;
+                for y in 0..height {
+                    let pixel = &pixels[(y * 800 + x) * 4..][..4];
+                    if pixel[0] < 230 && pixel[1] < 230 && pixel[2] < 230 {
+                        run += 1;
+                        longest = longest.max(run);
+                    } else {
+                        run = 0;
+                    }
+                }
+            }
+            if longest < 25 {
+                missing.push(format!(
+                    "{name}: longest vertical stroke was {longest} pixels"
+                ));
+            }
+        }
+        assert!(missing.is_empty(), "{}", missing.join("\n"));
+    }
+
+    #[test]
     fn a_page_with_named_colours_is_typeset() {
         let Some(pandoc) = tool("pandoc") else {
             return;

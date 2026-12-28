@@ -1228,6 +1228,30 @@ print(answer)
             wrong.push(format!("embedded notes: {said}\n{document}"));
         }
 
+        for (note, expected, unexpected) in [
+            (
+                "![[Other#Absent]]\n\n![[Other#^absent]]\n\n![[Missing#Absent]]\n",
+                &[
+                    "Other#Absent (This note has no such section.)",
+                    "Other#^absent (This note has no such block.)",
+                    "Missing#Absent",
+                ][..],
+                "Missing#Absent (This note has no such section.)",
+            ),
+            (
+                "![[#Absent]]\n",
+                &["#Absent (This note has no such section.)"][..],
+                "This note has no such block.",
+            ),
+        ] {
+            write_note(note, cx);
+            start(Format::Latex, cx);
+            let said = ended(cx);
+            if expected.iter().any(|part| !said.contains(part)) || said.contains(unexpected) {
+                wrong.push(format!("missing embeds for {note:?}: {said}"));
+            }
+        }
+
         // A file of somebody else has the name an export takes.
         let html = week.join("L05.html");
         let beside = week.join("L05 2.html");
