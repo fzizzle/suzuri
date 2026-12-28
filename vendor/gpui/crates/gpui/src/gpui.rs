@@ -159,6 +159,7 @@ pub use element::{
     AnyElement, Drawable, Element, Empty, GlobalElementId, IntoElement, ParentElement, Render,
     RenderOnce,
 };
+pub use elements::PaintImageAs; // SUZURI
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub use elements::surface;
 #[doc(hidden)]
@@ -285,6 +286,7 @@ pub use scene::{
     PrimitiveBatch, Quad, Scene, Shadow, SpriteAnimationId, SubpixelSprite, Underline, quad_depth,
     quad_depth_scale,
 };
+pub use scene::{Dusk, HeldPage}; // SUZURI
 pub use shared_uri::SharedUri;
 pub use spring::{
     AnimationPhase, Interpolate, SpringAnimation, SpringConfig, SpringPlayback, SpringState,
