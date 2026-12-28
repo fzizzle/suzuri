@@ -58,7 +58,7 @@ pub struct KeptVersions {
     followed_from_here: HashSet<PathBuf>,
     _tidying: Task<()>,
     /// A second rename must see every name from the first, even on a closed page.
-    moving: Task<()>,
+    moving: Shared<Task<()>>,
     pages: HashMap<u64, Page>,
     recent: HashMap<PathBuf, (std::time::Instant, Vec<EntityId>, PathBuf, Page)>,
 }
@@ -112,7 +112,7 @@ impl KeptVersions {
             untold,
             followed_from_here: HashSet::default(),
             _tidying: Task::ready(()),
-            moving: Task::ready(()),
+            moving: Task::ready(()).shared(),
             pages: Default::default(),
             recent: Default::default(),
         });
@@ -258,7 +258,10 @@ impl KeptVersions {
         if let Some(this) = Self::global(cx).filter(|_| is_note(&name)) {
             this.update(cx, |this, cx| {
                 let (store, fs) = (this.store.clone(), this.fs.clone());
+                let moving = this.moving.clone();
                 let read = cx.background_spawn(async move {
+                    // The history that belongs to this name can still have another one.
+                    moving.await;
                     let fs = fs.as_ref();
                     let _lock = store.naming(fs).await.ok()?;
                     store.on_open(fs, &name).await.ok()?.into_iter().next()
@@ -329,8 +332,8 @@ impl KeptVersions {
             batch.sort_by_key(|(before, ..)| before.is_none());
         }
         let (store, fs) = (self.store.clone(), self.fs.clone());
-        let previous = std::mem::replace(&mut self.moving, Task::ready(()));
-        self.moving = cx.spawn(async move |_, cx| {
+        let previous = self.moving.clone();
+        let moving = cx.spawn(async move |_, cx| {
             previous.await;
             let fs = fs.as_ref();
             let mut sources = Vec::new();
@@ -388,6 +391,7 @@ impl KeptVersions {
                 cx.update(Self::unavailable);
             }
         });
+        self.moving = moving.shared();
     }
 
     pub fn for_save(
@@ -401,6 +405,8 @@ impl KeptVersions {
             self.recent.remove(&note);
         }
         let seen = self.pages.get(&page).cloned();
+        // The note that had this name before takes its history along first.
+        let moving = new.then(|| self.moving.clone());
         let executor = cx.background_executor().clone();
         let (store, fs) = (self.store.clone(), self.fs.clone());
         cx.background_spawn(async move {
@@ -409,6 +415,7 @@ impl KeptVersions {
             let check = async {
                 let (seen, _lock) = async {
                     let seen = futures::future::OptionFuture::from(seen.filter(|_| !new)).await;
+                    futures::future::OptionFuture::from(moving).await;
                     anyhow::Ok((seen.flatten(), store.naming(fs).await?))
                 }
                 .with_timeout(Duration::from_secs(1), &executor)

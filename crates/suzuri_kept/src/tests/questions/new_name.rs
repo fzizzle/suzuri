@@ -952,3 +952,77 @@ async fn the_destination_moved_while_the_folder_was_being_renamed(cx: &mut TestA
     batch.bind(fs, Some(&from), b, true).await.unwrap();
     assert_eq!(road.faults(aside, fs).await, Vec::<String>::new());
 }
+
+/// The notes of a renamed folder get their turn one after another. Meanwhile the student opens one
+/// of them, or writes a new one under a name that another is only now leaving.
+#[gpui::test(iterations = 5)]
+async fn nobody_comes_between_while_a_folder_is_renamed(cx: &mut TestAppContext) {
+    for is_new_note in [false, true] {
+        let fs = disk(cx, OLD).await;
+        let store = Store::new(STORE.into());
+        let (old, new) = (Path::new(NEW), Path::new("/books/other name.md"));
+        let mut names = Vec::new();
+        for n in 0..20 {
+            names.push(PathBuf::from(format!("/notes/{n}.md")));
+            fs.insert_file(&names[n], OLD.as_bytes().to_vec()).await;
+            store.remember(fs.as_ref(), &names[n], OLD).await.unwrap();
+        }
+        let last = Thing::new("road", old, &fs, &cx.executor()).await;
+        names.push(old.into());
+        fs.rename(Path::new("/notes"), Path::new("/books"), Default::default())
+            .await
+            .unwrap();
+        let (send, begun) = futures::channel::oneshot::channel();
+        let (page, keeper, _watch) = cx.update(|cx| {
+            KeptVersions::init(STORE.into(), fs.clone(), cx);
+            let keeper = KeptVersions::global(cx).unwrap();
+            let mut once = Some(send);
+            let watch = cx.subscribe(&keeper, move |_, event, _| {
+                if matches!(event, KeptEvent::Renamed { .. })
+                    && let Some(once) = once.take()
+                {
+                    once.send(()).unwrap();
+                }
+            });
+            let to = |old: &PathBuf| Path::new("/books").join(old.file_name().unwrap());
+            KeptVersions::moved(names.iter().map(|old| (None, old.clone(), to(old))), cx);
+            (cx.new(|_| ()), keeper, watch)
+        });
+        begun.await.unwrap();
+        let name = if is_new_note { old } else { new };
+        if !is_new_note {
+            cx.update(|cx| KeptVersions::observe(&page, new.into(), cx));
+        }
+        let id = page.entity_id().as_u64();
+        for _ in 0..2 {
+            let check = keeper.update(cx, |v, cx| v.for_save(id, name.into(), is_new_note, cx));
+            let (_, has_history, _) = check.await.unwrap();
+            assert!(has_history, "new {is_new_note}");
+            cx.run_until_parked();
+        }
+        let faults = last.faults(new, &fs).await;
+        assert_eq!(faults, Vec::<String>::new(), "new {is_new_note}");
+    }
+}
+
+/// The page is still looking for the history of its note when the folder gets another name.
+#[gpui::test(iterations = 10)]
+async fn a_folder_is_renamed_right_after_a_note_was_opened(cx: &mut TestAppContext) {
+    let fs = disk(cx, OLD).await;
+    let (old, new) = (Path::new(NEW), Path::new("/books/other name.md"));
+    let road = Thing::new("road", old, &fs, &cx.executor()).await;
+    let page = cx.update(|cx| {
+        KeptVersions::init(STORE.into(), fs.clone(), cx);
+        let page = cx.new(|_| ());
+        KeptVersions::observe(&page, old.into(), cx);
+        page
+    });
+    cx.executor().simulate_random_delay().await;
+    fs.rename(Path::new("/notes"), Path::new("/books"), Default::default())
+        .await
+        .unwrap();
+    let id = page.entity_id();
+    cx.update(|cx| KeptVersions::moved([(Some(id), old.into(), new.into())], cx));
+    cx.run_until_parked();
+    assert_eq!(road.faults(new, &fs).await, Vec::<String>::new());
+}

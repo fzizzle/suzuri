@@ -163,7 +163,7 @@ impl Store {
     }
 
     pub(crate) async fn on_open(&self, fs: &dyn Fs, note: &Path) -> Result<Vec<Home>> {
-        if fs.is_file(note).await {
+        if fs.is_file(note).await && self.moved_away(fs, &self.home(fs, note).await?).await? {
             self.bind(fs, None, note, true).await?;
         }
         self.homes(fs, note).await
