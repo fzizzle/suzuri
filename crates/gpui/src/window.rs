@@ -5163,7 +5163,9 @@ impl Window {
     pub fn painted_text(&self) -> Vec<(Bounds<Pixels>, SharedString, bool)> {
         let frame = &self.rendered_frame;
         let painted = frame.painted_text.iter().map(|(after, seen, text)| {
-            let is_inked = frame.scene.is_inked(*after, seen.scale(self.scale_factor()));
+            let is_inked = frame
+                .scene
+                .is_inked(*after, seen.scale(self.scale_factor()));
             (*seen, text.clone(), is_inked)
         });
         painted.collect()
@@ -5174,7 +5176,9 @@ impl Window {
         let seen = self.content_mask().bounds.intersect(&area);
         if seen.size.width > px(0.) && seen.size.height > px(0.) {
             let after = self.next_frame.scene.len();
-            self.next_frame.painted_text.push((after, seen, text.clone()));
+            self.next_frame
+                .painted_text
+                .push((after, seen, text.clone()));
         }
     }
 
