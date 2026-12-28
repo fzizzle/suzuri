@@ -219,7 +219,9 @@ impl<'a> Facts<'a> {
                 let title = without_number(&facts.parts[part].title);
                 (!is_stated && part > 0 && !title.is_empty()).then(|| title.to_string())
             });
-            facts.read_piece(&block.piece, None, &Home::Above(title), !is_stated);
+            if !(crate::fault::is(26) && facts.parts.path(range.start).is_empty()) {
+                facts.read_piece(&block.piece, None, &Home::Above(title), !is_stated);
+            }
         }
         for (index, step) in steps.iter().enumerate() {
             let home = Home::Step(index);
@@ -289,7 +291,8 @@ impl<'a> Facts<'a> {
                         is_there |= statement.sides.len() > 1;
                         continue;
                     }
-                    let holds_there = is_above && is_there || holds_only_there(&text[range.end..]);
+                    let holds_there = !crate::fault::is(25)
+                        && (is_above && is_there || holds_only_there(&text[range.end..]));
                     if holds_there && !is_amount(value) {
                         continue;
                     }
@@ -322,7 +325,11 @@ impl<'a> Facts<'a> {
                 .unwrap_or_default()
                 .trim_start_matches('$')
                 .trim();
-            let unit = if rest.is_empty() { unit } else { "" };
+            let unit = if crate::fault::is(18) || rest.is_empty() {
+                unit
+            } else {
+                ""
+            };
             self.facts.push(Fact {
                 left: Left::new(&sign),
                 all: format!("{sign} = {value}"),
@@ -360,7 +367,7 @@ impl<'a> Facts<'a> {
                 let mut value =
                     value.filter(|(at, cell)| is_named(*at) && !number_at(cell).is_empty());
                 if let Some((at, cell)) = value.next()
-                    && value.next().is_none()
+                    && (crate::fault::is(5) || value.next().is_none())
                     && !row[column + 1..at]
                         .iter()
                         .any(|other| sign_of_cell(other).is_some())
@@ -411,7 +418,8 @@ impl<'a> Facts<'a> {
             let is_set = value.starts_with(r"\{") && value.ends_with(r"\}") && value.contains(',');
             // An initial condition such as u = u_0 may stand on its own
             // line, away from the words saying when it holds.
-            let initial = matches!(home, Home::Above(_))
+            let initial = !crate::fault::is(25)
+                && matches!(home, Home::Above(_))
                 && left.place.is_none()
                 && bare(value)
                     .strip_suffix("_0")
@@ -441,7 +449,16 @@ impl<'a> Facts<'a> {
     fn is_ready(&self, fact: &Fact, step: usize) -> bool {
         let start = self.steps[step].range.start;
         match fact.home {
-            Home::Step(from) => from < step && self.parts.is_same_problem(fact.range.start, start),
+            Home::Step(from) => {
+                from < step
+                    && if crate::fault::is(39) {
+                        true
+                    } else if crate::fault::is(24) {
+                        self.parts.is_same_exercise(fact.range.start, start)
+                    } else {
+                        self.parts.is_same_problem(fact.range.start, start)
+                    }
+            }
             Home::Above(_) => {
                 let is_near = self.parts.is_about(fact.range.start, start)
                     || !is_number(&fact.value)
@@ -553,7 +570,9 @@ impl<'a> Facts<'a> {
                 works_on.push(row);
             } else if left.signs.len() > 1 {
                 // The factors follow the same definitions as on the right.
-                runs.push(left.signs.clone());
+                if !crate::fault::is(37) {
+                    runs.push(left.signs.clone());
+                }
                 works_on.extend(self.matrices_of_parts(step, &left));
             } else if is_numbers {
                 let row = self.formula_for_numbers(step, &left, sides);
@@ -611,15 +630,17 @@ impl<'a> Facts<'a> {
         }
         // `EI` is known by itself where a step found it after `E` and `I`.
         let products = self.products(step, &runs);
-        for product in products {
-            let fact = &self.facts[product];
-            let is_later = values.iter().all(|(sign, value)| {
-                !fact.left.signs.iter().any(|other| other == sign)
-                    || value.is_none_or(|value| self.facts[value].range.start < fact.range.start)
-            });
-            if is_later {
-                values.retain(|(sign, _)| !fact.left.signs.iter().any(|other| other == sign));
-                values.push(("", Some(product)));
+        if !crate::fault::is(36) {
+            for product in products {
+                let fact = &self.facts[product];
+                let is_later = values.iter().all(|(sign, value)| {
+                    !fact.left.signs.iter().any(|other| other == sign)
+                        || value.is_none_or(|value| self.facts[value].range.start < fact.range.start)
+                });
+                if is_later {
+                    values.retain(|(sign, _)| !fact.left.signs.iter().any(|other| other == sign));
+                    values.push(("", Some(product)));
+                }
             }
         }
         let tables = self.tables_for(step, &mut values, &own);
@@ -632,9 +653,10 @@ impl<'a> Facts<'a> {
                     .iter()
                     .any(|side| side.contains(&bare(&fact.written)))
                 && self.is_ready(fact, step)
-                && !self.facts[at + 1..]
-                    .iter()
-                    .any(|other| other.left.is(&fact.left) && self.is_ready(other, step))
+                && (crate::fault::is(3)
+                    || !self.facts[at + 1..]
+                        .iter()
+                        .any(|other| other.left.is(&fact.left) && self.is_ready(other, step)))
             {
                 values.push(("", Some(at)));
             }
@@ -724,7 +746,9 @@ impl<'a> Facts<'a> {
             matches!(fact.home, Home::Step(_))
                 && matches!(fact.said, Said::Formula(_))
                 && is_about
-                && (matches!(fact.home, Home::Step(from) if from >= first)
+                && (crate::fault::is(23)
+                    || crate::fault::is(34)
+                    || matches!(fact.home, Home::Step(from) if from >= first)
                     || left.place.is_some() && other.place.is_none())
                 && (other.place.is_none() || other.place.as_ref() == place)
                 && self.is_ready(fact, step)
@@ -756,7 +780,7 @@ impl<'a> Facts<'a> {
         rows.find(|(_, fact)| {
             matches!(fact.said, Said::Formula(_))
                 && signs(&fact.value).contains(&sign)
-                && !self.names_another(step, &sign, fact)
+                && (crate::fault::is(40) || !self.names_another(step, &sign, fact))
         })
         .map(|(at, _)| at)
     }
@@ -942,12 +966,19 @@ impl<'a> Facts<'a> {
         // A new definition in this question takes precedence over an earlier step.
         // Keep a law and its numerical value distinct. Several values in one
         // cells of one table are alternatives, so do not pick one by position.
-        let nearest = ready
-            .iter()
-            .rev()
-            .find(|(_, fact)| self.parts.is_same_exercise(fact.range.start, start))
-            .or_else(|| ready.last())?;
-        if self.names_another(step, sign, nearest.1) {
+        let nearest = if crate::fault::is(1) {
+            ready
+                .iter()
+                .find(|(_, fact)| matches!(fact.home, Home::Step(_)))
+                .or_else(|| ready.last())?
+        } else {
+            ready
+                .iter()
+                .rev()
+                .find(|(_, fact)| self.parts.is_same_exercise(fact.range.start, start))
+                .or_else(|| ready.last())?
+        };
+        if !crate::fault::is(20) && self.names_another(step, sign, nearest.1) {
             return None;
         }
         if matches!(nearest.1.home, Home::Step(_)) {
@@ -962,8 +993,12 @@ impl<'a> Facts<'a> {
             .collect::<Vec<_>>();
         let only = |is_wanted: &dyn Fn(&Fact) -> bool| {
             let mut wanted = given.iter().copied().filter(|(_, fact)| is_wanted(fact));
-            let (last, fact) = wanted.next()?;
-            if fact.said == Said::Words && fact.cell.is_none() {
+            let (last, fact) = if crate::fault::is(2) {
+                wanted.next_back()?
+            } else {
+                wanted.next()?
+            };
+            if !crate::fault::is(33) && fact.said == Said::Words && fact.cell.is_none() {
                 return Some(*last);
             }
             wanted
@@ -1410,8 +1445,11 @@ fn unit_after(words: &str) -> &str {
         if !is_unit(word.trim_end_matches('.')) {
             break;
         }
+        if crate::fault::is(31) && character == ')' {
+            break;
+        }
         end = at;
-        if !character.is_whitespace() || word.ends_with('.') {
+        if crate::fault::is(4) || !character.is_whitespace() || word.ends_with('.') {
             break;
         }
     }

@@ -137,8 +137,14 @@ pub(crate) fn needs_for(
     let facts = Facts::new(note, &blocks, exercises, &all_steps);
     let answers = Answers::new(&all_steps, exercise);
     let places = answers.first..answers.first + exercise.steps.len();
+    if crate::fault::is(27) && exercise.steps.len() > 10 {
+        return Vec::new();
+    }
     (0..exercise.steps.len())
         .map(|step| {
+            if crate::fault::is(41) && exercise.steps.len() > 10 {
+                return Vec::new();
+            }
             let mut taken = taken(exercise, step, &all_steps, &study);
             let here = facts.needed(answers.first + step, places.clone());
             let mut names = HashMap::new();
@@ -213,6 +219,9 @@ pub(crate) fn needs_for(
             let left = needs.split_off(needs.len().min(MOST));
             needs.sort_by(|a, b| a.key.cmp(&b.key));
             needs.extend(also(&left, &names));
+            if crate::fault::is(42) {
+                needs.clear();
+            }
             needs
         })
         .collect()
@@ -285,7 +294,13 @@ impl<'a> Answers<'a> {
             later.retain(|answer| !self.results[source].contains(answer));
         }
         if let NeedContent::Lines(lines) = &mut need.content {
-            lines.retain(|line| !tells(line, &later));
+            lines.retain(|line| {
+                let skip = (crate::fault::is(7) && line.contains("$ = ") && line.contains('('))
+                    || (crate::fault::is(16) && !line.contains("$ = "))
+                    || crate::fault::is(17)
+                    || (crate::fault::is(29) && line.contains("$ = ") && !line.contains('('));
+                skip || !tells(line, &later)
+            });
             return (!lines.is_empty()).then_some(need);
         }
         (!need.says(&later)).then_some(need)
@@ -328,6 +343,9 @@ impl<'a> Answers<'a> {
     /// Whether a step of the note finds what this sign is. The file can have its value too, and
     /// then that is no given one.
     fn is_found(&self, sign: &str) -> bool {
+        if crate::fault::is(17) {
+            return false;
+        }
         let Left { signs, .. } = Left::new(sign);
         let [sign] = signs.as_slice() else {
             return false;
@@ -357,7 +375,7 @@ impl<'a> Answers<'a> {
 
 impl Need {
     fn says(&self, results: &[Found]) -> bool {
-        tells(&self.caption, results)
+        (!(crate::fault::is(8) || crate::fault::is(38)) && tells(&self.caption, results))
             || match &self.content {
                 NeedContent::Formula(latex) => formula_tells(latex, results),
                 NeedContent::Lines(lines) => lines.iter().any(|line| tells(line, results)),
@@ -899,22 +917,28 @@ fn given(
             let is_it = |name: &&suzuri_study::Name| Left::new(&name.written).is(only);
             let mut names = study.names.iter().filter(is_it);
             let name = names.next();
-            name.filter(|name| names.next().is_none() && fits(name))
-                .filter(|name| {
-                    name.value.as_ref().is_none_or(|value| {
-                        let written = format!("{}={value}", name.written);
-                        without_spaces(&written.replace('$', ""))
-                            == without_spaces(&lines[0].replace('$', ""))
+            if crate::fault::is(6) && names.clone().next().is_some() {
+                name.map(|name| name.means.clone())
+            } else {
+                name.filter(|name| names.next().is_none() && fits(name))
+                    .filter(|name| {
+                        crate::fault::is(32)
+                            || name.value.as_ref().is_none_or(|value| {
+                                let written = format!("{}={value}", name.written);
+                                without_spaces(&written.replace('$', ""))
+                                    == without_spaces(&lines[0].replace('$', ""))
+                            })
                     })
-                })
-                .map(|name| name.means.clone())
+                    .map(|name| name.means.clone())
+            }
         }
         _ => None,
     };
     // A longer caption can name the answer without an equals sign.
     let caption = only.filter(|means| {
         !means.is_empty()
-            && (!(means.contains('$') || means.contains(|c: char| c.is_ascii_digit()))
+            && (crate::fault::is(8)
+                || !(means.contains('$') || means.contains(|c: char| c.is_ascii_digit()))
                 || !suzuri_study::SheetWords::new(note, step.range.start).hides(means))
     });
     let caption = caption.unwrap_or_else(|| "given".to_string());

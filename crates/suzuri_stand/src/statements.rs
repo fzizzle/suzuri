@@ -568,7 +568,9 @@ impl Left {
                 match signs(part).as_slice() {
                     [sign] if is_one_sign(part) && can_run(sign) => variables.push(sign.clone()),
                     _ => {
-                        left.place = Some(self::bare(argument));
+                        if !crate::fault::is(21) {
+                            left.place = Some(self::bare(argument));
+                        }
                         return left;
                     }
                 }
@@ -583,7 +585,7 @@ impl Left {
         if self.signs.is_empty() || other.signs.is_empty() {
             return self.bare == other.bare;
         }
-        self.signs == other.signs && self.place == other.place
+        self.signs == other.signs && (crate::fault::is(22) || self.place == other.place)
     }
 
     /// Whether this is about the sign alone, and everywhere.

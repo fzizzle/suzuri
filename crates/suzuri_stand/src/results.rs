@@ -81,6 +81,9 @@ pub(crate) fn results(worked: &[Piece]) -> Vec<Found> {
 
 /// A column can give the sign once at the top and the values in the rows below it.
 pub(crate) fn table_results(rows: &[Vec<String>]) -> Vec<Found> {
+    if crate::fault::is(12) {
+        return Vec::new();
+    }
     let Some((head, rows)) = rows.split_first() else {
         return Vec::new();
     };
@@ -111,7 +114,11 @@ pub(crate) fn table_results(rows: &[Vec<String>]) -> Vec<Found> {
                 continue;
             }
             // The sign can stand over the value or to its left.
-            let heading = inline_formulas(title);
+            let heading = if crate::fault::is(35) {
+                Vec::new()
+            } else {
+                inline_formulas(title)
+            };
             let sign = match heading.as_slice() {
                 [(_, sign)] => Some(sign),
                 _ => sign_in_row.as_ref(),
@@ -232,7 +239,9 @@ fn equations(markdown: &str) -> Vec<(Range<usize>, String)> {
     let mut start = 0;
     while let Some((mut range, mut latex)) = formulas.next() {
         equations.extend(in_words(markdown, start..range.start));
-        if let Some(after) = markdown[range.end..].trim_start().strip_prefix('=') {
+        if !crate::fault::is(28)
+            && let Some(after) = markdown[range.end..].trim_start().strip_prefix('=')
+        {
             let after = after.trim_start();
             let at = markdown.len() - after.len();
             if let Some((value, right)) = formulas.next_if(|(next, _)| next.start == at) {

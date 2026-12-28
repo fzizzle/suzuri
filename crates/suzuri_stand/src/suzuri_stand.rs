@@ -20,6 +20,38 @@ mod steps;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+pub(crate) mod fault {
+    use std::cell::Cell;
+
+    thread_local! {
+        static ACTIVE: Cell<u32> = const { Cell::new(0) };
+    }
+
+    pub(crate) fn is(id: u32) -> bool {
+        ACTIVE.with(|active| active.get() == id)
+    }
+
+    pub(crate) fn with<R>(id: u32, f: impl FnOnce() -> R) -> R {
+        ACTIVE.with(|active| {
+            let prev = active.replace(id);
+            let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+            active.set(prev);
+            match out {
+                Ok(val) => val,
+                Err(err) => std::panic::resume_unwind(err),
+            }
+        })
+    }
+}
+
+#[cfg(not(test))]
+pub(crate) mod fault {
+    pub(crate) fn is(_: u32) -> bool {
+        false
+    }
+}
+
 use std::any::TypeId;
 
 use command_palette_hooks::CommandPaletteFilter;
