@@ -30,7 +30,7 @@ use markdown_live_preview::{
     reading::{ToggleReadingMode, follow_window, is_page_on_its_way, is_reading, read},
     set_page_layer, show_and_cover_below, text_column,
 };
-use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
+use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToPoint as _};
 use text::Selection;
 use ui::prelude::*;
 use util::ResultExt as _;
@@ -377,18 +377,7 @@ impl Place {
     }
 
     fn restore(self, editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
-        // By offsets: anchors in a folded part or a widget would select all of it.
-        let snapshot = editor.buffer().read(cx).snapshot(cx);
-        let ranges = self
-            .selections
-            .iter()
-            .map(|selection| {
-                selection.tail().to_offset(&snapshot)..selection.head().to_offset(&snapshot)
-            })
-            .collect::<Vec<_>>();
-        editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
-            selections.select_ranges(ranges);
-        });
+        markdown_live_preview::reading::give_selections_back(editor, &self.selections, window, cx);
         match self.first_line {
             Some(place) => editor.hold_page_at(Some(place), false, cx),
             None => {

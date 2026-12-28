@@ -10,8 +10,7 @@ use std::{
 };
 
 use editor::{
-    Editor, EditorEvent, SelectionEffects, TextOverlayContext, display_map::ToDisplayPoint as _,
-    scroll::ScrollAnchor,
+    Editor, EditorEvent, TextOverlayContext, display_map::ToDisplayPoint as _, scroll::ScrollAnchor,
 };
 use gpui::{
     App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable as _, KeyUpEvent, Pixels,
@@ -1119,9 +1118,12 @@ impl Stand {
             .update(cx, |editor, cx| {
                 if editor.selections.disjoint_anchors_arc() != self.selections {
                     let selections = self.selections.to_vec();
-                    editor.change_selections(SelectionEffects::no_scroll(), window, cx, |change| {
-                        change.select_anchors(selections);
-                    });
+                    markdown_live_preview::reading::give_selections_back(
+                        editor,
+                        &selections,
+                        window,
+                        cx,
+                    );
                 }
             })
             .log_err();

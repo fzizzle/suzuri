@@ -410,10 +410,7 @@ async fn one_letter_after_an_arrival_takes_nothing_away(cx: &mut TestAppContext)
                 ("all its words are there", is_whole),
                 ("the key has written", is_done),
             ];
-            // In a folded part Enter moves the line below it, which is not seen where it is drawn.
-            if !(is_folded && *key == "enter") {
-                checks.push(("I see it", desk.paints(seen)));
-            }
+            checks.push(("I see it", desk.paints(seen)));
             let not = checks
                 .iter()
                 .filter(|(_, holds)| !holds)
