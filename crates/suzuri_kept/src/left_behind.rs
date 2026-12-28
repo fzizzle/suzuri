@@ -94,11 +94,17 @@ async fn look_at(
     };
     let path = folder.join(left);
     let text = fs.load_bytes(&path).await?;
-    let looked_at = hash(&[left.as_bytes(), &text].concat());
-    let looked_at = store.folder_of_seen().join(looked_at + ".left");
+    // Names the version that has all of it, or a file that cannot be removed would be told of at
+    // every opening.
+    let mark = hash(&[left.as_bytes(), &text].concat()) + ".left";
+    let mark = store.folder_of_seen().join(mark);
+    let is_kept = match fs.load(&mark).await {
+        Ok(version) => fs.is_file(version.as_ref()).await,
+        Err(_) => false,
+    };
     let note = names.iter().find(|name| hash(name.as_bytes()) == of_note);
     // Else it is the text that a new one took the place of, as it was meant.
-    if !fs.is_file(&looked_at).await && (note.is_none() || hash(&text) != expected) {
+    if !is_kept && (note.is_none() || hash(&text) != expected) {
         // Of a note that is gone too, it can be all there is.
         let note = folder.join(note.map_or("a note.md", |note| note));
         let in_note = if fs.is_file(&note).await {
@@ -106,22 +112,17 @@ async fn look_at(
         } else {
             Vec::new()
         };
-        let missing = join::gives_way(
-            &String::from_utf8_lossy(&text),
-            &String::from_utf8_lossy(&in_note),
-        );
-        if !missing.is_empty() {
-            let keep = store.keep(fs, &note, &text, Some(&missing), Why::LeftBehind);
+        let words = String::from_utf8_lossy(&text);
+        if !join::gives_way(&words, &String::from_utf8_lossy(&in_note)).is_empty() {
+            let all = join::gives_way(&words, "");
+            let keep = store.keep(fs, &note, &text, Some(&all), Why::LeftBehind);
             let kept = keep.await?;
+            let version = kept.path.to_string_lossy().into_owned();
             if !found.contains(&kept) {
                 found.push(kept);
             }
+            fs.write(&mark, version.as_bytes()).await?;
         }
     }
-    let removed = remove(fs, &path).await;
-    if removed.is_err() {
-        // It is there at the next opening too, and is not to be told of again.
-        fs.write(&looked_at, b"").await?;
-    }
-    removed
+    remove(fs, &path).await
 }

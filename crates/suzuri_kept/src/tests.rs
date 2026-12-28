@@ -1050,6 +1050,63 @@ async fn left_behind(fs: &FakeFs, note: &str, text: &str) -> PathBuf {
     beside
 }
 
+/// A file that could not be removed at first can be the last one with its words when it can: the note
+/// has another text by then, or the version is gone in which they were. An older version can have
+/// only what the note did not have.
+#[gpui::test]
+async fn a_file_that_stays_can_be_the_last_with_its_words(cx: &mut TestAppContext) {
+    let both = format!("{THEIRS}\nMore.\n");
+    // What the file has, the note, an older version, and what then happens.
+    let rows = [
+        (THEIRS, THEIRS, None, "the note is written"),
+        (THEIRS, THEIRS, None, "the note goes"),
+        (OLD, OLD, None, "the note goes"),
+        (&*both, THEIRS, Some("More.\n"), "the note goes"),
+        (THEIRS, OURS, None, "the version goes"),
+    ];
+    for (words, in_note, older, then) in rows {
+        let fs = disk(cx, in_note).await;
+        let neighbour = Path::new("/notes/other.md");
+        fs.insert_file(neighbour, OURS.into()).await;
+        if let Some(older) = older {
+            let store = Store::new(STORE.into());
+            let keep = store.keep(
+                fs.as_ref(),
+                NOTE.as_ref(),
+                older.as_bytes(),
+                None,
+                Why::GaveWay,
+            );
+            let kept = keep.await.unwrap();
+            store.mark_told(fs.as_ref(), &kept).await.unwrap();
+        }
+        left_behind(&fs, "note.md", words).await;
+        fs.set_read_only_path("/notes".as_ref());
+        let store = Store::new(STORE.into());
+        let opened = store.opened(fs.as_ref(), neighbour, OURS, OURS).await;
+        let first = opened.unwrap();
+        assert_eq!(beside(&fs, "/notes").len(), 1);
+
+        fs.set_read_only_path("/elsewhere".as_ref());
+        match then {
+            "the note is written" => fs.write(NOTE.as_ref(), OURS.as_bytes()).await,
+            "the note goes" => fs.remove_file(NOTE.as_ref(), Default::default()).await,
+            _ => fs.remove_file(&first[0].path, Default::default()).await,
+        }
+        .unwrap();
+        let store = Store::new(STORE.into());
+        let opened = store.opened(fs.as_ref(), neighbour, OURS, OURS).await;
+        let row = format!("{words:?}, {then}");
+        assert_eq!(
+            first.len() + opened.unwrap().len(),
+            if then == "the version goes" { 2 } else { 1 },
+            "{row}"
+        );
+        assert_eq!(beside(&fs, "/notes"), Vec::<PathBuf>::new(), "{row}");
+        assert!(kept_texts(&fs).iter().any(|kept| kept == words), "{row}");
+    }
+}
+
 /// In a folder that cannot be written in, nothing can be removed.
 #[gpui::test]
 async fn a_file_that_stays_does_not_hide_the_next(cx: &mut TestAppContext) {
