@@ -20,9 +20,9 @@ use fs::MTime;
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle,
     Focusable, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, PathBuilder, PinchEvent, Pixels, Point, Render, ScrollEvent,
-    SharedString, Styled, Subscription, Task, WeakEntity, Window, actions, canvas, div, point, px,
-    size,
+    MouseUpEvent, ParentElement, PathBuilder, PinchEvent, Pixels, Point, Render, ScrollDelta,
+    ScrollEvent, SharedString, Styled, Subscription, Task, WeakEntity, Window, actions, canvas,
+    div, point, px, size,
 };
 use language::{Buffer, BufferEvent};
 use project::{Project, ProjectPath};
@@ -144,6 +144,16 @@ struct Drag {
 
 const FIT_MARGIN: f32 = 40.0;
 const ZOOM_STEP: f32 = 1.25;
+const WHEEL_ZOOM_PER_LINE: f32 = 0.05;
+const TRACKPAD_ZOOM_PER_PIXEL: f32 = 0.004;
+
+// Keep in sync with crates/json_canvas/src/json_canvas.rs.
+fn wheel_zoom_factor(delta: ScrollDelta) -> f32 {
+    match delta {
+        ScrollDelta::Lines(lines) => (lines.y * WHEEL_ZOOM_PER_LINE).exp(),
+        ScrollDelta::Pixels(pixels) => (f32::from(pixels.y) * TRACKPAD_ZOOM_PER_PIXEL).exp(),
+    }
+}
 /// A press that moves less than this is a click, not a pan.
 const CLICK_SLOP: f32 = 4.0;
 const MAX_HOPS: usize = 3;
@@ -553,12 +563,12 @@ impl GraphView {
     }
 
     fn handle_scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let delta = event.delta.pixel_delta(window.line_height());
-        let (mut delta_x, mut delta_y): (f32, f32) = (delta.x.into(), delta.y.into());
         if event.modifiers.platform || event.modifiers.control {
             let anchor = self.to_viewport(event.position);
-            self.zoom_by((delta_y * 0.01).exp(), anchor);
+            self.zoom_by(wheel_zoom_factor(event.delta), anchor);
         } else {
+            let delta = event.delta.pixel_delta(window.line_height());
+            let (mut delta_x, mut delta_y): (f32, f32) = (delta.x.into(), delta.y.into());
             // A mouse wheel only scrolls vertically; shift turns it sideways.
             if event.modifiers.shift && delta_x == 0.0 {
                 (delta_x, delta_y) = (delta_y, 0.0);
