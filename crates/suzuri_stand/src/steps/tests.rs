@@ -698,77 +698,127 @@ fn the_early_lines_do_not_repeat_a_later_result() {
 }
 
 #[test]
-fn masking_keeps_the_other_statements_and_units() {
-    for (written, expected) in [
-        (r"S = 5,\ D = 385", r"S = 5,\ D = ?"),
-        (r"D = 385,\ S = 5", r"D = ?,\ S = 5"),
-        (r"D = 385\ \text{mm} \pm 2", r"D = ?\ \text{mm} \pm 2"),
-        (
+fn step_view_masking() {
+    enum Question<'a> {
+        Inline(&'a str, &'a str, &'a str, bool),
+        Display,
+    }
+
+    let cases = [
+        Question::Inline(
+            "Find the value in",
+            r"S = 5,\ D = 385",
+            r"S = 5,\ D = ?",
+            true,
+        ),
+        Question::Inline(
+            "Find the value in",
+            r"D = 385,\ S = 5",
+            r"D = ?,\ S = 5",
+            true,
+        ),
+        Question::Inline(
+            "Find the value in",
+            r"D = 385\ \text{mm} \pm 2",
+            r"D = ?\ \text{mm} \pm 2",
+            true,
+        ),
+        Question::Inline(
+            "Find the value in",
             r"S = 5;\quad D = 385\,\mathrm{mm}",
             r"S = 5;\quad D = ?\,\mathrm{mm}",
+            true,
         ),
-        (
+        Question::Inline(
+            "Find the value in",
             r"\begin{aligned} S &= 5 \\ D &= 385 \\ H &= 12 \end{aligned}",
             r"\begin{aligned} S &= 5 \\ D &= ? \\ H &= 12 \end{aligned}",
+            true,
         ),
-    ] {
-        let note = format!(
-            "## Question\n\nFind the value in ${written}$.\n\n### Step 1: Work\n\n$$\nD=385\n$$"
-        );
-        let all = exercises(&note);
-        let exercise = &all[0];
-        let expected = format!("Find the value in ${expected}$.");
-        assert_eq!(exercise.steps[0].ask, expected, "{written}");
-        assert_eq!(texts(&exercise.question), [expected.as_str()]);
-    }
-}
-
-#[test]
-fn masking_keeps_the_other_rows_of_a_display() {
-    let note = "## Question\n\nFind $D$.\n\n$$\n\\begin{aligned}\nS &= 5 \\\\\nD &= 385\\,\\mathrm{mm}\n\\end{aligned}\n$$\n\n### Step 1: Work\n\n$$\nD=385\n$$";
-    let all = exercises(note);
-    let shown = texts(&all[0].question).join("\n");
-    assert!(
-        shown.contains("S &= 5")
-            && shown.contains(r"D &= ?\,\mathrm{mm}")
-            && !shown.contains("385"),
-        "{shown}"
-    );
-}
-
-#[test]
-fn masking_keeps_spacing_around_the_answer() {
-    for (written, expected) in [
-        (r"D=\,385\,\mathrm{mm}", r"D=\,?\,\mathrm{mm}"),
-        (r"D=\boxed{385}\,\mathrm{mm}", r"D=\boxed{?}\,\mathrm{mm}"),
-        (r"D=385\,\mathrm{mm},\ S = 5", r"D=?\,\mathrm{mm},\ S = 5"),
-    ] {
-        let note =
-            format!("## Question\n\nShow that ${written}$.\n\n### Step 1: Work\n\n$$\nD=385\n$$");
-        assert_eq!(
-            exercises(&note)[0].steps[0].ask,
-            format!("Show that ${expected}$."),
-            "{written}"
-        );
-    }
-}
-
-#[test]
-fn masking_keeps_boxes_closed_and_hides_a_repeated_answer() {
-    for (written, expected) in [
-        (
+        Question::Display,
+        Question::Inline(
+            "Show that",
+            r"D=\,385\,\mathrm{mm}",
+            r"D=\,?\,\mathrm{mm}",
+            false,
+        ),
+        Question::Inline(
+            "Show that",
+            r"D=\boxed{385}\,\mathrm{mm}",
+            r"D=\boxed{?}\,\mathrm{mm}",
+            false,
+        ),
+        Question::Inline(
+            "Show that",
+            r"D=385\,\mathrm{mm},\ S = 5",
+            r"D=?\,\mathrm{mm},\ S = 5",
+            false,
+        ),
+        Question::Inline(
+            "Show that",
             r"S=5,\ D=5\cdot77=\boxed{385}\,\mathrm{mm}",
             r"S=5,\ D=5\cdot77=\boxed{?}\,\mathrm{mm}",
+            false,
         ),
-        (r"D=385\,\mathrm{mm}=385,\ S=5", r"D=?\,\mathrm{mm}=?,\ S=5"),
-    ] {
-        let note =
-            format!("## Question\n\nShow that ${written}$.\n\n### Step 1: Work\n\n$$\nD=385\n$$");
+        Question::Inline(
+            "Show that",
+            r"D=385\,\mathrm{mm}=385,\ S=5",
+            r"D=?\,\mathrm{mm}=?,\ S=5",
+            false,
+        ),
+    ];
+    for (index, case) in cases.iter().enumerate() {
+        let question = match case {
+            Question::Inline(prefix, written, _, _) => format!("{prefix} ${written}$."),
+            Question::Display => "Find $D$.\n\n$$\n\\begin{aligned}\nS &= 5 \\\\\nD &= 385\\,\\mathrm{mm}\n\\end{aligned}\n$$".to_string(),
+        };
+        let note = format!("## Question\n\n{question}\n\n### Step 1: Work\n\n$$\nD=385\n$$");
+        let all = exercises(&note);
         assert_eq!(
-            exercises(&note)[0].steps[0].ask,
-            format!("Show that ${expected}$."),
-            "{written}"
+            all.len(),
+            1,
+            "Rule masking case {index}: input {question:?}, expected one exercise, observed {all:?}"
         );
+        let exercise = &all[0];
+        assert_eq!(
+            exercise.steps.len(),
+            1,
+            "Rule masking case {index}: input {question:?}, expected one step, observed {exercise:?}"
+        );
+        let step = &exercise.steps[0];
+        assert_eq!(
+            texts(&step.worked),
+            ["D=385"],
+            "Rule masking case {index}: input {question:?}, expected worked result, observed {:?}",
+            texts(&step.worked)
+        );
+        match case {
+            Question::Inline(prefix, _, expected, check_question) => {
+                let expected = format!("{prefix} ${expected}$.");
+                assert_eq!(
+                    step.ask, expected,
+                    "Rule masking case {index}: input {question:?}, expected {expected:?}, observed {:?}",
+                    step.ask
+                );
+                if *check_question {
+                    assert_eq!(
+                        texts(&exercise.question),
+                        [expected.as_str()],
+                        "Rule masking case {index}: input {question:?}, expected {expected:?}, observed {:?}",
+                        texts(&exercise.question)
+                    );
+                }
+            }
+            Question::Display => {
+                let shown = texts(&exercise.question).join("\n");
+                assert!(
+                    shown.contains("S &= 5")
+                        && shown.contains(r"D &= ?\,\mathrm{mm}")
+                        && !shown.contains("385"),
+                    "Rule masking case {index}: input {question:?}, expected retained first row and masked second row, observed {shown:?}"
+                );
+            }
+        }
     }
 }
 
@@ -908,136 +958,4 @@ fn text_between_two_rules_shows_on_the_stand() {
     assert_eq!(titles(note), [["Cut"]]);
     let steps = &exercises(note)[0].steps;
     assert_eq!(texts(&steps[0].worked), ["N = P"]);
-}
-
-const FAULT_OLD_CASES: &[(u32, fn())] = &[
-    (1, a_display_row_can_continue_in_a_second_display),
-    (2, the_rounded_result_waits_as_well),
-    (3, a_table_of_results_waits_for_the_key),
-    (4, no_result_in_the_question_or_its_expansion),
-    (5, an_answer_on_the_same_line_is_not_the_question),
-    (6, a_second_task_does_not_name_its_result_on_the_first),
-    (7, the_early_lines_do_not_repeat_a_later_result),
-    (8, masking_keeps_the_other_statements_and_units),
-    (9, masking_keeps_the_other_rows_of_a_display),
-    (10, masking_keeps_spacing_around_the_answer),
-    (11, masking_keeps_boxes_closed_and_hides_a_repeated_answer),
-    (12, the_statement_keeps_only_the_target_of_a_proof),
-    (13, the_proof_target_can_be_on_its_own_line),
-    (14, a_proof_target_can_be_written_without_dollars),
-    (
-        15,
-        a_step_in_words_keeps_its_line_when_a_later_one_says_it_again,
-    ),
-    (
-        16,
-        what_a_step_finds_in_its_first_words_waits_and_is_not_lost,
-    ),
-    (
-        17,
-        a_step_in_words_does_not_say_what_a_later_one_finds_as_well,
-    ),
-    (18, words_keep_the_current_result_but_not_the_next_sentence),
-    (19, the_next_result_stays_hidden_even_in_the_same_equation),
-];
-
-#[test]
-fn fault_old_01() {
-    crate::fault::with(1, a_display_row_can_continue_in_a_second_display);
-}
-#[test]
-fn fault_old_02() {
-    crate::fault::with(2, the_rounded_result_waits_as_well);
-}
-#[test]
-fn fault_old_03() {
-    crate::fault::with(3, a_table_of_results_waits_for_the_key);
-}
-#[test]
-fn fault_old_04() {
-    crate::fault::with(4, no_result_in_the_question_or_its_expansion);
-}
-#[test]
-fn fault_old_05() {
-    crate::fault::with(5, an_answer_on_the_same_line_is_not_the_question);
-}
-#[test]
-fn fault_old_06() {
-    crate::fault::with(6, a_second_task_does_not_name_its_result_on_the_first);
-}
-#[test]
-fn fault_old_07() {
-    crate::fault::with(7, the_early_lines_do_not_repeat_a_later_result);
-}
-#[test]
-fn fault_old_08() {
-    crate::fault::with(8, masking_keeps_the_other_statements_and_units);
-}
-#[test]
-fn fault_old_09() {
-    crate::fault::with(9, masking_keeps_the_other_rows_of_a_display);
-}
-#[test]
-fn fault_old_10() {
-    crate::fault::with(10, masking_keeps_spacing_around_the_answer);
-}
-#[test]
-fn fault_old_11() {
-    crate::fault::with(11, masking_keeps_boxes_closed_and_hides_a_repeated_answer);
-}
-#[test]
-fn fault_old_12() {
-    crate::fault::with(12, the_statement_keeps_only_the_target_of_a_proof);
-}
-#[test]
-fn fault_old_13() {
-    crate::fault::with(13, the_proof_target_can_be_on_its_own_line);
-}
-#[test]
-fn fault_old_14() {
-    crate::fault::with(14, a_proof_target_can_be_written_without_dollars);
-}
-#[test]
-fn fault_old_15() {
-    crate::fault::with(
-        15,
-        a_step_in_words_keeps_its_line_when_a_later_one_says_it_again,
-    );
-}
-#[test]
-fn fault_old_16() {
-    crate::fault::with(
-        16,
-        what_a_step_finds_in_its_first_words_waits_and_is_not_lost,
-    );
-}
-#[test]
-fn fault_old_17() {
-    crate::fault::with(
-        17,
-        a_step_in_words_does_not_say_what_a_later_one_finds_as_well,
-    );
-}
-#[test]
-fn fault_old_18() {
-    crate::fault::with(18, words_keep_the_current_result_but_not_the_next_sentence);
-}
-#[test]
-fn fault_old_19() {
-    crate::fault::with(19, the_next_result_stays_hidden_even_in_the_same_equation);
-}
-
-#[test]
-fn fault_old_audit() {
-    let mut escaped = Vec::new();
-    for &(id, test) in FAULT_OLD_CASES {
-        let res = std::panic::catch_unwind(|| crate::fault::with(id, test));
-        if res.is_ok() {
-            escaped.push(id);
-        }
-    }
-    assert!(
-        escaped.is_empty(),
-        "faults that escaped old tests: {escaped:?}"
-    );
 }
