@@ -1,3 +1,6 @@
+//! Rules for understanding spoken words; the conversation and its state stay with
+//! `Talk` in the parent module.
+
 use crate::language::Language;
 
 /// What the student can say to the app and not to Claude.
