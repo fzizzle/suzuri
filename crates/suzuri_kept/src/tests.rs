@@ -67,6 +67,7 @@ fn text_of(fs: &FakeFs, path: &Path) -> String {
 
 /// The page of a note has another name, and keeps it.
 async fn rename(fs: &FakeFs, store: &Store, old: &Path, new: &Path) {
+    let _lock = store.naming(fs).await.unwrap();
     let home = store.home(fs, old).await.unwrap();
     store.bind(fs, Some(&home), new).await.unwrap();
 }

@@ -319,6 +319,7 @@ impl Store {
     /// may be written only when this has succeeded. Resolves to what [`Self::did_not_ask`] takes
     /// back.
     pub async fn ask(&self, fs: &dyn Fs, asking: Asking<'_>) -> Result<Asked> {
+        let _lock = self.naming(fs).await?;
         let Asking { note, .. } = asking;
         let home = self.home(fs, note).await?;
         let theirs = asking.theirs.as_bytes();

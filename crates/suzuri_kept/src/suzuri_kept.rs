@@ -57,7 +57,7 @@ pub struct KeptVersions {
     followed_from_here: HashSet<PathBuf>,
     _tidying: Task<()>,
     pages: HashMap<u64, Shared<Task<Option<Home>>>>,
-    recent: HashMap<PathBuf, (std::time::Instant, u64, PathBuf)>,
+    recent: HashMap<PathBuf, (std::time::Instant, Vec<u64>, PathBuf)>,
 }
 
 struct GlobalKeptVersions(Entity<KeptVersions>);
@@ -269,21 +269,22 @@ impl KeptVersions {
             this.update(cx, |this, cx| {
                 let now = cx.background_executor().now();
                 this.recent.retain(|_, (until, _, _)| *until > now);
-                let report = (now + REPLACED_WITHIN, page.as_u64(), new.into());
-                this.recent.entry(old.into()).or_insert(report);
+                let report = (now + REPLACED_WITHIN, Vec::new(), new.into());
+                let (_, pages, _) = this.recent.entry(old.into()).or_insert(report);
+                pages.push(page.as_u64());
                 this.follow(page.as_u64(), old.into(), new.into(), cx);
             });
         }
     }
 
-    pub fn comes_back(name: &Path, cx: &mut App) -> Option<u64> {
+    pub fn comes_back(name: &Path, cx: &mut App) -> Option<Vec<u64>> {
         Self::global(cx)?.update(cx, |this, cx| {
-            let (until, page, from) = this.recent.remove(name)?;
+            let (until, pages, from) = this.recent.remove(name)?;
             if cx.background_executor().now() >= until {
                 return None;
             }
-            this.follow(page, from, name.into(), cx);
-            Some(page)
+            this.follow(*pages.first()?, from, name.into(), cx);
+            Some(pages)
         })
     }
 

@@ -1368,7 +1368,7 @@ const RENAMED: &[Row] = &[
             &[Open(NEW), Top("Gamma:"), Wait(AT_REST), Saved(NEW)],
             &[Press(keys::TAB), GivesUp("Gamma:"), DeletesHere(NEW)],
             &[Open(N), Wait(AT_REST), Renames(N, NEW), Wait(4000)],
-            &[PutAside(NEW, Why::WhileClosed, "Gamma:"), Front(NOTE)],
+            &[LeftAside(NEW, Why::WhileClosed, "Gamma:"), Front(NOTE)],
             &[TellsOf(Why::WhileClosed)],
         ],
     },

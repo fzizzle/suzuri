@@ -2,6 +2,7 @@
 //! a page whether another window has already reported a later change.
 
 use crate::store::{Kept, OF_NOTE, Store, hash, names_in, write_flushed};
+use crate::{questions::QUESTIONS, unread::UNREAD};
 use anyhow::{Context as _, Result};
 use fs::{FileLock, FileLockKind, Fs};
 use serde::{Deserialize, Serialize};
@@ -49,21 +50,16 @@ impl Store {
     pub(crate) async fn read_home(&self, fs: &dyn Fs, folder: String) -> Home {
         let path = self.folder().join(&folder).join(OF_NOTE);
         let bytes = fs.load_bytes(&path).await.unwrap_or_default();
-        let mut home = serde_json::from_slice::<Home>(&bytes)
-            .ok()
-            .filter(|h| h.name.is_absolute() && h.number < u64::MAX)
-            .unwrap_or_else(|| {
-                // Preview c wrote the absolute name alone.
-                let name = Path::new(std::str::from_utf8(&bytes).unwrap_or_default());
-                if name.is_absolute() && folder.starts_with(&Home::first(name).folder) {
-                    Home::first(name)
-                } else {
-                    Home {
-                        displaced: true,
-                        ..Home::default()
-                    }
-                }
-            });
+        let mut home = serde_json::from_slice::<Home>(&bytes).unwrap_or_default();
+        // Preview c stored the absolute path alone.
+        let name = Path::new(std::str::from_utf8(&bytes).unwrap_or_default());
+        if name.is_absolute() && folder.starts_with(&Home::first(name).folder) {
+            home.name = name.into();
+        }
+        if !home.name.is_absolute() || home.number == u64::MAX {
+            home.name.clear();
+            home.displaced = true;
+        }
         home.folder = folder;
         home
     }
@@ -72,7 +68,13 @@ impl Store {
         let mut homes = Vec::new();
         for folder in names_in(fs, self.folder()).await? {
             if folder.contains(' ') && fs.is_dir(&self.folder().join(&folder)).await {
-                homes.push(self.read_home(fs, folder).await);
+                let home = self.read_home(fs, folder).await;
+                // The disk can fill between creating the folder and writing its first file.
+                if !home.name.as_os_str().is_empty()
+                    || !names_in(fs, &self.folder_of(&home)).await?.is_empty()
+                {
+                    homes.push(home);
+                }
             }
         }
         Ok(homes)
@@ -126,7 +128,7 @@ impl Store {
         name: &Path,
     ) -> Result<Vec<Kept>> {
         if let Some(from) = from {
-            if from.number > 0 || fs.is_dir(&self.folder_of(from)).await {
+            if from.number > 0 || fs.is_file(&self.folder_of(from).join(OF_NOTE)).await {
                 let now = self.read_home(fs, from.folder.clone()).await;
                 if now.number != from.number || now.name != from.name {
                     return Ok(Vec::new());
@@ -140,13 +142,7 @@ impl Store {
             return Ok(Vec::new());
         }
         let mut occupied = fs.is_dir(&self.folder_of(&left)).await;
-        for kind in [
-            "file",
-            "asked",
-            "own",
-            crate::unread::UNREAD,
-            crate::questions::QUESTIONS,
-        ] {
+        for kind in ["file", "asked", "own", UNREAD, QUESTIONS] {
             occupied = occupied || fs.is_file(&self.seen_path(&left, kind)).await;
         }
         let mut kept = Vec::new();

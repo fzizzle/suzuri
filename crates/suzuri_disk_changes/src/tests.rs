@@ -86,7 +86,12 @@ async fn open_window(
     cx: &mut TestAppContext,
 ) -> (Entity<Workspace>, Entity<Editor>, VisualTestContext) {
     if cx.update(|cx| KeptVersions::global(cx).is_none()) {
-        cx.update(|cx| KeptVersions::init(path!("/kept").into(), fs.clone(), cx));
+        let kept = if fs.is_fake() {
+            path!("/kept").into()
+        } else {
+            folder.join(".kept")
+        };
+        cx.update(|cx| KeptVersions::init(kept, fs.clone(), cx));
     }
     let project = Project::test(fs, [folder], cx).await;
     let worktree_id = project.read_with(cx, |project, cx| {

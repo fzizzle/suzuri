@@ -647,9 +647,9 @@ impl LocalBufferStore {
         let had_name = taken_again
             .then(|| KeptVersions::comes_back(&snapshot.absolutize(path), cx))
             .flatten()
-            .and_then(|id| {
+            .and_then(|ids| {
                 this.buffers()
-                    .find(|p| p.entity_id().as_u64() == id)
+                    .find(|p| ids.contains(&p.entity_id().as_u64()))
                     .map(|p| p.read(cx).remote_id())
             });
 

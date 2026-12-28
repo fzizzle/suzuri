@@ -133,9 +133,14 @@ async fn the_program_may_stop_at_every_step_of_asking(cx: &mut TestAppContext) {
 async fn nothing_is_asked_that_cannot_be_written_down(cx: &mut TestAppContext) {
     let fs = disk(cx, &theirs()).await;
     let store = Store::new(STORE.into());
+    let original = store.home(fs.as_ref(), Path::new(NOTE)).await.unwrap();
     fs.set_full(true);
     assert!(ask(&fs, &store).await.is_err());
     fs.set_full(false);
+    assert_eq!(
+        store.home(fs.as_ref(), Path::new(NOTE)).await.unwrap(),
+        original
+    );
     assert_eq!(open(&fs).await, []);
     assert_eq!(text_of(&fs, NOTE.as_ref()), theirs());
 }
