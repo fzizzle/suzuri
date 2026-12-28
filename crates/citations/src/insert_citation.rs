@@ -16,8 +16,9 @@ use editor::Editor;
 use fs::{CopyOptions, Fs};
 use fuzzy::{StringMatchCandidate, match_strings};
 use gpui::{
-    AnyElement, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    ParentElement, Render, SharedString, Subscription, Task, WeakEntity, Window, actions, rems,
+    AnyElement, App, Context, DismissEvent, Entity, EntityInputHandler as _, EventEmitter,
+    FocusHandle, Focusable, ParentElement, Render, SharedString, Subscription, Task, WeakEntity,
+    Window, actions, rems,
 };
 use picker::{Picker, PickerDelegate};
 use project::Project;
@@ -476,7 +477,9 @@ impl CitationPickerDelegate {
                 })?;
             }
             let text = format.citation_text(&keys);
-            editor.update_in(cx, |editor, window, cx| editor.insert(&text, window, cx))?;
+            editor.update_in(cx, |editor, window, cx| {
+                editor.replace_text_in_range(None, &text, window, cx)
+            })?;
             Ok(())
         })
     }
