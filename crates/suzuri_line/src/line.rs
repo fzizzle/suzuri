@@ -47,7 +47,7 @@ use crate::{
     glide::Glide,
     help,
     note::{Note, Part, parts},
-    page::{OpenPage, go_to},
+    page::{OpenPage, before, go_to},
     reader::{CourseReader, is_note, open_file, path_of, reader_of},
     reply::Reply,
     row::{Foot, Press, Row, RowKey, Target, help_row, hints, said, visited_row, with_keys, words},
@@ -1647,13 +1647,15 @@ impl TheLine {
 
         let now = cx.background_executor().now();
         let lasts = self.motion(ARRIVES, cx);
+        // The heading that was asked for is what the page is placed by.
+        let (under, is_heading) = match self.rows.get(index).map(|row| &row.target) {
+            Some(Target::Place { under, .. }) => (*under, under.is_some()),
+            target => (None, matches!(target, Some(Target::Heading { .. }))),
+        };
+        let stands = under.map_or(place.start, |back| before(&note, place.start, back, cx));
         let goal = page.map_or(y, |(page, column)| {
-            if self
-                .rows
-                .get(index)
-                .is_some_and(|row| matches!(row.target, Target::Heading { .. }))
-            {
-                let top = markdown_live_preview::drawn_line(&note, place.start, window, cx)
+            if is_heading {
+                let top = markdown_live_preview::drawn_line(&note, stands, window, cx)
                     .map_or(y, |line| line.top());
                 Editor::heading_y(top, page, column.line_height(cx))
             } else {
@@ -1664,8 +1666,10 @@ impl TheLine {
         glide.go(goal.into(), now, lasts);
         let mut veil = Glide::at(1., now);
         veil.go(0., now, lasts);
-        let row = (index < self.rows.len()).then(|| self.rows.swap_remove(index));
-        let at = OpenPage::track(&note, place.start, px(glide.value(now)), cx);
+        // Words that the page does not stand by have no place known to fly to.
+        let flies = under.is_none() && index < self.rows.len();
+        let row = flies.then(|| self.rows.swap_remove(index));
+        let at = OpenPage::track(&note, stands, px(glide.value(now)), cx);
         self.phase = Phase::Arriving {
             at,
             note,

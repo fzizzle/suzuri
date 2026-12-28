@@ -2380,3 +2380,100 @@ async fn search_keeps_a_formula_book_hint_folded(cx: &mut TestAppContext) {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// A jump to a step by its heading leaves the heading in sight, whatever the step begins with.
+#[gpui::test]
+async fn test_a_step_is_arrived_at_with_its_heading(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    // A picture is drawn only from a file that is really on disk.
+    let folder = tempfile::tempdir().expect("a folder for the pictures");
+    let picture = |height: u32| {
+        let path = folder.path().join(format!("{height}.svg"));
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="300" height="{height}"></svg>"#
+        );
+        std::fs::write(&path, svg).expect("the picture is written");
+        format!("![Barrel]({})\n\n", path.display())
+    };
+    let (small, tall) = (picture(420), picture(900));
+    // A part of the step, with a heading that says what was typed as well.
+    let part = format!("{small}### Step 9 a\n\n");
+    // What the step begins with, what is typed, and whether the note is read or written.
+    let rows = [
+        ("Ash", small.as_str(), "step 1", true),
+        ("Beech", small.as_str(), "step 2", false),
+        ("Cedar", tall.as_str(), "step 3", true),
+        ("Elm", tall.as_str(), "step 4", false),
+        ("Fir", "", "step 5", true),
+        ("Holly", "", "hollywort", true),
+        ("Larch", "", "step 7", false),
+        ("Maple", "", "maplewort", false),
+        ("Nettle", part.as_str(), "step 9", true),
+    ];
+    let lines = "A line.\n\n".repeat(60);
+    for (number, (name, begins, ..)) in rows.iter().enumerate() {
+        let number = number + 1;
+        let text =
+            format!("# Barrel\n\n{lines}## Step {number}\n\n{begins}{name}wort water.\n\n{lines}");
+        let path = Path::new(path!("/course")).join(format!("{name}.md"));
+        desk.file_system.insert_file(path, text.into_bytes()).await;
+    }
+    wait(3000, cx);
+    let (mut landed, mut wrong) = (Vec::new(), Vec::new());
+    for (name, begins, typed, is_read) in rows {
+        let path = Path::new(path!("/course")).join(format!("{name}.md"));
+        let note = open_at(&desk, path.to_str().expect("a way"), cx).await;
+        if is_read {
+            cx.dispatch_action(ToggleReadingMode);
+            wait(300, cx);
+        }
+        ask(&desk, typed, cx);
+        press("enter", cx);
+        wait(3000, cx);
+        let water = format!("{name}wort water.");
+        let words = between(&note, &water, &water, cx).start;
+        let heading = between(&note, "## Step", "## Step", cx).start;
+        cx.update(|window, cx| {
+            let top = |at, cx: &mut App| {
+                let line = markdown_live_preview::drawn_line(&note, at, window, cx);
+                line.map(|line| line.top())
+            };
+            let (heading, words_at) = (top(heading, cx), top(words, cx));
+            let page = note.read(cx).drawn_text().expect("it is drawn").bounds();
+            let cursor = note.read(cx).selections.newest_anchor().head();
+            let snapshot = note.read(cx).buffer().read(cx).snapshot(cx);
+            if cursor.to_offset(&snapshot) != words.to_offset(&snapshot) {
+                wrong.push(format!("{name}: the cursor is not on the words"));
+            }
+            let near_the_top = page.top() + page.size.height * 0.25;
+            let under = words_at.filter(|y| *y < page.bottom());
+            let is_right = heading.is_some_and(|heading| {
+                if begins.is_empty() {
+                    heading >= page.top()
+                } else if heading < page.top() || heading > near_the_top {
+                    false
+                } else if begins == tall {
+                    under.is_none()
+                } else {
+                    under.is_some_and(|y| y - heading > px(300.))
+                }
+            });
+            if !is_right {
+                wrong.push(format!("{name}: heading {heading:?}, words {words_at:?}"));
+            }
+            if begins.is_empty() {
+                landed.push(words_at);
+            }
+        });
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // A step that begins with words lands where its words do when they were asked for. The rows
+    // of the two lists are not of one height, hence the few pixels.
+    let [step, own, written_step, written_own] = landed[..] else {
+        panic!("four jumps to words: {landed:?}");
+    };
+    for (step, own) in [(step, own), (written_step, written_own)] {
+        let (step, own) = (step.expect("in sight"), own.expect("in sight"));
+        assert!((step - own).abs() < px(10.), "{step:?} {own:?}");
+    }
+}

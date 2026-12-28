@@ -274,6 +274,22 @@ impl KeptVersions {
         }
     }
 
+    /// The lasting name of the note that a page has read from the file `name`. A rename does not
+    /// change it, and another note that gets the old name has another one. `None` while nobody can
+    /// tell, as another note may just have taken the name. Ask again then, and do not guess.
+    pub fn home_of(page: EntityId, name: PathBuf, cx: &App) -> Task<Result<Option<NoteHome>>> {
+        let Some(this) = Self::global(cx).filter(|_| is_note(&name)) else {
+            return Task::ready(Ok(Some(NoteHome::first(&name))));
+        };
+        let this = this.read(cx);
+        let seen = this.pages.get(&page.as_u64()).cloned();
+        let (store, fs) = (this.store.clone(), this.fs.clone());
+        cx.background_spawn(async move {
+            let seen = futures::future::OptionFuture::from(seen).await.flatten();
+            store.owner(fs.as_ref(), seen, &name).await
+        })
+    }
+
     pub fn moved(moves: impl IntoIterator<Item = Move>, cx: &mut App) {
         if let Some(this) = Self::global(cx) {
             this.update(cx, |this, cx| this.follow(moves, cx));
@@ -294,6 +310,14 @@ impl KeptVersions {
     fn follow(&mut self, moves: impl IntoIterator<Item = Move>, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
         self.recent.retain(|_, (until, ..)| *until > now);
+        // A confirmed move has already filled the name. A later scan of its
+        // children must not count as a sync putting another file there.
+        let moves = moves.into_iter().collect::<Vec<_>>();
+        for (_, old, new, _) in &moves {
+            if old != new {
+                self.recent.remove(new);
+            }
+        }
         let mut batch = Vec::new();
         let mut leaving = HashMap::default();
         for (page, old, new, inode) in moves {
@@ -391,6 +415,29 @@ impl KeptVersions {
             }
         })
         .detach();
+    }
+}
+
+/// Whose note a page shows. See [`KeptVersions::home_of`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct NoteHome {
+    /// The lasting name.
+    pub folder: String,
+    /// The name that it has now.
+    pub name: PathBuf,
+    /// If another note began under that name, what was last seen in it. Words that were once written
+    /// down under the name alone can be about either.
+    pub first_text: Option<String>,
+}
+
+impl NoteHome {
+    /// That of a note under a name that no other note has had.
+    pub fn first(name: &Path) -> Self {
+        Self {
+            folder: Home::first(name).folder,
+            name: name.into(),
+            first_text: None,
+        }
     }
 }
 

@@ -940,6 +940,49 @@ fn test_parse_frontmatter_properties_toml() {
     assert!(matches!(&properties[1].value, FrontmatterValue::Source(text) if text == "true"));
 }
 
+/// The quotes around a name can have colons between them.
+#[test]
+fn a_quoted_property_name_is_found_in_one_walk() {
+    let source = |line: &str| format!("---\n{line}\n---");
+    for (line, name, value) in [
+        (r#""a: b": c: d"#, r#""a: b""#, "c: d"),
+        (r#""a: b" : c"#, r#""a: b""#, "c"),
+        (r#""say \"so: x\"": c"#, r#""say \"so: x\"""#, "c"),
+        (r#""a: \\": c"#, r#""a: \\""#, "c"),
+        ("'it''s: so': c", "'it''s: so'", "c"),
+        (r#""of 'a: b'": c"#, r#""of 'a: b'""#, "c"),
+        (r#"'a: \': c"#, r#"'a: \'"#, "c"),
+        ("a:b: c", "a:b", "c"),
+        // One that is still being written.
+        (r#""a: b"#, r#""a"#, "b"),
+        (r#""a \": b: c"#, r#""a \""#, "b: c"),
+        ("'a: b''s: c", "'a", "b''s: c"),
+    ] {
+        let source = source(line);
+        let properties = parse_frontmatter_properties(&source);
+        let [property] = properties.as_slice() else {
+            panic!("{line}: {} properties", properties.len());
+        };
+        let found = (&*property.key, source[property.value_span.clone()].trim());
+        assert_eq!(found, (name, value), "{line}");
+    }
+
+    let time = |count: usize| {
+        let source = source(&format!("\"{}", "k: ".repeat(count)));
+        let times = (0..5).map(|_| {
+            let start = std::time::Instant::now();
+            assert_eq!(parse_frontmatter_properties(&source).len(), 1);
+            start.elapsed()
+        });
+        times.min().unwrap()
+    };
+    let (short, long) = (time(500), time(2000));
+    assert!(
+        long < short * 8,
+        "{short:?}, and {long:?} for four times as much"
+    );
+}
+
 #[gpui::test]
 async fn test_frontmatter_property_edit_round_trip(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;

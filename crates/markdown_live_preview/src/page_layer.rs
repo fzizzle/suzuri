@@ -899,6 +899,19 @@ fn sheet_hint(editor: &Entity<Editor>, window: &Window, cx: &App) -> gpui::Div {
         .flex_wrap()
         .gap_x_2()
         .text_sm()
+        .when(
+            editor
+                .read(cx)
+                .addon::<LivePreviewAddon>()
+                .is_some_and(|addon| addon.sheet_stopped.is_some()),
+            |row| {
+                row.child(
+                    div()
+                        .debug_selector(|| "sheet-stopped".into())
+                        .child("That is under the sheet."),
+                )
+            },
+        )
         .child(hint_words("sheet-next", more, cx, next_piece(editor)))
         .child(hint_words("sheet-lift", lift, cx, move |window, cx| {
             note.update(cx, |editor, cx| {

@@ -54,7 +54,7 @@ jobs:
         name: Free disk space
         run: nohup sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL > /dev/null 2>&1 &
       - &libraries
-        uses: fzizzle/suzuri/.github/actions/suzuri-ubuntu@main
+        uses: fzizzle/suzuri/.github/actions/suzuri-ubuntu@e9b81d9c9a5bc762576e185b7cd17af460949fa0
       # Only a run for main stores it: what is stored for main can be read by every branch.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:

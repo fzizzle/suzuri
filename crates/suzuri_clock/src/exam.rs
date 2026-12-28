@@ -39,7 +39,7 @@ use crate::{
     paint::{
         self, BESIDE_TEXT, Thread, WORDS_BESIDE_TEXT, background, line_of_keys, window_y_below,
     },
-    questions::{self, ExamQuestion, all_but},
+    questions::{self, ExamQuestion, all_but, given_lists},
     storage::{Differed, ExamUnderWay, ExamsDb},
     time::{left_in_words, next_day, now, seconds},
 };
@@ -381,7 +381,7 @@ impl Place {
             selections.select_anchors(self.selections.to_vec())
         });
         match self.first_line {
-            Some((line, y)) => editor.scroll_text_to_window_y(line, y, cx),
+            Some(place) => editor.hold_page_at(Some(place), false, cx),
             None => {
                 editor.set_scroll_position(point(0., 0.), window, cx);
             }
@@ -615,6 +615,7 @@ fn show(editor: &mut Editor, from_its_top: bool, window: &mut Window, cx: &mut C
     let shows_answer = exam.has_answer_on_page();
     if shows_answer {
         shown.extend(question.answer.iter().cloned());
+        shown.extend(given_lists(&text, &question.shown));
     }
     let start = snapshot.anchor_after(MultiBufferOffset(question.starts_at()));
     let hidden = all_but(&text, &shown)

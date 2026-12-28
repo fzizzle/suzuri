@@ -67,7 +67,7 @@ impl Column for SerializedEditor {
     fn column(statement: &mut Statement, start_index: i32) -> Result<(Self, i32)> {
         let (abs_path, start_index): (Option<PathBuf>, i32) =
             Column::column(statement, start_index)?;
-        let (_abs_path, start_index): (Option<PathBuf>, i32) =
+        let (buffer_path, start_index): (Option<String>, i32) =
             Column::column(statement, start_index)?;
         let (contents, start_index): (Option<String>, i32) =
             Column::column(statement, start_index)?;
@@ -79,7 +79,12 @@ impl Column for SerializedEditor {
             Column::column(statement, start_index)?;
 
         let (base_digest, start_index) = Column::column(statement, start_index)?;
-        let (file_read, start_index) = Column::column(statement, start_index)?;
+        let (file_read, start_index): (Option<PathBuf>, i32) =
+            Column::column(statement, start_index)?;
+        // An older version writes over a row and leaves the column it does not know. It does set
+        // `buffer_path`, so the file named here is of this draft only where both agree.
+        let file_read = file_read
+            .filter(|read| buffer_path.as_deref() == Some(read.to_string_lossy().as_ref()));
         let mtime = mtime_seconds
             .zip(mtime_nanos)
             .map(|(seconds, nanos)| MTime::from_seconds_and_nanos(seconds as u64, nanos as u32));

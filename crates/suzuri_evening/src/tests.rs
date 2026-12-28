@@ -617,6 +617,8 @@ The closing observation.
     {
         let note = desk.open(path, cx).await;
         note.update_in(cx, |note, window, cx| {
+            // The sheet of the round before is remembered with the note.
+            markdown_live_preview::uncover_below(note, window, cx);
             note.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
                 let position = Point::new(row, 2);
                 selections.select_ranges([position..position]);

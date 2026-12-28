@@ -1,7 +1,7 @@
 use super::note_files::Vault;
 use super::*;
 use crate::{
-    ask_again::{AskedLine, TestClock, WAIT_SECONDS, find_line, place_of},
+    ask_again::{LineMark, TestClock, WAIT_SECONDS, find_line, place_of},
     question_strip::Strip,
 };
 use editor::{SelectionEffects, actions::Cancel};
@@ -37,15 +37,12 @@ const FLUX_ROW: u32 = 4;
 const STILL_ROW: u32 = 6;
 const SECOND_STEP_ROW: u32 = 11;
 
-fn asked(line: &str, before: &str, heading: &str, row: u32) -> AskedLine {
-    AskedLine {
-        id: 1,
-        question: "why?".into(),
+fn asked(line: &str, before: &str, heading: &str, row: u32) -> LineMark {
+    LineMark {
         line: line.into(),
         before: before.into(),
         heading: heading.into(),
         row,
-        due_at: 0,
     }
 }
 
@@ -295,7 +292,7 @@ async fn test_a_question_stays_when_its_line_is_edited(cx: &mut TestAppContext) 
 
 #[test]
 fn test_the_nearest_place_of_an_edited_line() {
-    let place = |text: &str, asked: &AskedLine| place_of(text, asked);
+    let place = |text: &str, asked: &LineMark| place_of(text, asked);
     let edited = asked("so x = 0", "first", "# One", 2);
     let text = "# One\nfirst\nso x = 1\nlast\n";
     assert_eq!(place(text, &edited), Some((2, true)));

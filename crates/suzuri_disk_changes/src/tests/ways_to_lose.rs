@@ -2156,3 +2156,55 @@ async fn a_late_page_cannot_save_over_the_other_note_after_a_replacement(cx: &mu
     assert!(page(&editor, &cx).contains("Mine."));
     assert!(save.unwrap_err().to_string().contains("another note"));
 }
+
+/// Start both operations in the same turn, in either order.
+#[gpui::test]
+async fn saving_as_the_project_renames_the_folder(cx: &mut TestAppContext) {
+    let fs = notes(cx, NOTE).await;
+    for row in ["move", "writing", "taken", "close"] {
+        let taken = row == "taken";
+        let root = Path::new(path!("/notes")).join(row);
+        fs.insert_tree(&root, json!({"week": {"note.md":NOTE}}))
+            .await;
+        if taken {
+            fs.insert_tree(root.join("next"), json!({"note.md":"Another."}))
+                .await;
+        }
+        let (workspace, editor, mut cx) = open_window(fs.clone(), &root, "week/note.md", cx).await;
+        wait(SETTLED, &cx);
+        write(&editor, "First.", "Mine.", &mut cx);
+        let buffer = cx.read(|cx| note_buffer(&editor, cx).unwrap());
+        let project = workspace.read_with(&cx, |workspace, _| workspace.project().clone());
+        let (renamed, save) = project.update(&mut cx, |p, cx| {
+            let path = p.find_project_path(root.join("week"), cx).unwrap();
+            let id = p.entry_for_path(&path, cx).unwrap().id;
+            let new = (path.worktree_id, rel_path("next")).into();
+            if row == "writing" {
+                let save = p.save_buffer(buffer, cx);
+                (p.rename_entry(id, new, cx), save)
+            } else {
+                (p.rename_entry(id, new, cx), p.save_buffer(buffer, cx))
+            }
+        });
+        if row == "close" {
+            let closed = close_tab(&workspace, &mut cx);
+            if cx.has_pending_prompt() {
+                cx.simulate_prompt_answer("Save");
+            }
+            closed.await.unwrap();
+            assert!(!has_tabs(&workspace, &cx));
+        }
+        assert_eq!(renamed.await.is_err(), taken);
+        save.await.unwrap();
+        let old = root.join("week/note.md");
+        let new = root.join("next/note.md");
+        if taken {
+            assert_eq!(fs.load(&new).await.unwrap(), "Another.");
+        } else {
+            assert!(!fs.is_file(&old).await);
+        }
+        let text = fs.load(if taken { &old } else { &new }).await.unwrap();
+        assert_eq!(text, NOTE.replace("First.", "Mine."));
+        cx.update(|window, _| window.remove_window());
+    }
+}

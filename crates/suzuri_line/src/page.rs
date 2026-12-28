@@ -163,7 +163,7 @@ impl OpenPage {
                 note.set_opening(lent.filter(|_| is_same_text), cx);
             }
             if self.is_laid_out_anew {
-                note.scroll_text_to_window_y(self.anchor, self.y_before, cx);
+                note.hold_page_at(Some((self.anchor, self.y_before)), false, cx);
             } else {
                 note.set_scroll_position(self.scrolled, window, cx);
             }
@@ -231,6 +231,13 @@ fn row_with_room(
         .filter(|above| is_in_view(*above, cx))
         .or(below)
         .unwrap_or(end)
+}
+
+/// The place so far before the words that were found, for the heading over them.
+pub fn before(note: &Entity<Editor>, words: Anchor, back: usize, cx: &App) -> Anchor {
+    let snapshot = note.read(cx).buffer().read(cx).snapshot(cx);
+    let at = MultiBufferOffset(words.to_offset(&snapshot).0.saturating_sub(back));
+    snapshot.anchor_after(snapshot.clip_offset(at, Bias::Left))
 }
 
 /// Finds in the note, as it is now, what was found in its file, and puts the cursor there. Gives

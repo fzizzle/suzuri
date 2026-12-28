@@ -2,7 +2,7 @@
 //! a page whether another window has already reported a later change.
 
 use crate::store::{Kept, OF_NOTE, Store, hash, names_in, write_flushed};
-use crate::{KeptEvent, Page, save::text_in};
+use crate::{KeptEvent, NoteHome, Page, save::text_in};
 use crate::{questions::QUESTIONS, unread::UNREAD};
 use anyhow::{Context as _, Result};
 use collections::HashSet;
@@ -245,6 +245,32 @@ impl Store {
             return self.homes(fs, note).await;
         }
         Ok(homes)
+    }
+
+    /// Whose note a page shows, which saw the home `seen` when it opened. If it saw none, nobody can
+    /// tell while another note may have taken the name. Opening it, or the rename, settles that.
+    pub(crate) async fn owner(
+        &self,
+        fs: &dyn Fs,
+        seen: Option<Home>,
+        name: &Path,
+    ) -> Result<Option<NoteHome>> {
+        let home = match seen {
+            Some(home) => home,
+            None => {
+                let home = self.home(fs, name).await?;
+                if self.moving(name) || self.moved_away(fs, &home).await? {
+                    return Ok(None);
+                }
+                home
+            }
+        };
+        let mut owner = NoteHome::first(name);
+        if home.folder != owner.folder {
+            owner.first_text = self.seen(fs, &Home::first(name), "file").await?;
+            owner.folder = home.folder;
+        }
+        Ok(Some(owner))
     }
 
     pub(crate) async fn known(&self, fs: &dyn Fs, home: &Home) -> bool {

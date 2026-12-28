@@ -2248,17 +2248,13 @@ impl LocalWorktree {
     pub fn refresh_entry(
         &self,
         path: Arc<RelPath>,
-        old_path: Option<Arc<RelPath>>,
+        related: impl IntoIterator<Item = Arc<RelPath>>,
         cx: &Context<Worktree>,
     ) -> Task<Result<Option<Entry>>> {
         if self.settings.is_path_excluded(&path) {
             return Task::ready(Ok(None));
         }
-        let paths = if let Some(old_path) = old_path.as_ref() {
-            vec![old_path.clone(), path.clone()]
-        } else {
-            vec![path.clone()]
-        };
+        let paths = related.into_iter().chain([path.clone()]).collect();
         let t0 = Instant::now();
         let mut refresh = self.refresh_entries_for_paths(paths);
         // todo(lw): Hot foreground spawn

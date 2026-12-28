@@ -1609,7 +1609,7 @@ async fn a_kept_version_opens_beside_the_note(cx: &mut TestAppContext) {
     assert_eq!(page(&opened, cx), NOTE);
     assert!(opened.read_with(cx, |editor, cx| editor.read_only(cx)));
     let name = opened.read_with(cx, |editor, cx| editor.title(cx).into_owned());
-    assert!(name.starts_with("note, 20"), "{name}");
+    assert!(name.starts_with("note, "), "{name}");
 
     // From there an older one is as near.
     cx.dispatch_action(kept::ShowAll);
@@ -1687,6 +1687,50 @@ async fn older_version_after_a_change(is_read: bool, cx: &mut TestAppContext) {
     });
     let opened = opened.unwrap();
     assert_eq!(page(&opened, &desk.cx), note);
+    // Which note and when: in the tab, over its column, in the tooltip and on the window.
+    let name = opened.read_with(&desk.cx, |editor, cx| {
+        let buffer = editor.buffer().read(cx).as_singleton().unwrap();
+        let file = buffer.read(cx).file().unwrap().file_name(cx);
+        let kept = &file["note, ".len()..][.."2026-12-25 10.20".len()];
+        let kept = chrono::NaiveDateTime::parse_from_str(kept, "%Y-%m-%d %H.%M").unwrap();
+        format!("note, {}", kept.format("%-d %b %H:%M"))
+    });
+    opened.read_with(&desk.cx, |editor, cx| {
+        let header = editor
+            .breadcrumbs(cx)
+            .map(|(parts, _)| parts[0].text.clone());
+        let tooltip = editor.tab_tooltip_text(cx);
+        let said = [
+            editor.title(cx).to_string(),
+            editor.tab_content_text(0, cx).into(),
+        ];
+        assert_eq!(said, [name.clone(), name.clone()], "read: {is_read}");
+        assert_eq!(
+            [tooltip, header],
+            [Some(name.clone().into()), Some(name.clone().into())]
+        );
+    });
+    assert_eq!(desk.cx.window_title(), Some(format!("notes — {name}")));
+    // No folder under it, and a second column of it says the same.
+    let second = desk.cx.update(|window, cx| {
+        opened.update(cx, |editor, cx| {
+            assert_eq!(editor.tab_description(1, cx), None);
+            cx.new(|cx| editor.clone(window, cx))
+        })
+    });
+    second.read_with(&desk.cx, |editor, cx| {
+        assert_eq!(editor.tab_content_text(0, cx), name);
+    });
+    // Also where a title of the reader's own comes out empty.
+    desk.cx.update(|_, cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.workspace.window_title_format = Some("${nothing}".into());
+            })
+        })
+    });
+    desk.cx.run_until_parked();
+    assert_eq!(desk.cx.window_title(), Some(format!("notes — {name}")));
     let formulas = desk.cx.update(|_, cx| {
         let formulas = markdown_live_preview::formulas_on_page(&opened, cx);
         formulas.len()

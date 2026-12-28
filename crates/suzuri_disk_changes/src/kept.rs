@@ -701,6 +701,12 @@ impl Keeper {
                 if let Some(editor) = item.downcast::<Editor>() {
                     editor.update(cx, |editor, cx| {
                         cx.on_release(move |_, _| drop(reading)).detach();
+                        // Which note and when, in place of the long path it is kept at.
+                        if let Some(when) = kept.when() {
+                            let note = kept.note.file_stem().unwrap_or_default().to_string_lossy();
+                            let when = when.format("%-d %b %H:%M");
+                            editor.set_given_name(format!("{note}, {when}"), cx);
+                        }
                         show_to_be_read(editor, kept.note, page.as_deref(), window, cx)
                     });
                 }
