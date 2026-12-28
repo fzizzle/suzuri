@@ -599,18 +599,87 @@ async fn space_shows_the_place_and_escape_goes_back_one_by_one(cx: &mut TestAppC
 
 #[gpui::test]
 async fn in_a_narrow_window_the_question_stands_at_the_foot(cx: &mut TestAppContext) {
-    let mut desk = Desk::open(cx, NOTE).await;
-    desk.cx.simulate_resize(size(px(640.), px(420.)));
-    desk.draw();
-    let before = desk.scrolled();
-    let formula = desk.formula();
-    desk.point_at(formula.center());
-    desk.keys("? enter");
-    let foot = desk.cx.debug_bounds("asked").expect("the question");
-    assert!(foot.bottom() >= px(415.), "{foot:?}");
-    assert!(desk.formula().bottom() <= foot.top());
-    desk.keys("escape");
-    assert_eq!(desk.scrolled(), before);
+    // The window may become narrow only when the question is open.
+    for width in [640., 1440.] {
+        for ends_with in ["escape", "click"] {
+            let mut cx = cx.new_app();
+            let mut desk = Desk::open(&mut cx, NOTE).await;
+            desk.cx.simulate_resize(size(px(width), px(420.)));
+            desk.draw();
+            let before = desk.scrolled();
+            let formula = desk.formula();
+            desk.point_at(formula.center());
+            desk.keys("? enter");
+            desk.cx.simulate_resize(size(px(640.), px(420.)));
+            desk.draw();
+            let foot = desk.cx.debug_bounds("asked").expect("the question");
+            assert!(foot.bottom() >= px(415.), "{foot:?}");
+            let formula = desk.formula();
+            assert!(formula.bottom() <= foot.top(), "{width}: {formula:?}");
+            let made_room = desk.scrolled();
+            assert!(made_room > before);
+            let stays = if ends_with == "escape" {
+                desk.keys("escape");
+                before
+            } else {
+                desk.click(point(px(300.), px(90.)));
+                made_room
+            };
+            desk.wait(Duration::from_secs(1));
+            assert!(!desk.is_asking());
+            // What is closed has no more say in where the page is.
+            for height in [420., 305., 420.] {
+                desk.cx.simulate_resize(size(px(640.), px(height)));
+                desk.draw();
+                assert_eq!(desk.scrolled(), stays, "{width}, {ends_with}, {height}");
+            }
+        }
+    }
+}
+
+#[gpui::test]
+async fn who_scrolls_away_from_the_place_that_says_it_stays_there(cx: &mut TestAppContext) {
+    let far = "Turn it a little more.\n\n".repeat(60);
+    let note = NOTE.replace("## Step 1", &format!("{far}## Step 1"));
+    for width in [640., 1440.] {
+        for back_with in ["space", "escape"] {
+            let mut cx = cx.new_app();
+            let mut desk = Desk::open(&mut cx, &note).await;
+            desk.cx.simulate_resize(size(px(width), px(540.)));
+            desk.draw();
+            desk.keys("end");
+            desk.wait(Duration::from_secs(1));
+            let formula = desk.formula();
+            desk.point_at(formula.center());
+            desk.keys("? enter");
+            desk.space(true);
+            desk.wait(HOLD);
+            assert!(desk.is_shown("asked-place"));
+            if back_with == "escape" {
+                desk.keys("enter");
+                desk.space(false);
+            }
+            let position = point(px(width * 0.4), px(180.));
+            desk.point_at(position);
+            desk.cx.simulate_event(gpui::ScrollEvent {
+                position,
+                delta: gpui::ScrollDelta::Lines(point(0., -9.)),
+                ..Default::default()
+            });
+            desk.draw();
+            desk.wait(Duration::from_secs(1));
+            let went_to = desk.scrolled();
+            assert!(went_to > 5.);
+            if back_with == "escape" {
+                desk.keys("escape");
+            } else {
+                desk.space(false);
+            }
+            assert_eq!(desk.scrolled(), went_to, "{width}, {back_with}");
+            desk.keys("escape");
+            assert_eq!(desk.scrolled(), went_to, "{width}, {back_with}, at the end");
+        }
+    }
 }
 
 /// Keeps an answer beside its line and opens a question. Then `keep_from_view` covers a part of

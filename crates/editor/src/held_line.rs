@@ -259,16 +259,27 @@ impl Editor {
         }
     }
 
-    /// The page goes back to where it was, unless it was moved since.
-    pub fn show_no_longer<T: 'static>(&mut self, cx: &mut Context<Self>) {
-        if let Some(hold) = &mut self.scroll_manager.hold
-            && hold
-                .also
-                .take_if(|also| also.owner == TypeId::of::<T>())
-                .is_some()
-        {
+    /// The page goes back to where it was, unless it was moved since. Then it gives `false`.
+    pub fn show_no_longer<T: 'static>(&mut self, cx: &mut Context<Self>) -> bool {
+        let is_shown = self.also_shows::<T>();
+        if is_shown && let Some(hold) = &mut self.scroll_manager.hold {
+            hold.also = None;
             cx.notify();
         }
+        is_shown
+    }
+
+    /// The page stays where it is, and nothing is shown for `T` any more.
+    pub fn stay_after<T: 'static>(&mut self) {
+        if self.also_shows::<T>() {
+            self.release_page();
+        }
+    }
+
+    fn also_shows<T: 'static>(&self) -> bool {
+        let hold = self.scroll_manager.hold.as_ref();
+        hold.and_then(|hold| hold.also.as_ref())
+            .is_some_and(|also| also.owner == TypeId::of::<T>())
     }
 
     /// Remember a line drawn by a body. This never requests a scroll or another frame.

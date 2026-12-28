@@ -865,7 +865,7 @@ impl NoteAsked {
 
     /// At the foot of a narrow page the question must not cover its own line. The place that says
     /// it is on the page for as long as the reader looks at it.
-    fn hold_page(&self, window: &Window, cx: &mut Context<Self>) {
+    pub(crate) fn hold_page(&self, window: &Window, cx: &mut Context<Self>) {
         const LINES: f64 = 7.;
         let (Some(editor), Some(question)) = (self.editor.upgrade(), &self.question) else {
             return;
@@ -1555,7 +1555,10 @@ impl NoteAsked {
             return false;
         }
         question.dim.go(0., now, lasts, now);
-        self.hold_page(window, cx);
+        // Whoever scrolled meanwhile stays there.
+        if self.show_no_longer(cx) {
+            self.hold_page(window, cx);
+        }
         self.changed(cx);
         true
     }
@@ -1622,13 +1625,20 @@ impl NoteAsked {
         let Some(editor) = self.editor.upgrade() else {
             return;
         };
+        self.show_no_longer(cx);
         self.close(cx);
         if self.focus.is_focused(window) {
             window.focus(&editor.focus_handle(cx), cx);
         }
-        editor.update(cx, |editor, cx| editor.show_no_longer::<Self>(cx));
     }
 
+    fn show_no_longer(&self, cx: &mut Context<Self>) -> bool {
+        self.editor
+            .upgrade()
+            .is_some_and(|editor| editor.update(cx, |editor, cx| editor.show_no_longer::<Self>(cx)))
+    }
+
+    /// Closes the question. The page stays where it is.
     pub(crate) fn close(&mut self, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
         self.watching.clear();
@@ -1636,6 +1646,9 @@ impl NoteAsked {
         let Some(mut question) = self.question.take() else {
             return;
         };
+        if let Some(editor) = self.editor.upgrade() {
+            editor.update(cx, |editor, _| editor.stay_after::<Self>());
+        }
         let lasts = lasting(GO, cx);
         question.show.go(0., now, lasts, now);
         question.dim.go(0., now, lasts, now);
