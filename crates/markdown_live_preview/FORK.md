@@ -236,7 +236,7 @@ Files: `crates/markdown_live_preview/src/sheet.rs` (`is_text_from_elsewhere`, `b
 
 ## What the voice mode asks live preview
 
-What the voice mode asks live preview: which paragraph, formula, row of a derivation or picture is where on the page (`page.rs`), where the sheet begins, which file a link leads to, and room for another crate to draw over a note (`page_layer.rs`). That crate goes through the layer because the editor has room for one overlay, and Escape has to reach the topmost thing first
+What the voice mode asks live preview: which paragraph, formula, row of a derivation or picture is where on the page (`page.rs`), where the sheet begins, which file a link leads to, and room for another crate to draw over a note (`page_layer.rs`). The last tool opened has the foot of the page and hears Escape first. A question asked again and a notice about two versions wait their turn. A name or an offer goes away. A draft comes back with its words and a talk resumes only when it can be seen. The table in `only_one_thing_at_the_foot_and_one_escape` checks both orders of each pair. The voice tests also check the microphone while the window loses and regains focus.
 
 Files: `crates/markdown_live_preview/src/page.rs`, `page_layer.rs`, `formula_text.rs`, `sheet.rs` (`covered_from`), `note_files.rs` (`find_linked_file`), `question_strip.rs` (hands its strip to the layer), `markdown_live_preview.rs` (exports, fields of the addon), `formulas.rs`, `pictures.rs`, `pdf_page.rs`, `frames_page/block.rs`, `open_row/picture.rs` (`page::placed_ink` around drawn blocks), `table_block.rs` (`page::placed_ink_within`)
 
