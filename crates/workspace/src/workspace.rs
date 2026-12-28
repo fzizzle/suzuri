@@ -3958,6 +3958,29 @@ impl Workspace {
         }
     }
 
+    // SUZURI: Before the first write two windows can have distinct IDs. Saving either
+    // deletes the other's row for the same nonempty paths and connection in save_workspace.
+    fn shares_saved_workspace(&self, other: &Self, cx: &App) -> bool {
+        if self.database_id.is_some() && self.database_id == other.database_id {
+            return true;
+        }
+
+        let key = |workspace: &Self| {
+            let project = workspace.project.read(cx);
+            let remote = project.remote_connection_identity(cx);
+            if remote.is_none() && !project.is_local() {
+                return None;
+            }
+            let container_name = match project.remote_connection_options(cx) {
+                Some(RemoteConnectionOptions::Docker(options)) => Some(&options.name),
+                _ => None,
+            };
+            let paths = PathList::new(&workspace.root_paths(cx));
+            (!paths.is_empty()).then_some((paths, remote, container_name))
+        };
+        key(self).is_some_and(|here| key(other) == Some(here))
+    }
+
     pub fn prepare_to_close(
         &mut self,
         close_intent: CloseIntent,
@@ -4070,16 +4093,14 @@ impl Workspace {
                         .flatten()
                         .is_none_or(|shown| *shown.read(cx).workspace() == cx.entity());
                     let restores = WorkspaceSettings::get(None, cx).restore_on_startup;
-                    // Two windows of one note or folder have one place in the database, and the
-                    // last to write there wins.
-                    let (id, here) = (this.database_id(), window.window_handle());
+                    let here = window.window_handle();
                     let has_twin = cx
                         .windows()
                         .into_iter()
                         .filter(|other| *other != here)
                         .filter_map(|other| other.downcast::<MultiWorkspace>()?.read(cx).ok())
                         .flat_map(MultiWorkspace::workspaces)
-                        .any(|other| id.is_some() && other.read(cx).database_id() == id);
+                        .any(|other| this.shares_saved_workspace(other.read(cx), cx));
                     !has_twin
                         && (has_folder
                             || stays
