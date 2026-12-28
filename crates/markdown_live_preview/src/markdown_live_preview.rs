@@ -87,7 +87,7 @@ pub use page::{
     bounds_of, drawn_end, drawn_in, evening_line, evening_line_as_drawn, evening_line_at,
     evening_line_bounds, figures_on_page, formulas_on_page, line_cut_at, page_in_sight,
     text_on_page, thing_at, thing_containing, thing_nearest, thing_of_attention, things_on_page,
-    tinted_boxes,
+    tinted_boxes, toggle_callout_at,
 };
 pub use page_layer::{
     FootHeight, LayerElements, LayerOwner, LitFormula, PageLayer, RowLine, SheetToast, TextColumn,

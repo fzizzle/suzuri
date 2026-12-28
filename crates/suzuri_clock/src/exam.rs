@@ -28,7 +28,7 @@ use markdown_live_preview::{
     covered_from, drawn_end, foot_below_line, hide_on_page, hint_words, is_live_preview_enabled,
     is_same_note, lay_sheet_again, line_cut_at, note_editors, on_a_click,
     reading::{ToggleReadingMode, follow_window, is_page_on_its_way, is_reading, read},
-    set_page_layer, show_and_cover_below, text_column,
+    set_page_layer, show_and_cover_below, text_column, toggle_callout_at,
 };
 use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToPoint as _};
 use text::Selection;
@@ -1756,7 +1756,8 @@ impl ExamLayer {
             .child(line)
     }
 
-    fn mouse(&self, page: gpui::Div, height: Pixels, exam: &Exam) -> AnyElement {
+    /// The title of a box is no title below `seen_to`, where the foot covers the page.
+    fn mouse(&self, page: gpui::Div, height: Pixels, seen_to: Pixels, exam: &Exam) -> AnyElement {
         let on = self.action(go_on);
         let back = self.action(|editor, window, cx| walk(editor, false, window, cx));
         let close = self.action(|editor, window, cx| {
@@ -1777,12 +1778,16 @@ impl ExamLayer {
             })
         });
         let turn = self.action(read_on);
+        let note = self.0.clone();
         let page = page
             .id("exam-page")
             .h(height)
             .on_click(on_a_click(move |click, window, cx| {
+                let at = click.position();
+                let note = note.upgrade().filter(|_| at.y < seen_to);
+                let toggled = note.and_then(|note| toggle_callout_at(&note, at, window, cx));
                 // A double click would turn past a question, or bring the answers after the last.
-                if click.click_count() == 1 {
+                if toggled.is_none() && click.click_count() == 1 {
                     turn(window, cx);
                 }
             }));
@@ -1882,11 +1887,13 @@ impl PageLayer for ExamLayer {
             Some(thread.lying(page.text_bounds.size.width, margin, number, cx))
         };
 
-        let over_page = self.mouse(over_page, page.text_bounds.size.height, exam);
         let has_statement = !exam.has_answer_on_page() && exam.own_part().is_some();
         let short = page.text_bounds.size.width - column.left < px(660.);
         let foot_height = exams.foot_height.clone();
         let top_of_line = page.text_bounds.bottom() - foot_height.get();
+        let room = line_cut_at(editor, top_of_line, cx);
+        let seen_to = top_of_line - room.unwrap_or_default();
+        let over_page = self.mouse(over_page, page.text_bounds.size.height, seen_to, exam);
         let is_more = end.is_some_and(|end| end > top_of_line + px(1.));
         let more = is_more && exam.stage != Stage::Over;
         exam.more_below.set(more);
@@ -1939,7 +1946,6 @@ impl PageLayer for ExamLayer {
             .font(column.font(cx))
             .child(line_at_foot(line.child(directions), SLOT, column, cx))
             .children(lying);
-        let room = line_cut_at(editor, top_of_line, cx);
         let foot = foot_below_line(foot.into_any_element(), foot_height, room, cx);
         LayerElements {
             over_page: Some(over_page),
