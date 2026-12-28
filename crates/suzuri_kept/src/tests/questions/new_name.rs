@@ -809,9 +809,23 @@ async fn the_old_file_may_still_be_there_after_a_restart(cx: &mut TestAppContext
             }
         }
         fs.insert_file(a, THEIRS.as_bytes().to_vec()).await;
-        let restart = Store::new(STORE.into());
+        let (page, keeper, restart) = cx.update(|cx| {
+            KeptVersions::init(STORE.into(), d.clone(), cx);
+            let page = cx.new(|_| ());
+            KeptVersions::observe(&page, a.into(), cx);
+            (
+                page,
+                KeptVersions::global(cx).unwrap(),
+                KeptVersions::store(cx).unwrap().0,
+            )
+        });
+        cx.run_until_parked();
         restart.opened(fs, a, THEIRS, THEIRS).await.unwrap();
-        let versions = restart.versions(fs, a).await.unwrap();
+        let id = page.entity_id().as_u64();
+        let check = keeper.update(cx, |v, cx| v.for_save(id, a.into(), false, cx));
+        let (history, ready, _) = check.await.unwrap();
+        assert!(ready);
+        let versions = history.versions(fs, a).await.unwrap();
         let found = versions.iter().find(|k| k.path == old.path).unwrap();
         assert_eq!(found.is_left, case == "moved", "{case}");
     }

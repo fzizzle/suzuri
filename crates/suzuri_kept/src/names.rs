@@ -210,10 +210,12 @@ impl Store {
     }
 
     pub(crate) async fn on_open(&self, fs: &dyn Fs, note: &Path) -> Result<Vec<Home>> {
-        if fs.is_file(note).await && self.moved_away(fs, &self.home(fs, note).await?).await? {
+        let homes = self.homes(fs, note).await?;
+        if fs.is_file(note).await && self.moved_away(fs, &homes[0]).await? {
             self.fresh(fs, note).await?;
+            return self.homes(fs, note).await;
         }
-        self.homes(fs, note).await
+        Ok(homes)
     }
 
     pub(crate) async fn known(&self, fs: &dyn Fs, home: &Home) -> bool {
@@ -416,15 +418,11 @@ impl Store {
                     self.identify(fs, &from, new).await.ok();
                 }
             } else {
-                let inode = if *inode != 0 {
-                    *inode
-                } else {
-                    fs.metadata(new).await?.map_or(0, |m| m.inode)
-                };
+                let current = fs.metadata(new).await?.map_or(0, |m| m.inode);
+                let inode = if *inode != 0 { *inode } else { current };
                 // Saving through the pending move may have replaced the file already.
                 let id = self.inode(fs, &from).await?;
-                let here = id != 0
-                    && (id == inode || fs.metadata(new).await?.is_some_and(|m| m.inode == id));
+                let here = id != 0 && (id == inode || id == current);
                 let there = inode != 0 && self.inode(fs, &to).await? == inode;
                 if there && (!here || !self.same_text(fs, &from, new).await?)
                     || !here && !there && (fs.is_file(old).await || !known && to.number > 0)
