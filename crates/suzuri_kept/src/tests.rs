@@ -1002,6 +1002,55 @@ mod on_disk {
         std::fs::read_to_string(path).unwrap()
     }
 
+    /// The folder gets another name, or goes, as soon as the new text is in it.
+    #[gpui::test]
+    async fn what_the_note_had_is_kept_though_its_folder_moves(cx: &mut TestAppContext) {
+        use std::{fs, io::Write as _};
+
+        const LONG_AGO: SystemTime = SystemTime::UNIX_EPOCH;
+        for is_open in [false, true] {
+            for then in ["stays", "moves", "goes"] {
+                let row = format!("written while it is saved: {is_open}, the folder {then}");
+                let mut disk = Disk::new(cx);
+                let note = disk.note();
+                let folder = note.parent().unwrap().to_owned();
+                let moved = folder.with_file_name("moved");
+                let after = if then == "moves" { &moved } else { &folder }.clone();
+                let mut file = fs::File::options().append(true).open(&note).unwrap();
+                let mut write = move || {
+                    file.write_all(b"\nTheirs.\n").unwrap();
+                    file.set_modified(LONG_AGO).unwrap();
+                };
+                if !is_open {
+                    write();
+                }
+                let write = parking_lot::Mutex::new(write);
+                disk.store.placed = Some(Arc::new(move |_, _| {
+                    if is_open {
+                        write.lock()();
+                    }
+                    match then {
+                        "moves" => fs::rename(&folder, &moved).unwrap(),
+                        "goes" => fs::remove_dir_all(&folder).unwrap(),
+                        _ => {}
+                    }
+                }));
+                let new = new_text(OURS, Some(OLD));
+                let saved = save(disk.fs.as_ref(), &disk.executor, &disk.store, &note, new).await;
+                if then == "goes" {
+                    assert!(saved.mtime.is_err(), "{row}: said to be saved");
+                    continue;
+                }
+                saved.mtime.unwrap();
+                let kept = saved.kept.iter().map(|kept| read(&kept.path));
+                let kept = kept.collect::<Vec<_>>();
+                assert_eq!(kept, [THEIRS], "{row}");
+                assert_eq!(read(after.join("note.md")), OURS, "{row}");
+                assert_eq!(fs::read_dir(after).unwrap().count(), 1, "{row}");
+            }
+        }
+    }
+
     /// A save with its history never queues behind the other 999 notes.
     #[gpui::test]
     async fn a_save_while_a_folder_changes_its_name(cx: &mut TestAppContext) {

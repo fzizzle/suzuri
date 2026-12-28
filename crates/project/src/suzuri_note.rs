@@ -1,7 +1,7 @@
 //! Saves the page of a note with [`suzuri_kept`], so that nothing is written over that no page has
 //! seen.
 
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 use fs::MTime;
 use futures::channel::oneshot;
 use gpui::{App, AppContext as _, Entity, Task};
@@ -217,11 +217,10 @@ pub(crate) fn save(
         let mut saved = saved.await;
         let (kept, available, written_at) = told.await.unwrap_or_default();
         // It is saved, also if the file has another name by now. The page follows it there.
-        if let (Err(_), Some(at), false) = (&saved, written_at, is_new_note || is_saved_as) {
-            let file = page.read_with(cx, |page, _| File::from_dyn(page.file()).cloned());
-            saved = file
-                .map(|file| (Arc::new(file), (at, None)))
-                .context("No file");
+        if let (Err(_), Some(at), false) = (&saved, written_at, is_new_note || is_saved_as)
+            && let Some(file) = page.read_with(cx, |page, _| File::from_dyn(page.file()).cloned())
+        {
+            saved = Ok((Arc::new(file), (at, None)));
         }
         if !available && saved.is_ok() {
             cx.update(KeptVersions::unavailable);
@@ -265,6 +264,7 @@ pub(crate) fn to_the_end<T: 'static>(work: Task<Result<T>>, cx: &App) -> Task<Re
 mod tests {
     use super::*;
     use fs::{FakeFs, Fs};
+    use rand::{Rng as _, rngs::StdRng};
     use settings::SettingsStore;
     use std::path::Path;
     use util::path;
@@ -360,6 +360,57 @@ mod tests {
                 assert_eq!(fs.load(&kept.path).await.unwrap(), text);
             }
         }
+    }
+
+    /// At whatever step of the save another program renames its folder, the page goes along, and
+    /// nothing of it comes back as a version. In the named tries it goes along before the save has
+    /// ended, which must not give it its old name back.
+    #[gpui::test(iterations = 200, seeds(401, 451, 652, 1194, 2091))]
+    async fn save_while_the_folder_is_renamed(cx: &mut gpui::TestAppContext, mut rng: StdRng) {
+        let fs = FakeFs::new(cx.executor());
+        let root = Path::new(path!("/notes"));
+        let notes = serde_json::json!({"week 1": {"A.md": "Before."}});
+        fs.insert_tree(root, notes).await;
+        let store = cx.update(|cx| {
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+            KeptVersions::init(path!("/kept").into(), fs.clone(), cx);
+            KeptVersions::store(cx).unwrap().0
+        });
+        let project = crate::Project::test(fs.clone(), [root], cx).await;
+        let (old, new) = (root.join("week 1"), root.join("week 2"));
+        let page = project
+            .update(cx, |p, cx| p.open_local_buffer(old.join("A.md"), cx))
+            .await
+            .unwrap();
+        cx.run_until_parked();
+
+        page.update(cx, |page, cx| page.set_text("After.", cx));
+        let saved = project.update(cx, |p, cx| p.save_buffer(page.clone(), cx));
+        let steps = rng.random_range(0..40);
+        let renamed = async {
+            for _ in 0..steps {
+                cx.executor().simulate_random_delay().await;
+            }
+            fs.rename(&old, &new, Default::default()).await.unwrap();
+        };
+        // Before the text is in the file, the save fails, and the page keeps it.
+        let (saved, ()) = futures::join!(saved, renamed);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(2));
+        cx.run_until_parked();
+        let row = format!("{steps} steps, {saved:?}");
+        let name = page.read_with(cx, |page, cx| page.file().unwrap().full_path(cx));
+        assert!(name.ends_with("week 2/A.md"), "{row}: {name:?}");
+
+        page.update(cx, |page, cx| page.set_text("Later.", cx));
+        let saved = project.update(cx, |p, cx| p.save_buffer(page, cx)).await;
+        assert!(saved.is_ok(), "{row}: {saved:?}");
+        let note = new.join("A.md");
+        assert_eq!(fs.load(&note).await.unwrap(), "Later.", "{row}");
+        assert!(!fs.is_dir(&old).await, "{row}");
+        let kept = store.versions(fs.as_ref(), &note).await.unwrap();
+        assert!(kept.is_empty(), "{row}: {} versions", kept.len());
     }
 
     #[gpui::test]

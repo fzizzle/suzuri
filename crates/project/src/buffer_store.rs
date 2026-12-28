@@ -548,7 +548,7 @@ impl LocalBufferStore {
                 }
             });
             // Excluded files get no worktree event. Use the refreshed file unless a watcher
-            // has already reported a different change since the write.
+            // has already reported a different change since the write, or another name.
             buffer_handle.update(cx, |buffer, cx| {
                 let current = buffer.file().map(|file| file.disk_state());
                 if has_changed_file {
@@ -560,6 +560,7 @@ impl LocalBufferStore {
                 }
                 if new_name
                     || (current != Some(new_file.disk_state())
+                        && buffer.file().is_none_or(|it| *it.path() == new_file.path)
                         && (current == old_disk_state
                             || current.and_then(|state| state.mtime()) == mtime))
                 {

@@ -8,12 +8,13 @@ use crate::{
 };
 use anyhow::{Context as _, Result, bail};
 use encoding_rs::Encoding;
-use fs::{Fs, MTime};
+use fs::{FileHandle, Fs, MTime};
 use gpui::BackgroundExecutor;
 use std::{
     borrow::Cow,
     io,
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, SystemTime},
 };
 use text::LineEnding;
@@ -247,8 +248,10 @@ impl Saving<'_> {
         }
         *self.recorded &= self.store.note_folder(self.fs, folder).await.is_ok();
         let beside = fs::path_beside(self.note, &self.label());
+        // What the note had is looked at also if the folder gets another name meanwhile.
+        let folder = self.fs.open_handle(folder).await.ok();
         if is_new {
-            return self.make(&beside, kept).await;
+            return self.make(&beside, folder, kept).await;
         }
         let written = self
             .fs
@@ -264,7 +267,7 @@ impl Saving<'_> {
                 if let (Some(tell), Some(file)) = (&self.store.placed, placed) {
                     tell(file.inode, mtime);
                 }
-                self.look_at_old(&beside, mtime, kept).await
+                self.look_at_old(beside, folder, mtime, kept).await
             }
             Err(error) => {
                 remove(self.fs, &beside).await?;
@@ -290,7 +293,12 @@ impl Saving<'_> {
         format!("{}-{}", hash(name.as_encoded_bytes()), hash(&expected))
     }
 
-    async fn make(&mut self, beside: &Path, kept: &mut Vec<Kept>) -> Result<MTime> {
+    async fn make(
+        &mut self,
+        beside: &Path,
+        folder: Option<Arc<dyn FileHandle>>,
+        kept: &mut Vec<Kept>,
+    ) -> Result<MTime> {
         let mtime = self.fs.write_beside(beside, None, self.bytes).await?;
         let mtime = mtime.context("The file could not be made")?;
         match self.fs.rename(beside, self.note, Default::default()).await {
@@ -300,7 +308,7 @@ impl Saving<'_> {
                 if is_already_there(&error)
                     && self.fs.change_places(beside, self.note).await.is_ok()
                 {
-                    return self.look_at_old(beside, mtime, kept).await;
+                    return self.look_at_old(beside.into(), folder, mtime, kept).await;
                 }
                 remove(self.fs, beside).await?;
                 Err(error)
@@ -311,16 +319,24 @@ impl Saving<'_> {
     /// The two have changed places, and `beside` has what was in the file until then.
     async fn look_at_old(
         &mut self,
-        beside: &Path,
+        mut beside: PathBuf,
+        folder: Option<Arc<dyn FileHandle>>,
         mtime: MTime,
         kept: &mut Vec<Kept>,
     ) -> Result<MTime> {
+        let (fs, name) = (self.fs, beside.file_name().unwrap_or_default().to_owned());
+        let place_now = || Some(folder.as_ref()?.current_path(fs).ok()?.join(&name));
         let (old, unseen) = loop {
-            let read = self.fs.read_with_mtime(beside).await;
-            // The folder has another name by now, and the note with the new text went along. So did
-            // what was in it, which is found there at the next start.
-            if matches!(&read, Err(error) if error.kind() == io::ErrorKind::NotFound) {
-                return Ok(mtime);
+            let read = self.fs.read_with_mtime(&beside).await;
+            if matches!(&read, Err(error) if error.kind() == io::ErrorKind::NotFound)
+                && let Some(moved) = place_now()
+                && moved != beside
+            {
+                // The program can end before it is done here.
+                let folder = moved.parent().unwrap_or(&moved);
+                *self.recorded &= self.store.note_folder(self.fs, folder).await.is_ok();
+                beside = moved;
+                continue;
             }
             let (old, written_at) = read.map_err(|error| fs::HalfWritten {
                 at: Some(mtime),
@@ -338,10 +354,13 @@ impl Saving<'_> {
         if !unseen.is_nothing()
             && let Err(error) = self.keep(&old, &unseen, kept).await
         {
-            self.put_back(beside, mtime).await?;
+            self.put_back(&beside, mtime).await?;
             return Err(error);
         }
-        self.finish_with(beside).await;
+        self.finish_with(&beside).await;
+        if let Some(moved) = place_now().filter(|moved| *moved != beside) {
+            self.finish_with(&moved).await;
+        }
         Ok(mtime)
     }
 

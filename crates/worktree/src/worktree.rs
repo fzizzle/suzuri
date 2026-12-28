@@ -5072,7 +5072,7 @@ impl BackgroundScanner {
             .snapshot
             .root_file_handle
             .clone()
-            .and_then(|handle| match handle.current_path(&self.fs) {
+            .and_then(|handle| match handle.current_path(self.fs.as_ref()) {
                 Ok(new_path) => Some(new_path),
                 Err(e) => {
                     log::error!("Failed to refresh worktree root path: {e:#}");

@@ -3,13 +3,15 @@
 //! note. With real files, as a fake disk does not have such a moment.
 
 use super::{ways_to_lose::pass_time, *};
-use std::{fs, thread};
+use std::{fs, io::Write as _, thread, time::Instant};
 use suzuri_kept::Why;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Does {
     RenamesTheFolder,
     RenamesTheNote,
+    /// It has the note open, and writes into the old file while the new one comes in its place.
+    WritesOnAndRenamesTheFolder,
     /// Then the file is another one, and must not be taken for the note.
     ReplacesTheNoteAndRenamesTheFolder,
     RenamesTheFolderAndReplacesTheNote,
@@ -17,6 +19,7 @@ enum Does {
 
 const ANOTHER: &str = "Another note.\n";
 const OLDER: &str = "An older text.\n";
+const THEIRS: &str = "\nTheirs.\n";
 
 fn replace(note: &Path) {
     let new = note.with_file_name(".new.part");
@@ -24,11 +27,12 @@ fn replace(note: &Path) {
     fs::rename(new, note).unwrap();
 }
 
-/// The clock of the test is not to run much ahead of the real one here: between the two reports of a
-/// rename the note seems to be deleted, and what happens to a deleted note takes its time.
+/// The clock of the test is not to run ahead of the real one here. Between the two reports of a
+/// rename the note seems to be deleted, and who is deleted for a second gets a kept version.
 async fn a_moment(cx: &VisualTestContext) {
-    wait(Duration::from_millis(10), cx);
+    let start = Instant::now();
     pass_time(cx).await;
+    wait(start.elapsed(), cx);
 }
 
 /// What is wrong afterwards.
@@ -58,6 +62,14 @@ async fn row(does: Does, after: u64, types_on: bool, cx: &mut TestAppContext) ->
     let other = thread::spawn({
         let (from, to) = (before.clone(), root.join(new));
         move || {
+            if does == Does::WritesOnAndRenamesTheFolder {
+                let mut open = fs::File::options().append(true).open(&from).unwrap();
+                // The save has begun when its own file is there.
+                while fs::read_dir(from.parent().unwrap()).unwrap().count() == 1 {
+                    thread::yield_now();
+                }
+                open.write_all(THEIRS.as_bytes()).unwrap();
+            }
             // The new text is there from the moment the save changes the places of the two files.
             while !fs::read_to_string(&from).unwrap().contains("Mine.") {
                 thread::yield_now();
@@ -94,11 +106,27 @@ async fn row(does: Does, after: u64, types_on: bool, cx: &mut TestAppContext) ->
     let is_saved = |cx: &VisualTestContext| {
         !editor.read_with(cx, |editor, cx| editor.is_dirty(cx)) && read() == page(&editor, cx)
     };
-    let is_another = !matches!(does, Does::RenamesTheFolder | Does::RenamesTheNote);
+    let is_another = matches!(
+        does,
+        Does::ReplacesTheNoteAndRenamesTheFolder | Does::RenamesTheFolderAndReplacesTheNote
+    );
+    let theirs = format!("{NOTE}{THEIRS}");
+    let theirs = match does {
+        Does::WritesOnAndRenamesTheFolder => vec![&*theirs],
+        _ => Vec::new(),
+    };
+    // It is told of the older text too, which was kept before the note was opened.
+    let told_of = |cx: &VisualTestContext| {
+        let kept = kept_lines(cx).into_iter();
+        let text = |path| fs::read_to_string(path).unwrap_or_else(|error| error.to_string());
+        let texts = kept.map(|kept| text(kept.path));
+        texts.filter(|text| text != OLDER).collect::<Vec<_>>()
+    };
     // Longer than the report of a change takes, and than a refused save waits for its next try.
-    for _ in 0..400 {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(4) {
         a_moment(cx).await;
-        if name(cx) == new && is_saved(cx) {
+        if name(cx) == new && is_saved(cx) && told_of(cx) == theirs {
             break;
         }
     }
@@ -115,11 +143,7 @@ async fn row(does: Does, after: u64, types_on: bool, cx: &mut TestAppContext) ->
         .map(|v| fs::read_to_string(&v.path).unwrap());
     let texts = texts.collect::<Vec<_>>();
     let told = is_told(&workspace, &editor, cx);
-    // It is told of the older text too, which was kept before the note was opened.
-    let kept = kept_lines(cx).into_iter();
-    let kept = kept.map(|kept| (fs::read_to_string(&kept.path), kept.path));
-    let kept = kept.filter(|(text, _)| !text.as_ref().is_ok_and(|text| text == OLDER));
-    let kept = kept.collect::<Vec<_>>();
+    let kept = told_of(cx);
     let words = if types_on { "Mine, and more." } else { "Mine." };
     check(
         page(&editor, cx) == NOTE.replace("Second.", words),
@@ -136,42 +160,55 @@ async fn row(does: Does, after: u64, types_on: bool, cx: &mut TestAppContext) ->
         check(at == new, format!("the page is at {at}"));
         check(is_saved(cx), format!("not saved: {:?}", read()));
         check(!told, "told that it is not saved".into());
-        check(kept.is_empty(), format!("told of {kept:?}"));
+        check(kept == theirs, format!("told of {kept:?}"));
         check(!before.exists(), "the old name is back".into());
-        check(texts == [OLDER], format!("its history: {texts:?}"));
+        let history = [theirs, vec![OLDER]].concat();
+        check(texts == history, format!("its history: {texts:?}"));
+        // If the folder moves at the last step of the save, the text it began with is left there.
+        for left in fs::read_dir(file.parent().unwrap()).unwrap() {
+            let left = left.unwrap().path();
+            let text = fs::read_to_string(&left).unwrap();
+            check(left == file || text == NOTE, format!("hidden: {text:?}"));
+        }
     }
     cx.update(|window, _| window.remove_window());
     faults
 }
 
-async fn rows(does: [Does; 2], cx: &mut TestAppContext) {
+async fn rows(does: Does, cx: &mut TestAppContext) {
     init_test(cx);
     cx.executor().allow_parking();
     let _kept = keep_elsewhere(cx);
     let mut faults = Vec::new();
-    for does in does {
-        for after in [0, 5, 10, 20, 50] {
-            for types_on in [false, true] {
-                faults.extend(row(does, after, types_on, cx).await);
-            }
+    for after in [0, 5, 10, 20, 50] {
+        for types_on in [false, true] {
+            faults.extend(row(does, after, types_on, cx).await);
         }
     }
     assert!(faults.is_empty(), "{faults:#?}");
 }
 
 #[gpui::test]
-async fn a_note_renamed_at_its_save_stays_the_same_note(cx: &mut TestAppContext) {
-    rows([Does::RenamesTheFolder, Does::RenamesTheNote], cx).await;
+async fn a_note_whose_folder_is_renamed_stays_the_same_note(cx: &mut TestAppContext) {
+    rows(Does::RenamesTheFolder, cx).await;
 }
 
 #[gpui::test]
-async fn another_file_at_its_save_is_not_taken_for_the_note(cx: &mut TestAppContext) {
-    rows(
-        [
-            Does::ReplacesTheNoteAndRenamesTheFolder,
-            Does::RenamesTheFolderAndReplacesTheNote,
-        ],
-        cx,
-    )
-    .await;
+async fn a_note_that_is_renamed_stays_the_same_note(cx: &mut TestAppContext) {
+    rows(Does::RenamesTheNote, cx).await;
+}
+
+#[gpui::test]
+async fn what_another_program_wrote_is_told_though_the_folder_moves(cx: &mut TestAppContext) {
+    rows(Does::WritesOnAndRenamesTheFolder, cx).await;
+}
+
+#[gpui::test]
+async fn a_file_that_replaces_the_note_is_not_taken_for_it(cx: &mut TestAppContext) {
+    rows(Does::ReplacesTheNoteAndRenamesTheFolder, cx).await;
+}
+
+#[gpui::test]
+async fn a_file_that_replaces_the_moved_note_is_not_taken_for_it(cx: &mut TestAppContext) {
+    rows(Does::RenamesTheFolderAndReplacesTheNote, cx).await;
 }
