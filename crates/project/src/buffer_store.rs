@@ -581,23 +581,6 @@ impl LocalBufferStore {
         worktree: &Entity<Worktree>,
         cx: &mut Context<BufferStore>,
     ) {
-        // SUZURI: Only the folder sees a swap when both names stay occupied.
-        if let Some(keeper) =
-            KeptVersions::global(cx).filter(|_| worktree.read(cx).is_single_file())
-        {
-            worktree
-                .update(cx, |_, cx| {
-                    cx.subscribe(&keeper, |tree, _, event, cx| {
-                        if let KeptEvent::Swapped(names) = event
-                            && let Some(name) = names.get(tree.abs_path().as_ref())
-                            && let Some(local) = tree.as_local_mut()
-                        {
-                            local.update_abs_path_and_refresh(SanitizedPath::new_arc(name), cx);
-                        }
-                    })
-                })
-                .detach();
-        }
         cx.subscribe(worktree, |this, worktree, event, cx| {
             if worktree.read(cx).is_local()
                 && let worktree::Event::UpdatedEntries(changes) = event
@@ -1255,6 +1238,27 @@ impl BufferStore {
 
         let handle = cx.entity().downgrade();
         buffer_entity.update(cx, move |_, cx| {
+            // SUZURI: Only the folder sees a swap when both names stay occupied.
+            if let Some(keeper) = KeptVersions::global(cx) {
+                cx.subscribe(&keeper, |buffer, _, event, cx| {
+                    if let KeptEvent::Swapped(names) = event
+                        && let Some(file) = File::from_dyn(buffer.file())
+                        && file.path.is_empty()
+                        && let Some(name) = names.get(file.worktree.read(cx).abs_path().as_ref())
+                    {
+                        let path = SanitizedPath::new_arc(name);
+                        file.worktree.update(cx, |tree, cx| {
+                            if let Some(local) = tree.as_local_mut() {
+                                local.update_abs_path_and_refresh(path, cx);
+                            }
+                        });
+                        if !buffer.is_dirty() && !buffer.is_being_saved() {
+                            drop(buffer.reload(cx));
+                        }
+                    }
+                })
+                .detach();
+            }
             cx.on_release(move |buffer, cx| {
                 handle
                     .update(cx, |_, cx| {

@@ -134,12 +134,8 @@ impl Kept {
         if self.is_backup() {
             return Ok(None);
         }
-        fs.lock_file(
-            &self.path.with_file_name(".reading"),
-            fs::FileLockKind::Shared,
-        )
-        .await
-        .map(Some)
+        let lock = self.path.with_file_name(".reading");
+        Ok(Some(fs.lock_file(&lock, fs::FileLockKind::Shared).await?))
     }
 
     fn is_backup(&self) -> bool {
@@ -421,11 +417,8 @@ impl Store {
         let mut versions = Vec::new();
         for (i, home) in self.homes(fs, note).await?.iter().enumerate() {
             let folder = self.folder_of(home);
-            for name in names_in(fs, &folder)
-                .await?
-                .into_iter()
-                .filter(|n| !n.starts_with('.'))
-            {
+            let names = names_in(fs, &folder).await?;
+            for name in names.into_iter().filter(|n| !n.starts_with('.')) {
                 versions.push(Kept {
                     note: note.into(),
                     path: folder.join(name),

@@ -835,3 +835,22 @@ async fn one_save_does_not_hold_a_second_notes_name(cx: &mut TestAppContext) {
         .is_some()
     );
 }
+
+#[gpui::test]
+async fn a_page_can_open_during_the_first_write_of_its_record(cx: &mut TestAppContext) {
+    let d = disk(cx, BASE).await;
+    let fs = d.as_ref();
+    let store = Store::new(STORE.into());
+    let note = Path::new(NOTE);
+    let home = store.home(fs, note).await.unwrap();
+    let folder = store.folder_of(&home);
+    fs.create_dir(&folder).await.unwrap();
+    let record = folder.join(crate::store::OF_NOTE);
+    let temp = fs::path_beside(&record, "new");
+    fs.write(&temp, &serde_json::to_vec(&home).unwrap())
+        .await
+        .unwrap();
+    let seen = store.home(fs, note).await.unwrap();
+    fs.rename(&temp, &record, Default::default()).await.unwrap();
+    assert_eq!(seen, store.home(fs, note).await.unwrap());
+}

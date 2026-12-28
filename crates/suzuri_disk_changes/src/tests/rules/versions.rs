@@ -1853,7 +1853,7 @@ mod a_note_takes_everything_along_to_a_new_name {
                     LeftAside(N, Why::GaveWay, "Alpha:"),
                     Wait(30_000),
                     Press(keys::LAST),
-                    Press("e a r l i e r space c h a n g e enter"),
+                    Press("e a r l i e r space b e f o r e enter"),
                     Wait(AT_REST),
                     Front(MINE),
                 ]);

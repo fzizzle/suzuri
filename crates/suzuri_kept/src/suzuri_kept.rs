@@ -57,10 +57,11 @@ pub struct KeptVersions {
     /// The notes for which what their pages were given last was written in another window.
     followed_from_here: HashSet<PathBuf>,
     _tidying: Task<()>,
-    pages: HashMap<u64, Shared<Task<Option<Home>>>>,
-    recent: HashMap<PathBuf, (std::time::Instant, Vec<EntityId>, PathBuf)>,
+    pages: HashMap<u64, Page>,
+    recent: HashMap<PathBuf, (std::time::Instant, Vec<EntityId>, PathBuf, Page)>,
 }
 
+type Page = Shared<Task<Option<Home>>>;
 type Move = (Option<EntityId>, PathBuf, PathBuf);
 
 struct GlobalKeptVersions(Entity<KeptVersions>);
@@ -278,7 +279,7 @@ impl KeptVersions {
 
     pub fn comes_back(name: &Path, cx: &mut App) -> Option<Vec<EntityId>> {
         Self::global(cx)?.update(cx, |this, cx| {
-            let (until, pages, from) = this.recent.remove(name)?;
+            let (until, pages, from, _) = this.recent.remove(name)?;
             if cx.background_executor().now() >= until {
                 return None;
             }
@@ -289,27 +290,30 @@ impl KeptVersions {
 
     fn follow(&mut self, moves: impl IntoIterator<Item = Move>, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
-        self.recent.retain(|_, (until, _, _)| *until > now);
+        self.recent.retain(|_, (until, ..)| *until > now);
         let mut batch = Vec::new();
         let mut leaving = HashMap::default();
         for (page, old, new) in moves {
             if old == new || !is_note(&old) {
                 continue;
             }
-            if page.is_none() && self.recent.get(&old).is_some_and(|(_, _, to)| *to == new) {
+            let slot = page.and_then(|id| self.pages.get_mut(&id.as_u64()));
+            if let Some((_, pages, to, next)) = self.recent.get_mut(&old)
+                && *to == new
+            {
+                pages.extend(page);
+                if let Some(slot) = slot {
+                    *slot = next.clone();
+                }
                 continue;
             }
-            let report = (now + REPLACED_WITHIN, Vec::new(), new.clone());
-            let (_, pages, _) = self.recent.entry(old.clone()).or_insert(report);
-            pages.extend(page);
-            leaving.insert(old.clone(), new.clone());
             let (send, read) = futures::channel::oneshot::channel();
-            let before = page
-                .and_then(|id| self.pages.get_mut(&id.as_u64()))
-                .map(|t| {
-                    let next = cx.background_spawn(async move { read.await.ok() }).shared();
-                    std::mem::replace(t, next)
-                });
+            let next = cx.background_spawn(async move { read.await.ok() }).shared();
+            let before = slot.map(|t| std::mem::replace(t, next.clone()));
+            let until = now + REPLACED_WITHIN;
+            let report = (until, Vec::from_iter(page), new.clone(), next);
+            self.recent.insert(old.clone(), report);
+            leaving.insert(old.clone(), new.clone());
             batch.push((before, old, new, send));
         }
         if batch.is_empty() {
@@ -341,11 +345,9 @@ impl KeptVersions {
                     }
                     let displace = !leaving.contains_key(&new);
                     let result = store.bind(fs, Some(&from), &new, displace).await;
-                    let Ok(kept) = result else {
-                        send.send(from).ok();
+                    if result.is_err() {
                         cx.update(Self::unavailable);
-                        continue;
-                    };
+                    }
                     let home = store.read_home(fs, from.folder.clone()).await;
                     if home.name != new {
                         send.send(from).ok();
@@ -354,7 +356,7 @@ impl KeptVersions {
                     let folder = store.folder_of(&home);
                     send.send(home).ok();
                     cx.update(|cx| {
-                        for k in kept {
+                        for k in result.into_iter().flatten() {
                             Self::tell(k, cx);
                         }
                         Self::emit(KeptEvent::Renamed { folder, note: new }, cx);

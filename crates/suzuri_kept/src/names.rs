@@ -67,14 +67,14 @@ impl Store {
     pub(crate) async fn all_homes(&self, fs: &dyn Fs) -> Result<Vec<Home>> {
         let mut homes = Vec::new();
         for folder in names_in(fs, &self.folder).await? {
-            if folder.contains(' ') && fs.is_dir(&self.folder.join(&folder)).await {
-                let home = self.read_home(fs, folder).await;
-                // The disk can fill between creating the folder and writing its first file.
-                if !home.name.as_os_str().is_empty()
-                    || !names_in(fs, &self.folder_of(&home)).await?.is_empty()
-                {
-                    homes.push(home);
-                }
+            // While the first record is being written the folder can contain only its temporary file.
+            let path = self.folder.join(&folder);
+            let belongs = |name: &String| fs::label_beside(name) != Some("new");
+            if folder.contains(' ')
+                && (fs.is_file(&path.join(OF_NOTE)).await
+                    || names_in(fs, &path).await?.iter().any(belongs))
+            {
+                homes.push(self.read_home(fs, folder).await);
             }
         }
         Ok(homes)
