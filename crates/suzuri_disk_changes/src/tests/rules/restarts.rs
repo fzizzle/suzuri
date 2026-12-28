@@ -801,7 +801,8 @@ const SAVED: &[Left] = &[
         says: "saved, then started empty, where the note opens at the old place",
         saves: BY_ITSELF,
         leaving: &[QUIT],
-        before: &[&[EmptyStart], NOTE_OPEN, &[Top("Alpha:"), Wait(AT_REST)]],
+        // Quit at once, before the place is written down for the move itself.
+        before: &[&[EmptyStart], NOTE_OPEN, &[Top("Alpha:")]],
         after: &[&[
             Open("note.md"),
             Type("Beta"),

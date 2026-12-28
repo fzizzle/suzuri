@@ -1935,7 +1935,7 @@ mod a_link_to_a_note {
             ],
         );
         table.row(
-            "a link takes the place of the note, unheard of, before Save".into(),
+            "a link takes the place of the note while it is being saved".into(),
             json!({ N: NOTE, NEW: THIRD_NOTE }),
             Saves::ByHand,
             &[
@@ -1943,9 +1943,12 @@ mod a_link_to_a_note {
                 Open(N),
                 Top("Alpha:"),
                 HoldNews(true),
-                Deletes(N),
-                Links(N, NEW),
+                // The save has looked at the link and waits to write.
+                NamesLocked(true),
                 Press(keys::SAVE),
+                Wait(300),
+                Links(N, NEW),
+                NamesLocked(false),
                 Wait(AT_REST),
                 Front(MINE),
                 File(NEW, THIRD_NOTE),
