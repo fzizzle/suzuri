@@ -36,11 +36,10 @@ impl StaticColumnCount for SerializedEditor {
 impl Bind for SerializedEditor {
     fn bind(&self, statement: &Statement, start_index: i32) -> Result<i32> {
         let start_index = statement.bind(&self.abs_path, start_index)?;
+        // The tab reopens by its own name. Unopened text is rescued under the file it came from.
+        let buffer_path = self.file_read.as_ref().or(self.abs_path.as_ref());
         let start_index = statement.bind(
-            &self
-                .abs_path
-                .as_ref()
-                .map(|p| p.to_string_lossy().into_owned()),
+            &buffer_path.map(|p| p.to_string_lossy().into_owned()),
             start_index,
         )?;
         let start_index = statement.bind(&self.contents, start_index)?;
@@ -529,10 +528,16 @@ mod tests {
         let db = cx.update(|cx| workspace::WorkspaceDb::global(cx));
         let workspace_id = db.next_id().await.unwrap();
         let editor_db = cx.update(|cx| EditorDb::global(cx));
-        let of_older = &EditorDb::MIGRATIONS[..EditorDb::MIGRATIONS.len() - 2];
-        assert!(!of_older.concat().contains("base_digest"));
         let write = editor_db.write(move |connection| {
-            connection.migrate(EditorDb::NAME, of_older, &mut |_, _, _| false)?;
+            use crate::unsaved::UnsavedDb;
+            // The migrations known when drafts first survived their tabs, before base_digest.
+            for (name, steps) in [
+                (WorkspaceDb::NAME, &WorkspaceDb::MIGRATIONS[..45]),
+                (EditorDb::NAME, &EditorDb::MIGRATIONS[..10]),
+                (UnsavedDb::NAME, &UnsavedDb::MIGRATIONS[..2]),
+            ] {
+                connection.migrate(name, steps, &mut |_, _, _| false)?;
+            }
             for contents in ["A draft.", "Another."] {
                 connection.exec_bound::<(WorkspaceId, &str)>(
                     "INSERT INTO editors(item_id, workspace_id, contents) VALUES (7, ?1, ?2)

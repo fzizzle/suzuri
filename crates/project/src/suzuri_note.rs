@@ -312,16 +312,23 @@ mod tests {
     #[gpui::test]
     async fn save_after_a_move_through_a_link(cx: &mut gpui::TestAppContext) {
         let mut failures = Vec::new();
-        for root_moves in [true, false] {
+        for (root_moves, target) in [
+            (true, "A.md"),
+            (true, path!("ignored/A.md")),
+            (false, "A.md"),
+        ] {
             let fs = FakeFs::new(cx.executor());
             fs.insert_tree(
                 path!("/house"),
-                serde_json::json!({"notes":{"A.md":"Before."}}),
+                serde_json::json!({"notes": {
+                    "A.md": "Before.", ".git": {}, ".gitignore": "ignored\n",
+                    "ignored": {"A.md": "Before."}
+                }}),
             )
             .await;
             fs.insert_symlink(path!("/door"), path!("/house").into())
                 .await;
-            fs.insert_symlink(path!("/house/notes/link.md"), "A.md".into())
+            fs.insert_symlink(path!("/house/notes/link.md"), target.into())
                 .await;
             cx.update(|cx| {
                 let settings = SettingsStore::test(cx);
@@ -347,7 +354,7 @@ mod tests {
                 cx.run_until_parked();
                 cx.executor()
                     .advance_clock(worktree::ROOT_PATH_CHECK_INTERVAL);
-                path!("/moved/A.md")
+                Path::new(path!("/moved")).join(target)
             } else {
                 project
                     .update(cx, |p, cx| {
@@ -359,12 +366,12 @@ mod tests {
                     })
                     .await
                     .unwrap();
-                path!("/house/notes/B.md")
+                PathBuf::from(path!("/house/notes/B.md"))
             };
             cx.run_until_parked();
             page.update(cx, |page, cx| page.set_text("After.", cx));
             let saved = project.update(cx, |p, cx| p.save_buffer(page, cx)).await;
-            if saved.is_err() || fs.load(Path::new(destination)).await.unwrap() != "After." {
+            if saved.is_err() || fs.load(&destination).await.unwrap() != "After." {
                 failures.push((destination, saved));
             }
         }

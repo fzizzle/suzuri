@@ -128,9 +128,9 @@ pub(super) fn look_at_opened(note: PathBuf, page: &Entity<Buffer>, cx: &App) {
             Ok(kept) => cx.update(|cx| {
                 // A sync may have replaced the file. Only now is its new number recorded.
                 if let Some(page) = opened.upgrade()
-                    && let Some(file) = page.read(cx).file().and_then(|file| file.as_local())
+                    && let Some(name) = page.read(cx).file_read(cx)
                 {
-                    KeptVersions::observe(&page, file.abs_path(cx), cx);
+                    KeptVersions::observe(&page, name, cx);
                 }
                 tell_all(kept, cx);
             }),
