@@ -75,6 +75,7 @@ s = F
 $$
 ";
 
+const TABLE: &str = "Top.\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n\nEnd.";
 const LINK: &str = "mdlp-callout-title-[First long label](other.md) and text";
 const CELL: &str = "mdlp-cell-0-0";
 const TICK: &str = "mdlp-property-field-0";
@@ -178,9 +179,64 @@ async fn steps_on_the_stand(cx: &mut TestAppContext) {
     .await;
 }
 
+#[gpui::test]
+async fn selecting_a_row_or_column(cx: &mut TestAppContext) {
+    check(
+        &[
+            (Write, "mdlp-row-handle-0"),
+            (Write, "mdlp-column-handle-0"),
+        ],
+        cx,
+    )
+    .await;
+}
+
+#[gpui::test]
+async fn changes_in_a_table(cx: &mut TestAppContext) {
+    check(
+        &[
+            (Write, "mdlp-add-row"),
+            (Write, "mdlp-add-column"),
+            (Write, "delete row"),
+            (Write, "delete column"),
+            (Write, "mdlp-cell-0-1"),
+        ],
+        cx,
+    )
+    .await;
+}
+
+#[gpui::test]
+async fn new_property_and_source_buttons(cx: &mut TestAppContext) {
+    check(
+        &[
+            (Write, "mdlp-add-property"),
+            (Write, "mdlp-frontmatter-source"),
+            (Write, "mdlp-table-source"),
+            (Write, "mdlp-property-list"),
+        ],
+        cx,
+    )
+    .await;
+}
+
 async fn brought_to((tool, place): Row, folder: &str, cx: &mut TestAppContext) -> Desk {
     let note = match (tool, place) {
-        (_, TICK) => "---\ndone: false\n---\n\nEnd.",
+        (
+            _,
+            "mdlp-row-handle-0"
+            | "mdlp-column-handle-0"
+            | "mdlp-add-row"
+            | "mdlp-add-column"
+            | "mdlp-table-source"
+            | "delete row"
+            | "delete column",
+        ) => TABLE,
+        (_, "mdlp-cell-0-1") => "Top.\n\n| a | b |\n| --- | --- |\n| 1 |\n| 3 | 4 |\n\nEnd.",
+        (_, "mdlp-property-list") => "---\ntags: [first, second]\n---\n\nEnd.",
+        (_, "mdlp-add-property" | "mdlp-frontmatter-source" | TICK) => {
+            "---\ndone: false\n---\n\nEnd."
+        }
         (_, CELL) => {
             "Top.\n\n| a | b |\n| --- | --- |\n| [First long label](other.md) | 2 |\n\nEnd."
         }
@@ -220,6 +276,8 @@ async fn brought_to((tool, place): Row, folder: &str, cx: &mut TestAppContext) -
     // end an exam only changes those words.
     let before = match place {
         "stand-back" => Some("stand-on"),
+        "delete row" => Some("mdlp-row-handle-0"),
+        "delete column" => Some("mdlp-column-handle-0"),
         "exam-close" => Some("exam-close"),
         _ => None,
     };
@@ -251,6 +309,13 @@ fn middle_of(place: &'static str, desk: &mut Desk) -> Point<Pixels> {
             });
             drawn.words(start..end)[0].bounds.center()
         }),
+        "delete row" | "delete column" => {
+            desk.cx.debug_bounds("mdlp-unit-delete").unwrap().center()
+        }
+        "mdlp-frontmatter-source" => {
+            let b = desk.cx.debug_bounds(place).expect(place);
+            point(b.left() + px(6.), b.center().y)
+        }
         TICK | CELL | LINK => {
             let bounds = desk.cx.debug_bounds(place).expect(place);
             let x = if place == TICK {
@@ -295,6 +360,14 @@ fn outcome(desk: &mut Desk, (tool, place): Row) -> String {
                 .debug_bounds("mdlp-callout-Folded")
                 .map(|b| b.size.height)
         ),
+        (_, "mdlp-row-handle-0" | "mdlp-column-handle-0") => desk
+            .cx
+            .debug_bounds("mdlp-unit-delete")
+            .is_some()
+            .to_string(),
+        (_, "mdlp-frontmatter-source" | "mdlp-property-list" | "mdlp-table-source") => {
+            desk.cx.debug_bounds(place).is_some().to_string()
+        }
         (_, "https://example.com") => desk.cx.opened_url().unwrap_or_default(),
         (_, "s = F") => desk.editor.read_with(&desk.cx, |editor, cx| {
             chosen_row(editor)
@@ -361,7 +434,12 @@ async fn check(rows: &[Row], cx: &mut TestAppContext) {
                     (0., 0., Middle),
                     (4., 0., Left),
                 ] {
-                    let delta = point(px(x), px(y));
+                    // Stay on the narrow row handle by going along it.
+                    let delta = if row.1 == "mdlp-row-handle-0" {
+                        point(px(y), px(x))
+                    } else {
+                        point(px(x), px(y))
+                    };
                     let from = at - point(delta.x / 2., delta.y / 2.);
                     let to = from + delta;
                     desk.cx.simulate_mouse_down(from, Left, none);
@@ -374,7 +452,8 @@ async fn check(rows: &[Row], cx: &mut TestAppContext) {
                     assert_eq!(
                         &outcome(&mut desk, row),
                         expected,
-                        "{row:?} {x} {y} {button:?}"
+                        "{row:?} {from:?} to {to:?} {button:?}, now {:?}",
+                        desk.cx.debug_bounds(row.1)
                     );
                 }
             }

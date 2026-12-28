@@ -6,7 +6,7 @@ use crate::{
     column::TextRoom,
     field_source::{self, Asks, refusal},
     leave_formula_cursor,
-    let_go::ended_where_it_began,
+    let_go::{PageClick as _, ended_where_it_began},
     page, reading,
 };
 use editor::{Editor, display_map::RenderBlock};
@@ -538,7 +538,7 @@ pub(super) fn render_frontmatter_block(
         let reveal_source = {
             let weak = editor.clone();
             let reveal_range = range.clone();
-            move |window: &mut Window, cx: &mut App| {
+            move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
                 if reading::is_read(&weak, cx) {
                     return;
                 }
@@ -560,6 +560,7 @@ pub(super) fn render_frontmatter_block(
         // `</>` button in its right-hand rail.
         let source_button = div()
             .id("mdlp-frontmatter-source")
+            .debug_selector(|| "mdlp-frontmatter-source".into())
             .h(gpui::px(22.))
             .flex()
             .items_center()
@@ -575,13 +576,7 @@ pub(super) fn render_frontmatter_block(
                     .color(Color::Muted),
             )
             .tooltip(ui::Tooltip::text("Edit frontmatter source"))
-            .on_mouse_down(MouseButton::Left, {
-                let reveal_source = reveal_source.clone();
-                move |_, window, cx| {
-                    cx.stop_propagation();
-                    reveal_source(window, cx);
-                }
-            });
+            .on_page_click(reveal_source.clone());
 
         // Styled after Zed's own markdown preview, which renders frontmatter
         // as a bordered two-column table with a muted key column.
@@ -620,6 +615,7 @@ pub(super) fn render_frontmatter_block(
                 match &property.value {
                     FrontmatterValue::List(items) | FrontmatterValue::Mapping(items) => h_flex()
                         .id(("mdlp-property-list", index))
+                        .debug_selector(|| "mdlp-property-list".into())
                         .flex_wrap()
                         .gap_1()
                         .cursor_pointer()
@@ -637,13 +633,7 @@ pub(super) fn render_frontmatter_block(
                                 "Edit in source"
                             },
                         ))
-                        .on_mouse_down(MouseButton::Left, {
-                            let reveal_source = reveal_source.clone();
-                            move |_, window, cx| {
-                                cx.stop_propagation();
-                                reveal_source(window, cx);
-                            }
-                        })
+                        .on_page_click(reveal_source.clone())
                         .into_any_element(),
                     FrontmatterValue::Scalar(text) if is_checkbox(text) => {
                         let checked = text == "true";
@@ -777,8 +767,7 @@ pub(super) fn render_frontmatter_block(
                             .color(Color::Muted),
                     )
                     .child("Add property")
-                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                        cx.stop_propagation();
+                    .on_page_click(move |_, window, cx| {
                         start_property_edit(weak.clone(), add_range.clone(), None, window, cx);
                     })
                     .into_any_element()

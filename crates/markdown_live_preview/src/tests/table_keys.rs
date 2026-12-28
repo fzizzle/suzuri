@@ -20,6 +20,32 @@ pub(super) fn click(vault: &mut Vault, selector: &'static str) {
     draw(vault);
 }
 
+#[gpui::test]
+async fn each_table_has_its_own_add_row_button(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    for index in 0..2 {
+        set_note(&mut vault, &format!("{NOTE}\n{NOTE}"));
+        let button = bounds(&mut vault, "mdlp-add-row");
+        let y = vault.editor.read_with(vault.cx, |editor, _| {
+            let addon = editor.addon::<LivePreviewAddon>().unwrap();
+            let id = addon.applied_blocks[index].block_id;
+            crate::page::drawn_table_row(vault.editor.entity_id(), addon, id, 2)
+                .unwrap()
+                .end
+        });
+        let at = point(button.center().x, y + button.size.height / 2.);
+        vault.cx.simulate_click(at, Modifiers::none());
+        draw(&mut vault);
+        type_text(&mut vault, "added");
+        let note = note_text(&mut vault);
+        let parts: Vec<_> = note.split("end").collect();
+        assert!(
+            parts[index].contains("added") && !parts[1 - index].contains("added"),
+            "{index} {at:?} {button:?}: {note}"
+        );
+    }
+}
+
 fn selected_unit(vault: &mut Vault) -> Option<TableUnit> {
     vault.editor.read_with(vault.cx, |editor, _| {
         Some(crate::keys::selected_unit(editor)?.unit)

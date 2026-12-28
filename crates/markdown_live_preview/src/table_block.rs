@@ -16,7 +16,7 @@ use crate::{
         InlineMathLayout, MathCache, MathEntry, MathKey, at_editor_font_size, math_source_fallback,
     },
     keys::{self, KeysAt},
-    let_go::is_a_click,
+    let_go::{PageClick as _, is_a_click},
     level_text,
     links::open_rendered_link,
     note_menu,
@@ -1231,8 +1231,7 @@ pub(super) fn render_table_block(
                             cx,
                         );
                     })
-                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                        cx.stop_propagation();
+                    .on_page_click(move |_, window, cx| {
                         if !editable {
                             let table = normalize_range.clone();
                             start_cell_edit(weak.clone(), table, None, window, cx);
@@ -1717,8 +1716,7 @@ pub(super) fn render_table_block(
                     .when_some(action, move |this, change| {
                         this.cursor_pointer()
                             .hover(|this| this.bg(colors.element_hover))
-                            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                                cx.stop_propagation();
+                            .on_page_click(move |_, window, cx| {
                                 weak.update(cx, |editor, cx| {
                                     crate::cells::delete_unit(
                                         editor,
@@ -1911,6 +1909,7 @@ pub(super) fn render_table_block(
                                     // Reveal the table's markdown source.
                                     div()
                                         .id("mdlp-table-source")
+                                        .debug_selector(|| "mdlp-table-source".into())
                                         .h(gpui::px(22.))
                                         .flex()
                                         .items_center()
@@ -1926,8 +1925,7 @@ pub(super) fn render_table_block(
                                                 .color(Color::Muted),
                                         )
                                         .tooltip(ui::Tooltip::text("Edit table source"))
-                                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                                            cx.stop_propagation();
+                                        .on_page_click(move |_, window, cx| {
                                             reveal_source_editor
                                                 .update(cx, |editor, cx| {
                                                     if let Some(addon) =
@@ -1971,10 +1969,7 @@ pub(super) fn render_table_block(
                                         .hover(|this| this.opacity(1.))
                                         .child("+")
                                         .tooltip(ui::Tooltip::text("Add column to the right"))
-                                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                                            cx.stop_propagation();
-                                            // Else the note takes the keys from the new cell.
-                                            window.prevent_default();
+                                        .on_page_click(move |_, window, cx| {
                                             add_and_edit(
                                                 &add_column_editor,
                                                 &add_column_range,
@@ -2004,10 +1999,7 @@ pub(super) fn render_table_block(
                         .hover(|this| this.opacity(1.))
                         .child("+")
                         .tooltip(ui::Tooltip::text("Add row below"))
-                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                            cx.stop_propagation();
-                            // Else the note takes the keys from the new cell.
-                            window.prevent_default();
+                        .on_page_click(move |_, window, cx| {
                             add_and_edit(
                                 &add_row_editor,
                                 &add_row_range,
@@ -2039,6 +2031,8 @@ pub(super) fn render_table_block(
         // At its left edge, so that the table takes its content width and the
         // add-row strip hugs the grid.
         column::with_even_room()
+            // Each table keeps the press on its own Add, Delete and Source buttons.
+            .id(block_cx.block_id)
             .items_start()
             .pl(table_left - handle_width)
             .w(block_cx.max_width)

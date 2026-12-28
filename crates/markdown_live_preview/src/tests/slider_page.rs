@@ -444,6 +444,20 @@ async fn test_a_double_click_goes_back_to_the_start(cx: &mut TestAppContext) {
     press(&mut vault, "right right");
     pass(&mut vault, 120);
     assert_eq!(place(&mut vault, 0), (4, 4.));
+    let position = diagram.origin + gpui::point(px(40.), px(40.));
+    vault.cx.simulate_event(MouseDownEvent {
+        position,
+        button: MouseButton::Left,
+        click_count: 2,
+        ..Default::default()
+    });
+    vault.cx.simulate_mouse_up(
+        position + gpui::point(px(5.), px(0.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    pass(&mut vault, 300);
+    assert_eq!(place(&mut vault, 0), (4, 4.));
     for y in [40., TRACK] {
         for click_count in [1, 2] {
             let position = diagram.origin + gpui::point(px(40.), px(y));
