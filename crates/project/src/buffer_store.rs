@@ -35,6 +35,7 @@ use worktree::{File, PathChange, ProjectEntryId, Worktree, WorktreeId, WorktreeS
 
 /// A set of open buffers.
 pub struct BufferStore {
+    pub(super) renaming: HashMap<BufferId, async_channel::Receiver<()>>,
     state: BufferStoreState,
     loading_buffers: HashMap<ProjectPath, Shared<Task<Result<Entity<Buffer>, Arc<anyhow::Error>>>>>,
     worktree_store: Entity<WorktreeStore>,
@@ -649,17 +650,13 @@ impl LocalBufferStore {
         let mut moves: HashMap<_, _> = moves.collect();
         let root_moved = previous.abs_path() != snapshot.abs_path();
         if root_moved {
-            for entry in snapshot.files(true, 0) {
-                // A link may be the only scanned name of a note in an ignored folder.
-                let from = suzuri_note::file_behind(previous, &entry.path);
-                if let Ok(rest) = from.strip_prefix(previous.abs_path()) {
-                    let to = snapshot
-                        .abs_path()
-                        .components()
-                        .chain(rest.components())
-                        .collect();
-                    moves.insert(from, (None, to, Some(entry.inode)));
-                }
+            for (from, (to, inode)) in suzuri_note::moved_files(
+                previous,
+                RelPath::empty(),
+                previous.abs_path(),
+                snapshot.abs_path(),
+            ) {
+                moves.insert(from, (None, to, Some(inode)));
             }
         }
         let mut following = Vec::new();
@@ -1114,6 +1111,7 @@ impl BufferStore {
             non_searchable_buffers: Default::default(),
             worktree_store,
             project_search: Default::default(),
+            renaming: Default::default(),
         }
     }
 
@@ -1142,6 +1140,7 @@ impl BufferStore {
             non_searchable_buffers: Default::default(),
             worktree_store,
             project_search: Default::default(),
+            renaming: Default::default(),
         }
     }
 
@@ -1238,6 +1237,20 @@ impl BufferStore {
         buffer: Entity<Buffer>,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
+        // A rename can fail. Read the actual path once it has finished either way.
+        if let Some(wait) = self.renaming.get(&buffer.read(cx).remote_id())
+            && !wait.is_closed()
+        {
+            let wait = wait.clone();
+            let store = cx.entity();
+            let save = cx.spawn(async move |_, cx| {
+                wait.recv().await.ok();
+                store
+                    .update(cx, |store, cx| store.save_buffer(buffer, cx))
+                    .await
+            });
+            return suzuri_note::to_the_end(save, cx);
+        }
         match &mut self.state {
             BufferStoreState::Local(this) => this.save_buffer(buffer, cx),
             BufferStoreState::Remote(this) => this.save_remote_buffer(buffer, None, cx),
