@@ -596,6 +596,7 @@ fn select_table(desk: &mut Desk, cells: bool) {
     assert_eq!(desk.seen().clipboard.as_deref(), Some("3\t4"));
 }
 
+mod asked_later;
 mod commands;
 mod controls;
 mod escape;

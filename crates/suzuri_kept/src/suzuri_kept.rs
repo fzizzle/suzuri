@@ -274,6 +274,26 @@ impl KeptVersions {
         }
     }
 
+    /// The lasting name of the note that a page has read from the file `name`. A rename does not
+    /// change it, and another note that gets the old name has another one. `None` while nobody can
+    /// tell, as another note may just have taken the name. Ask again then, and do not guess.
+    pub fn home_of(page: EntityId, name: PathBuf, cx: &App) -> Task<Result<Option<String>>> {
+        let Some(this) = Self::global(cx).filter(|_| is_note(&name)) else {
+            return Task::ready(Ok(Some(first_home(&name))));
+        };
+        let this = this.read(cx);
+        let seen = this.pages.get(&page.as_u64()).cloned();
+        let (store, fs) = (this.store.clone(), this.fs.clone());
+        cx.background_spawn(async move {
+            let seen = futures::future::OptionFuture::from(seen).await.flatten();
+            let home = match seen {
+                Some(home) => Some(home),
+                None => store.owner(fs.as_ref(), &name).await?,
+            };
+            Ok(home.map(|home| home.folder))
+        })
+    }
+
     pub fn moved(moves: impl IntoIterator<Item = Move>, cx: &mut App) {
         if let Some(this) = Self::global(cx) {
             this.update(cx, |this, cx| this.follow(moves, cx));
@@ -392,6 +412,11 @@ impl KeptVersions {
         })
         .detach();
     }
+}
+
+/// The [home](KeptVersions::home_of) that a note gets under a name that no other note has had.
+pub fn first_home(name: &Path) -> String {
+    Home::first(name).folder
 }
 
 /// The note of which `path` is a second file. Sync programs make one when a note was changed on two

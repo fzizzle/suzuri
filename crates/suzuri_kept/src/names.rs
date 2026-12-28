@@ -247,6 +247,14 @@ impl Store {
         Ok(homes)
     }
 
+    /// Whose note this is, if the page could not tell when it opened. Nobody can tell while another
+    /// note may have taken the name. Opening it, or the rename, settles that.
+    pub(crate) async fn owner(&self, fs: &dyn Fs, note: &Path) -> Result<Option<Home>> {
+        let home = self.home(fs, note).await?;
+        let is_unsure = self.moving(note) || self.moved_away(fs, &home).await?;
+        Ok((!is_unsure).then_some(home))
+    }
+
     pub(crate) async fn known(&self, fs: &dyn Fs, home: &Home) -> bool {
         let mut known = fs.is_dir(&self.folder_of(home)).await;
         for kind in ["file", "asked", "own", UNREAD, QUESTIONS] {

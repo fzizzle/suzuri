@@ -1,11 +1,15 @@
+use std::path::Path;
+
+use anyhow::Result;
 use db::{
     AppDatabase, query,
-    sqlez::{domain::Domain, thread_safe_connection::ThreadSafeConnection},
+    sqlez::{connection::Connection, domain::Domain, thread_safe_connection::ThreadSafeConnection},
     sqlez_macros::sql,
 };
 use gpui::App;
+use suzuri_kept::first_home;
 
-use super::AskedLine;
+use super::{AskedLine, LineMark};
 
 /// A domain of its own, since a migration appended to one of Zed's would
 /// collide with Zed's next one.
@@ -13,18 +17,25 @@ pub(crate) struct SuzuriAskedLinesDb(ThreadSafeConnection);
 
 impl Domain for SuzuriAskedLinesDb {
     const NAME: &str = "SuzuriAskedLinesDb";
-    const MIGRATIONS: &[&str] = &[sql!(
-        CREATE TABLE IF NOT EXISTS suzuri_asked_lines(
-            id INTEGER PRIMARY KEY,
-            abs_path TEXT NOT NULL,
-            question TEXT NOT NULL,
-            line TEXT NOT NULL,
-            previous_line TEXT NOT NULL,
-            heading TEXT NOT NULL,
-            row INTEGER NOT NULL,
-            due_at INTEGER NOT NULL
-        ) STRICT;
-    )];
+    // A step may only add a table or a column, or an older version refuses the whole database.
+    const MIGRATIONS: &[&str] = &[
+        sql!(
+            CREATE TABLE IF NOT EXISTS suzuri_asked_lines(
+                id INTEGER PRIMARY KEY,
+                abs_path TEXT NOT NULL,
+                question TEXT NOT NULL,
+                line TEXT NOT NULL,
+                previous_line TEXT NOT NULL,
+                heading TEXT NOT NULL,
+                row INTEGER NOT NULL,
+                due_at INTEGER NOT NULL
+            ) STRICT;
+        ),
+        sql!(
+            ALTER TABLE suzuri_asked_lines ADD COLUMN home TEXT;
+            ALTER TABLE suzuri_asked_lines ADD COLUMN unsaved TEXT;
+        ),
+    ];
 }
 
 db::static_connection!(SuzuriAskedLinesDb, []);
@@ -36,62 +47,110 @@ impl SuzuriAskedLinesDb {
             .map(|database| Self(database.0.clone()))
     }
 
-    /// The questions about a note, the one that is due first at the front.
-    pub(crate) fn asked_lines(&self, abs_path: String) -> anyhow::Result<Vec<AskedLine>> {
-        let rows = self.rows(abs_path)?;
-        Ok(rows
-            .into_iter()
-            .map(
-                |(id, question, line, before, heading, row, due_at)| AskedLine {
-                    id,
-                    question,
-                    line,
-                    before,
-                    heading,
-                    row,
-                    due_at,
-                },
-            )
-            .collect())
-    }
-
     query! {
-        fn rows(abs_path: String) -> Result<Vec<(i64, String, String, String, String, u32, i64)>> {
-            SELECT id, question, line, previous_line, heading, row, due_at
-            FROM suzuri_asked_lines
-            WHERE abs_path = ?
-            ORDER BY due_at, id
-        }
-    }
-
-    // Replaces the question `id`, or adds one when that is `None`.
-    query! {
-        pub(crate) async fn save(
-            id: Option<i64>,
-            abs_path: String,
-            question: String,
-            line: String,
-            before: String,
-            heading: String,
-            row: u32,
-            due_at: i64
-        ) -> Result<()> {
-            INSERT OR REPLACE INTO suzuri_asked_lines(
-                id, abs_path, question, line, previous_line, heading, row, due_at
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        }
-    }
-
-    query! {
-        pub(crate) async fn postpone(due_at: i64, id: i64) -> Result<()> {
+        pub(crate) async fn postpone(due_at: i64, id: Option<i64>) -> Result<()> {
             UPDATE suzuri_asked_lines SET due_at = ? WHERE id = ?
         }
     }
+}
 
-    query! {
-        pub(crate) async fn delete(id: i64) -> Result<()> {
-            DELETE FROM suzuri_asked_lines WHERE id = ?
-        }
+type Mark = (String, String, String, u32);
+
+/// What there is about the lines of the note with this home, the one that is due first at the
+/// front. An older version wrote down no home. Its rows belong to the home that was made from their
+/// path, and never to another note that has the name since.
+pub(crate) fn asked_lines(database: &Connection, home: &str) -> Result<Vec<AskedLine>> {
+    type Row = ((i64, String, Option<String>, i64), Mark, Option<String>);
+    let mut rows = database.select_bound::<&str, Row>(
+        "SELECT id, question, unsaved, due_at, line, previous_line, heading, row,
+            CASE WHEN home IS NULL THEN abs_path END
+        FROM suzuri_asked_lines WHERE home = ? OR home IS NULL ORDER BY due_at, id",
+    )?(home)?;
+    rows.retain(|(.., path)| {
+        let path = path.as_deref().map(Path::new);
+        path.is_none_or(|path| first_home(path) == home)
+    });
+    let rows = rows.into_iter();
+    let asked = rows.map(|((id, question, unsaved, due_at), mark, _)| AskedLine {
+        id: Some(id),
+        question,
+        unsaved,
+        due_at,
+        mark: LineMark {
+            line: mark.0,
+            before: mark.1,
+            heading: mark.2,
+            row: mark.3,
+        },
+    });
+    Ok(asked.collect())
+}
+
+/// Gives the row the text of `asked`, and says which it is. One with no words left goes.
+pub(crate) fn put(
+    database: &Connection,
+    home: &str,
+    abs_path: &str,
+    asked: &AskedLine,
+) -> Result<Option<i64>> {
+    if asked.question.is_empty() && asked.unsaved.is_none() {
+        database.exec_bound("DELETE FROM suzuri_asked_lines WHERE id = ?")?(asked.id)?;
+        return Ok(None);
+    }
+    let mark = &asked.mark;
+    database.select_row_bound(
+        "INSERT OR REPLACE INTO suzuri_asked_lines(id, home, abs_path, question, unsaved, due_at,
+            line, previous_line, heading, row)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+    )?((
+        (asked.id, home, abs_path),
+        (&*asked.question, asked.unsaved.as_deref(), asked.due_at),
+        (&*mark.line, &*mark.before, &*mark.heading, mark.row),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ask_again::NEVER;
+
+    /// Somebody can go back to a version that knows neither homes nor unsaved words, and then come
+    /// here again.
+    #[gpui::test]
+    async fn an_older_version_can_use_the_questions_again(_cx: &mut gpui::TestAppContext) {
+        let database = db::open_test_db::<SuzuriAskedLinesDb>("questions-of-two-versions").await;
+        let going_back = database.write(|connection| {
+            let path = "/notes/note.md";
+            let unsaved = AskedLine {
+                unsaved: Some("Why is".into()),
+                due_at: NEVER,
+                ..Default::default()
+            };
+            put(connection, "another", path, &unsaved)?;
+            let steps = &SuzuriAskedLinesDb::MIGRATIONS[..1];
+            connection.migrate(SuzuriAskedLinesDb::NAME, steps, &mut |_, _, _| false)?;
+            let year_9000 = 221_845_392_000_i64;
+            let due = "SELECT id FROM suzuri_asked_lines WHERE abs_path = ? AND due_at < ?";
+            let due = connection.select_bound::<(&str, i64), i64>(due)?((path, year_9000))?;
+            assert!(due.is_empty(), "words that nobody saved");
+            connection.exec_bound(
+                "INSERT INTO suzuri_asked_lines
+                (abs_path, question, line, previous_line, heading, row, due_at)
+                VALUES (?, 'Why?', 'After it.', '', '', 2, 5)",
+            )?(path)?;
+
+            let steps = SuzuriAskedLinesDb::MIGRATIONS;
+            connection.migrate(SuzuriAskedLinesDb::NAME, steps, &mut |_, _, _| false)?;
+            let words = |home: &str| {
+                let asked = asked_lines(connection, home)?.into_iter();
+                let words = asked.map(|asked| (asked.question, asked.unsaved));
+                anyhow::Ok(words.collect::<Vec<_>>())
+            };
+            let first = first_home(Path::new(path));
+            assert_eq!(words(&first)?, [("Why?".into(), None)]);
+            assert_eq!(words("another")?, [("".into(), unsaved.unsaved)]);
+            anyhow::Ok(())
+        });
+        going_back.await.unwrap();
     }
 }
