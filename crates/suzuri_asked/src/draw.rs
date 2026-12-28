@@ -228,7 +228,8 @@ impl NoteAsked {
             // The window became narrower or wider under it.
             let note = cx.weak_entity();
             window.defer(cx, move |window, cx| {
-                note.update(cx, |note, cx| note.hold_page(window, cx)).ok();
+                note.update(cx, |note, cx| note.hold_page_anew(window, cx))
+                    .ok();
             });
         }
         let colors = cx.theme().colors();

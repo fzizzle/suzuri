@@ -601,7 +601,7 @@ async fn space_shows_the_place_and_escape_goes_back_one_by_one(cx: &mut TestAppC
 async fn in_a_narrow_window_the_question_stands_at_the_foot(cx: &mut TestAppContext) {
     // The window may become narrow only when the question is open.
     for width in [640., 1440.] {
-        for ends_with in ["escape", "click"] {
+        for ends_with in ["escape", "click", "palette"] {
             let mut cx = cx.new_app();
             let mut desk = Desk::open(&mut cx, NOTE).await;
             desk.cx.simulate_resize(size(px(width), px(420.)));
@@ -609,7 +609,13 @@ async fn in_a_narrow_window_the_question_stands_at_the_foot(cx: &mut TestAppCont
             let before = desk.scrolled();
             let formula = desk.formula();
             desk.point_at(formula.center());
-            desk.keys("? enter");
+            if ends_with == "palette" {
+                // One that is typed is put aside, and not closed.
+                desk.keys("?");
+                desk.write("Q");
+            } else {
+                desk.keys("? enter");
+            }
             desk.cx.simulate_resize(size(px(640.), px(420.)));
             desk.draw();
             let foot = desk.cx.debug_bounds("asked").expect("the question");
@@ -618,16 +624,25 @@ async fn in_a_narrow_window_the_question_stands_at_the_foot(cx: &mut TestAppCont
             assert!(formula.bottom() <= foot.top(), "{width}: {formula:?}");
             let made_room = desk.scrolled();
             assert!(made_room > before);
-            let stays = if ends_with == "escape" {
-                desk.keys("escape");
-                before
-            } else {
-                desk.click(point(px(300.), px(90.)));
-                made_room
+            let stays = match ends_with {
+                "escape" => {
+                    desk.keys("escape");
+                    before
+                }
+                "click" => {
+                    desk.click(point(px(300.), px(90.)));
+                    made_room
+                }
+                _ => {
+                    desk.cx
+                        .dispatch_action(zed_actions::command_palette::Toggle);
+                    desk.draw();
+                    made_room
+                }
             };
             desk.wait(Duration::from_secs(1));
             assert!(!desk.is_asking());
-            // What is closed has no more say in where the page is.
+            // What is closed or put aside has no more say in where the page is.
             for height in [420., 305., 420.] {
                 desk.cx.simulate_resize(size(px(640.), px(height)));
                 desk.draw();
@@ -641,7 +656,8 @@ async fn in_a_narrow_window_the_question_stands_at_the_foot(cx: &mut TestAppCont
 async fn who_scrolls_away_from_the_place_that_says_it_stays_there(cx: &mut TestAppContext) {
     let far = "Turn it a little more.\n\n".repeat(60);
     let note = NOTE.replace("## Step 1", &format!("{far}## Step 1"));
-    for width in [640., 1440.] {
+    // The width when it is asked, and when the reader comes back.
+    for (width, later) in [(640., 640.), (1440., 1440.), (640., 1440.), (1440., 640.)] {
         for back_with in ["space", "escape"] {
             let mut cx = cx.new_app();
             let mut desk = Desk::open(&mut cx, &note).await;
@@ -670,14 +686,26 @@ async fn who_scrolls_away_from_the_place_that_says_it_stays_there(cx: &mut TestA
             desk.wait(Duration::from_secs(1));
             let went_to = desk.scrolled();
             assert!(went_to > 5.);
+            desk.cx.simulate_resize(size(px(later), px(540.)));
+            desk.draw();
+            desk.draw();
+            assert_eq!(desk.scrolled(), went_to, "{width} to {later}, {back_with}");
             if back_with == "escape" {
                 desk.keys("escape");
             } else {
                 desk.space(false);
             }
-            assert_eq!(desk.scrolled(), went_to, "{width}, {back_with}");
+            assert_eq!(
+                desk.scrolled(),
+                went_to,
+                "{width} to {later}, {back_with}, back"
+            );
             desk.keys("escape");
-            assert_eq!(desk.scrolled(), went_to, "{width}, {back_with}, at the end");
+            assert_eq!(
+                desk.scrolled(),
+                went_to,
+                "{width} to {later}, {back_with}, closed"
+            );
         }
     }
 }

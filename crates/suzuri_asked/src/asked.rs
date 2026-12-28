@@ -865,7 +865,7 @@ impl NoteAsked {
 
     /// At the foot of a narrow page the question must not cover its own line. The place that says
     /// it is on the page for as long as the reader looks at it.
-    pub(crate) fn hold_page(&self, window: &Window, cx: &mut Context<Self>) {
+    fn hold_page(&self, window: &Window, cx: &mut Context<Self>) {
         const LINES: f64 = 7.;
         let (Some(editor), Some(question)) = (self.editor.upgrade(), &self.question) else {
             return;
@@ -902,6 +902,16 @@ impl NoteAsked {
                 Some(y)
             });
         });
+    }
+
+    /// The question went to the foot or away from it. Whoever scrolled on from the place that says
+    /// it stays there.
+    pub(crate) fn hold_page_anew(&self, window: &Window, cx: &mut Context<Self>) {
+        let question = self.question.as_ref();
+        let is_visiting = question.is_some_and(|question| question.visit.is_some());
+        if self.show_no_longer(cx) || !is_visiting {
+            self.hold_page(window, cx);
+        }
     }
 
     /// Tab. Whoever stays at a sign gets its answer as after Enter.
@@ -1643,12 +1653,13 @@ impl NoteAsked {
         let now = cx.background_executor().now();
         self.watching.clear();
         self.asking = None;
-        let Some(mut question) = self.question.take() else {
-            return;
-        };
+        // Also for a question that is only put aside.
         if let Some(editor) = self.editor.upgrade() {
             editor.update(cx, |editor, _| editor.stay_after::<Self>());
         }
+        let Some(mut question) = self.question.take() else {
+            return;
+        };
         let lasts = lasting(GO, cx);
         question.show.go(0., now, lasts, now);
         question.dim.go(0., now, lasts, now);
