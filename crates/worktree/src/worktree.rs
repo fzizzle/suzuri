@@ -278,6 +278,7 @@ pub struct LocalSnapshot {
     /// to their relative paths within the worktree, used to translate FSEvents
     /// canonical-path events back to worktree-relative paths.
     external_canonical_to_relative: BTreeMap<Arc<Path>, Arc<RelPath>>,
+    remembered_ids: Arc<HashSet<ProjectEntryId>>, // SUZURI
 }
 
 struct BackgroundScannerState {
@@ -331,6 +332,15 @@ impl RemovedEntries {
             (entry.inode, entry.mtime) = (inode, Some(mtime));
         }
         self.current.insert(&entry);
+    }
+
+    // SUZURI
+    fn ids(&self) -> HashSet<ProjectEntryId> {
+        [&self.current, &self.previous]
+            .into_iter()
+            .flat_map(|g| g.by_inode.values().chain(g.by_path.values()))
+            .map(|entry| entry.id)
+            .collect()
     }
 
     fn take_by_path(&mut self, path: &RelPath, inode: u64) -> Option<Entry> {
@@ -555,6 +565,7 @@ impl Worktree {
                 repo_exclude_by_work_dir_abs_path: Default::default(),
                 git_repositories: Default::default(),
                 external_canonical_to_relative: Default::default(),
+                remembered_ids: Default::default(), // SUZURI
                 snapshot: Snapshot::new(
                     worktree_id,
                     abs_path
@@ -1981,6 +1992,11 @@ impl LocalWorktree {
 
         // SUZURI: begin. What follows was part of this function.
         self.write_with(path, write, cx)
+    }
+
+    /// The file with this id is gone, but the list still knows it if it turns up at another path.
+    pub fn remembers(&self, id: ProjectEntryId) -> bool {
+        self.snapshot.remembered_ids.contains(&id)
     }
 
     /// For a `write` that puts another file at `path`: tell it at once which one that is.
@@ -5655,7 +5671,8 @@ impl BackgroundScanner {
 
         let merged_event_roots = merge_event_roots(&state.changed_paths, event_roots);
 
-        let new_snapshot = state.snapshot.clone();
+        let mut new_snapshot = state.snapshot.clone();
+        new_snapshot.remembered_ids = Arc::new(state.removed_entries.ids()); // SUZURI
         let old_snapshot = mem::replace(&mut state.prev_snapshot, new_snapshot.snapshot.clone());
         let changes = build_diff(
             self.phase,

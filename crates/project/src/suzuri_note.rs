@@ -362,15 +362,14 @@ mod tests {
         }
     }
 
-    /// At whatever step of the save another program renames its folder, the page goes along, and
-    /// nothing of it comes back as a version. In the named tries it goes along before the save has
-    /// ended, which must not give it its old name back, or the new name comes in three reports, or
-    /// the folder is renamed while the list looks at the note.
-    ///
-    /// The named tries are those that meet these moments. They hold for the steps a save takes now.
-    /// If a save gets more or fewer, look for new ones among 4,000, with each mend switched off.
-    #[gpui::test(iterations = 200, seeds(452, 1686, 2732, 3440, 3980, 625, 1958, 3673))]
-    async fn save_while_the_folder_is_renamed(cx: &mut gpui::TestAppContext, mut rng: StdRng) {
+    type OpenNote = (
+        Arc<FakeFs>,
+        Arc<suzuri_kept::Store>,
+        Entity<crate::Project>,
+        Entity<Buffer>,
+    );
+
+    async fn open_a_note(cx: &mut gpui::TestAppContext) -> OpenNote {
         let fs = FakeFs::new(cx.executor());
         let root = Path::new(path!("/notes"));
         let notes = serde_json::json!({"week 1": {"A.md": "Before."}});
@@ -382,39 +381,122 @@ mod tests {
             KeptVersions::store(cx).unwrap().0
         });
         let project = crate::Project::test(fs.clone(), [root], cx).await;
-        let (old, new) = (root.join("week 1"), root.join("week 2"));
         let page = project
-            .update(cx, |p, cx| p.open_local_buffer(old.join("A.md"), cx))
+            .update(cx, |p, cx| {
+                p.open_local_buffer(root.join("week 1/A.md"), cx)
+            })
             .await
             .unwrap();
         cx.run_until_parked();
-
         page.update(cx, |page, cx| page.set_text("After.", cx));
-        let saved = project.update(cx, |p, cx| p.save_buffer(page.clone(), cx));
-        let steps = rng.random_range(0..40);
-        let renamed = async {
-            for _ in 0..steps {
-                cx.executor().simulate_random_delay().await;
-            }
-            fs.rename(&old, &new, Default::default()).await.unwrap();
-        };
-        // Before the text is in the file, the save fails, and the page keeps it.
-        let (saved, ()) = futures::join!(saved, renamed);
+        (fs, store, project, page)
+    }
+
+    /// The folder of the note is "week 2" now. The page went along, and nothing came back.
+    async fn assert_it_went_along(note: OpenNote, row: &str, cx: &mut gpui::TestAppContext) {
+        let (fs, store, project, page) = note;
         cx.executor()
             .advance_clock(std::time::Duration::from_secs(2));
         cx.run_until_parked();
-        let row = format!("{steps} steps, {saved:?}");
         let name = page.read_with(cx, |page, cx| page.file().unwrap().full_path(cx));
         assert!(name.ends_with("week 2/A.md"), "{row}: {name:?}");
 
         page.update(cx, |page, cx| page.set_text("Later.", cx));
         let saved = project.update(cx, |p, cx| p.save_buffer(page, cx)).await;
         assert!(saved.is_ok(), "{row}: {saved:?}");
-        let note = new.join("A.md");
-        assert_eq!(fs.load(&note).await.unwrap(), "Later.", "{row}");
-        assert!(!fs.is_dir(&old).await, "{row}");
-        let kept = store.versions(fs.as_ref(), &note).await.unwrap();
+        let note = Path::new(path!("/notes/week 2/A.md"));
+        assert_eq!(fs.load(note).await.unwrap(), "Later.", "{row}");
+        assert!(!fs.is_dir(Path::new(path!("/notes/week 1"))).await, "{row}");
+        let kept = store.versions(fs.as_ref(), note).await.unwrap();
         assert!(kept.is_empty(), "{row}: {} versions", kept.len());
+    }
+
+    /// At whatever step of the save another program renames its folder, the page goes along, and
+    /// nothing of it comes back as a version.
+    #[gpui::test(iterations = 200)]
+    async fn save_while_the_folder_is_renamed(cx: &mut gpui::TestAppContext, mut rng: StdRng) {
+        let note = open_a_note(cx).await;
+        let (fs, _, project, page) = note.clone();
+        let saved = project.update(cx, |p, cx| p.save_buffer(page, cx));
+        let steps = rng.random_range(0..40);
+        let renamed = async {
+            for _ in 0..steps {
+                cx.executor().simulate_random_delay().await;
+            }
+            let (old, new) = (path!("/notes/week 1"), path!("/notes/week 2"));
+            fs.rename(old.as_ref(), new.as_ref(), Default::default())
+                .await
+                .unwrap();
+        };
+        // Before the text is in the file, the save fails, and the page keeps it.
+        let (saved, ()) = futures::join!(saved, renamed);
+        assert_it_went_along(note, &format!("{steps} steps, {saved:?}"), cx).await;
+    }
+
+    /// The folder is renamed after so many `looks` at a name, counted from the moment the text is in
+    /// the file. With `later`, the list hears of the new name so many steps after it lost the old
+    /// one. False if the save was over by then.
+    async fn rename_at(looks: usize, later: Option<usize>, cx: &mut gpui::TestAppContext) -> bool {
+        use util::rel_path::rel_path;
+
+        let note = open_a_note(cx).await;
+        let (fs, _, project, page) = note.clone();
+        let tree = project.read_with(cx, |p, cx| p.worktrees(cx).next().unwrap());
+        let is_saving = |cx: &gpui::TestAppContext| page.read_with(cx, |page, _| page.is_dirty());
+        fs.pause_events();
+        let saved = project.update(cx, |p, cx| p.save_buffer(page.clone(), cx));
+        while fs.read_file_sync(path!("/notes/week 1/A.md")).unwrap() != b"After." {
+            assert!(cx.dispatcher.tick(false));
+        }
+        let before = fs.metadata_call_count();
+        while fs.metadata_call_count() < before + looks {
+            if !is_saving(cx) || !cx.dispatcher.tick(false) {
+                return false;
+            }
+        }
+        // Nothing else runs until the folder has its new name.
+        let (old, new) = (path!("/notes/week 1"), path!("/notes/week 2"));
+        let mut renamed = fs.rename(old.as_ref(), new.as_ref(), Default::default());
+        while futures::poll!(&mut renamed).is_pending() {}
+
+        if let Some(steps) = later {
+            let (old, new) = (rel_path("week 1/A.md"), rel_path("week 2/A.md"));
+            while tree.read_with(cx, |tree, _| tree.entry_for_path(old).is_some()) {
+                assert!(cx.dispatcher.tick(false));
+            }
+            for _ in 0..steps {
+                while cx.dispatcher.tick(true) {}
+                cx.dispatcher.tick(false);
+            }
+            if !is_saving(cx) {
+                return false;
+            }
+            let _seen = tree.read_with(cx, |tree, _| {
+                let tree = tree.as_local().unwrap();
+                tree.refresh_entries_for_paths(vec![new.into()])
+            });
+            while cx.dispatcher.tick(true) {}
+        }
+        let row = format!("{looks} looks, {later:?} later, {:?}", saved.await);
+        fs.unpause_events_and_flush();
+        assert_it_went_along(note, &row, cx).await;
+        true
+    }
+
+    /// Two renames once cost the page its new name: one while the list looked at the saved file, and
+    /// one that the list heard of just before the save ended. Each point is tried until the save is
+    /// over, so it does not matter how many steps a save has.
+    #[gpui::test]
+    async fn save_while_the_list_hears_of_a_rename(cx: &mut gpui::TestAppContext) {
+        let (mut later, mut tries) = (0, 0);
+        while rename_at(0, Some(later), cx).await {
+            later += 1;
+        }
+        // The made-up disk stops inside about every second look, so each look has ten tries.
+        while rename_at(tries / 10, None, cx).await {
+            tries += 1;
+        }
+        assert!(later > 1 && tries > 10, "{later} and {tries}");
     }
 
     /// The new name of a renamed folder can come one report before what is in it. The page goes along

@@ -607,6 +607,8 @@ impl LocalBufferStore {
             Self::local_worktree_entries_changed(
                 this, &worktree, &previous, changes, &mut gone, cx,
             );
+            let tree = worktree.read(cx).as_local();
+            gone.retain(|id, _| tree.is_some_and(|tree| tree.remembers(*id)));
             previous = worktree.read(cx).snapshot();
         })
         .detach();
