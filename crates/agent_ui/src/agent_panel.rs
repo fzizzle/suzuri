@@ -14553,8 +14553,23 @@ mod tests {
 
     // SUZURI
     #[gpui::test]
-    async fn a_chat_about_a_note_is_filled_in_and_not_sent(cx: &mut TestAppContext) {
-        let (_workspace, panel, mut cx) = setup_workspace_panel(cx).await;
+    async fn a_chat_about_a_note_that_is_read_is_sent_only_by_the_reader(cx: &mut TestAppContext) {
+        let (workspace, panel, mut cx) =
+            setup_workspace_panel_after(markdown_live_preview::init, cx).await;
+        use markdown_live_preview::reading;
+        let markdown = language::markdown_lang();
+        let note = workspace.update_in(&mut cx, |workspace, window, cx| {
+            let project = workspace.project().clone();
+            project.read(cx).languages().add(markdown.clone());
+            let text =
+                cx.new(|cx| language::Buffer::local("A note", cx).with_language(markdown, cx));
+            let note = cx.new(|cx| Editor::for_buffer(text, Some(project), window, cx));
+            workspace.add_item_to_active_pane(Box::new(note.clone()), None, true, window, cx);
+            note
+        });
+        cx.run_until_parked();
+        note.update_in(&mut cx, reading::read);
+        cx.run_until_parked();
         let claude = Agent::Custom {
             id: agent_servers::CLAUDE_AGENT_ID.into(),
         };
@@ -14595,6 +14610,24 @@ mod tests {
         let text = editor.read_with(&cx, |editor, cx| editor.text(cx));
         assert_eq!(text, format!("{filled_in}Why?"));
         thread.read_with(&cx, |thread, _| assert!(thread.entries().is_empty()));
+        view.update_in(&mut cx, |view, window, cx| view.send(window, cx));
+        cx.run_until_parked();
+        let sent = thread.read_with(&cx, |thread, _| thread.entries().len());
+        assert!(sent > 0, "the reader's Enter sends it");
+
+        // The same field after its first message, and after the key for reading in it.
+        for (words, note_is_read) in [("And", false), ("AndAnd", true)] {
+            cx.dispatch_action(reading::ToggleReadingMode);
+            cx.run_until_parked();
+            let is_read = note.read_with(&cx, |note, _| reading::is_reading(note));
+            assert_eq!(is_read, note_is_read, "the key is for the note");
+            cx.simulate_input("And");
+            let text = editor.read_with(&cx, |editor, cx| editor.text(cx));
+            assert_eq!(text, words);
+        }
+        view.update_in(&mut cx, |view, window, cx| view.send(window, cx));
+        cx.run_until_parked();
+        thread.read_with(&cx, |thread, _| assert!(thread.entries().len() > sent));
     }
 
     /// A panel in a profile whose list of agents comes when the test sends it.

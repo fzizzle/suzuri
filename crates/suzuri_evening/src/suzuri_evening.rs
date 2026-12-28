@@ -491,7 +491,7 @@ impl ModalView for Evening {
                 && !self.words.is_empty()
                 && let Some(line) = self.paper.line()
             {
-                morning::rest(note, &line, window, cx);
+                morning::rest(note, line.range.start, window, cx);
                 return;
             }
             if !is_said {

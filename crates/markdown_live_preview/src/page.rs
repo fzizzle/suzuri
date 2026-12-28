@@ -1121,12 +1121,18 @@ impl<'a> Page<'a> {
             .map_or(&[], |markers| &markers.blocks)
     }
 
-    /// The innermost block that holds all of `range`.
+    /// The block that holds all of `range`, or the smaller of two that meet where it is empty. The
+    /// blocks are in the order of the note and none lies in another, so only the last two that
+    /// start before it can: no walk over all of them.
     fn block_around(&self, range: &Range<usize>) -> Option<(&'a BlockMarker, Range<usize>)> {
-        self.markers()
+        let markers = self.markers();
+        let end = markers.partition_point(|marker| {
+            marker.range.start.to_offset(&self.snapshot).0 <= range.start
+        });
+        markers[end.saturating_sub(2)..end]
             .iter()
             .map(|marker| (marker, self.offsets(&marker.range)))
-            .filter(|(_, block)| block.start <= range.start && range.end <= block.end)
+            .filter(|(_, block)| range.end <= block.end)
             .min_by_key(|(_, block)| block.len())
     }
 

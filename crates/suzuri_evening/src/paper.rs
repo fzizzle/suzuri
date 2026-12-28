@@ -766,20 +766,18 @@ pub(super) fn paint_band(place: Placement, opacity: f32, window: &mut Window) {
         return;
     }
     let (top, bottom, right) = match place.step {
-        // All of the step stays clear, and what is dimmed begins with what is next.
+        // Words that fit beside a step, or between it and what is next, cover nothing.
+        Some(_) if !place.is_over_the_page => return,
+        // Behind all of the words, also where the page ends right below the step. All of the step
+        // stays clear.
         Some(step) => {
             let top = place.lit.bottom();
             let next = step.next_top.unwrap_or(top);
-            if place.is_over_the_page {
-                // Behind all of the words, also where the page ends right below the step.
-                (
-                    top.min(place.field.top()),
-                    next.max(place.foot()),
-                    place.column_right,
-                )
-            } else {
-                (top, next, place.column_right)
-            }
+            (
+                top.min(place.field.top()),
+                next.max(place.foot()),
+                place.column_right,
+            )
         }
         None => (place.line.bottom(), place.foot(), place.field.right()),
     };
