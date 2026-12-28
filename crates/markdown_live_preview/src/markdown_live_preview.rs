@@ -66,8 +66,8 @@ pub use cells::leave_note_field;
 pub use citations::{Bibliography, CitationCompletionProvider, CitationSemanticsProvider};
 pub use covered::{
     Cover, CoverOf, CoveredBy, CoveredPart, NoteCovers, covered_files, covered_in_any_view,
-    covered_in_view, is_anything_covered, is_partly_off_page, lay_cover, note_is_covered,
-    note_is_dark, ranges_kept_from_view, text_is_covered,
+    covered_in_view, is_anything_covered, is_note_partly_off_page, is_partly_off_page, lay_cover,
+    note_is_covered, note_is_dark, text_is_covered,
 };
 pub use display_lines::unclosed_dollars;
 pub use field_source::{FieldKind, open_kind};
@@ -97,9 +97,9 @@ pub use page::{
 pub use page_layer::{
     FootHeight, LayerElements, LayerOwner, LitFormula, PageLayer, RowLine, SheetToast, TextColumn,
     bring_to_foot, dismiss_above, dismiss_page_layer, drawn_beside, drawn_column, empty_column,
-    foot_below_line, formula_em, has_page_layer, hint_words, is_note_partly_off_page,
-    layer_at_foot, layer_takes_click, light_formulas, margin_below, note_editors,
-    prepare_for_study, set_page_layer, text_column, text_font,
+    foot_below_line, formula_em, has_page_layer, hint_words, layer_at_foot, layer_takes_click,
+    light_formulas, margin_below, note_editors, prepare_for_study, set_page_layer, text_column,
+    text_font,
 };
 /// For a picture of a note that another crate draws, so that the lamp lights it as on the page.
 pub use pdf_viewer::lamp_pictures::{page_colors, paint_figure};

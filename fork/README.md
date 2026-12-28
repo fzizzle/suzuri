@@ -133,6 +133,7 @@ code; `SUZURI` marks our changes in Zed's files. When you have understood it, ad
 - Reading mode
 - The column of a note, while writing and reading
 - What the exam asks live preview
+- One place says what is covered
 - Zed's own search and outline keep to what shows
 - The search in all files leaves covered notes out
 - An older version of a covered note is covered too

@@ -250,6 +250,12 @@ What the exam asks live preview: to keep a part of a note off the page, also ins
 
 Files: `crates/markdown_live_preview/src/covered.rs` (`lay_cover`), `page_layer.rs` (`OffPage`), `markdown_live_preview.rs` (`question_text`), `blocks.rs` (`apply_decorations`) and `highlights.rs` (`apply_heading_line_styles`), which both ask `OffPage`, `reading/page.rs` (`Plan::new`), `sheet.rs` (`show_and_cover_below`), `ask_again.rs` (`LineMark`), `reading.rs` (`read`)
 
+## One place says what is covered
+
+Whoever shows or sends words of a note asks `covered.rs`, and has no rule of its own. What draws beside one view asks what that view does not show (`covered_in_view`). What has no view, such as the line, the voice mode and a question to an agent, asks what any view covers (`covered_in_any_view`): a sheet lies on one view only, but it counts here. Where another window has other words in it, nobody can say which lines its covers mean, so all of the note counts as covered. `covered_files` names the notes that answer nothing until the cover is gone. Good Night covers a window and no note; who sends the whole page asks for it besides (`note_is_dark`, `is_note_partly_off_page`). A new reader gets a row in `what_is_covered_shows_nowhere` (suzuri_rules)
+
+Files: `crates/markdown_live_preview/src/covered.rs` (`covered_in_view`, `covered_in_any_view`, `covered_files`, `note_is_dark`, `is_note_partly_off_page`), `crates/suzuri_line/src/reader.rs` (`covered`, `course_now`), `line.rs` (`here_covered`, `hidden_in_view`), `crates/suzuri_voice_ui/src/covers.rs`, `crates/suzuri_asked/src/asked.rs` (`covered`), `chat.rs` (`project_is_covered`)
+
 ## Zed's own search and outline keep to what shows
 
 While something is covered in a view, its search finds and replaces only what shows, and says so: "Only what shows is searched." The outline panel and the path over the page name no covered heading. The search, the panel and the path look again when a cover is laid or lifted, and what they had before is left alone. `what_is_covered_shows_nowhere` (suzuri_rules) and `test_a_match_from_before_the_cover_is_left_alone` fail if a merge drops it

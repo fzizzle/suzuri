@@ -40,11 +40,11 @@ impl State {
             Self::Reading => reading::is_reading(editor),
             Self::Exam | Self::Paper => {
                 let snapshot = editor.buffer().read(cx).snapshot(cx);
-                markdown_live_preview::ranges_kept_from_view(editor)
-                    .iter()
-                    .any(|range| {
-                        snapshot.text_for_range(range.clone()).collect::<String>() == "End."
-                    })
+                let covered = markdown_live_preview::covered_in_view(editor, cx).into_iter();
+                let covered = covered
+                    .map(|range| MultiBufferOffset(range.start)..MultiBufferOffset(range.end));
+                let mut words = covered.map(|range| snapshot.text_for_range(range));
+                words.any(|words| words.collect::<String>() == "End.")
             }
         }
     }

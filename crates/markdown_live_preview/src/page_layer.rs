@@ -21,7 +21,6 @@ use crate::{
     let_go::PageClick as _,
     markers::MarkerSet,
     math_rows::InlineMath,
-    other_views::is_same_note,
     question_strip::DrawnStrip,
     reading::{self, measures::Measures, page::Look},
     sheet,
@@ -305,18 +304,6 @@ pub(crate) fn ends_the_page(editor: &Editor) -> bool {
         let mut layers = addon.page_layer.lowest_first();
         layers.any(|layer| layer.ends_the_page())
     })
-}
-
-/// Whether the note of `editor` is partly kept from the reader, in this view of it or in another.
-/// What quotes a note asks this, since what it shows could be what is kept. No view of the note may
-/// be in an update.
-pub fn is_note_partly_off_page(editor: &Entity<Editor>, cx: &App) -> bool {
-    let editor = editor.read(cx);
-    is_partly_off_page(editor)
-        || note_editors(cx).iter().any(|other| {
-            let other = other.read(cx);
-            is_partly_off_page(other) && is_same_note(editor, other, cx)
-        })
 }
 
 /// Whether the layer of `owner` takes a click at `position`, see [`PageLayer::takes_click`].

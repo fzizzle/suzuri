@@ -499,16 +499,20 @@ pub fn is_partly_off_page(editor: &Editor) -> bool {
     })
 }
 
+/// Whether the note is partly kept from the reader, in this view of it or in another. A sheet keeps
+/// nothing from the views beside it. What quotes a note asks this, since what it shows could be
+/// what is kept.
+pub fn is_note_partly_off_page(editor: &Entity<Editor>, cx: &App) -> bool {
+    let editor = editor.read(cx);
+    let note = NoteKey::of(editor, cx);
+    let is_off_page = |told: &Told| told.laid.iter().any(|(by, _)| *by != CoverOf::Sheet);
+    is_partly_off_page(editor)
+        || covers_told(cx).any(|(_, told)| is_off_page(told) && told.note.is_same(&note, cx))
+}
+
 /// Whether the page is dark, as after Good Night.
 fn is_wholly_off_page(editor: &Editor) -> bool {
     covers(editor).is_some_and(|covers| covers.laid.iter().any(|(_, cover)| *cover == Cover::All))
-}
-
-/// Which parts of the note something else than its sheet keeps from the reader in this view. For
-/// the sheet see [`crate::covered_from`].
-pub fn ranges_kept_from_view(editor: &Editor) -> Vec<Range<Anchor>> {
-    let covers = covers(editor).into_iter();
-    covers.flat_map(Covers::besides_sheet).cloned().collect()
 }
 
 /// The sheet as it lies now, down to the end of the note.
