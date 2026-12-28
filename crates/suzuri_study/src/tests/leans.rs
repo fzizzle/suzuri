@@ -246,7 +246,10 @@ async fn enter_goes_there_and_escape_comes_back(cx: &mut TestAppContext) {
         desk.press("escape");
         desk.draw();
         let back = desk.words(LINE)[0];
-        assert!((back.top() - line.top()).abs() <= px(1.), "{back:?} for {line:?}");
+        assert!(
+            (back.top() - line.top()).abs() <= px(1.),
+            "{back:?} for {line:?}"
+        );
         assert!(desk.is_clear());
     }
 }
