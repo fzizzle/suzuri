@@ -24,8 +24,9 @@ use gpui::{
     canvas, div, fill, point, px, size,
 };
 use markdown_live_preview::{
-    PieceFormulas, PieceInk, TextColumn, covered_from, empty_column, is_live_preview_enabled,
-    is_partly_off_page, is_same_note, note_editors, ranges_kept_from_view, uncover_below,
+    PieceFormulas, PieceInk, TextColumn, covered_from, empty_column, folded_on_page,
+    is_live_preview_enabled, is_partly_off_page, is_same_note, note_editors, on_a_click,
+    ranges_kept_from_view, uncover_below,
 };
 use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _};
 use project::ProjectPath;
@@ -826,10 +827,10 @@ impl TheLine {
         &mut self,
         kept_off: &HashSet<Arc<Path>>,
         kept_here: Option<&[Range<usize>]>,
-        cx: &App,
+        cx: &mut App,
     ) -> Course {
-        let reader = self.reader.read(cx);
-        let mut course = reader.course().without(kept_off);
+        let all = self.reader.update(cx, |reader, cx| reader.course_now(cx));
+        let mut course = all.clone().without(kept_off);
         if let (Some(page), Some(covered)) = (&self.page, kept_here)
             && let Some(path) = path_of(&page.note, cx)
         {
@@ -842,8 +843,7 @@ impl TheLine {
             let note = match known {
                 Some((_, _, note)) => note.clone(),
                 None => {
-                    let folder = reader
-                        .course()
+                    let folder = all
                         .note(&path)
                         .map(|note| note.folder.clone())
                         .unwrap_or_default();
@@ -2583,9 +2583,9 @@ impl TheLine {
                 Some(press) => shown
                     .cursor_pointer()
                     .hover(|shown| shown.text_color(colors.text))
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.press(press, window, cx)),
-                    ),
+                    .on_click(on_a_click(cx.listener(move |this, _, window, cx| {
+                        this.press(press, window, cx)
+                    }))),
                 None => shown,
             }
         });
@@ -2679,38 +2679,20 @@ pub(crate) fn here_covered(note: &Entity<Editor>, cx: &mut App) -> Option<Vec<Ra
     let mut is_covered = false;
     let mut ranges = Vec::new();
     for view in views {
-        let under = under_sheet(&view, cx);
-        let editor = view.read(cx);
-        if under.is_none() && !is_partly_off_page(editor) {
+        let Some(covered) = covered_in_view(&view, cx) else {
             continue;
-        }
+        };
         is_covered = true;
         // A window of its own can have other words in it, unsaved ones. Nobody can then say which
         // of these lines its covers mean.
-        let theirs = editor.buffer().read(cx).as_singleton();
+        let theirs = view.read(cx).buffer().read(cx).as_singleton();
         if theirs != own
             && theirs.map(|theirs| theirs.read(cx).text())
                 != own.as_ref().map(|own| own.read(cx).text())
         {
             ranges.push(0..note.read(cx).buffer().read(cx).snapshot(cx).len().0);
-            continue;
-        }
-        ranges.extend(under);
-        if !is_partly_off_page(editor) {
-            continue;
-        }
-        let snapshot = editor.buffer().read(cx).snapshot(cx);
-        let len = snapshot.len().0;
-        let kept = ranges_kept_from_view(editor);
-        if kept.is_empty() {
-            ranges.push(0..len);
-        }
-        for range in kept {
-            let start = range.start.to_offset(&snapshot).0.min(len);
-            let end = range.end.to_offset(&snapshot).0.min(len);
-            if start < end {
-                ranges.push(start..end);
-            }
+        } else {
+            ranges.extend(covered);
         }
     }
     if !is_covered {
@@ -2718,6 +2700,39 @@ pub(crate) fn here_covered(note: &Entity<Editor>, cx: &mut App) -> Option<Vec<Ra
     }
     ranges.sort_by_key(|range| (range.start, range.end));
     Some(ranges)
+}
+
+/// What the page keeps from the student now: what is folded on it, and what is covered.
+pub(crate) fn hidden_in_view(view: &Entity<Editor>, cx: &mut App) -> Vec<Range<usize>> {
+    let mut hidden = covered_in_view(view, cx).unwrap_or_default();
+    hidden.extend(folded_on_page(view.read(cx), cx).unwrap_or_default());
+    hidden
+}
+
+/// The same for this one view.
+pub(crate) fn covered_in_view(view: &Entity<Editor>, cx: &mut App) -> Option<Vec<Range<usize>>> {
+    let under = under_sheet(view, cx);
+    let editor = view.read(cx);
+    if !is_partly_off_page(editor) {
+        return under.map(|under| vec![under]);
+    }
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let len = snapshot.len().0;
+    let kept = ranges_kept_from_view(editor);
+    if kept.is_empty() {
+        return Some(vec![0..len]);
+    }
+    let kept = kept.into_iter().map(|range| {
+        let start = range.start.to_offset(&snapshot).0.min(len);
+        start..range.end.to_offset(&snapshot).0.min(len)
+    });
+    Some(
+        under
+            .into_iter()
+            .chain(kept)
+            .filter(|range| !range.is_empty())
+            .collect(),
+    )
 }
 
 /// Whether the row is a file that has this name, and not one that begins so.
@@ -2761,7 +2776,7 @@ fn by_name_alone(rows: &mut Vec<Row>, kept_off: &HashSet<Arc<Path>>) {
             return true;
         };
         let mut kept = kept_off.iter();
-        !kept.any(|note| note.with_extension("study") == **path)
+        !kept.any(|note| suzuri_note_text::study_list_beside(note) == **path)
     });
     for row in rows {
         if let Target::File { path, place } = &mut row.target

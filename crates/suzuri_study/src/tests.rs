@@ -325,6 +325,15 @@ impl<'a> Desk<'a> {
         self.draw();
     }
 
+    /// Moves 3 by 3 pixels with the button down, which is not a click.
+    fn drag(&mut self, x: Pixels, y: Pixels) {
+        let (at, none) = (point(x, y), Modifiers::none());
+        self.cx.simulate_mouse_down(at, MouseButton::Left, none);
+        let to = at + point(px(3.), px(3.));
+        self.cx.simulate_mouse_up(to, MouseButton::Left, none);
+        self.draw();
+    }
+
     /// How far from its own place each picture is drawn, and in what colour.
     fn signs(&mut self) -> Vec<(Point<f32>, Hsla)> {
         self.drawn()
@@ -1387,6 +1396,9 @@ async fn a_click_elsewhere_sends_a_held_look_away(cx: &mut TestAppContext) {
     desk.point_at_formula(0);
     desk.look();
     assert!(desk.names().is_some());
+    desk.drag(px(20.), px(600.));
+    desk.wait(200);
+    assert!(desk.names().is_some(), "a drag does not send it away");
     desk.click(px(20.), px(600.));
     desk.wait(200);
     assert_eq!(desk.names(), None);

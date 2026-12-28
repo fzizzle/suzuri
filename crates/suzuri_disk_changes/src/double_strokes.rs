@@ -10,11 +10,11 @@ use std::{
 use editor::{Addon, Editor, SelectionEffects, TextOverlayContext, scroll::Autoscroll};
 use gpui::{
     App, Context, DispatchPhase, Div, Entity, EntityId, Focusable as _, FontStyle, KeyContext,
-    MouseButton, Pixels, SharedString, Subscription, Window, px,
+    Pixels, SharedString, Subscription, Window, px,
 };
 use markdown_live_preview::{
     FootHeight, LayerElements, PageLayer, TextColumn, covered_from, foot_below_line,
-    is_partly_off_page, line_cut_at, reading::is_reading, text_column,
+    is_partly_off_page, line_cut_at, on_a_click, reading::is_reading, text_column,
 };
 use multi_buffer::MultiBufferOffset;
 use text::{ToOffset as _, ToPoint as _};
@@ -430,11 +430,12 @@ impl PageLayer for DoubleStrokes {
                     .cursor_pointer()
                     .child(stroke(AROUND))
                     .child(stroke(AROUND + APART))
-                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    .id(("suzuri-double-stroke", f32::from(top).to_bits()))
+                    .on_click(on_a_click(move |_, window, cx| {
                         window.focus(&editor.focus_handle(cx), cx);
                         let editor = editor.entity_id();
                         versions.update(cx, |versions, cx| versions.open_look(id, editor, cx));
-                    }),
+                    })),
             );
         }
         let over_page = over_page.children(spread.map(|spread| spread.element));

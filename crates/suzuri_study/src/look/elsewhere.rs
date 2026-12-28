@@ -5,7 +5,7 @@
 //! file alone, and where that has nothing and no row is meant, the page turns. Where Claude can be
 //! asked, such a held key answers for the row that ? would ask about, and only a tap turns the page.
 
-use markdown_live_preview::reading::show_text;
+use markdown_live_preview::{on_a_click_in_window, reading::show_text};
 
 use super::{
     leans::{CardLook, Lit, anchors, bounds_of_line, in_page},
@@ -649,6 +649,7 @@ impl NoteStudy {
         self.beside.push(page.text_bounds);
         let note = cx.weak_entity();
         let is_listening = self.is_elsewhere() && self.leaving.is_none();
+        let thing = self.from_elsewhere.thing;
         // A click on the thing goes there, and one beside it sends the look away.
         let listening = canvas(
             |_, _, _| {},
@@ -656,21 +657,21 @@ impl NoteStudy {
                 if !is_listening {
                     return;
                 }
-                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-                    if phase != DispatchPhase::Capture {
-                        return;
-                    }
-                    cx.stop_propagation();
-                    let is_on_it = source.is_at(event.position);
-                    note.update(cx, |note, cx| {
-                        if is_on_it {
-                            note.go_elsewhere(window, cx);
-                        } else {
-                            note.dismiss(cx);
-                        }
-                    })
-                    .log_err();
-                });
+                on_a_click_in_window(
+                    note.entity_id(),
+                    window,
+                    move |position, _, _| Some(((thing, source.is_at(position)), true)),
+                    move |(_, is_on_it), _, window, cx| {
+                        note.update(cx, |note, cx| {
+                            if is_on_it {
+                                note.go_elsewhere(window, cx);
+                            } else {
+                                note.dismiss(cx);
+                            }
+                        })
+                        .log_err();
+                    },
+                );
             },
         );
         LayerElements {

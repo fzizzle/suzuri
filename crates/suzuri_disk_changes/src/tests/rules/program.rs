@@ -85,6 +85,7 @@ pub(super) struct App {
     /// A page whose tab was taken away.
     held: Option<Box<dyn ItemHandle>>,
     running: Option<Running>,
+    naming: Option<fs::FileLock>,
 }
 
 struct Running {
@@ -120,6 +121,7 @@ impl App {
             starts: 0,
             held: None,
             running: None,
+            naming: None,
         }
     }
 
@@ -453,6 +455,14 @@ impl App {
         self.settle();
     }
 
+    /// Saves the page in front under a name that the person gives.
+    pub(super) fn save_as(&mut self, name: &str) {
+        self.command(Box::new(workspace::SaveAs));
+        self.front()
+            .simulate_new_path_selection(|_| Some(Path::new(NOTES).join(name)));
+        self.settle();
+    }
+
     /// Answers a question of the system, such as "Don't Save".
     pub(super) fn answer(&mut self, label: &str) {
         self.front().simulate_prompt_answer(label);
@@ -618,6 +628,11 @@ impl App {
         self.fs.set_cannot_change_places(true);
     }
 
+    /// As on a drive for which two names that differ in capitals only are one.
+    pub(super) fn no_capitals(&self) {
+        self.fs.set_case_sensitive(false);
+    }
+
     /// From now on a write of a file takes this long.
     pub(super) fn saving_takes(&self, time: Duration) {
         self.fs.set_flushing_takes(time);
@@ -630,7 +645,6 @@ impl App {
     }
 
     /// The next file that is written has a time this long ago.
-    #[expect(dead_code, reason = "for the rows that are still to come")]
     pub(super) fn clock_back(&self, hours: u64) {
         let then = SystemTime::now() - Duration::from_secs(hours * 60 * 60);
         self.fs.set_next_mtime(then);
@@ -1043,8 +1057,8 @@ impl App {
         files
     }
 
-    /// Why and what was put aside of this file, running or not.
-    pub(super) fn put_aside(&self, name: &str) -> Vec<(Option<suzuri_kept::Why>, String)> {
+    /// What was put aside of this file, running or not: whether of an earlier note, why, and what.
+    pub(super) fn put_aside(&self, name: &str) -> Vec<(bool, Option<suzuri_kept::Why>, String)> {
         let store = suzuri_kept::Store::new(path!("/kept").into());
         let note = Path::new(NOTES).join(name);
         self.disk.foreground_executor.block_test(async {
@@ -1052,7 +1066,7 @@ impl App {
             let mut put_aside = Vec::new();
             for kept in versions.expect("the kept versions can be read") {
                 let text = self.fs.load(&kept.path).await.expect("a kept version");
-                put_aside.push((kept.why(), text));
+                put_aside.push((kept.is_left, kept.why(), text));
             }
             put_aside
         })
@@ -1076,6 +1090,15 @@ impl App {
         let folder = Path::new(path!("/notes"));
         let path = name.map_or_else(|| folder.join("no such file"), |name| folder.join(name));
         self.fs.set_read_only_path(&path);
+    }
+
+    pub(super) fn names_locked(&mut self, is_locked: bool) {
+        self.naming = is_locked.then(|| {
+            let path = Path::new(path!("/kept/.naming"));
+            let lock = self.fs.lock_file(path, fs::FileLockKind::Exclusive);
+            let lock = self.disk.foreground_executor.block_test(lock);
+            lock.expect("nobody else has it")
+        });
     }
 
     /// While held, the program does not hear of what happens to the files.

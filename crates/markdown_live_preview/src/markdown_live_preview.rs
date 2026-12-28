@@ -27,7 +27,7 @@ use editor::{
     display_map::{Concealment, CustomBlockId},
 };
 use embeds::{EmbedCache, EmbedKey, evict_embeds};
-use extraction::{QUARTO_EXTENSION, extract_markers};
+use extraction::extract_markers;
 use formulas::{MathCache, MathKey};
 use gpui::{
     App, Context, Entity, Focusable as _, MouseDownEvent, Resource, RetainAllImageCache,
@@ -60,6 +60,8 @@ pub use ask_again::{AskMeLater, LineMark};
 #[cfg(any(test, feature = "test-support"))]
 pub use awaited::awaited;
 pub use book_picture::only_picture;
+pub use callout_block::folded_on_page;
+pub use callout_text::{callout_bodies, in_both};
 pub use cells::leave_note_field;
 pub use citations::{Bibliography, CitationCompletionProvider, CitationSemanticsProvider};
 pub use display_lines::unclosed_dollars;
@@ -73,7 +75,7 @@ pub use found_piece::{FoundPiece, Lights, PieceFormulas, PieceInk, drawn_line};
 #[cfg(any(test, feature = "test-support"))]
 pub use frame_wait::have_boxes_come_late;
 pub use frames_page::{ExportedPage, brackets_on_paper, words_on_paper};
-pub use let_go::on_a_click;
+pub use let_go::{PageClick, is_a_click, on_a_click, on_a_click_in_window};
 pub use links::WikilinkTarget;
 pub use note_files::{LinkedFile, find_linked_file, find_picture_of};
 pub use note_style::{
@@ -110,6 +112,7 @@ pub use sheet::{
     lay_sheet_again, lift_sheet, put_sheet_aside, show_and_cover_below, uncover_below,
     uncover_next,
 };
+pub use suzuri_note_text::is_note_ending as is_note_extension;
 
 actions!(
     markdown,
@@ -786,7 +789,9 @@ fn attach_live_preview(
         handle_press: None,
         source_revealed: None,
         last_resize_at: None,
+        image_press: None,
         image_move: None,
+        image_resize: None,
         callout_collapse: Vec::new(),
         inline_math: Vec::new(),
         math_keys: HashSet::default(),
@@ -872,9 +877,8 @@ struct LivePreviewAddon {
     /// Where the table with an open cell starts, and how far it is from the left of the text.
     open_table_left: Rc<Cell<Option<(Anchor, Pixels)>>>,
     keys: keys::Keys,
-    /// The table cell the left button went down on, so dragging out of it
-    /// into another cell starts a cell selection. Cleared on mouse up.
-    cell_press: Option<(Range<Anchor>, TableCellPosition)>,
+    /// Table, cell and any note cursor to return to until mouse up.
+    cell_press: Option<(Anchor, TableCellPosition, Option<Anchor>)>,
     /// Unit being dragged (outlined in place, Obsidian-style) and the unit
     /// the pointer is currently over (gets the insertion line). Rendered
     /// only while a drag is active.
@@ -887,17 +891,20 @@ struct LivePreviewAddon {
     /// on mouse-up only if the pointer barely moved; recording this must NOT
     /// notify — a re-render between press and move would drop gpui's
     /// per-frame drag-arming listeners and kill the drag gesture.
-    handle_press: Option<gpui::Point<gpui::Pixels>>,
+    handle_press: Option<(Anchor, tables::TableUnit, gpui::Point<gpui::Pixels>)>,
     /// Block explicitly revealed via its `</>` button. Tables and images
     /// only show source through this, never from cursor overlap alone.
     source_revealed: Option<Range<Anchor>>,
-    /// When a resize drag last wrote a width, so selection isn't cleared by
-    /// the selection refresh that buffer edits trigger mid-drag.
+    /// Keep the picture selected when its new width or position reaches the note.
     last_resize_at: Option<std::time::Instant>,
+    /// The selections before pressing the picture and the line the reader took hold of.
+    image_press: Option<(Arc<[language::Selection<Anchor>]>, String)>,
     /// The image widget currently being dragged to a new position, with the
     /// row its line will land above (`None` while the pointer is outside the
     /// text area). Set from `on_drag_move`, consumed on mouse up.
     image_move: Option<(Range<Anchor>, Option<u32>)>,
+    /// Width to show until the handle is released or Escape cancels the drag.
+    image_resize: Option<(Range<Anchor>, u32)>,
     /// Callouts the reader has expanded or collapsed by clicking their title,
     /// overriding the `+`/`-` their syntax asks for. Anchored, so the state
     /// follows the callout as text above it changes.
@@ -1311,12 +1318,6 @@ fn reveal_source_on_mouse_down(
     }
 }
 
-/// Extensions of the files that are notes: what wikilinks resolve to and
-/// the note graph draws. Quarto documents are Markdown with extras.
-pub fn is_note_extension(extension: &str) -> bool {
-    extension == "md" || extension == QUARTO_EXTENSION
-}
-
 mod aim;
 mod ask_again;
 #[cfg(any(test, feature = "test-support"))]
@@ -1384,8 +1385,8 @@ mod tables;
 /// How the question strip reads a note, for others that look for its questions.
 pub mod question_text {
     pub use crate::question_strip::{
-        Question, asks, fence_marker, heading, is_question_heading, names_solution, part_name,
-        questions, unquoted,
+        Question, asks, fence_marker, heading, holds_answer, is_question_heading, names_solution,
+        part_name, questions, unquoted,
     };
 }
 pub mod reading;

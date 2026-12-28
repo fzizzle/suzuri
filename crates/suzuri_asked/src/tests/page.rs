@@ -71,6 +71,10 @@ impl<'a> Desk<'a> {
     }
 
     async fn open_with(cx: &'a mut TestAppContext, note: &str, study: &str) -> Self {
+        Self::open_named(cx, "Swing.md", note, study).await
+    }
+
+    async fn open_named(cx: &'a mut TestAppContext, name: &str, note: &str, study: &str) -> Self {
         cx.update(|cx| {
             zlog::init_test();
             let settings = SettingsStore::test(cx);
@@ -93,9 +97,9 @@ impl<'a> Desk<'a> {
             cx.set_reduce_motion(true);
         });
         let fs = FakeFs::new(cx.executor());
-        let files = json!({ "Swing.md": note, "Swing.study": study });
+        let files = json!({ name: note, "Swing.study": study });
         fs.insert_tree(path!("/notes"), files).await;
-        Self::window(cx, fs, "Swing.md").await
+        Self::window(cx, fs, name).await
     }
 
     async fn window(cx: &'a mut TestAppContext, fs: Arc<FakeFs>, name: &str) -> Self {
@@ -193,6 +197,17 @@ impl<'a> Desk<'a> {
             .simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
         self.cx
             .simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        self.draw();
+    }
+
+    /// Moves 3 by 3 pixels with the button down, which is not a click.
+    fn drag(&mut self, at: Point<Pixels>) {
+        self.point_at(at);
+        self.cx
+            .simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        let to = at + point(px(3.), px(3.));
+        self.cx
+            .simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
         self.draw();
     }
 
@@ -381,6 +396,23 @@ async fn a_click_on_a_sign_asks_and_one_beside_does_not(cx: &mut TestAppContext)
     assert_eq!(desk.answer(), answered("b", "arm of the push"));
     desk.keys("escape");
     assert!(desk.has_keys());
+}
+
+#[gpui::test]
+async fn a_drag_asks_nothing_and_closes_nothing(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let formula = desk.formula();
+    let sign = point(formula.left() + px(4.), formula.center().y);
+    desk.click(sign);
+    desk.drag(sign);
+    assert!(!desk.is_shown("asked-question"), "a drag asks nothing");
+    desk.click_sign(sign);
+    assert_eq!(desk.answer(), answered("J", "is the inertia of the gate"));
+    desk.drag(point(formula.left() - px(60.), formula.center().y));
+    assert!(desk.is_shown("asked-question"), "nor closes from beside");
+    let answer = desk.cx.debug_bounds("asked").expect("the answer").center();
+    desk.drag(answer);
+    assert!(desk.is_shown("asked-question"), "nor from on it");
 }
 
 /// A small letter is hard to hit, so a click a little off asks about it too, but not between two

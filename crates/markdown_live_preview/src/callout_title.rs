@@ -3,6 +3,7 @@
 use std::{borrow::Cow, ops::Range, rc::Rc};
 
 use crate::{
+    PageClick as _,
     aim::OnFormulaPress,
     cell_text,
     formulas::{InlineMathLayout, MathCache, MathEntry, MathKey},
@@ -305,13 +306,8 @@ impl CalloutTitle {
         element
             .cursor_pointer()
             // The row would fold the callout, and the block reveal its source.
-            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                window.prevent_default();
-                cx.stop_propagation();
-            })
-            .on_click(move |_, window, cx| {
+            .on_page_click(move |_, window, cx| {
                 open_rendered_link(&editor, &url, None, window, cx);
-                cx.stop_propagation();
             })
             .into_any_element()
     }

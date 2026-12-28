@@ -1,6 +1,7 @@
 //! Sources that are quoted, and their list.
 
 use crate::{
+    PageClick as _,
     column::TextRoom,
     markers::{BlockRenderKind, InlineKind, InlineMarker, MarkerSet, ReferencesNote},
     reading::{self, measures::Measures, page::Look},
@@ -97,8 +98,7 @@ pub(super) fn render_references_block(
                                 .child(note.link_label)
                                 // The block above reveals the heading's source
                                 // on mouse down; the link must not.
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(move |_, _, cx| cx.open_url(&url)),
+                                .on_page_click(move |_, _, cx| cx.open_url(&url)),
                         ),
                 )
             })

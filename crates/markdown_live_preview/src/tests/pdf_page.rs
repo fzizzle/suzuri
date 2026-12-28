@@ -782,6 +782,12 @@ async fn test_all_pages_of_a_pdf_are_read_in_the_note(cx: &mut TestAppContext) {
     press_words(&mut vault, "mdlp-pdf-back");
     assert_eq!(shown_page(&mut vault), Some(1));
 
+    let (at, none) = (next.center(), Modifiers::default());
+    let left = gpui::MouseButton::Left;
+    vault.cx.simulate_mouse_down(at, left, none);
+    let to = at + gpui::point(px(3.), px(3.));
+    vault.cx.simulate_mouse_up(to, left, none);
+    assert_eq!(shown_page(&mut vault), Some(1), "a drag turns nothing");
     press_words(&mut vault, "mdlp-pdf-next");
     assert_eq!(shown_page(&mut vault), Some(2));
     let second = bounds(&mut vault, "mdlp-pdf-page-2");

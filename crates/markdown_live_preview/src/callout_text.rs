@@ -1,7 +1,11 @@
 //! The text of a callout: its kind, title and body, also in Quarto's way.
 
-use crate::markdown_block::indent_bytes;
+use crate::{
+    markdown_block::indent_bytes,
+    question_strip::{holds_answer, holds_hint},
+};
 use gpui::{App, Hsla};
+use pulldown_cmark::{Event, Parser, Tag};
 use std::ops::Range;
 use ui::prelude::*;
 
@@ -119,6 +123,18 @@ impl CalloutKind {
 /// initial collapsed state. Returns `None` for an ordinary block quote, which
 /// keeps rendering as one.
 pub(super) fn parse_callout_header(line: &str) -> Option<(CalloutKind, String, Option<bool>)> {
+    let (name, title, collapse) = callout_header(line)?;
+    let kind = CalloutKind::from_name(name);
+    let title = if title.is_empty() {
+        kind.default_title()
+    } else {
+        title
+    };
+    Some((kind, title.to_string(), collapse))
+}
+
+/// The same as it is written.
+fn callout_header(line: &str) -> Option<(&str, &str, Option<bool>)> {
     let rest = line.trim_start().strip_prefix('>')?.trim_start();
     let (name, after) = rest.strip_prefix("[!")?.split_once(']')?;
     // The fold character sits immediately after the `]`, so a title that
@@ -136,14 +152,7 @@ pub(super) fn parse_callout_header(line: &str) -> Option<(CalloutKind, String, O
     if name.is_empty() || name.contains(char::is_whitespace) {
         return None;
     }
-    let kind = CalloutKind::from_name(name);
-    let title = title.trim();
-    let title = if title.is_empty() {
-        kind.default_title().to_string()
-    } else {
-        title.to_string()
-    };
-    Some((kind, title, collapse))
+    Some((name, title.trim(), collapse))
 }
 
 /// A callout's body: the block quote's `>` prefixes stripped, and its header
@@ -157,6 +166,46 @@ pub(super) fn callout_body(source: &str) -> String {
         .map(|line| &line[callout_line_prefix_len(line)..])
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// The rows under the titles of a text's callouts, in bytes of it, also of those inside others.
+#[derive(Default)]
+pub struct CalloutBodies {
+    /// Of those that begin folded.
+    pub folded: Vec<Range<usize>>,
+    /// Of those with a hint or an answer.
+    pub answers: Vec<Range<usize>>,
+}
+
+pub fn callout_bodies(text: &str) -> CalloutBodies {
+    let mut bodies = CalloutBodies::default();
+    for (event, range) in Parser::new(text).into_offset_iter() {
+        let first = text[range.clone()].split_inclusive('\n').next();
+        let first = first.unwrap_or_default();
+        let body = range.start + first.len()..range.end;
+        if matches!(event, Event::Start(Tag::BlockQuote(_)))
+            && let Some((kind, title, collapse)) = callout_header(first)
+            && !body.is_empty()
+        {
+            if holds_answer(kind, title) || holds_hint(kind, title) {
+                bodies.answers.push(body.clone());
+            }
+            if collapse == Some(true) {
+                bodies.folded.push(body);
+            }
+        }
+    }
+    bodies
+}
+
+/// What is in one of `these` and in one of `those`.
+pub fn in_both(these: &[Range<usize>], those: &[Range<usize>]) -> Vec<Range<usize>> {
+    let both = these.iter().flat_map(|this| {
+        those
+            .iter()
+            .map(|that| this.start.max(that.start)..this.end.min(that.end))
+    });
+    both.filter(|both| !both.is_empty()).collect()
 }
 
 /// Rows a callout showing only its title takes up.

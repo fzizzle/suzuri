@@ -19044,6 +19044,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "suzuri_note_text",
  "tempfile",
  "text",
  "util",
@@ -19203,6 +19204,7 @@ dependencies = [
  "project",
  "serde_json",
  "settings",
+ "suzuri_note_text",
  "util",
  "worktree",
 ]

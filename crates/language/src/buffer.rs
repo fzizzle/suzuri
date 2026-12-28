@@ -1871,7 +1871,7 @@ impl Buffer {
                 let given_up = this.given_up.take();
                 let is_given_up = given_up.is_some_and(|version| version == this.version());
                 let file = this.file.as_ref().and_then(|file| file.as_local());
-                let keep = file.map_or(Task::ready(Ok(None)), |file| {
+                let keep = file.map_or(Task::ready(Ok(Vec::new())), |file| {
                     let path = file.abs_path(cx);
                     let page = match is_given_up {
                         true => this.rope_for_version(&this.saved_version),
@@ -1915,7 +1915,7 @@ impl Buffer {
 
                     this.did_reload(prev_version, this.line_ending(), this.saved_mtime, cx);
                 }
-                if let Some(kept) = kept {
+                for kept in kept {
                     KeptVersions::tell(kept, cx);
                 }
 

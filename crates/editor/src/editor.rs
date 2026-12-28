@@ -1307,6 +1307,7 @@ pub struct Editor {
     pub(crate) show_cursor_when_unfocused: bool,
     hide_local_cursors: bool, // SUZURI: see `set_show_local_cursors`
     line_indents: line_indents::LineIndents, // SUZURI
+    pressed_page_link: Option<Anchor>, // SUZURI
     is_over_page_link: bool,  // SUZURI: see `page`
     selection_color: Option<Hsla>, // SUZURI: see `page`
     page_column: Option<PageColumn>, // SUZURI
@@ -2705,6 +2706,7 @@ impl Editor {
             show_cursor_when_unfocused: false,
             hide_local_cursors: false,        // SUZURI
             line_indents: Default::default(), // SUZURI
+            pressed_page_link: None,          // SUZURI
             is_over_page_link: false,         // SUZURI
             selection_color: None,            // SUZURI
             page_column: None,                // SUZURI

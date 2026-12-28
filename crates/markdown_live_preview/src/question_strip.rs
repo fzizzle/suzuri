@@ -24,7 +24,7 @@ use crate::{
     links::replace_wikilinks,
     markers::BlockRenderKind,
     note_style::MarkdownLivePreviewSettings,
-    page,
+    on_a_click, page,
     page_layer::{self, TextColumn, text_column},
     reading::{self, page::Look},
     recompute,
@@ -901,7 +901,7 @@ fn draw(
         .text_color(color)
         .cursor_pointer()
         .block_mouse_except_scroll()
-        .on_click(on_click)
+        .on_click(on_a_click(on_click))
         .child(draw_words(words, look, &font, font_size, color, space, window, cx).w(column.width))
         .into_any_element()
 }
@@ -1256,6 +1256,24 @@ pub fn names_solution(title: &str) -> bool {
                     | "correction"
             )
         })
+}
+
+/// Whether a callout holds an answer, as its kind or its title says.
+pub fn holds_answer(kind: &str, title: &str) -> bool {
+    is_of_kind(kind, &["solution", "answer", "success", "check", "done"]) || names_solution(title)
+}
+
+/// The same for a hint.
+pub(crate) fn holds_hint(kind: &str, title: &str) -> bool {
+    let title = fold(title);
+    let mut words = title.split(|character: char| !character.is_alphanumeric());
+    is_of_kind(kind, &["hint"]) || words.any(|word| matches!(word, "hint" | "hints"))
+}
+
+/// The kind can have more behind it, as in `hint|wide`.
+fn is_of_kind(written: &str, kinds: &[&str]) -> bool {
+    let kind = written.split('|').next().unwrap_or_default().trim();
+    kinds.iter().any(|name| kind.eq_ignore_ascii_case(name))
 }
 
 /// The `3` of `Exercise 3 (a)`.

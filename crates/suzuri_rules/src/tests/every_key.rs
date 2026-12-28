@@ -598,6 +598,7 @@ fn select_table(desk: &mut Desk, cells: bool) {
 
 mod commands;
 mod controls;
+mod escape;
 mod field_table;
 mod fields;
 mod key_changes;

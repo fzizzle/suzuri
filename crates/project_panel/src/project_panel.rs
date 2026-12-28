@@ -686,7 +686,7 @@ fn names_a_note(edit_state: &EditState, project: &Project, cx: &App) -> bool {
                     &entry.path
                 };
                 let ending = path.extension().unwrap_or_default();
-                entry.is_file() && ending.eq_ignore_ascii_case("md")
+                entry.is_file() && suzuri_notes::is_note_ending(ending)
             })
     };
     is_file_to_name && suzuri_notes::is_folder_of_notes(project, cx)

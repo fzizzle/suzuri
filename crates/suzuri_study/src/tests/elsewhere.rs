@@ -221,6 +221,9 @@ async fn a_click_goes_to_the_thing_or_sends_it_away(cx: &mut TestAppContext) {
     let mut desk = Desk::open(cx, &long(NOTE), None).await;
     desk.wait(200);
     desk.look();
+    desk.drag(px(400.), px(300.));
+    desk.drag(px(900.), px(300.));
+    assert_eq!(source.borrow().shown, [Some(0)], "a drag does nothing");
     desk.click(px(400.), px(300.));
     assert_eq!(source.borrow().shown, [Some(0), None]);
     desk.up("space");
