@@ -262,7 +262,7 @@ pub(super) fn start_cell_edit(
 
     cell_editor.update(cx, |editor, cx| {
         subscriptions.extend(table_arrows::register(&weak_editor, editor, cx));
-        subscriptions.extend(cell_steps::register(&weak_editor, editor, cx));
+        subscriptions.extend(cell_steps::register(&weak_editor, editor));
         let weak = weak_editor.clone();
         subscriptions.push(editor.register_action::<editor::actions::Newline>(
             move |_, window, cx| {
@@ -318,7 +318,7 @@ pub(super) fn start_cell_edit(
     window.focus(&focus_handle, cx);
 
     main_editor.update(cx, |editor, cx| {
-        let source = field_source::FieldSource::open(editor, &snapshot, start..end, cx);
+        let source = field_source::FieldSource::new(&snapshot, start..end);
         keys::set(editor, KeysAt::Field, cx);
         if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
             addon.open = Some(field_source::OpenField::Cell(ActiveTableCell {
