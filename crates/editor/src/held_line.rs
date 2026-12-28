@@ -34,12 +34,22 @@ impl MeasuredPage<'_> {
     }
 
     pub fn fit(&self, span: Range<f64>, above: Pixels, below: Pixels) -> f64 {
-        fit(
-            self.scrolled,
+        self.fit_at(self.scrolled, span, above, below)
+    }
+
+    pub fn fit_at(&self, start: f64, span: Range<f64>, above: Pixels, below: Pixels) -> f64 {
+        let to = fit(
+            start,
             span,
             self.lines(above),
             self.lines(self.bounds.size.height - below),
-        )
+        );
+        // A rounded row boundary may differ from the edge by a fraction of a pixel.
+        if self.line_height * (to - start).abs() as f32 <= gpui::px(1.) {
+            start
+        } else {
+            to
+        }
     }
 }
 

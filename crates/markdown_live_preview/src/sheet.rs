@@ -315,11 +315,17 @@ pub fn cover_below(
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) {
+    let at = editor.drawn_text().and_then(|drawn| {
+        let map = &drawn.snapshot().display_snapshot;
+        below
+            .is_valid(map.buffer_snapshot())
+            .then(|| drawn.height_of_row(below.to_display_point(map).row()).start)
+    });
     lift_sheet(editor, window, cx);
     lay_sheet(editor, below, window, cx);
     if is_laid(editor) {
         show_hint(editor);
-        hold_piece(editor, true, cx);
+        hold_piece(editor, at, cx);
     }
 }
 
@@ -478,7 +484,7 @@ pub fn uncover_next(editor: &mut Editor, window: &mut Window, cx: &mut Context<E
         remember(editor, sheet.as_ref(), window, cx);
     }
     set_sheet(editor, sheet, last_piece, cx);
-    hold_piece(editor, false, cx);
+    hold_piece(editor, None, cx);
     true
 }
 
@@ -1300,7 +1306,7 @@ fn keep_selections_before(
 
 /// Show the piece from the cursor to the end of the page, including any
 /// change in its height while a picture loads. Leave changes above it alone.
-fn hold_piece(editor: &mut Editor, laying: bool, cx: &mut Context<Editor>) {
+fn hold_piece(editor: &mut Editor, laid_at: Option<gpui::Pixels>, cx: &mut Context<Editor>) {
     let cursor = editor.selections.newest_anchor().head();
     let height = std::cell::Cell::new(None::<f64>);
     editor.hold_measured::<Sheet>(cursor, cx, move |editor, page, cx| {
@@ -1335,13 +1341,19 @@ fn hold_piece(editor: &mut Editor, laying: bool, cx: &mut Context<Editor>) {
         }
         // Laying the sheet can leave the cursor in a tall piece. Only make
         // room for the words if that keeps the whole piece in sight.
-        if laying
-            && (top < page.scrolled
-                || bottom - top > page.lines(page.bounds.size.height - above - below))
-        {
-            return Some(page.scrolled);
-        }
-        Some(page.fit(top..bottom, above, below))
+        let start = if let Some(y) = laid_at {
+            if y < page.bounds.top() || y >= page.bounds.bottom() {
+                return Some(page.scrolled);
+            }
+            let start = top - page.lines(y - page.bounds.top());
+            if bottom - top > page.lines(page.bounds.size.height - above - below) {
+                return Some(start);
+            }
+            start
+        } else {
+            page.scrolled
+        };
+        Some(page.fit_at(start, top..bottom, above, below))
     });
 }
 
