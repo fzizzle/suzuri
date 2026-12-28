@@ -104,10 +104,11 @@ impl Talking {
                 .map(|(_, question)| question);
             let question = asking.or(waiting).cloned();
             let key = key.clone();
+            let returned = self.view.read(cx).will_return_question(&key, cx);
             self.handle(Input::End, cx);
             if let Some(question) = question {
                 self.view.update(cx, |view, cx| {
-                    view.return_question(key, &question.text, question.typed, cx)
+                    view.return_question(key, &question.text, returned && question.typed, cx)
                 });
             }
             return false;

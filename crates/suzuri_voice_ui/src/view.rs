@@ -386,18 +386,26 @@ impl TalkView {
         }
     }
 
-    /// Ending the talk has already given back what was typed. A spoken
-    /// continuation comes after it, just as it does after a waiting draft.
+    pub(crate) fn will_return_question(&self, note: &NoteKey, cx: &App) -> bool {
+        self.drafts.of(note, cx).is_empty()
+            && self
+                .sent
+                .as_ref()
+                .is_some_and(|sent| sent.note.is_same(note, cx))
+    }
+
+    /// Only subtract words just returned by ending the talk. A waiting draft
+    /// can begin with exactly the same letters.
     pub(crate) fn return_question(
         &mut self,
         note: NoteKey,
         words: &str,
-        typed: bool,
+        returned: bool,
         cx: &mut Context<Self>,
     ) {
         self.empty_strip(cx);
         let draft = self.drafts.of(&note, cx);
-        let more = if typed {
+        let more = if returned {
             words.strip_prefix(draft).unwrap_or(words).trim_start()
         } else {
             words
