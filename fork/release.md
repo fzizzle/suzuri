@@ -8,6 +8,8 @@ In Preview d, "Replace in all notes" also changes words that lie under the sheet
 
 Below a table that has a row without a word, Enter does not go on with a quote or a box, and the outline shows no headings. Take the empty row away first.
 
+Rename a note in the file list and not with F2 in its text: F2 leaves its names of signs behind. Links to it in other notes have to be changed by hand.
+
 ## Cutting a release
 
 This is how the original Suzuri (harrywang/suzuri) publishes. The apps of this fork are built on
