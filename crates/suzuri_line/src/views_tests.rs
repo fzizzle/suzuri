@@ -1018,6 +1018,7 @@ async fn a_hint_that_one_view_shows_is_found(cx: &mut TestAppContext) {
         cx.dispatch_action(workspace::JoinAll);
         cx.dispatch_action(workspace::SaveAll { save_intent: None });
         wait(500, cx);
+        drop(note);
         cx.dispatch_action(workspace::CloseAllItemsAndPanes::default());
         wait(1500, cx);
         if asked(&desk, "zirconium", cx).contains(&name) {

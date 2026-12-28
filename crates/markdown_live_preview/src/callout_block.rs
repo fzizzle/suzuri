@@ -858,16 +858,17 @@ fn set_callout_collapsed(
     recompute(editor, cx);
 }
 
-/// What the folded callouts of a note keep from view now, in bytes of the note: all of them but
-/// their titles. Those inside quotes and other callouts are among them. None as long as nothing of
-/// its page is drawn.
+/// What the folded callouts of a note keep from view now, in bytes of the note: all their rows but
+/// that of the title. Those inside quotes and other callouts are among them. None as long as nothing
+/// of its page is drawn.
 pub fn folded_on_page(editor: &Editor, cx: &App) -> Option<Vec<Range<usize>>> {
     let snapshot = editor.buffer().read(cx).snapshot(cx);
-    let bytes = folded_rows(editor, cx)?.into_iter().map(|rows| {
-        let last = rows.end - 1;
-        let end = Point::new(last, snapshot.line_len(MultiBufferRow(last)));
-        Point::new(rows.start, 0).to_offset(&snapshot).0..end.to_offset(&snapshot).0
-    });
+    let start_of = |row| {
+        let start = snapshot.clip_point(Point::new(row, 0), language::Bias::Left);
+        start.to_offset(&snapshot).0
+    };
+    let rows = folded_rows(editor, cx)?.into_iter();
+    let bytes = rows.map(|rows| start_of(rows.start)..start_of(rows.end));
     Some(bytes.collect())
 }
 

@@ -11,7 +11,10 @@ use pdf_viewer::PdfViewer;
 use project::Project;
 use settings::SettingsStore;
 use util::path;
-use workspace::{AppState, MultiWorkspace, OpenOptions, Workspace};
+use workspace::{
+    AppState, MultiWorkspace, OpenOptions, Workspace,
+    pane::{SplitMode, SplitRight},
+};
 
 use super::*;
 use crate::reach::{
@@ -1091,23 +1094,13 @@ async fn a_formula_in_a_folded_hint_is_not_offered_by_the_book(cx: &mut TestAppC
         ("Note.study", study.into()),
     ];
     let mut desk = Desk::new(note, &files, 1280., cx).await;
-    let (mut offered, mut at_once) = (Vec::new(), Vec::new());
-    let last_line = note.find("$$F = m").expect("the note has this line");
+    let mut offered = Vec::new();
     // As the file has it, and then as its own open tab has it, where both hints are turned twice.
     for is_turned in [false, true, true] {
         if is_turned {
-            // The key can go down before the last line is made ready again.
-            let mut hold = |desk: &mut Desk| {
-                let held = desk.reach.update(desk.cx, |reach, cx| {
-                    reach.hold(last_line, cx).contains(&Thing::Book)
-                });
-                at_once.push(held);
-            };
             desk.go_to("Formula Book.md").await;
-            hold(&mut desk);
             desk.press_title("mdlp-callout-title-Try first");
             desk.press_title("mdlp-callout-title-Open");
-            hold(&mut desk);
             desk.go_to("Note.md").await;
         }
         // A matching formula, an explicit place in the study file, a link and an open hint.
@@ -1124,7 +1117,31 @@ async fn a_formula_in_a_folded_hint_is_not_offered_by_the_book(cx: &mut TestAppC
     let as_in_the_file = [false, false, false, true];
     let turned = [true, true, true, false];
     assert_eq!(offered, [as_in_the_file, turned, as_in_the_file]);
-    assert_eq!(at_once, [true, false, false, false]);
+}
+
+/// The book is open beside the note, and the key goes down before the line is made ready again.
+#[gpui::test]
+async fn a_hint_that_was_just_folded_in_the_book_is_not_shown(cx: &mut TestAppContext) {
+    let note = "# A wall\n\n$$F = m a + m g$$\n";
+    let book = "# Formula Book\n\n## Forces\n\n> [!hint]+ Open\n> $$F = m a + m g$$\n";
+    let files = [("Formula Book.md", book.into())];
+    let mut desk = Desk::new(note, &files, 2560., cx).await;
+    desk.cx.dispatch_action(SplitRight {
+        mode: SplitMode::EmptyPane,
+    });
+    desk.go_to("Formula Book.md").await;
+    desk.rest_at("$$F");
+    let line = note.find("$$F").expect("the note has this line");
+    let is_held = |desk: &mut Desk| {
+        desk.reach.update(desk.cx, |reach, cx| {
+            reach.hold(line, cx).contains(&Thing::Book)
+        })
+    };
+    let before = is_held(&mut desk);
+    let title = desk.bounds("mdlp-callout-title-Open").center();
+    desk.cx.simulate_click(title, Modifiers::none());
+    desk.wait(50);
+    assert_eq!([before, is_held(&mut desk)], [true, false]);
 }
 
 /// Its formula needs the sheet that the note links to, and nothing else.
