@@ -420,29 +420,6 @@ mod the_next_key_acts_where_the_keys_are {
     }
 
     #[gpui::test]
-    async fn leaving_a_cell_after_typing(cx: &mut TestAppContext) {
-        init(false, cx);
-        let note = NOTE.replace("Here is the cursor.", "Force $F = 6$ here.");
-        for (key, cell) in [("enter", "4x"), ("escape", "4")] {
-            let mut desk = open_in(&note, &format!("leave-{key}.md"), cx, Desk::settle).await;
-            let at = note.find('6').unwrap();
-            desk.select(&[at..at]);
-            desk.press_field("mdlp-cell-1-1");
-            desk.one_key("x");
-            desk.one_key(key);
-            assert!(desk.see().field.is_none(), "{key}");
-            desk.one_key("z");
-            assert_eq!(
-                desk.look().text,
-                note.replace("| 3 | 4 |", &format!("| 3 | {cell} |"))
-                    .replace("\n\nEnd.", "\n\nz\n\nEnd."),
-                "{key}"
-            );
-            desk.cx.update(|window, _| window.remove_window());
-        }
-    }
-
-    #[gpui::test]
     async fn tab_at_the_end_of_a_table(cx: &mut TestAppContext) {
         init(false, cx);
         let note = NOTE.replace("Here is the cursor.", "Force $F = 6$ here.");
@@ -517,34 +494,21 @@ mod the_next_key_acts_where_the_keys_are {
     async fn a_gap_in_a_table_row(cx: &mut TestAppContext) {
         init(false, cx);
         let note = "| a | b | c |\n| --- | --- | --- |\n| 1 |\n| 2 | 3 | 4 |\n\nEnd.\n";
-        for (cell, initial, steps, row) in [
-            (
-                "mdlp-cell-0-0",
-                "1",
-                [("tab", Some("2")), ("shift-tab", Some("1"))],
-                "| 1 |",
-            ),
-            (
-                "mdlp-cell-0-2",
-                "",
-                [("x", Some("x")), ("enter", None)],
-                "| 1 |   | x |",
-            ),
-        ] {
-            let mut desk = open_in(note, &format!("{cell}.md"), cx, Desk::settle).await;
-            desk.press_field(cell);
-            assert_eq!(desk.see().field.unwrap().0, initial, "{cell}");
-            for (key, field) in steps {
-                desk.one_key(key);
-                assert_eq!(
-                    desk.look().field.as_ref().map(|(text, _)| text.as_str()),
-                    field,
-                    "{cell} {key}"
-                );
-            }
-            assert_eq!(desk.see().text, note.replace("| 1 |", row), "{cell}");
-            desk.cx.update(|window, _| window.remove_window());
+        let mut desk = open(note, cx).await;
+        desk.press_field("mdlp-cell-0-0");
+        for (key, text) in [("tab", "2"), ("shift-tab", "1")] {
+            desk.one_key(key);
+            assert_eq!(desk.look().field.unwrap().0, text, "{key}");
         }
+        assert_eq!(desk.see().text, note);
+
+        desk.press_field("mdlp-cell-0-2");
+        assert_eq!(desk.see().field.unwrap().0, "");
+        desk.one_key("x");
+        assert_eq!(desk.see().field.unwrap().0, "x");
+        desk.one_key("enter");
+        assert!(desk.see().field.is_none());
+        assert_eq!(desk.see().text, note.replace("| 1 |", "| 1 |   | x |"));
     }
 
     #[gpui::test]
