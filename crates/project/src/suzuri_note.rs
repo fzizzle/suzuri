@@ -261,7 +261,7 @@ mod tests {
                 pages.push((name, page, text));
             }
             cx.run_until_parked();
-            let tree = project.read_with(cx, |p, cx| p.worktrees(cx).next().unwrap().clone());
+            let tree = project.read_with(cx, |p, cx| p.worktrees(cx).next().unwrap());
             assert!(tree.read_with(cx, |tree, _| {
                 tree.entry_for_path(rel_path("away"))
                     .unwrap()
