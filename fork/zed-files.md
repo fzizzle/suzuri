@@ -487,6 +487,12 @@ Zed opens a handle on a lone file, and watches it, once at the start. Who saves 
 
 Files: `crates/worktree/src/worktree.rs` (`run`, `report_root_moved_or_deleted`, `reload_entries_for_paths`, `is_in_bin`, tagged)
 
+### A page knows which file it read
+
+A link can be pointed at another file while its note is open. Zed asks the name again whenever it wants the file, so a kept question moved to the new file. Now each read, the first and every reload, follows the link once, reads that file and gives its path along with the bytes. `Buffer::read_link_target` holds it, and is empty for a file that is no link. Who asks which note a page shows compares this, never the link of the moment. Writing does not ask it yet: a save still goes to where the name leads
+
+Files: `crates/language/src/buffer.rs` (`Buffer::read_link_target`, `LocalFile::load_bytes_with_link_target`, `reload_impl`), `crates/worktree/src/worktree.rs` (`read_link_target`, `LoadedFile`, `load_file`), `crates/project/src/buffer_store.rs` (`open_buffer`), tagged
+
 ## zed
 
 ### The words of the Mac when it asks for the microphone, which name Suzuri and not Zed
