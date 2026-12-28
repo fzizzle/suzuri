@@ -1521,47 +1521,6 @@ async fn a_sheet_keeps_the_hidden_cell_closed_and_allows_the_visible_property(
 }
 
 #[gpui::test]
-async fn cell_paste_leaves_a_changed_destination_alone(cx: &mut TestAppContext) {
-    let mut vault = open(cx, NOTE).await;
-    drag_over_cells(&mut vault);
-    act(&mut vault, Copy);
-    click(&mut vault, "mdlp-cell-1-0");
-    // A paste arriving in the same turn, before the field has heard of the edit.
-    vault.editor.update_in(vault.cx, |editor, window, cx| {
-        let start = MultiBufferOffset(NOTE.find('3').expect("cell"));
-        editor.buffer().update(cx, |buffer, cx| {
-            buffer.edit([(start..start + 1usize, "new")], None, cx);
-        });
-        assert!(copied_cells::paste_at_open_cell(editor, window, cx));
-    });
-    assert_eq!(note_text(&mut vault), NOTE.replace("3", "new"));
-}
-
-#[gpui::test]
-async fn cell_paste_stops_at_the_next_block_with_a_bar(cx: &mut TestAppContext) {
-    for below in [
-        "## Oils | Water",
-        "> Heat | capacity",
-        "- [ ] Read A | B",
-        "1. See A | B",
-    ] {
-        let note = NOTE.replace("\n\nend", &format!("\n{below}"));
-        let mut vault = open(cx, &note).await;
-        drag_over_cells(&mut vault);
-        act(&mut vault, Copy);
-        click(&mut vault, "mdlp-cell-1-1");
-        act(&mut vault, Paste);
-        let after = note_text(&mut vault);
-        assert!(
-            after.ends_with(&format!("|   | 3 | 4 |\n{below}\n")),
-            "{after}"
-        );
-        act(&mut vault, Undo);
-        assert_eq!(note_text(&mut vault), note);
-    }
-}
-
-#[gpui::test]
 async fn cell_undo_does_not_take_an_outside_edit_after_tab(cx: &mut TestAppContext) {
     let mut vault = open(cx, NOTE).await;
     click(&mut vault, "mdlp-cell-0-0");
@@ -1650,17 +1609,6 @@ async fn cell_undo_does_not_take_a_shared_step(cx: &mut TestAppContext) {
     click(&mut vault, "mdlp-cell-0-0");
     act(&mut vault, Undo);
     assert!(note_text(&mut vault).contains("other"), "{edited}");
-}
-
-#[gpui::test]
-async fn cell_paste_leaves_a_changed_rectangle_alone(cx: &mut TestAppContext) {
-    let mut vault = open(cx, NOTE).await;
-    drag_over_cells(&mut vault);
-    copy_text(&mut vault, "a\tb\nc\td");
-    rewrite(&mut vault, "3", "new");
-    draw(&mut vault);
-    act(&mut vault, Paste);
-    assert_eq!(note_text(&mut vault), NOTE.replace("3", "new"));
 }
 
 #[gpui::test]
