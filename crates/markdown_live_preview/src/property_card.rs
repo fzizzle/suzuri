@@ -613,6 +613,9 @@ pub(super) fn render_frontmatter_block(
     Arc::new(move |block_cx| {
         let colors = block_cx.app.theme().colors().clone();
         let room = TextRoom::of(0, block_cx);
+        let key_width = rems(9.)
+            .to_pixels(block_cx.window.rem_size())
+            .min(room.width * 0.4);
         let is_read = reading::is_read(&editor, block_cx.app);
 
         // The single-line editor mounted in the row being edited, if any.
@@ -825,7 +828,9 @@ pub(super) fn render_frontmatter_block(
                     ))
                     .child(
                         div()
-                            .w(rems(9.))
+                            .w(key_width)
+                            .flex_shrink_0()
+                            .min_w_0()
                             .px_2()
                             .py_1()
                             .border_l_1()
@@ -915,7 +920,7 @@ pub(super) fn render_frontmatter_block(
                         h_flex()
                             .relative()
                             .items_start()
-                            .child(table.flex_grow(1.))
+                            .child(table.flex_grow(1.).min_w_0())
                             // In the margin, so that the table ends where the
                             // text does.
                             .when(!is_read, |this| {
