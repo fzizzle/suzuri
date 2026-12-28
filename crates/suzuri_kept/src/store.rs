@@ -576,7 +576,7 @@ impl Store {
         page: &str,
     ) -> Result<Vec<Kept>> {
         let homes = if text_in(fs, note).await.as_deref() == Some(file) {
-            self.on_open(fs, note, self).await?
+            self.on_open(fs, note).await?
         } else {
             self.homes(fs, note).await?
         };

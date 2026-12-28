@@ -258,8 +258,10 @@ impl KeptVersions {
                 let mut before = (*store).clone();
                 before.names = Arc::new(parking_lot::Mutex::new(store.names.lock().clone()));
                 let read = cx.background_spawn(async move {
-                    let homes = before.on_open(fs.as_ref(), &name, &store).await.ok()?;
-                    homes.into_iter().next()
+                    // Only opened can assign a fresh history. A move can be waiting for this page.
+                    let home = before.home(fs.as_ref(), &name).await.ok()?;
+                    let old = before.replaced_inode(fs.as_ref(), &home).await.ok()?;
+                    (old.is_none() && !store.moving(&name)).then_some(home)
                 });
                 let id = page.entity_id().as_u64();
                 if this.pages.insert(id, read.shared()).is_none() {
