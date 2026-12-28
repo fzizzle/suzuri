@@ -207,7 +207,7 @@ async fn test_the_names_of_files_follow_the_folder(cx: &mut TestAppContext) {
     let named = |typed: &str, cx: &mut TestAppContext| {
         reader.read_with(cx, |reader, _| {
             let named = crate::files::Named::new(typed);
-            let found = reader.files().find(&named, false, &[]);
+            let found = reader.files().find(&named, |_| true, &[]);
             found.into_iter().map(|file| file.name).collect::<Vec<_>>()
         })
     };

@@ -880,7 +880,7 @@ impl TheLine {
     fn files_called(&self, typed: &str, cx: &App) -> Vec<Row> {
         let known = self.reader.read(cx).known();
         let named = Named::new(typed);
-        let found = known.files.find(&named, true, &known.recent);
+        let found = known.files.find(&named, |_| false, &known.recent);
         found
             .iter()
             .filter(|found| found.is_note && Some(&found.path) != self.here.as_ref())

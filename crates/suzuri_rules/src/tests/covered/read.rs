@@ -528,6 +528,11 @@ pub(super) async fn read(
                 desk.cx.update(|window, _| window.activate_window());
                 desk.pause(600);
             }
+            let covered = |desk: &Desk| {
+                let editor = &desk.editor;
+                editor.read_with(&desk.cx, markdown_live_preview::covered_in_view)
+            };
+            let before = covered(&desk);
             act(search::ReplaceAll, &mut desk);
             desk.pause(1200);
             let is_told = left_out(cover != Cover::None, &mut desk);
@@ -546,7 +551,15 @@ pub(super) async fn read(
             };
             // The first line of the other note has the word.
             let host = texts.iter().any(|now| now.starts_with("one papaya"));
-            changed(NOTE) + if host { HOST } else { "" } + is_told
+            // The cover is still there when the reader comes back to the note.
+            desk.workspace
+                .update_in(&mut desk.cx, |workspace, window, cx| {
+                    workspace.activate_item(&note, true, true, window, cx)
+                });
+            desk.pause(1200);
+            let is_as_before = covered(&desk) == before;
+            let is_lost = if is_as_before { "" } else { " LOST" };
+            changed(NOTE) + if host { HOST } else { "" } + is_told + is_lost
         }
         Place::Replaced => {
             keys("ctrl-h", &mut desk);

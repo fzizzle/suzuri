@@ -729,6 +729,20 @@ async fn test_a_note_kept_off_is_opened_by_its_name_alone(cx: &mut TestAppContex
     assert!(desk.line(cx).is_none(), "it is opened");
     assert_eq!(before(&pipes, cx).cursor, was.cursor);
 
+    // Another note that has the name in it does not stand in its place.
+    desk.open_note(cx).await;
+    let plan = Path::new(path!("/course/Plan.md"));
+    let words = "# Plan\n\nThe pipes come after the walls.\n";
+    desk.file_system.insert_file(plan, words.into()).await;
+    wait(3000, cx);
+    assert_eq!(ask("pipes", cx), [pipes_name.as_str(), "Plan"]);
+    press("enter", cx);
+    wait(1000, cx);
+    let shown = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.active_item_as::<Editor>(cx).expect("a note")
+    });
+    assert_eq!(shown, pipes, "it opens where its cover is");
+
     desk.open_note(cx).await;
     keep_off(&pipes, false, cx);
     ask("pipes:5", cx);
