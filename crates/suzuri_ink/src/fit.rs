@@ -283,7 +283,11 @@ fn new_colours(
         }
         ink.is_checked = true;
         ink.has_word |= usage.part == PartKind::Word;
-        ink.opacity = ink.opacity.min(usage.eff_opacity);
+        // How clear a line or a mark is drawn is the author's choice: its colour is judged as if
+        // solid. A word is judged as it shows.
+        if usage.part == PartKind::Word {
+            ink.opacity = ink.opacity.min(usage.eff_opacity);
+        }
         let orig = color_of(rgb);
         if !is_coloured(orig) {
             greys += 1;
@@ -1431,6 +1435,26 @@ mod tests {
             "guide contrast was {guide_c}"
         );
         assert_eq!(hsla_to_rgb8(main), (0xe4, 0xe3, 0xec));
+    }
+
+    #[test]
+    fn a_half_clear_line_keeps_the_colour_it_would_have_solid() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100" fill="none" stroke-width="2">
+<path d="M10 20H190" stroke="#2f6fd0" stroke-opacity="0.5"/>
+<path d="M10 50H190" stroke="#f0b080" stroke-opacity="0.36"/>
+</svg>"##;
+        let p = page(0xeeeff8, 0x141423, 1.0);
+        let r = renderer();
+        let fitted = fit(svg.as_bytes(), &p, &r);
+        let (lines, _) = collect_tree_paints(&fitted.svg, &r);
+        assert_eq!(hsla_to_rgb8(lines[0]), (0x2f, 0x6f, 0xd0), "it reads solid");
+        let pale = contrast(lines[1], p.ground);
+        assert!(
+            (LINE_MARK_AIM - 0.1..=LINE_MARK_AIM + 0.25).contains(&pale),
+            "the pale one is brought only as far as a solid one: {pale}"
+        );
+        let text = String::from_utf8(fitted.svg).unwrap();
+        assert!(text.contains(r#"stroke-opacity="0.36""#), "{text}");
     }
 
     #[test]
