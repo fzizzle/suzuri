@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use std::ops::Range;
 use std::path::Path;
 
-pub const QUARTO_EXTENSION: &str = "qmd";
+const QUARTO_EXTENSION: &str = "qmd";
 
 /// The part after the last dot of a note's name.
 pub fn is_note_ending(ending: &str) -> bool {
@@ -20,6 +20,11 @@ pub fn is_markdown(path: &Path) -> bool {
     path.extension()
         .and_then(|ending| ending.to_str())
         .is_some_and(is_note_ending)
+}
+
+pub fn is_quarto(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ending| ending.eq_ignore_ascii_case(QUARTO_EXTENSION))
 }
 
 /// Where the block of properties at the head of `note` begins and ends, in

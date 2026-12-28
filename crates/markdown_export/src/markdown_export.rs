@@ -154,7 +154,7 @@ fn can_export(workspace: &Workspace, cx: &App) -> bool {
 fn markdown_path(editor: &Editor, cx: &App) -> Option<PathBuf> {
     let buffer = editor.buffer().read(cx).as_singleton()?;
     let path = buffer.read(cx).file()?.as_local()?.abs_path(cx);
-    is_markdown(&path).then_some(path)
+    has_export_command(&path).then_some(path)
 }
 
 /// Everything one export needs, gathered while the main thread still has the
@@ -227,7 +227,13 @@ fn build_request(
     else {
         return Err("Save the note first — export works on the file on disk.".to_string());
     };
-    if !is_markdown(&path) {
+    if suzuri_note_text::is_quarto(&path) {
+        return Err(
+            "Can’t export this Quarto note. Its code cells would lose their line breaks."
+                .to_string(),
+        );
+    }
+    if !has_export_command(&path) {
         return Err("Export works on markdown notes.".to_string());
     }
 
@@ -295,11 +301,11 @@ fn read_editor(
     Some((path, buffer.text(), worktree_root, style_search_directories))
 }
 
-fn is_markdown(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .map(str::to_ascii_lowercase)
-        .is_some_and(|extension| matches!(extension.as_str(), "md" | "markdown" | "mdx"))
+fn has_export_command(path: &Path) -> bool {
+    suzuri_note_text::is_markdown(path)
+        || path
+            .extension()
+            .is_some_and(|ending| ending.eq_ignore_ascii_case("mdx"))
 }
 
 /// Exports to where nothing is lost: what is there and was not made by exporting
@@ -559,108 +565,87 @@ fn dismiss_toast(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
 
 /// The project's markdown notes, snapshotted so the rewrite can run off the
 /// main thread.
+#[derive(Default)]
 struct ProjectVault {
     notes: Vec<VaultNote>,
 }
 
 struct VaultNote {
-    /// Worktree-relative path, lowercased, without its extension.
+    /// Lowercase path within the worktree, including the ending.
     relative: String,
-    /// File stem, lowercased.
-    stem: String,
     absolute: PathBuf,
-    depth: usize,
 }
 
 impl ProjectVault {
     fn from_project(project: &Entity<Project>, cx: &App) -> Self {
-        let mut notes = Vec::new();
+        let mut vault = Self::default();
         for worktree in project.read(cx).worktrees(cx) {
             let worktree = worktree.read(cx);
-            for entry in worktree.entries(false, 0) {
-                if !entry.is_file() || entry.path.extension() != Some("md") {
-                    continue;
-                }
-                let Some(stem) = entry.path.file_stem() else {
-                    continue;
-                };
-                notes.push(VaultNote {
-                    relative: entry
-                        .path
-                        .as_unix_str()
-                        .to_lowercase()
-                        .trim_end_matches(".md")
-                        .to_string(),
-                    stem: stem.to_lowercase(),
-                    absolute: worktree.absolutize(&entry.path),
-                    depth: entry.path.components().count(),
+            for entry in worktree.files(false, 0) {
+                vault.add(entry.path.as_unix_str(), || {
+                    worktree.absolutize(&entry.path)
                 });
             }
         }
-        Self { notes }
+        vault
     }
-}
 
-#[cfg(test)]
-impl ProjectVault {
-    /// The notes in one directory, for tests that need the real resolution
-    /// rules without standing up a project.
-    fn for_directory(directory: &Path) -> Self {
-        let mut notes = Vec::new();
-        let Ok(entries) = std::fs::read_dir(directory) else {
-            return Self { notes };
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|extension| extension.to_str()) != Some("md") {
-                continue;
-            }
-            let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
-                continue;
-            };
-            notes.push(VaultNote {
-                relative: stem.to_lowercase(),
-                stem: stem.to_lowercase(),
-                absolute: path.clone(),
-                depth: 1,
+    fn add(&mut self, relative: &str, absolute: impl FnOnce() -> PathBuf) {
+        let path = Path::new(relative);
+        if suzuri_note_text::is_markdown(path) && !suzuri_note_text::is_quarto(path) {
+            self.notes.push(VaultNote {
+                relative: relative.to_lowercase(),
+                absolute: absolute(),
             });
         }
-        Self { notes }
+    }
+
+    #[cfg(test)]
+    fn for_directory(directory: &Path) -> Self {
+        let mut vault = Self::default();
+        let Ok(entries) = std::fs::read_dir(directory) else {
+            return vault;
+        };
+        for entry in entries.flatten() {
+            if let Some(name) = entry.file_name().to_str() {
+                vault.add(name, || entry.path());
+            }
+        }
+        vault
     }
 }
 
 impl Vault for ProjectVault {
-    /// Ranked the way the preview resolves a wikilink, so a note that opens on
-    /// click is the note that gets embedded: an exact relative path first,
-    /// then a matching file name beside the linking note, then any other
-    /// match, shallowest first.
+    /// With no ending, keep existing links to .md ahead of .markdown. Within
+    /// one ending prefer an exact path, then a neighbour, then a shallow path.
     fn resolve(&self, target: &str, source_directory: Option<&Path>) -> Option<PathBuf> {
-        let target = target.trim().trim_end_matches(".md");
-        if target.is_empty() {
-            return None;
-        }
-        let wanted_path = target.to_lowercase();
-        let wanted_stem = Path::new(target).file_stem()?.to_str()?.to_lowercase();
-
-        let mut best: Option<(u32, usize, &Path)> = None;
-        for note in &self.notes {
-            let rank = if note.relative == wanted_path {
-                0
-            } else if note.stem == wanted_stem {
-                let beside = source_directory
-                    .is_some_and(|directory| note.absolute.parent() == Some(directory));
-                if beside { 1 } else { 2 }
-            } else {
-                continue;
-            };
-            let better = best.as_ref().is_none_or(|(best_rank, best_depth, _)| {
-                (rank, note.depth) < (*best_rank, *best_depth)
-            });
-            if better {
-                best = Some((rank, note.depth, note.absolute.as_path()));
-            }
-        }
-        best.map(|(_, _, path)| path.to_path_buf())
+        let target = target.trim().to_lowercase();
+        let wanted = Path::new(&target);
+        let name = wanted.file_name()?.to_str()?;
+        let explicit = has_export_command(wanted);
+        self.notes
+            .iter()
+            .filter_map(|note| {
+                let (stem, ending) = note.relative.rsplit_once('.')?;
+                let path = if explicit {
+                    note.relative.as_str()
+                } else {
+                    stem
+                };
+                let rank = if path == target {
+                    0
+                } else if path.rsplit('/').next() == Some(name) {
+                    let beside = source_directory
+                        .is_some_and(|directory| note.absolute.parent() == Some(directory));
+                    if beside { 1 } else { 2 }
+                } else {
+                    return None;
+                };
+                let depth = path.matches('/').count();
+                Some(((ending != "md", rank, depth), &note.absolute))
+            })
+            .min_by_key(|(rank, _)| *rank)
+            .map(|(_, path)| path.clone())
     }
 
     fn read(&self, path: &Path) -> Option<String> {
@@ -695,12 +680,51 @@ mod tests {
     use super::{test_support::tool, *};
 
     #[test]
-    fn markdown_files_are_the_ones_exported() {
-        assert!(is_markdown(Path::new("/notes/paper.md")));
-        assert!(is_markdown(Path::new("/notes/paper.MARKDOWN")));
-        assert!(!is_markdown(Path::new("/notes/paper.txt")));
-        assert!(!is_markdown(Path::new("/notes/paper.typ")));
-        assert!(!is_markdown(Path::new("/notes/paper")));
+    fn markdown_notes_and_mdx_have_export_commands() {
+        assert!(has_export_command(Path::new("/notes/paper.md")));
+        assert!(has_export_command(Path::new("/notes/paper.MARKDOWN")));
+        assert!(has_export_command(Path::new("/notes/paper.MDX")));
+        assert!(has_export_command(Path::new("/notes/paper.qmd")));
+        assert!(!has_export_command(Path::new("/notes/paper.txt")));
+        assert!(!has_export_command(Path::new("/notes/paper.typ")));
+        assert!(!has_export_command(Path::new("/notes/paper")));
+    }
+
+    #[test]
+    fn an_export_embeds_the_note_named_even_with_another_ending_beside_it() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let root = folder.path();
+        for name in [
+            "Both.MD",
+            "Both.markdown",
+            "Only.Markdown",
+            "Part.one.md",
+            "Part.md",
+            "Other.mdx",
+            "Code.QMD",
+        ] {
+            std::fs::write(root.join(name), name).expect("a file");
+        }
+        let vault = ProjectVault::for_directory(root);
+        for (link, found) in [
+            ("Both", Some("Both.MD")),
+            ("Both.md", Some("Both.MD")),
+            ("Both.MARKDOWN", Some("Both.markdown")),
+            ("Both.qmd", None),
+            ("Only", Some("Only.Markdown")),
+            ("Only.md", None),
+            ("Part.one", Some("Part.one.md")),
+            ("Part.one.md", Some("Part.one.md")),
+            ("Other", None),
+            ("Code", None),
+            ("Code.qmd", None),
+        ] {
+            assert_eq!(
+                vault.resolve(link, Some(root)),
+                found.map(|name| root.join(name)),
+                "{link}"
+            );
+        }
     }
 
     #[test]
@@ -1124,6 +1148,22 @@ mod tests {
         std::fs::create_dir(&week).expect("a folder in it");
         std::fs::write(week.join("L05.md"), "# Gauss points\n").expect("a note");
         files_beside_the_note(&week);
+        std::fs::write(root.join("Other.Markdown"), "A separate note.").expect("a note");
+        std::fs::write(root.join("Part.MD"), "The last step.").expect("a note");
+        let quarto = root.join("Code.QMD");
+        std::fs::write(
+            &quarto,
+            r#"::: {.callout-note}
+Read the answer.
+:::
+
+```{python}
+answer = [[42]]
+print(answer)
+```
+"#,
+        )
+        .expect("a Quarto note");
 
         let fs = fs::RealFs::new(None, cx.executor());
         let project = Project::test(fs, [root.as_path()], cx).await;
@@ -1176,6 +1216,19 @@ mod tests {
             if drawings.contains("#e4e3ec") {
                 wrong.push(format!("{note:?} shows the drawing for a dark page"));
             }
+        }
+
+        write_note("![[Other.markdown]]\n\n![[Part]]\n\n![[Code.qmd]]\n", cx);
+        start(Format::Latex, cx);
+        let said = ended(cx);
+        let (document, _) = read_back(&week.join("L05.tex"), &pandoc);
+        if !document.contains("A separate note.")
+            || !document.contains("The last step.")
+            || document.contains("print(answer)")
+            || !said.contains("without one embedded note")
+            || !said.contains("Code.qmd")
+        {
+            wrong.push(format!("embedded notes: {said}\n{document}"));
         }
 
         // A file of somebody else has the name an export takes.
@@ -1272,8 +1325,6 @@ mod tests {
                 "the $k$ case.svg",
             ]
         );
-        assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
-
         // The folder of the note has become a file.
         std::fs::rename(&week, root.join("moved")).expect("moved away");
         std::fs::write(&week, "no folder").expect("a file");
@@ -1282,5 +1333,23 @@ mod tests {
         let said = ended(cx);
         assert!(said.contains("L05"), "{said}");
         assert_eq!(written(&week), "no folder");
+
+        workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.open_abs_path(quarto.clone(), Default::default(), window, cx)
+            })
+            .await
+            .expect("the Quarto note opens");
+        cx.run_until_parked();
+        start(Format::Html, cx);
+        cx.run_until_parked();
+        let said = last_said(cx);
+        if !said.contains("Quarto")
+            || !said.contains("code")
+            || quarto.with_extension("html").exists()
+        {
+            wrong.push(format!("Quarto export: {said:?}"));
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
     }
 }
