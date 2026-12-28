@@ -5,7 +5,16 @@ Read the entry you need, not the whole file. It describes; the code decides.
 ## Voice mode: talking with Claude about the open note, aloud or in writing
 
 Shift pressed twice in a note starts a talk with Claude about it, and so does
-Document → Talk About This Note. With `disable_ai` on there are no commands, no listener
+Document → Talk About This Note. Shift twice ends it, and so do spoken words, by the one
+rule of `ending` in `talk.rs`: words that name the listening or the talk ("stop listening",
+"microphone off") at the end of the joined speech, even while Claude speaks. Punctuation
+does not count. A direct question about how, why or when to stop keeps the talk open,
+as does a direct negation like "don't stop listening". A goodbye on its own ends the talk
+only while Claude is silent. "Stop" ends only the answer. Echoes of Claude's voice do
+not belong to the question. Words that never reached Claude stay on the page, from
+the start of the sentence with the first new word. F6 goes to them, arrows and
+Page Up or Page Down scroll them, and Copy takes all of them.
+With `disable_ai` on there are no commands, no listener
 for Shift and no section in the settings. The two entries of the Document menu stay and do
 nothing: macOS draws them grey, while the menu that Linux and Windows draw in the window
 does not ask whether an action is available.

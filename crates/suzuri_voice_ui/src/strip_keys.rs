@@ -107,7 +107,7 @@ pub(crate) fn intercept(keystroke: &Keystroke, window: &mut Window, cx: &mut App
         return;
     }
     view.update(cx, |view, cx| {
-        if !modifiers.shift && view.scroll_answer(&keystroke.key, cx) {
+        if !modifiers.shift && view.scroll_strip(&keystroke.key, window, cx) {
             return;
         }
         match (keystroke.key.as_str(), modifiers.shift) {

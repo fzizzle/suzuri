@@ -2122,7 +2122,8 @@ pub(crate) async fn restorable_workspace_locations(
         restore_behavior = workspace::RestoreOnStartupBehavior::LastWorkspace;
     }
 
-    match restore_behavior {
+    let session_id = last_session_id.clone(); // SUZURI
+    let locations = match restore_behavior {
         workspace::RestoreOnStartupBehavior::LastWorkspace => {
             workspace::last_opened_workspace_location(&db, app_state.fs.as_ref())
                 .await
@@ -2160,7 +2161,10 @@ pub(crate) async fn restorable_workspace_locations(
             }
         }
         _ => None,
-    }
+    };
+    // SUZURI
+    let (session, fs) = (session_id.as_deref(), app_state.fs.as_ref());
+    workspace::with_unsaved_windows(locations, &db, session, fs).await
 }
 
 fn init_paths() -> HashMap<io::ErrorKind, Vec<&'static Path>> {

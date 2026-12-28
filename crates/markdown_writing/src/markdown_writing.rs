@@ -105,9 +105,7 @@ fn register_editor(editor: &mut Editor, _window: Option<&mut Window>, cx: &mut C
     register::<ToggleHeading6>(editor, |text, selection| set_heading(text, selection, 6));
     register::<ClearHeading>(editor, |text, selection| set_heading(text, selection, 0));
     editor.register_addon(TypedText);
-    register_key::<Newline>(editor, |editor, window, cx| {
-        carry_line::carry_line_at_cursor(editor, window, cx) || continue_quotes(editor, window, cx)
-    });
+    register_key::<Newline>(editor, newline);
     register_key::<Tab>(editor, |editor, window, cx| {
         move_list_items(editor, true, window, cx)
     });
@@ -159,7 +157,7 @@ fn register_command<A: gpui::Action>(
         .detach();
 }
 
-pub(crate) fn is_markdown(editor: &Editor, cx: &App) -> bool {
+pub fn is_markdown(editor: &Editor, cx: &App) -> bool {
     editor
         .buffer()
         .read(cx)
@@ -679,16 +677,6 @@ fn move_list_items(
     };
     let text = snapshot.text();
     let selection = selection.start.0..selection.end.0;
-    let line_start = carry_line::line_at(&text, selection.start).start;
-    let is_in_code = snapshot
-        .point_to_buffer_offset(MultiBufferOffset(line_start))
-        .and_then(|(buffer, offset)| enclosing_block(buffer, offset.0))
-        == Some("fenced_code_block");
-    // A row of a formula can begin with a minus.
-    let is_in_formula = text[..line_start].matches("$$").count() % 2 == 1;
-    if is_in_code || is_in_formula {
-        return false;
-    }
     match list_depth::move_items(&text, selection, is_deeper) {
         Some(Moved::Items(change)) => {
             editor.finalize_last_transaction(cx);
@@ -779,6 +767,11 @@ fn register_key<A: gpui::Action>(
             });
         })
         .detach();
+}
+
+/// Also used when Enter first steps past the end of a formula or link.
+pub fn newline(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) -> bool {
+    carry_line::carry_line_at_cursor(editor, window, cx) || continue_quotes(editor, window, cx)
 }
 
 /// Enter in a block quote continues the quote, as Obsidian and Typora do: the
