@@ -548,7 +548,11 @@ impl LocalBufferStore {
             buffer_handle.update(cx, |buffer, cx| {
                 let current = buffer.file().map(|file| file.disk_state());
                 if has_changed_file {
-                    buffer.read_link_target = target;
+                    buffer.read_link_target = target.or_else(|| {
+                        let tree = new_file.worktree.read(cx);
+                        let path = suzuri_note::file_behind(tree, &new_file.path);
+                        (path != tree.absolutize(&new_file.path)).then_some(path)
+                    });
                 }
                 if new_name
                     || (current != Some(new_file.disk_state())
@@ -628,13 +632,26 @@ impl LocalBufferStore {
         };
         let worktree_id = snapshot.id();
         let moves = moved.iter().filter_map(|(id, &path)| {
-            let entry = snapshot.entry_for_id(*id).filter(|_| !replacement(path))?;
-            let from = snapshot.absolutize(path);
+            let entry = snapshot
+                .entry_for_id(*id)
+                .filter(|e| e.canonical_path.is_none() && !replacement(path))?;
+            let from = suzuri_note::file_behind(&snapshot, path);
             let path = path.clone();
             let page = this.get_by_path(&ProjectPath { worktree_id, path });
-            let to = snapshot.absolutize(&entry.path);
+            let to = suzuri_note::file_behind(&snapshot, &entry.path);
             Some((page.map(|p| p.entity_id()), from, to))
         });
+        // A rename can arrive under the real folder alone, leaving its alias untouched.
+        let moves: Vec<_> = moves.collect();
+        if !moves.is_empty() {
+            for page in this.buffers() {
+                if let Some(target) = &page.read(cx).read_link_target
+                    && let Some((_, _, to)) = moves.iter().find(|(_, from, _)| from == target)
+                {
+                    page.update(cx, |page, _| page.read_link_target = Some(to.clone()));
+                }
+            }
+        }
         KeptVersions::moved(moves, cx);
         for (path, entry_id, _) in changes {
             Self::local_worktree_entry_changed(

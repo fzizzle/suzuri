@@ -56,7 +56,9 @@ async fn in_linked_folder(cx: &mut TestAppContext, way: Arrival) {
             first = false;
             let mut desk = with_keys(cx).await;
             let fs = desk.desk.file_system.clone();
-            fs.insert_tree(folder, json!({"Old.md": STEPS})).await;
+            let links = "See [[Beam]] and [[Note]].";
+            let beam = STEPS.replace("What does it cost?", links);
+            fs.insert_tree(folder, json!({"Old.md": beam})).await;
             fs.insert_symlink(path!("/notes/linked"), folder.into())
                 .await;
             desk.wait(2);
@@ -71,7 +73,9 @@ async fn in_linked_folder(cx: &mut TestAppContext, way: Arrival) {
             let to = path("linked/Beam.md");
             if matches!(way, Arrival::Created) {
                 let (_, text) = desk.open_unsaved().await;
-                text.update(desk.cx, |text, cx| text.edit([(0..0, STEPS)], None, cx));
+                text.update(desk.cx, |text, cx| {
+                    text.edit([(0..0, beam.as_str())], None, cx)
+                });
                 project
                     .update(desk.cx, |project, cx| project.save_buffer_as(text, to, cx))
                     .await
@@ -101,20 +105,9 @@ async fn in_linked_folder(cx: &mut TestAppContext, way: Arrival) {
                 }
             }
             desk.wait(2);
-            let links = "See [[Beam]] and [[Note]].";
             if state == "unsaved" {
                 desk.change("hidden-1", "private-edit");
             } else {
-                if state == "itself" {
-                    desk.change("What does it cost?", links);
-                    let text = desk.note.read_with(desk.cx, |note, cx| {
-                        note.buffer().read(cx).as_singleton().unwrap()
-                    });
-                    project
-                        .update(desk.cx, |project, cx| project.save_buffer(text, cx))
-                        .await
-                        .unwrap();
-                }
                 desk.read();
                 desk.cover("Step 1");
             }

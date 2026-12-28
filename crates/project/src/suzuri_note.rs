@@ -42,6 +42,17 @@ pub(crate) async fn move_study_file(fs: &dyn fs::Fs, old: &Path, new: &Path) -> 
     Some(left())
 }
 
+/// What the worktree knows about a new name, including links in its parents.
+pub fn file_behind(tree: &worktree::Snapshot, path: &RelPath) -> PathBuf {
+    path.ancestors()
+        .find_map(|parent| {
+            let target = tree.entry_for_path(parent)?.canonical_path.as_ref()?;
+            let rest = path.strip_prefix(parent).ok()?.as_std_path().components();
+            Some(target.components().chain(rest).collect())
+        })
+        .unwrap_or_else(|| tree.absolutize(path))
+}
+
 /// Check also before asking what to do with a page. A sync can preserve the file's date.
 pub fn check_note_link(page: &Entity<Buffer>, cx: &App) -> Option<Task<Result<PathBuf>>> {
     let buffer = page.read(cx);
@@ -89,21 +100,20 @@ pub(crate) fn save(
         has_bom: buffer.has_bom(),
     };
 
-    let existing = (!is_new_note).then_some(handle);
-    let checked = existing.and_then(|page| check_note_link(page, cx));
+    let checked = (!is_new_note)
+        .then(|| check_note_link(handle, cx))
+        .flatten();
     let executor = cx.background_executor().clone();
     let (tell, told) = oneshot::channel();
     let saved = worktree.update(cx, |worktree, cx| {
         let worktree = worktree.as_local()?;
         let fs = worktree.fs().clone();
         let name = worktree.absolutize(&path);
+        let new_name = file_behind(worktree, &path);
         let write = cx.spawn(async move |_, cx| {
             let note = match checked {
                 Some(checked) => checked.await?,
-                None => fs
-                    .canonicalize(&name)
-                    .await
-                    .unwrap_or_else(|_| name.clone()),
+                None => fs.canonicalize(&name).await.unwrap_or(new_name),
             };
             let target = (note != name).then(|| note.clone());
             let check = versions.update(cx, |versions, cx| {
