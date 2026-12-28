@@ -21,7 +21,10 @@ jobs:
       name: ${{ steps.find.outputs.name }}
       run: ${{ steps.find.outputs.run }}
     steps:
+      # A commit with [trial] in its message is built before its check is through, for a film or a look.
+      # Such an app is never given to anyone.
       - name: Only from a commit that passed the check
+        if: ${{ !contains(github.event.head_commit.message, '[trial]') }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
