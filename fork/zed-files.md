@@ -449,6 +449,12 @@ Files: `crates/vim/src/visual.rs` (`visual_block_motion`)
 
 Files: `crates/workspace/src/texts_then.rs`, `crates/workspace/src/pane.rs` (`close_items`, `save_item`), `crates/workspace/src/workspace.rs` (`save_all_internal`)
 
+### A window closes without a question only if its unsaved words come back
+
+Unsaved words belong to the note, not to the window. A window with a folder closes without a question: the folder brings the words back. Any other window does so only when the next start brings it back with the words on a page: when the program quits or it is the last window, it is the project the window shows, and `restore_on_startup` is `last_session`. Else it asks, as closing a tab does, after autosave has had its turn. A window also asks when another one has the same place in the database, as two windows of one note do. A write that has begun ends before anything is asked, and with autosave off no new page is written before a question about it. The start brings back every window of the last session that has unsaved text, also one of files only, which Zed leaves out, so that a crash leaves nothing where nobody looks, and whatever `restore_on_startup` says by then. A look for that text that fails opens the window. `of_a_window_that_holds_one_note` (suzuri_disk_changes) fails if a merge drops it
+
+Files: `crates/workspace/src/workspace.rs` (`prepare_to_close`, `prepare_window_to_close`, `autosave_before_closing`, `save_all_internal`, `with_unsaved_windows`), `crates/workspace/src/persistence.rs` (`last_session_workspace_locations`), `crates/zed/src/main.rs` (`restorable_workspace_locations`)
+
 ### A note is written at the latest five seconds after its first unsaved letter
 
 A note is written at the latest five seconds after its first unsaved letter, also while the typing goes on: autosave after a delay starts its wait anew with every key, so nothing was written until a pause, and a kill lost all of it. Only Markdown and `.study` files. `a_note_is_written_while_typing_goes_on` (suzuri_disk_changes) fails if a merge drops it
