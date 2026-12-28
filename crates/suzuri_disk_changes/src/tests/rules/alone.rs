@@ -107,7 +107,7 @@ const CLOSED: &str = "Book/Part/closed.md";
 
 fn book(saves: AutosaveSetting, cx: &TestAppContext) -> App {
     let notes = json!({
-        "Book": {"Part": {"note.md": NOTE, "closed.md": "Closed."}},
+        "Book": {"Part": {"note.md": NOTE, "note.study": "{}", "closed.md": "Closed."}},
         "Other": {}
     });
     let mut app = App::new(notes, saves, cx);
@@ -250,6 +250,8 @@ fn a_new_name_here_is_followed(cx: &mut TestAppContext) {
                 app.hold_news(false);
                 app.wait(SEEN);
                 ensure!(!app.has_file(old), "old file came back");
+                let list = new.replace(".md", ".study");
+                ensure!(app.has_file(&list), "the list of names stayed behind");
                 ensure!(app.kept(old).is_empty(), "versions left behind");
                 ensure!(
                     app.kept(new).iter().filter(|v| *v == "Before.").count() == 1,

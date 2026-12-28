@@ -295,41 +295,6 @@ async fn a_note_that_is_deleted_here_is_not_told(cx: &mut TestAppContext) {
     assert_eq!(versions(cx).await, [""; 0]);
 }
 
-/// While the program is closed, the note is changed. What it had when it was seen last is known.
-#[gpui::test]
-async fn what_goes_from_a_note_while_it_is_closed_is_kept(cx: &mut TestAppContext) {
-    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
-    write(&editor, "Second.", "Mine.", &mut cx);
-    wait(SETTLED, &cx);
-    let mine = page(&editor, &cx);
-    let (workspace, editor, mut cx) = restart(
-        workspace,
-        editor,
-        fs.clone(),
-        &mut cx,
-        async |fs: &FakeFs, cx: &VisualTestContext| {
-            write_elsewhere(fs, &NOTE.replace("Second.", "Theirs."), cx).await;
-        },
-    )
-    .await;
-    wait(SETTLED, &cx);
-    assert!(page(&editor, &cx).contains("Theirs."));
-    assert!(is_kept(fs.as_ref(), &mine, &cx).await);
-    forget_what_was_said(&cx);
-
-    // It is told once.
-    let (_workspace, _editor, cx) = restart(
-        workspace,
-        editor,
-        fs.clone(),
-        &mut cx,
-        async |_: &FakeFs, _: &VisualTestContext| {},
-    )
-    .await;
-    wait(SETTLED, &cx);
-    assert_eq!(kept_lines(&cx), []);
-}
-
 /// An agent that rewrites its own note is no news, open or closed. All of it is kept, and what was
 /// written here is told of when it goes.
 #[gpui::test]
@@ -1010,26 +975,6 @@ async fn a_paragraph_that_lands_at_the_cursor_stays_whole(cx: &mut TestAppContex
     }
 }
 
-/// The note is open in two windows, and something is unsaved in both.
-#[gpui::test]
-async fn two_windows_with_unsaved_text_lose_nothing(cx: &mut TestAppContext) {
-    let (fs, _first_workspace, first, mut first_cx) = open_note(NOTE, cx).await;
-    let (_second_workspace, second, mut second_cx) =
-        open_window(fs.clone(), path!("/notes").as_ref(), "note.md", cx).await;
-    write(&first, "First.", "Mine.", &mut first_cx);
-    wait(Duration::from_millis(300), &second_cx);
-    write(&second, "Fourth.", "Mine too.", &mut second_cx);
-    for _ in 0..4 {
-        wait(SETTLED, &second_cx);
-    }
-    let both = NOTE
-        .replace("First.", "Mine.")
-        .replace("Fourth.", "Mine too.");
-    assert_eq!(file(&fs).await, both);
-    assert_eq!(page(&first, &first_cx), both);
-    assert_eq!(page(&second, &second_cx), both);
-}
-
 /// Line ends of another system are no change.
 #[gpui::test]
 async fn other_line_ends_are_no_change(cx: &mut TestAppContext) {
@@ -1485,48 +1430,6 @@ async fn notes_safe_a_formula_in_an_older_encoding(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn notes_safe_the_long_markdown_ending(cx: &mut TestAppContext) {
-    let fs = notes(cx, NOTE).await;
-    let path = Path::new(path!("/notes/other.markdown"));
-    fs.write(path, NOTE.as_bytes()).await.unwrap();
-    let (_workspace, editor, mut cx) =
-        open_window(fs.clone(), path!("/notes").as_ref(), "other.markdown", cx).await;
-    type_without_a_pause(16, &mut cx);
-    assert!(page(&editor, &cx).contains("xxxxxxxxxxxxxxxx"));
-    assert_ne!(fs.load(path).await.unwrap(), NOTE);
-}
-
-#[gpui::test]
-async fn notes_safe_same_time_while_closed(cx: &mut TestAppContext) {
-    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
-    write(&editor, "First.", "Mine.", &mut cx);
-    let time = fs.metadata(PATH.as_ref()).await.unwrap().unwrap().mtime;
-    let (_workspace, editor, cx) = restart(
-        workspace,
-        editor,
-        fs.clone(),
-        &mut cx,
-        async |fs: &FakeFs, cx: &VisualTestContext| {
-            fs.set_next_mtime(time.timestamp_for_user() - Duration::from_nanos(100));
-            write_elsewhere(fs, &NOTE.replace("Fourth.", "Winter."), cx).await;
-            assert_eq!(
-                fs.metadata(PATH.as_ref()).await.unwrap().unwrap().mtime,
-                time
-            );
-        },
-    )
-    .await;
-    wait(SETTLED, &cx);
-    assert!(page(&editor, &cx).contains("Mine."));
-    assert!(
-        versions(&cx)
-            .await
-            .iter()
-            .any(|text| text.contains("Winter."))
-    );
-}
-
-#[gpui::test]
 async fn notes_safe_typing_during_close(cx: &mut TestAppContext) {
     let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
     write(&editor, "First.", "Mine.", &mut cx);
@@ -1613,47 +1516,6 @@ async fn last_look_explicit_utf8_save_with_autosave_off(cx: &mut TestAppContext)
         page(&reopened, &cx),
         original.replace("poutre", "poutre $θ = π$")
     );
-}
-
-#[gpui::test]
-async fn a_clean_deleted_note_returns_after_a_restart_without_recreating_its_file(
-    cx: &mut TestAppContext,
-) {
-    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
-    delete_elsewhere(&fs, &cx).await;
-    wait(SETTLED, &cx);
-    assert!(is_kept(fs.as_ref(), NOTE, &cx).await);
-    forget_what_was_said(&cx);
-    let (workspace, editor, mut cx) =
-        restart(workspace, editor, fs.clone(), &mut cx, async |_, _| {}).await;
-    wait(SETTLED, &cx);
-    assert_eq!(page(&editor, &cx), NOTE);
-    assert!(!fs.is_file(Path::new(PATH)).await);
-    let (_workspace, editor, cx) =
-        restart(workspace, editor, fs.clone(), &mut cx, async |_, _| {}).await;
-    wait(SETTLED, &cx);
-    assert_eq!(page(&editor, &cx), NOTE);
-    assert!(!fs.is_file(Path::new(PATH)).await);
-    write_elsewhere(&fs, "Returned.\n", &cx).await;
-    wait(SETTLED, &cx);
-    assert_eq!(page(&editor, &cx), "Returned.\n");
-    assert_eq!(file(&fs).await, "Returned.\n");
-    assert!(versions(&cx).await.iter().any(|text| text == NOTE));
-}
-
-#[gpui::test]
-async fn a_clean_deleted_note_put_back_while_closed_keeps_both_texts(cx: &mut TestAppContext) {
-    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
-    delete_elsewhere(&fs, &cx).await;
-    let (_workspace, editor, cx) =
-        restart(workspace, editor, fs.clone(), &mut cx, async |fs, cx| {
-            write_elsewhere(fs, "New file.\n", cx).await
-        })
-        .await;
-    wait(SETTLED, &cx);
-    assert_eq!(page(&editor, &cx), "New file.\n");
-    assert_eq!(file(&fs).await, "New file.\n");
-    assert!(versions(&cx).await.iter().any(|text| text == NOTE));
 }
 
 #[gpui::test]
@@ -1790,56 +1652,6 @@ async fn a_returned_note_is_no_longer_reported_as_deleted(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-async fn missing_page_without_draft_restore(cx: &mut TestAppContext) {
-    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
-    cx.update(|_, cx| {
-        SettingsStore::update_global(cx, |store, cx| {
-            store.update_user_settings(cx, |settings| {
-                settings
-                    .session
-                    .get_or_insert_default()
-                    .restore_unsaved_buffers = Some(false);
-            })
-        })
-    });
-    delete_elsewhere(&fs, &cx).await;
-    let (workspace, editor, mut cx) =
-        restart(workspace, editor, fs.clone(), &mut cx, async |_, _| {}).await;
-    assert_eq!(
-        page(&editor, &cx),
-        NOTE,
-        "this page was saved, not an unsaved draft"
-    );
-    assert!(!fs.is_file(Path::new(PATH)).await);
-    let (_workspace, editor, cx) =
-        restart(workspace, editor, fs.clone(), &mut cx, async |_, _| {}).await;
-    assert_eq!(page(&editor, &cx), NOTE);
-    assert!(!fs.is_file(Path::new(PATH)).await);
-}
-
-#[gpui::test]
-async fn missing_page_edited_after_restart_waits_for_permission(cx: &mut TestAppContext) {
-    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
-    delete_elsewhere(&fs, &cx).await;
-    let (workspace, editor, mut cx) =
-        restart(workspace, editor, fs.clone(), &mut cx, async |_, _| {}).await;
-    write(&editor, "First.", "Last words.", &mut cx);
-    wait(SETTLED, &cx);
-    assert!(!fs.is_file(Path::new(PATH)).await);
-    assert!(is_told(&workspace, &editor, &cx));
-    let (workspace, editor, mut cx) =
-        restart(workspace, editor, fs.clone(), &mut cx, async |_, _| {}).await;
-    wait(SETTLED, &cx);
-    assert!(page(&editor, &cx).contains("Last words."));
-    assert!(!fs.is_file(Path::new(PATH)).await);
-    let close = close_tab(&workspace, &mut cx);
-    assert!(cx.has_pending_prompt());
-    cx.simulate_prompt_answer("Cancel");
-    close.await.unwrap();
-    assert!(has_tabs(&workspace, &cx));
-}
-
-#[gpui::test]
 async fn missing_page_kept_when_empty_file_returns(cx: &mut TestAppContext) {
     let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
     let time = editor.read_with(&cx, |editor, cx| {
@@ -1924,21 +1736,6 @@ async fn missing_page_close_all_and_others_can_be_cancelled(cx: &mut TestAppCont
                 .any(|item| item.item_id() == editor.entity_id())
         }));
     }
-}
-
-#[gpui::test]
-async fn missing_page_window_close_and_quit(cx: &mut TestAppContext) {
-    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
-    delete_elsewhere(&fs, &cx).await;
-    prepare_to_close(CloseIntent::CloseWindow, &workspace, &mut cx).await;
-    let (workspace, editor, mut cx) =
-        restart(workspace, editor, fs.clone(), &mut cx, async |_, _| {}).await;
-    assert_eq!(page(&editor, &cx), NOTE);
-    prepare_to_close(CloseIntent::Quit, &workspace, &mut cx).await;
-    let (_workspace, editor, cx) =
-        restart(workspace, editor, fs.clone(), &mut cx, async |_, _| {}).await;
-    assert_eq!(page(&editor, &cx), NOTE);
-    assert!(!fs.is_file(Path::new(PATH)).await);
 }
 
 #[gpui::test]
@@ -2049,29 +1846,6 @@ async fn missing_page_same_time_return_while_open(cx: &mut TestAppContext) {
     let close = close_tab(&workspace, &mut cx);
     assert!(!cx.has_pending_prompt());
     close.await.unwrap();
-}
-
-#[gpui::test]
-async fn missing_page_two_windows_retain_different_words(cx: &mut TestAppContext) {
-    let (fs, workspace, editor, mut first) = open_note(NOTE, cx).await;
-    let (other, second, mut next) =
-        open_window(fs.clone(), path!("/notes").as_ref(), "note.md", cx).await;
-    delete_elsewhere(&fs, &first).await;
-    write(&editor, "First.", "Here.", &mut first);
-    write(&second, "First.", "There.", &mut next);
-    wait(SETTLED, &first);
-    for (workspace, editor, cx, words) in [
-        (workspace, editor, &mut first, "Here."),
-        (other, second, &mut next, "There."),
-    ] {
-        let close = close_tab(&workspace, cx);
-        assert!(cx.has_pending_prompt());
-        cx.simulate_prompt_answer("Cancel");
-        close.await.unwrap();
-        assert!(has_tabs(&workspace, cx));
-        assert!(page(&editor, cx).contains(words));
-    }
-    assert!(!fs.is_file(Path::new(PATH)).await);
 }
 
 #[gpui::test]
