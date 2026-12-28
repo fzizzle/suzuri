@@ -171,6 +171,28 @@ async fn a_page_that_somebody_moved_is_left_there(cx: &mut TestAppContext) {
     assert!(y > 60., "{y}");
 }
 
+/// Whoever has pressed a key is at work in the note, and the words no longer move it.
+#[gpui::test]
+async fn the_page_is_the_readers_after_the_first_key(cx: &mut TestAppContext) {
+    let source = "Read the scale.\n\n".repeat(80);
+    let (desk, cx) = Desk::with_note(&source, cx).await;
+    desk.keep_words(cx);
+    desk.close(cx).await;
+    let note = desk.open(path!("/notes/Intervals.md"), cx).await;
+    let scrolled = |height, cx: &mut VisualTestContext| {
+        cx.simulate_resize(size(px(900.), px(height)));
+        frames(cx);
+        note.update(cx, |note, cx| note.scroll_position(cx).y)
+    };
+    assert_eq!(scrolled(650., cx), 0.);
+    assert!(scrolled(150., cx) > 0., "the words are kept in sight");
+    assert_eq!(scrolled(650., cx), 0.);
+    cx.simulate_keystrokes("f13");
+    wait(200, cx);
+    assert!(is_shown(cx));
+    assert_eq!(scrolled(150., cx), 0.);
+}
+
 mod leave {
     gpui::actions!(evening_test, [Leave]);
 }

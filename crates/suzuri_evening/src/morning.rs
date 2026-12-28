@@ -292,6 +292,8 @@ struct Life {
     hold: RefCell<Option<Task<()>>>,
     /// Where the words that put them away were drawn last, in the window.
     way_out: Cell<Option<Bounds<Pixels>>>,
+    /// Somebody is at work, by a key or a click, and the page is theirs.
+    is_at_work: Cell<bool>,
 }
 
 impl Life {
@@ -338,6 +340,7 @@ impl Morning {
                 state: Cell::new(State::Waiting),
                 hold: RefCell::default(),
                 way_out: Cell::new(None),
+                is_at_work: Cell::new(false),
             }),
             has_waited: Cell::new(false),
             room: LentRoom::default(),
@@ -349,7 +352,7 @@ impl Morning {
         !self.words.is_empty()
     }
 
-    /// Until somebody moves the page, or the words go.
+    /// Until the first key or click, or until the words go.
     fn bring_into_sight(&self, note: &mut Editor, window: &Window, cx: &mut Context<Editor>) {
         if self.has_words() {
             let line = Thing {
@@ -357,7 +360,7 @@ impl Morning {
                 kind: ThingKind::Text,
             };
             let life = self.life.clone();
-            let is_wanted = move || life.are_words_wanted();
+            let is_wanted = move || !life.is_at_work.get() && life.are_words_wanted();
             self.room
                 .hold::<super::Evening>(note, line, is_wanted, window, cx);
         }
@@ -387,6 +390,7 @@ impl Morning {
     }
 
     fn end_light(&self, window: &mut Window, cx: &App) {
+        self.life.is_at_work.set(true);
         match self.life.state.get() {
             State::Waiting => self.go_dark(),
             State::Showing(_) => self.leave(!self.has_words(), window, cx),
