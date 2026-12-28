@@ -651,13 +651,15 @@ fn constructs_in(
             .rsplit('\n')
             .next()
             .unwrap_or_default();
-        let starts_line = line_prefix
-            .chars()
-            .all(|character| matches!(character, ' ' | '\t' | '>'));
+        let prefix = line_prefix.trim_start_matches([' ', '\t', '>']);
+        let starts_formula = || {
+            prefix.is_empty()
+                || crate::list_item(prefix).is_some_and(|(len, _)| prefix[len..].trim().is_empty())
+        };
         let line = rest.split('\n').next().unwrap_or_default();
-        let found = if starts_line && rest.starts_with("$$") {
+        let found = if rest.starts_with("$$") && starts_formula() {
             closing(rest, "$$", None).map(|end| (end, ConstructKind::Alone))
-        } else if starts_line && rest.starts_with(r"\[") {
+        } else if rest.starts_with(r"\[") && starts_formula() {
             closing(rest, r"\]", Some(r"\[")).map(|end| (end, ConstructKind::Alone))
         } else if rest.starts_with(r"\(") {
             closing(rest, r"\)", Some(r"\(")).map(|end| (end, ConstructKind::Formula))
@@ -666,7 +668,7 @@ fn constructs_in(
         } else if line.starts_with("[[") {
             line.find("]]")
                 .map(|end| (end + 2, ConstructKind::Wikilink))
-        } else if starts_line && line_prefix.contains('>') && line.starts_with("[!") {
+        } else if prefix.is_empty() && line_prefix.contains('>') && line.starts_with("[!") {
             line.find(']').map(|end| {
                 callout_titles.push(at + line.len());
                 let folded = line[end + 1..].starts_with(['+', '-']);

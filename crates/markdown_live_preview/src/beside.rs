@@ -4,6 +4,8 @@
 //! and so it does here. A table and the properties are written in where they are drawn, so letting
 //! go opens the first or the last cell of that line.
 //!
+//! [`place_beside`] says for every button what such a press is about, and the menu goes by that too.
+//!
 //! The keys can bring the cursor to either end of such a drawing too, and a click below the last one
 //! of a note does. What is typed there gets a line of its own.
 
@@ -14,7 +16,7 @@ use editor::{
     display_map::{BlockContext, BlockId, CustomBlockId},
 };
 use gpui::{
-    App, Context, Entity, Hitbox, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point,
+    App, Context, Entity, EntityId, Hitbox, MouseButton, MouseDownEvent, MouseUpEvent, Pixels,
     WeakEntity, Window,
 };
 use multi_buffer::{
@@ -24,6 +26,7 @@ use text::Point as TextPoint;
 
 use crate::{
     LivePreviewAddon,
+    aim::shows_source,
     blocks::AppliedBlock,
     cells::{active_cell_editor, start_cell_edit},
     column::TextRoom,
@@ -31,7 +34,6 @@ use crate::{
     page,
     property_card::{FrontmatterValue, parse_frontmatter_properties, start_property_edit},
     reading::is_reading,
-    still_page::selections_open_source,
     tables::{exclude_math_pipes, fresh_table_at, unescaped_table_pipes},
 };
 
@@ -73,26 +75,14 @@ impl Beside {
         })
     }
 
-    /// Goes before the drawing is painted, so that it hears first of a press that is its own. The
-    /// drawing ends at `bottom`, and what the note ends with has the room below it too.
-    pub(crate) fn listen(self, hitbox: Hitbox, bottom: Pixels, window: &mut Window) {
+    /// Goes before the drawing is painted, so that it hears first of a press that is its own.
+    pub(crate) fn listen(self, hitbox: Hitbox, window: &mut Window) {
         let Self {
             editor,
             widget,
             text,
             ..
         } = self;
-        let middle_editor = editor.clone();
-        let middle_hitbox = hitbox.clone();
-        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-            if phase.bubble()
-                && event.button == MouseButton::Middle
-                && middle_hitbox.is_hovered(window)
-                && stays_drawn(&middle_editor, widget, cx)
-            {
-                cx.stop_propagation();
-            }
-        });
         let middle_editor = editor.clone();
         let middle_hitbox = hitbox.clone();
         window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
@@ -106,15 +96,16 @@ impl Beside {
         });
         let pressed_editor = editor.clone();
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-            if phase.bubble()
-                && event.button == MouseButton::Left
-                && !event.modifiers.modified()
-                && !window.default_prevented()
-                && hitbox.is_hovered(window)
-            {
+            if !phase.bubble() || !hitbox.is_hovered(window) {
+                return;
+            }
+            if event.button == MouseButton::Middle && stays_drawn(&pressed_editor, widget, cx) {
+                cx.stop_propagation();
+            } else if !event.modifiers.modified() && !window.default_prevented() {
+                let shows_source = shows_source(&pressed_editor, event, window, cx);
                 pressed_editor
                     .update(cx, |editor, cx| {
-                        aim(editor, widget, &text, bottom, event.position, cx);
+                        aim(editor, widget, &text, event, shows_source, cx);
                     })
                     // The editor was closed.
                     .ok();
@@ -124,7 +115,7 @@ impl Beside {
             if phase.bubble()
                 && event.button == MouseButton::Left
                 && let Some(editor) = editor.upgrade()
-                && let Some(line) = written_line(editor.read(cx), widget, bottom, cx)
+                && let Some(line) = written_line(editor.read(cx), editor.entity_id(), widget, cx)
             {
                 // First the editor hears of it too, and ends its press.
                 window.defer(cx, move |window, cx| open_field(&editor, line, window, cx));
@@ -171,37 +162,52 @@ fn aim(
     editor: &mut Editor,
     widget: CustomBlockId,
     text: &Range<Pixels>,
-    bottom: Pixels,
-    at: Point<Pixels>,
+    event: &MouseDownEvent,
+    shows_source: bool,
     cx: &mut Context<Editor>,
 ) {
+    let at = event.position;
     let is_aimed = editor
         .aimed_press()
         .is_some_and(|(aimed_at, _)| aimed_at == at);
     if is_aimed {
         return;
     }
-    if let Some(place) = place_beside(editor, widget, text, bottom, at, cx) {
+    if let Some(place) = place_beside(editor, widget, text, event, shows_source, cx) {
         editor.aim_press(at, place);
     }
 }
 
+/// Where a press belongs that is beside a drawing or below it, or in a callout or a quote but not
+/// on its text. `None` leaves it to the editor.
 fn place_beside(
     editor: &Editor,
     widget: CustomBlockId,
     text: &Range<Pixels>,
-    bottom: Pixels,
-    at: Point<Pixels>,
+    event: &MouseDownEvent,
+    shows_source: bool,
     cx: &Context<Editor>,
 ) -> Option<Anchor> {
+    let at = event.position;
     let applied = find_widget(editor, widget)?;
-    if !applied.kind.stays_drawn_when_selected() && !selections_open_source(editor) {
+    if !applied.kind.stays_drawn_when_selected() && !shows_source {
         return None;
     }
-    if at.y >= bottom {
+    let editor_id = cx.entity_id();
+    if is_below(editor_id, editor, applied, at.y) {
         return Some(applied.range.end);
     }
-    let editor_id = cx.entity_id();
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let body = page::drawn_body(editor_id, editor, applied, cx);
+    if matches!(applied.kind, BlockRenderKind::Callout { .. })
+        && body.is_none_or(|body| at.y < body.top())
+    {
+        let callout: String = snapshot.text_for_range(applied.range.clone()).collect();
+        if let Some(place) = applied.title.borrow().place_at(at, &callout) {
+            let start = applied.range.start.to_offset(&snapshot);
+            return Some(snapshot.anchor_before(start + place));
+        }
+    }
     let ink = page::drawn_ink(editor_id, editor.addon::<LivePreviewAddon>()?, widget);
     let drawing = match &applied.kind {
         BlockRenderKind::Table(_)
@@ -211,20 +217,51 @@ fn place_beside(
         | BlockRenderKind::Math { .. } => {
             ink.map_or_else(|| text.clone(), |ink| ink.left()..ink.right())
         }
+        // Its text hears of a press itself, so this one is beside it.
+        BlockRenderKind::Callout { .. } | BlockRenderKind::Quote => {
+            let left = body.map_or(text.start, |body| body.left());
+            left..left
+        }
         _ => text.clone(),
     };
-    // On the others a press has a meaning of its own.
-    if !applied.kind.stays_drawn_when_selected() && drawing.contains(&at.x) {
+    // On the others a press has a meaning of its own, but for the one that opens the menu.
+    if !applied.kind.stays_drawn_when_selected()
+        && event.button != MouseButton::Right
+        && drawing.contains(&at.x)
+    {
         return None;
     }
     let is_start = at.x < drawing.start + (drawing.end - drawing.start) / 2.;
     let place = page::end_of_line(editor_id, editor, applied, at.y, is_start, cx)?;
-    let snapshot = editor.buffer().read(cx).snapshot(cx);
     Some(snapshot.anchor_before(place))
 }
 
+/// Whether the height `y` of the window is below a drawing, where none of its lines is.
+fn is_below(editor_id: EntityId, editor: &Editor, applied: &AppliedBlock, y: Pixels) -> bool {
+    editor
+        .addon()
+        .and_then(|addon| page::drawn_block(editor_id, addon, applied.block_id))
+        .is_some_and(|whole| y >= whole.bottom())
+}
+
+/// Whether a press aimed at `place` was below the drawing that ends there.
+pub(super) fn is_below_drawing(
+    editor: &Editor,
+    place: Anchor,
+    y: Pixels,
+    cx: &Context<Editor>,
+) -> bool {
+    let editor_id = cx.entity_id();
+    editor
+        .addon::<LivePreviewAddon>()
+        .into_iter()
+        .flat_map(|addon| &addon.applied_blocks)
+        .any(|applied| applied.range.end == place && is_below(editor_id, editor, applied, y))
+}
+
 /// A line of a table or of the properties.
-struct WrittenLine {
+#[derive(Clone)]
+pub(super) struct WrittenLine {
     /// Of all of the table.
     range: Range<Anchor>,
     is_table: bool,
@@ -236,12 +273,24 @@ struct WrittenLine {
 /// neither does one below the drawing.
 fn written_line(
     editor: &Editor,
+    editor_id: EntityId,
     widget: CustomBlockId,
-    bottom: Pixels,
     cx: &App,
 ) -> Option<WrittenLine> {
-    let (_, place) = editor.aimed_press().filter(|(at, _)| at.y < bottom)?;
+    let (at, place) = editor.aimed_press()?;
     let applied = find_widget(editor, widget)?;
+    if is_below(editor_id, editor, applied, at.y) {
+        return None;
+    }
+    line_at(editor, applied, place, cx)
+}
+
+pub(super) fn line_at(
+    editor: &Editor,
+    applied: &AppliedBlock,
+    place: Anchor,
+    cx: &App,
+) -> Option<WrittenLine> {
     let is_table = match applied.kind {
         BlockRenderKind::Table(_) => true,
         BlockRenderKind::Frontmatter => false,
@@ -269,7 +318,12 @@ enum Field {
     Source,
 }
 
-fn open_field(editor: &Entity<Editor>, line: WrittenLine, window: &mut Window, cx: &mut App) {
+pub(super) fn open_field(
+    editor: &Entity<Editor>,
+    line: WrittenLine,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let Some((field, at_end)) = field_at(editor.read(cx), &line, cx) else {
         return;
     };
