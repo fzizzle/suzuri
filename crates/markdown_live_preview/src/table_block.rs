@@ -16,6 +16,7 @@ use crate::{
         InlineMathLayout, MathCache, MathEntry, MathKey, at_editor_font_size, math_source_fallback,
     },
     keys::{self, KeysAt},
+    let_go::is_a_click,
     level_text,
     links::open_rendered_link,
     note_menu,
@@ -723,6 +724,9 @@ pub(super) fn render_table_block(
                     )
                 })
                 .paint_images_as(Rc::new(lamp_pictures::paint_figure))
+                .filter_link_click(|down, up| {
+                    down.button == MouseButton::Left && is_a_click(down.button, down.position, up)
+                })
                 .on_url_click(move |url, window, cx| {
                     open_rendered_link(&editor, &url, None, window, cx)
                 })
@@ -1043,6 +1047,10 @@ pub(super) fn render_table_block(
 
             let is_sentinel = cell_range.start == Anchor::Min && cell_range.end == Anchor::Min;
             let mut cell = div()
+                .id((
+                    "mdlp-table-cell",
+                    position.0 * structure.header.len() + column,
+                ))
                 .debug_selector(|| {
                     format!(
                         "mdlp-cell-{}-{column}",
@@ -1253,7 +1261,15 @@ pub(super) fn render_table_block(
                 let paste_range = cell_range.clone();
                 cell = cell
                     .when(editable, |this| {
-                        this.on_mouse_up(MouseButton::Middle, move |_, window, cx| {
+                        this.on_aux_click(move |click, window, cx| {
+                            let gpui::ClickEvent::Mouse(click) = click else {
+                                return;
+                            };
+                            if click.down.button != MouseButton::Middle
+                                || !is_a_click(click.down.button, click.down.position, &click.up)
+                            {
+                                return;
+                            }
                             // Pressed in the text, it has been selecting there.
                             let is_selecting = paste_editor
                                 .read_with(cx, |editor, _| editor.has_pending_selection())
@@ -1349,7 +1365,8 @@ pub(super) fn render_table_block(
             cell
         };
 
-        let record_press = {
+        let record_press = |unit| {
+            let start = table_range.start;
             let weak = editor.clone();
             move |event: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| {
                 // Record only — no notify. A re-render here would tear down
@@ -1357,7 +1374,7 @@ pub(super) fn render_table_block(
                 let position = event.position;
                 weak.update(cx, |editor, _| {
                     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-                        addon.handle_press = Some(position);
+                        addon.handle_press = Some((start, unit, position));
                     }
                 })
                 .log_err();
@@ -1368,15 +1385,16 @@ pub(super) fn render_table_block(
             let unit_table_range = table_range.clone();
             move |event: &gpui::MouseUpEvent, window: &mut Window, cx: &mut App| {
                 weak.update(cx, |editor, cx| {
-                    let Some(press) = editor
+                    let Some((start, pressed, at)) = editor
                         .addon_mut::<LivePreviewAddon>()
                         .and_then(|addon| addon.handle_press.take())
                     else {
                         return;
                     };
-                    // A real drag ends far from where it started; only a
-                    // click (press + release in place) selects.
-                    if (event.position - press).magnitude() > 4. {
+                    if start != unit_table_range.start
+                        || pressed != unit
+                        || !is_a_click(MouseButton::Left, at, event)
+                    {
                         return;
                     }
                     if field_source::leave(editor, field_source::Exit::Move, cx).is_none() {
@@ -1459,7 +1477,7 @@ pub(super) fn render_table_block(
                                 .h(gpui::px(4.))
                                 .mt(gpui::px(9.)),
                         )
-                        .on_mouse_down(MouseButton::Left, record_press.clone())
+                        .on_mouse_down(MouseButton::Left, record_press(TableUnit::Column(column)))
                         .on_mouse_up(MouseButton::Left, select_unit(TableUnit::Column(column)))
                         .on_mouse_down(
                             MouseButton::Right,
@@ -1513,7 +1531,7 @@ pub(super) fn render_table_block(
                         .debug_selector(|| format!("mdlp-row-handle-{row_index}"))
                         .cursor_pointer()
                         .child(handle_pill(selected).w(gpui::px(4.)).h_full())
-                        .on_mouse_down(MouseButton::Left, record_press.clone())
+                        .on_mouse_down(MouseButton::Left, record_press(TableUnit::Row(row_index)))
                         .on_mouse_up(MouseButton::Left, select_unit(TableUnit::Row(row_index)))
                         .on_mouse_down(
                             MouseButton::Right,

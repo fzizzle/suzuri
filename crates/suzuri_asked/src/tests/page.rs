@@ -200,6 +200,17 @@ impl<'a> Desk<'a> {
         self.draw();
     }
 
+    /// Moves 3 by 3 pixels with the button down, which is not a click.
+    fn drag(&mut self, at: Point<Pixels>) {
+        self.point_at(at);
+        self.cx
+            .simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        let to = at + point(px(3.), px(3.));
+        self.cx
+            .simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        self.draw();
+    }
+
     /// Both within the time of a double click, which the system counts.
     fn double_click(&mut self, at: Point<Pixels>) {
         self.click(at);
@@ -385,6 +396,23 @@ async fn a_click_on_a_sign_asks_and_one_beside_does_not(cx: &mut TestAppContext)
     assert_eq!(desk.answer(), answered("b", "arm of the push"));
     desk.keys("escape");
     assert!(desk.has_keys());
+}
+
+#[gpui::test]
+async fn a_drag_asks_nothing_and_closes_nothing(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let formula = desk.formula();
+    let sign = point(formula.left() + px(4.), formula.center().y);
+    desk.click(sign);
+    desk.drag(sign);
+    assert!(!desk.is_shown("asked-question"), "a drag asks nothing");
+    desk.click_sign(sign);
+    assert_eq!(desk.answer(), answered("J", "is the inertia of the gate"));
+    desk.drag(point(formula.left() - px(60.), formula.center().y));
+    assert!(desk.is_shown("asked-question"), "nor closes from beside");
+    let answer = desk.cx.debug_bounds("asked").expect("the answer").center();
+    desk.drag(answer);
+    assert!(desk.is_shown("asked-question"), "nor from on it");
 }
 
 /// A small letter is hard to hit, so a click a little off asks about it too, but not between two

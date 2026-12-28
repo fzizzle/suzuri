@@ -117,7 +117,8 @@ impl Beside {
             if phase.bubble()
                 && event.button == MouseButton::Left
                 && let Some(editor) = editor.upgrade()
-                && let Some(line) = written_line(editor.read(cx), editor.entity_id(), widget, cx)
+                && let Some(line) =
+                    written_line(editor.read(cx), editor.entity_id(), widget, event, cx)
             {
                 // First the editor hears of it too, and ends its press.
                 window.defer(cx, move |window, cx| open_field(&editor, line, window, cx));
@@ -277,9 +278,13 @@ fn written_line(
     editor: &Editor,
     editor_id: EntityId,
     widget: CustomBlockId,
+    event: &MouseUpEvent,
     cx: &App,
 ) -> Option<WrittenLine> {
     let (at, place) = editor.aimed_press()?;
+    if !crate::let_go::is_a_click(MouseButton::Left, at, event) {
+        return None;
+    }
     let applied = find_widget(editor, widget)?;
     if is_below(editor_id, editor, applied, at.y) {
         return None;

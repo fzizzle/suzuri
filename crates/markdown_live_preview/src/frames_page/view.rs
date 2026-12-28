@@ -40,6 +40,7 @@ use super::{
     wish::PageWish,
 };
 use crate::{
+    PageClick as _,
     callout_block::{note_editor, range_in_note},
     note_menu::WaysOn,
     reading::{
@@ -938,11 +939,7 @@ impl DiagramView {
             .truncate()
             .text_color(color)
             .cursor_pointer()
-            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                window.prevent_default();
-                cx.stop_propagation();
-            })
-            .on_click(cx.listener(|this, _, _, cx| this.open(cx)))
+            .on_page_click(cx.listener(|this, _, _, cx| this.open(cx)))
             .child(self.name())
     }
 }

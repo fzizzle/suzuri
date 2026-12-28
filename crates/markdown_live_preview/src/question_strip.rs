@@ -24,7 +24,7 @@ use crate::{
     links::replace_wikilinks,
     markers::BlockRenderKind,
     note_style::MarkdownLivePreviewSettings,
-    page,
+    on_a_click, page,
     page_layer::{self, TextColumn, text_column},
     reading::{self, page::Look},
     recompute,
@@ -901,7 +901,7 @@ fn draw(
         .text_color(color)
         .cursor_pointer()
         .block_mouse_except_scroll()
-        .on_click(on_click)
+        .on_click(on_a_click(on_click))
         .child(draw_words(words, look, &font, font_size, color, space, window, cx).w(column.width))
         .into_any_element()
 }

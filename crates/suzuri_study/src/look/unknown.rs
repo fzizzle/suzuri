@@ -2,11 +2,8 @@
 //! agent to ask if there is one, or why what is noted cannot be shown. It stands beside the row,
 //! or at the foot of a narrow window, for as long as Space is down.
 
-use gpui::{
-    InteractiveElement as _, MouseButton, StatefulInteractiveElement as _,
-    prelude::FluentBuilder as _,
-};
-use markdown_live_preview::{ThingKind, bounds_of};
+use gpui::{InteractiveElement as _, prelude::FluentBuilder as _};
+use markdown_live_preview::{PageClick as _, ThingKind, bounds_of};
 use project::DisableAiSettings;
 
 use super::*;
@@ -236,12 +233,8 @@ impl NoteStudy {
                                     .block_mouse_except_scroll()
                                     .cursor_pointer()
                                     .hover(|word| word.text_color(hover))
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation()
-                                    })
-                                    .on_click(cx.listener(
+                                    .on_page_click(cx.listener(
                                         |note, event: &gpui::ClickEvent, window, cx| {
-                                            cx.stop_propagation();
                                             if !event.is_keyboard()
                                                 && event.click_count() == 1
                                                 && !event.modifiers().modified()

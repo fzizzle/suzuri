@@ -735,10 +735,15 @@ async fn a_property_tick_keeps_keys_out_of_a_formula(cx: &mut TestAppContext) {
     let x = vault
         .cx
         .update(|window, _| window.rem_size() / 2. + gpui::px(10.));
-    vault.cx.simulate_click(
-        gpui::point(field.left() + x, field.center().y),
-        Modifiers::none(),
-    );
+    let tick = gpui::point(field.left() + x, field.center().y);
+    let (left, none) = (MouseButton::Left, Modifiers::none());
+    vault.cx.simulate_mouse_down(tick, left, none);
+    let to = tick + gpui::point(gpui::px(3.), gpui::px(3.));
+    vault.cx.simulate_mouse_up(to, left, none);
+    column::draw(&mut vault);
+    let note = super::beside::note_text(&mut vault);
+    assert!(note.contains("flag: false"), "a drag ticks nothing: {note}");
+    vault.cx.simulate_click(tick, none);
     column::draw(&mut vault);
     vault.cx.simulate_input("QQ");
     let note = super::beside::note_text(&mut vault);

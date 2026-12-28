@@ -5,7 +5,9 @@ use crate::{
     cells::fill_field,
     column::TextRoom,
     field_source::{self, Asks, refusal},
-    leave_formula_cursor, page, reading,
+    leave_formula_cursor,
+    let_go::ended_where_it_began,
+    page, reading,
 };
 use editor::{Editor, display_map::RenderBlock};
 use gpui::{
@@ -746,7 +748,11 @@ pub(super) fn render_frontmatter_block(
                                 ToggleState::Unselected
                             },
                         )
-                        .on_click(move |_, _, cx| {
+                        .on_click_ext(move |_, click, _, cx| {
+                            cx.stop_propagation();
+                            if !ended_where_it_began(click) {
+                                return;
+                            }
                             set_property_value(&weak, &toggle_range, &address, checked, cx);
                         })
                         .into_any_element()

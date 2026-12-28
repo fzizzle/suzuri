@@ -28,7 +28,7 @@ use super::{
     settling::{CHAPTER_REACH, Catch, Movement, SCREEN_REACH, caught, comes_in_whole},
 };
 use crate::{
-    LivePreviewAddon,
+    LivePreviewAddon, is_a_click,
     page_layer::{self, text_column},
 };
 
@@ -174,7 +174,7 @@ struct Hand {
 enum Press {
     /// On an edge that was not there yet. A click only brings it, and a pull takes hold of it.
     OnMargin(Pixels),
-    OnName(usize),
+    OnName(usize, Point<Pixels>),
     /// The edge is held, and the page goes with it.
     Thumb,
 }
@@ -663,7 +663,7 @@ fn presses(
     };
     edge.mouse_left_at = None;
     if let Some(name) = name {
-        edge.press = Some(Press::OnName(name));
+        edge.press = Some(Press::OnName(name, window.mouse_position()));
     } else if edge.shown.value(now) > THERE {
         grab(editor, at, window, cx);
     } else {
@@ -675,7 +675,7 @@ fn presses(
 fn releases(
     editor: &mut Editor,
     at: Pixels,
-    name: Option<usize>,
+    name: Option<(usize, &MouseUpEvent)>,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) {
@@ -697,7 +697,11 @@ fn releases(
                 .and_then(|names| names.mark_at(at, AT_MARK));
             let_go(editor, mark, window, cx);
         }
-        Some(Press::OnName(pressed)) if name == Some(pressed) => {
+        Some(Press::OnName(pressed, down))
+            if name.is_some_and(|(id, up)| {
+                id == pressed && is_a_click(MouseButton::Left, down, up)
+            }) =>
+        {
             go_to_name(editor, pressed, window, cx);
         }
         Some(_) => hide_after(editor, STAYS_UNDER_MOUSE, window, cx),
@@ -1107,7 +1111,7 @@ fn listen(
         editor
             .update(cx, |editor, cx| {
                 if state(editor).is_some_and(|edge| edge.press.is_some()) {
-                    releases(editor, at, name, window, cx);
+                    releases(editor, at, name.map(|id| (id, event)), window, cx);
                     cx.stop_propagation();
                 }
             })

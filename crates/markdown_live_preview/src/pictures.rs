@@ -444,8 +444,7 @@ pub(super) fn render_image_block(
                     div().absolute().top_1().right_1().child(
                         IconButton::new("mdlp-show-source", IconName::Code)
                             .style(ButtonStyle::Filled)
-                            .on_click(move |_, window, cx| {
-                                cx.stop_propagation();
+                            .on_click(crate::let_go::on_a_click(move |_, window, cx| {
                                 reveal_editor
                                     .update(cx, |editor, cx| {
                                         if let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
@@ -464,7 +463,7 @@ pub(super) fn render_image_block(
                                         );
                                     })
                                     .log_err();
-                            }),
+                            })),
                     ),
                 )
                 .when(editable && written.is_none(), |this| {

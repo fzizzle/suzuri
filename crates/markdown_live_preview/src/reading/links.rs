@@ -14,6 +14,7 @@ use super::{is_or_will_be_read, place};
 use crate::{
     LivePreviewAddon,
     callout_block::{note_editor, unfold_callouts_around},
+    let_go::ended_where_it_began,
     links::open_link,
     markers::{InlineKind, LinkDestination, MarkerSet},
 };
@@ -39,19 +40,19 @@ pub(crate) fn link_at(
         InlineKind::Footnote {
             label,
             is_definition: false,
-        } if holds(&marker.range) => Some(label.clone()),
+        } if holds(&marker.range) => Some((marker.range.start, label.clone())),
         _ => None,
     });
-    if let Some(label) = footnote {
-        return Some(when_free(move |editor, window, cx| {
+    if let Some((start, label)) = footnote {
+        return Some(when_free(start, move |editor, window, cx| {
             note_editor(editor, cx)
                 .update(cx, |note, cx| go_to_footnote(note, &label, window, cx))
                 .ok();
         }));
     }
 
-    let destination = link_in_text(markers, offset, snapshot)?;
-    Some(when_free(move |editor, window, cx| {
+    let (start, destination) = text_link(markers, offset, snapshot)?;
+    Some(when_free(start, move |editor, window, cx| {
         open_link(editor, &destination, window, cx)
     }))
 }
@@ -62,47 +63,74 @@ pub(crate) fn link_in_text(
     offset: MultiBufferOffset,
     snapshot: &MultiBufferSnapshot,
 ) -> Option<LinkDestination> {
+    text_link(markers, offset, snapshot).map(|(_, target)| target)
+}
+
+fn text_link(
+    markers: &MarkerSet,
+    offset: MultiBufferOffset,
+    snapshot: &MultiBufferSnapshot,
+) -> Option<(Anchor, LinkDestination)> {
     let holds = |range: &Range<Anchor>| {
         (range.start.to_offset(snapshot)..range.end.to_offset(snapshot)).contains(&offset)
     };
-    let destination = if let Some(range) = markers.link_text.iter().find(|range| holds(range)) {
-        let text: String = snapshot.text_for_range(range.clone()).collect();
-        let row = range.end.to_point(snapshot).row;
-        let end = Point::new(row, snapshot.line_len(MultiBufferRow(row)));
-        let rest: String = snapshot
-            .text_for_range(range.end.to_point(snapshot)..end)
-            .collect();
-        let before: String = snapshot
-            .text_for_range(Point::new(row, 0)..range.start.to_point(snapshot))
-            .collect();
-        if rest.starts_with("]]")
-            && let Some((_, target)) = before.rsplit_once("[[")
-        {
-            // Without another name for it, the text is the name.
-            let target = target.strip_suffix('|').unwrap_or(&text).trim();
-            return Some(LinkDestination::Wikilink(SharedString::from(
-                target.to_string(),
-            )));
-        }
-        destination_after(&rest, &text, &markers.definitions)
-    } else if markers.code.iter().any(holds) {
-        None
-    } else {
-        let place = offset.to_point(snapshot);
-        let line = line_at(Point::new(place.row, 0), snapshot);
-        address_at(&line, place.column as usize).map(str::to_string)
-    }?;
-    Some(LinkDestination::Markdown(SharedString::from(destination)))
+    let (start, destination) =
+        if let Some(range) = markers.link_text.iter().find(|range| holds(range)) {
+            let text: String = snapshot.text_for_range(range.clone()).collect();
+            let row = range.end.to_point(snapshot).row;
+            let end = Point::new(row, snapshot.line_len(MultiBufferRow(row)));
+            let rest: String = snapshot
+                .text_for_range(range.end.to_point(snapshot)..end)
+                .collect();
+            let before: String = snapshot
+                .text_for_range(Point::new(row, 0)..range.start.to_point(snapshot))
+                .collect();
+            if rest.starts_with("]]")
+                && let Some((_, target)) = before.rsplit_once("[[")
+            {
+                // Without another name for it, the text is the name.
+                let target = target.strip_suffix('|').unwrap_or(&text).trim();
+                return Some((
+                    range.start,
+                    LinkDestination::Wikilink(SharedString::from(target.to_string())),
+                ));
+            }
+            (
+                range.start,
+                destination_after(&rest, &text, &markers.definitions)?,
+            )
+        } else if markers.code.iter().any(holds) {
+            return None;
+        } else {
+            let place = offset.to_point(snapshot);
+            let line = line_at(Point::new(place.row, 0), snapshot);
+            let range = address_at(&line, place.column as usize)?;
+            let start = snapshot.anchor_after(Point::new(place.row, range.start as u32));
+            (start, line[range].to_owned())
+        };
+    Some((
+        start,
+        LinkDestination::Markdown(SharedString::from(destination)),
+    ))
 }
 
-/// A link that is opened once the editor it was clicked in can be asked again.
-fn when_free(open: impl Fn(&WeakEntity<Editor>, &mut Window, &mut App) + 'static) -> PageLink {
+/// A link that is opened by a click, once the editor it was in can be asked again.
+fn when_free(
+    start: Anchor,
+    open: impl Fn(&WeakEntity<Editor>, &mut Window, &mut App) + 'static,
+) -> PageLink {
     let open = Rc::new(open);
-    Rc::new(move |_, window, cx| {
-        let editor = cx.weak_entity();
-        let open = open.clone();
-        window.defer(cx, move |window, cx| open(&editor, window, cx));
-    })
+    PageLink {
+        start,
+        open: Rc::new(move |_, click, window, cx| {
+            if !ended_where_it_began(click) {
+                return;
+            }
+            let editor = cx.weak_entity();
+            let open = open.clone();
+            window.defer(cx, move |window, cx| open(&editor, window, cx));
+        }),
+    }
 }
 
 fn line_at(start: Point, snapshot: &MultiBufferSnapshot) -> String {
@@ -159,9 +187,8 @@ fn addresses(text: &str) -> impl Iterator<Item = Range<usize>> {
 }
 
 /// The web address around byte `column` of `line`.
-fn address_at(line: &str, column: usize) -> Option<&str> {
-    let range = addresses(line).find(|range| range.contains(&column))?;
-    line.get(range)
+fn address_at(line: &str, column: usize) -> Option<Range<usize>> {
+    addresses(line).find(|range| range.contains(&column))
 }
 
 /// What is drawn as a link on a page: the text of links, and web addresses as they are written.
@@ -261,10 +288,11 @@ mod tests {
     #[test]
     fn test_address_in_a_line() {
         let line = "see https://example.org/a?b=1, or (http://example.com).";
-        assert_eq!(address_at(line, 4), Some("https://example.org/a?b=1"));
-        assert_eq!(address_at(line, 28), Some("https://example.org/a?b=1"));
-        assert_eq!(address_at(line, 29), None);
-        assert_eq!(address_at(line, 40), Some("http://example.com"));
-        assert_eq!(address_at(line, 1), None);
+        let at = |column| address_at(line, column).map(|range| &line[range]);
+        assert_eq!(at(4), Some("https://example.org/a?b=1"));
+        assert_eq!(at(28), Some("https://example.org/a?b=1"));
+        assert_eq!(at(29), None);
+        assert_eq!(at(40), Some("http://example.com"));
+        assert_eq!(at(1), None);
     }
 }

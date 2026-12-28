@@ -73,7 +73,7 @@ pub use found_piece::{FoundPiece, Lights, PieceFormulas, PieceInk, drawn_line};
 #[cfg(any(test, feature = "test-support"))]
 pub use frame_wait::have_boxes_come_late;
 pub use frames_page::{ExportedPage, brackets_on_paper, words_on_paper};
-pub use let_go::on_a_click;
+pub use let_go::{PageClick, is_a_click, on_a_click, on_a_click_in_window};
 pub use links::WikilinkTarget;
 pub use note_files::{LinkedFile, find_linked_file, find_picture_of};
 pub use note_style::{
@@ -888,7 +888,7 @@ struct LivePreviewAddon {
     /// on mouse-up only if the pointer barely moved; recording this must NOT
     /// notify — a re-render between press and move would drop gpui's
     /// per-frame drag-arming listeners and kill the drag gesture.
-    handle_press: Option<gpui::Point<gpui::Pixels>>,
+    handle_press: Option<(Anchor, tables::TableUnit, gpui::Point<gpui::Pixels>)>,
     /// Block explicitly revealed via its `</>` button. Tables and images
     /// only show source through this, never from cursor overlap alone.
     source_revealed: Option<Range<Anchor>>,
