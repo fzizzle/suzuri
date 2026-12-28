@@ -591,34 +591,15 @@ impl LocalBufferStore {
         // The old folder can already be gone when we hear of a rename through a link.
         let mut previous = worktree.read(cx).snapshot();
         cx.subscribe(worktree, move |this, worktree, event, cx| {
-            if worktree.read(cx).is_local()
-                && let worktree::Event::UpdatedEntries(changes) = event
-            {
-                Self::local_worktree_entries_changed(this, &worktree, &previous, changes, cx);
-                previous = worktree.read(cx).snapshot();
-            }
-            // SUZURI: The window has only this note, or its whole folder has another name.
-            if let worktree::Event::UpdatedRootAbsPath { old } = event {
-                let snapshot = worktree.read(cx).snapshot();
-                let worktree_id = snapshot.id();
-                for page in this.buffers() {
-                    if let Some(target) = &page.read(cx).read_link_target
-                        && let Ok(rest) = target.strip_prefix(old.as_path())
-                    {
-                        let target = snapshot.abs_path().join(rest);
-                        page.update(cx, |page, _| page.read_link_target = Some(target));
-                    }
+            let changes = match event {
+                worktree::Event::UpdatedEntries(changes) if worktree.read(cx).is_local() => {
+                    changes.as_ref()
                 }
-                let moves = snapshot.files(true, 0).map(|entry| {
-                    let path = entry.path.clone();
-                    let page = this.get_by_path(&ProjectPath { worktree_id, path });
-                    let from = old.as_path().join(entry.path.as_std_path());
-                    let to = snapshot.absolutize(&entry.path);
-                    (page.map(|p| p.entity_id()), from, to)
-                });
-                KeptVersions::moved(moves, cx);
-                previous = snapshot;
-            }
+                worktree::Event::UpdatedRootAbsPath { .. } => &[],
+                _ => return,
+            };
+            Self::local_worktree_entries_changed(this, &worktree, &previous, changes, cx);
+            previous = worktree.read(cx).snapshot();
         })
         .detach();
     }
@@ -666,10 +647,27 @@ impl LocalBufferStore {
         });
         // A linked folder and its target can both report the same move.
         let mut moves: HashMap<_, _> = moves.collect();
+        let root_moved = previous.abs_path() != snapshot.abs_path();
+        if root_moved {
+            for entry in snapshot.files(true, 0) {
+                let from = previous.absolutize(&entry.path);
+                let to = snapshot.absolutize(&entry.path);
+                moves.insert(from, (None, to));
+            }
+        }
         let mut following = Vec::new();
         if !moves.is_empty() {
             for page in this.buffers() {
-                if let Some(source) = page.read(cx).file_read(cx)
+                let buffer = page.read(cx);
+                // The worktree already has the new root, but the page still knows the old target.
+                let source = if root_moved && buffer.read_link_target.is_none() {
+                    File::from_dyn(buffer.file())
+                        .filter(|file| file.worktree == *worktree_handle)
+                        .map(|file| previous.absolutize(&file.path))
+                } else {
+                    buffer.file_read(cx)
+                };
+                if let Some(source) = source
                     && let Some((seen, to)) = moves.get_mut(&source)
                 {
                     seen.get_or_insert(page.entity_id());
