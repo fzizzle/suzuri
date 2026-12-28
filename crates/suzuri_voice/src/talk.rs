@@ -64,6 +64,10 @@ pub enum State {
 pub enum Input {
     SpeechStarted,
     PutAwayUnsent,
+    InterruptedWords {
+        text: String,
+        goes_on: bool,
+    },
     /// Exactly one for every `SpeechStarted`, with empty text for a cough or an error.
     Heard {
         text: String,
@@ -551,6 +555,7 @@ impl Talk {
 
     fn take(&mut self, input: Input, now: Instant, outputs: &mut Vec<Output>) {
         match input {
+            Input::InterruptedWords { text, goes_on } => self.keep_late(&text, goes_on),
             Input::PutAwayUnsent => self.not_sent.clear(),
             Input::SpeechStarted => self.speech_started(now, outputs),
             Input::Heard {
@@ -824,6 +829,15 @@ impl Talk {
         }
     }
 
+    fn keep_late(&mut self, text: &str, goes_on: bool) {
+        let sent = self.unanswered().and_then(Answer::last_spoken);
+        let before = self.not_sent.last().map(String::as_str).or(sent);
+        let more = before
+            .filter(|_| goes_on)
+            .map_or(text, |before| after_sent(text, before));
+        self.keep_words(more);
+    }
+
     fn keep_unsent(&mut self) {
         let over = self.over.take();
         self.unsent.retain(|part| !is_echo(&part.text, &over));
@@ -871,7 +885,12 @@ impl Talk {
         let microphone = self.speech && self.away_since.is_none() && self.stuck.is_none();
         if microphone != self.microphone {
             self.microphone = microphone;
-            if self.away_since.is_none() {
+            if self.away_since.is_some() {
+                // A late answer may still come, but the talk never waits for it.
+                for clip in &mut self.clips {
+                    clip.holds = false;
+                }
+            } else {
                 self.clips.clear();
             }
             // The loudspeaker closes with it. Both are opened anew, and tell anew
@@ -981,12 +1000,7 @@ impl Talk {
             return;
         };
         if self.away_since.is_some() {
-            let sent = self.unanswered().and_then(Answer::last_spoken);
-            let before = self.not_sent.last().map(String::as_str).or(sent);
-            let more = before
-                .filter(|_| goes_on)
-                .map_or(text, |before| after_sent(text, before));
-            self.keep_words(more);
+            self.keep_late(text, goes_on);
             return;
         }
         let text = text.trim();

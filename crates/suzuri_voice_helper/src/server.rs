@@ -159,6 +159,7 @@ fn pass_on(
             ToHelper::Sound { own_voice, samples } => {
                 sounds.send(ToHear::Sound { own_voice, samples }).is_ok()
             }
+            ToHelper::Request(Request::FinishHearing) => sounds.send(ToHear::Finish).is_ok(),
             ToHelper::Request(Request::StopHearing) => sounds.send(ToHear::Stop).is_ok(),
             ToHelper::Request(Request::HearIn { language }) => {
                 clips.send(ToRecognise::ChangeLanguage(language)).is_ok()
@@ -394,11 +395,13 @@ impl Errors {
 enum ToHear {
     Sound { own_voice: bool, samples: Vec<i16> },
     Stop,
+    Finish,
 }
 
 enum ToRecognise {
     Clip(Clip),
     ChangeLanguage(Language),
+    ForgetPrevious,
 }
 
 struct Clip {
@@ -463,6 +466,17 @@ impl Listener {
                         self.hear(frame, own_voice)?;
                     }
                     waiting.drain(..waiting.len() - rest);
+                }
+                ToHear::Finish => {
+                    waiting.clear();
+                    if let Some(Endpoint::Ended { audio, speech_ms }) = self.endpointer.finish() {
+                        self.recognise(audio, speech_ms, true)?;
+                    }
+                    // On the recogniser's queue, after the last clip can set kept.
+                    self.clips
+                        .send(ToRecognise::ForgetPrevious)
+                        .map_err(|_| anyhow!("nobody recognises any more"))?;
+                    self.shared.reply(Reply::HearingFinished)?;
                 }
                 ToHear::Stop => {
                     waiting.clear();
@@ -560,6 +574,11 @@ impl Recognition {
             }
             let clip = match work {
                 ToRecognise::Clip(clip) => clip,
+                ToRecognise::ForgetPrevious => {
+                    lock(&self.shared.hearing).kept = None;
+                    self.early = None;
+                    continue;
+                }
                 ToRecognise::ChangeLanguage(language) => {
                     self.language = language;
                     self.early = None;
@@ -572,7 +591,7 @@ impl Recognition {
                     ToRecognise::Clip(later) => {
                         !later.is_same_speech(clip.utterance, clip.sound.speech_ms)
                     }
-                    ToRecognise::ChangeLanguage(_) => true,
+                    ToRecognise::ChangeLanguage(_) | ToRecognise::ForgetPrevious => true,
                 });
             if !is_outdated {
                 self.hear(clip)?;
@@ -1709,6 +1728,22 @@ mod tests {
         );
         // Nothing else was told of this clip.
         program.stop_hearing();
+    }
+
+    #[test]
+    fn finishing_keeps_the_last_clip_out_of_the_next_question() {
+        let (mut program, sounds, go_on) = Program::that_waits(start());
+        program.sound(PIECE_MS as usize, 8_000);
+        assert_eq!(program.reply(), Reply::SpeechStarted { utterance: 1 });
+        program.request(Request::FinishHearing);
+        assert_eq!(program.reply(), Reply::HearingFinished);
+        assert_eq!(sounds.recv().unwrap(), [(8_000, 960)]);
+        program.piece(4_000, 2, true);
+        go_on.send(()).unwrap();
+        assert_eq!(program.understood(), heard(1, "8000", PIECE_MS, false));
+        assert_eq!(sounds.recv().unwrap(), [(4_000, 960)]);
+        go_on.send(()).unwrap();
+        assert_eq!(program.understood(), heard(2, "4000", PIECE_MS, false));
     }
 
     #[test]

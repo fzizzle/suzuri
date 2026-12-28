@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 /// Samples a second of the sound that goes to the speech program.
 pub const RATE: u32 = 16_000;
 /// Samples in one frame, which is 32 ms.
@@ -117,6 +117,8 @@ pub enum Request {
     /// Forgets the clip in progress, all that wait, and what a clip could go
     /// on from.
     StopHearing,
+    /// Ends the current clip, keeping its answer.
+    FinishHearing,
     Quit,
 }
 
@@ -152,6 +154,8 @@ pub enum Reply {
     },
     /// The answer to `StopHearing`.
     HearingStopped,
+    /// All speech starts before the pause have been reported.
+    HearingFinished,
     /// All sound of this piece has been sent.
     Spoken {
         piece: PieceId,
@@ -362,6 +366,7 @@ mod tests {
             },
             Request::GoesOn { utterance: 2 },
             Request::StopHearing,
+            Request::FinishHearing,
             Request::Quit,
         ]
         .into_iter()
@@ -397,6 +402,7 @@ mod tests {
                 goes_on: true,
             },
             Reply::HearingStopped,
+            Reply::HearingFinished,
             Reply::Spoken {
                 piece: 3,
                 first_sound_ms: 48,

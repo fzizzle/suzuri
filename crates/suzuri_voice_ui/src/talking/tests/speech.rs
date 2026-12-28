@@ -81,6 +81,8 @@ pub(super) enum ProgramKind {
     CannotLoad,
     CannotRecognise,
     CannotStart,
+    Older,
+    NeverAnswers,
 }
 
 pub(super) struct ProgramStandIn {
@@ -173,6 +175,21 @@ impl SpeechStandIn {
                 messages: received_input,
                 rest: io::Cursor::default(),
             };
+            if matches!(kind, ProgramKind::Older | ProgramKind::NeverAnswers) {
+                let ready = Reply::Ready {
+                    protocol: if kind == ProgramKind::Older {
+                        1
+                    } else {
+                        suzuri_voice_helper::protocol::PROTOCOL
+                    },
+                    engines: "test".into(),
+                    load_ms: 0,
+                };
+                let bytes = encode_from_helper(&FromHelper::Reply(ready)).expect("ready");
+                their_output.unbounded_send(Ok(bytes)).ok();
+                while input.messages.recv().is_ok() {}
+                return;
+            }
             let ends = their_output.clone();
             // It ends with an error when it cannot load, and when nobody listens.
             let engines = |start: &Start| engines(kind, start, understanding);
@@ -1597,6 +1614,90 @@ async fn test_without_a_loudspeaker_the_answers_are_written(cx: &mut TestAppCont
     desk.answer("It leaves there.\n");
     desk.listen_until_shown("It leaves there.");
     assert_eq!(look(&mut desk), Some(LineLook::Speaking));
+}
+
+#[gpui::test]
+async fn only_the_sound_before_the_tool_opens_can_become_words(cx: &mut TestAppContext) {
+    use super::place::stand;
+    for spoke_before in [false, true] {
+        let mut desk = Desk::aloud(cx).await;
+        let understanding = desk.outside.borrow().speech.understanding.clone();
+        lock(&understanding).text = Some("Why is this?");
+        desk.start_aloud();
+        if spoke_before {
+            desk.speak_a_sentence();
+        }
+        let devices = desk.devices();
+        let mut old = lock(&devices.0.microphone).take().expect("a microphone");
+        stand(&mut desk, true);
+        desk.until("the devices are closed", |_| devices.are_closed());
+        // A driver can still call the old callback after closing.
+        for step in 0..160 {
+            let frame = if step < 80 {
+                speech(step)
+            } else {
+                quiet_room()
+            };
+            old(&frame
+                .into_iter()
+                .flat_map(|sample| [sample; CHANNELS])
+                .collect::<Vec<_>>());
+        }
+        stand(&mut desk, false);
+        desk.until("a new microphone opens", |_| devices.are_open());
+        if spoke_before {
+            desk.until("the last clip is recognised", |desk| {
+                desk.detail().is_some()
+            });
+        }
+        lock(&understanding).text = Some("Where does heat go?");
+        desk.ask_aloud();
+        assert_eq!(desk.questions(), 1);
+        assert!(desk.asked()[0].1.ends_with("Where does heat go?"));
+        assert_eq!(
+            desk.detail().as_deref(),
+            spoke_before.then_some("Not sent: Why is this?")
+        );
+        desk.cx.update(|window, _| window.remove_window());
+    }
+}
+
+#[gpui::test]
+async fn a_helper_that_never_answers_a_pause_does_not_hold_the_talk(cx: &mut TestAppContext) {
+    for still_away in [false, true] {
+        let mut desk = Desk::aloud(cx).await;
+        desk.outside.borrow_mut().speech.program = ProgramKind::NeverAnswers;
+        desk.start_aloud();
+        desk.driver().update(desk.cx, |talk, cx| {
+            talk.handle(suzuri_voice::talk::Input::SpeechStarted, cx)
+        });
+        super::place::stand(&mut desk, true);
+        if !still_away {
+            super::place::stand(&mut desk, false);
+        }
+        desk.wait(31);
+        if still_away {
+            super::place::stand(&mut desk, false);
+        }
+        desk.wait_a_moment();
+        assert_eq!(desk.notice().as_deref(), Some(STOPPED));
+        assert_eq!(desk.talk_state(), Some(State::CannotHear));
+        desk.write("Why?");
+        assert_eq!(desk.questions(), 1);
+        desk.cx.update(|window, _| window.remove_window());
+    }
+}
+
+#[gpui::test]
+async fn an_older_helper_leaves_the_talk_in_writing(cx: &mut TestAppContext) {
+    let mut desk = Desk::aloud(cx).await;
+    desk.outside.borrow_mut().speech.program = ProgramKind::Older;
+    desk.start(StartedBy::Voice);
+    desk.until("the helper is refused", |desk| {
+        desk.notice().as_deref() == Some(STOPPED)
+    });
+    desk.write("Why?");
+    assert_eq!(desk.questions(), 1);
 }
 
 /// The student leaves the note while they speak and comes back at once. What is

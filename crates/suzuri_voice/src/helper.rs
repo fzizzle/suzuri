@@ -48,6 +48,7 @@ const KEPT_VARIABLES: [&str; 4] = ["PATH", "HOME", "LANG", "TMPDIR"];
 pub enum HelperEvent {
     Ready,
     SpeechStarted,
+    HearingFinished,
     /// Exactly one for every `SpeechStarted`, unless `stop_hearing` came
     /// between. The text is empty for a cough or an error.
     Heard {
@@ -210,6 +211,15 @@ impl Helper {
         self.state.lock().request(Request::HearIn { language });
     }
 
+    /// Follows the last samples already queued, before those of a new microphone.
+    pub fn finish_hearing(&self) {
+        let mut state = self.state.lock();
+        state
+            .sounds
+            .push_back(ToHelper::Request(Request::FinishHearing));
+        state.wake();
+    }
+
     /// Forgets all that was said to the microphone so far.
     pub fn stop_hearing(&self) {
         let mut state = self.state.lock();
@@ -338,6 +348,7 @@ impl State {
                     self.is_ready = true;
                     HelperEvent::Ready
                 }
+                Reply::HearingFinished => HelperEvent::HearingFinished,
                 Reply::HearingStopped => {
                     self.stops_on_their_way = self.stops_on_their_way.saturating_sub(1);
                     return Ok(None);
