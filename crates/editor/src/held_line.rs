@@ -196,6 +196,11 @@ impl Editor {
             // Use the same coordinates here and on the next change of
             // heights. A hitbox can start above the words it contains.
             let map = &drawn.snapshot;
+            // Above the box, the ordinary scroll anchor already holds the
+            // page. Don't let a title below it pull a later opening along.
+            if drawn.scroll_position.y <= text.to_display_point(map).row().as_f64() {
+                return;
+            }
             let y = self.addons.values().find_map(|addon| {
                 let span = addon.measured_text(
                     self,
