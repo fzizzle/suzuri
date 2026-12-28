@@ -129,6 +129,7 @@ impl Scene {
             .children(band.map(|band| band.absolute().left(left).top(top).w(column.width)))
             .child(
                 div()
+                    .debug_selector(|| "within-reach-place".into())
                     .absolute()
                     .left(left + left_inset)
                     .top(top)

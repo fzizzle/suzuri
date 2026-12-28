@@ -1260,6 +1260,7 @@ async fn check_quote_line_alignment(
     label: &str,
     body: &str,
     callouts: &[&'static str],
+    box_name: Option<&'static str>,
     cx: &mut TestAppContext,
 ) {
     let note =
@@ -1298,14 +1299,14 @@ async fn check_quote_line_alignment(
             ));
         }
     }
-    if label.starts_with('C') {
+    if let Some(box_name) = box_name {
         let ground = desk.bounds("within-reach-box-0");
-        let inner = desk.bounds("mdlp-callout-Inner");
+        let inner = desk.bounds(box_name);
         let dx = ground.left() - inner.left();
         let dw = ground.size.width - inner.size.width;
         if dx.abs() >= px(1.) || dw.abs() >= px(1.) {
             wrong.push(format!(
-                "{label}: within-reach-box-0 vs mdlp-callout-Inner dx={:.1}px dw={:.1}px",
+                "{label}: within-reach-box-0 vs {box_name} dx={:.1}px dw={:.1}px",
                 f32::from(dx),
                 f32::from(dw),
             ));
@@ -1321,6 +1322,7 @@ async fn a_line_in_a_plain_quote_case_a_bare(cx: &mut TestAppContext) {
         "A bare plain quote",
         "> Before.\n>\n> The line itself.\n>\n> After.",
         &[],
+        None,
         cx,
     )
     .await;
@@ -1332,6 +1334,7 @@ async fn a_line_in_a_plain_quote_case_b_in_callout(cx: &mut TestAppContext) {
         "B quote in callout",
         "> [!tip] Rule\n> Over it.\n>\n> > Quoted.\n> >\n> > The line itself.\n> >\n> > After.",
         &["mdlp-callout-Rule", "mdlp-callout-title-Rule"],
+        None,
         cx,
     )
     .await;
@@ -1343,6 +1346,7 @@ async fn a_line_in_a_plain_quote_case_c_callout_in_quote(cx: &mut TestAppContext
         "C callout in quote",
         "> Quoted.\n>\n> > [!note] Inner\n> > Before.\n> >\n> > The line itself.\n> >\n> > After.\n>\n> Quoted too.",
         &["mdlp-callout-Inner", "mdlp-callout-title-Inner"],
+        Some("mdlp-callout-Inner"),
         cx,
     )
     .await;
@@ -1373,6 +1377,25 @@ async fn a_line_in_a_plain_quote_case_d_book(cx: &mut TestAppContext) {
         "book within-reach-box-0 vs mdlp-callout-Inner dx={:.1}px dw={:.1}px",
         f32::from(dx),
         f32::from(dw),
+    );
+    let title = desk.bounds("mdlp-callout-title-Inner");
+    let place = desk.bounds("within-reach-place");
+    let inset = title.left() - inner.left();
+    let expected_right = inner.right() - inset;
+    assert!(
+        inset > px(0.)
+            && place.size.width > px(0.)
+            && (place.left() - title.left()).abs() < px(1.)
+            && (place.right() - expected_right).abs() < px(1.),
+        "book place left={:.1}px right={:.1}px, title left={:.1}px, inner left={:.1}px right={:.1}px, inset={:.1}px, expected right={:.1}px, width={:.1}px",
+        f32::from(place.left()),
+        f32::from(place.right()),
+        f32::from(title.left()),
+        f32::from(inner.left()),
+        f32::from(inner.right()),
+        f32::from(inset),
+        f32::from(expected_right),
+        f32::from(place.size.width),
     );
     desk.let_go();
 }

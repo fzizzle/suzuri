@@ -85,18 +85,11 @@ impl Scene {
         cx: &App,
     ) -> (Pixels, Option<Div>, Pixels) {
         let measures = self.measures_of_text(cx);
-        let callout_inset = measures.callout_inset();
-        let quote = quote_inset(window, cx);
-        let (mut left, mut right) = (px(0.), px(0.));
         let mut callouts = Vec::new();
-        for item in around {
-            match item {
-                Around::Callout(kind) => {
-                    callouts.push((callouts.len(), kind, left, right));
-                    left += callout_inset;
-                    right += callout_inset;
-                }
-                Around::Quote => left += quote,
+        for (index, item) in around.iter().enumerate() {
+            if let Around::Callout(kind) = item {
+                let (left, right) = self.insets(&around[..index], window, cx);
+                callouts.push((callouts.len(), kind, left, right));
             }
         }
         if callouts.is_empty() {
