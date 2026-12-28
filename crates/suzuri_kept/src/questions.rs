@@ -8,7 +8,7 @@
 use crate::{
     join::{self, Apart},
     names::Home,
-    save::{text_in, where_it_leads},
+    save::text_in,
     store::{Kept, Store, Why, hash, names_in, remove, write_flushed},
 };
 use anyhow::{Context as _, Result, ensure};
@@ -319,11 +319,12 @@ impl Store {
     /// may be written only when this has succeeded. Resolves to what [`Self::did_not_ask`] takes
     /// back.
     pub async fn ask(&self, fs: &dyn Fs, asking: Asking<'_>) -> Result<Asked> {
-        let _lock = self.naming(fs).await?;
         let Asking { note, .. } = asking;
-        let home = self.home(fs, note).await?;
+        let store = self.with_homes(self.homes(fs, note).await?);
+        let _lock = self.naming(fs).await?;
+        let home = store.home(fs, note).await?;
         let theirs = asking.theirs.as_bytes();
-        let kept = self.keep_other_version(fs, note, theirs, None).await?;
+        let kept = store.keep_other_version(fs, note, theirs, None).await?;
         let _reading = kept.while_reading(fs).await?;
         let name = name_of(&kept);
         let asked = asking.apart.contested.iter().map(|contested| Question {
@@ -437,7 +438,7 @@ impl Store {
     pub async fn ask_again(&self, fs: &dyn Fs, page: &str, question: &Question) -> Result<()> {
         let _lock = self.naming(fs).await?;
         let mut question = question.clone();
-        let home = self.read_home(fs, question.home.folder.clone()).await;
+        let home = self.read_home(fs, question.home.folder.clone()).await?;
         anyhow::ensure!(!home.displaced, "The note has changed names.");
         let note = &home.name;
         let versions = self.versions(fs, note).await?;
@@ -446,11 +447,10 @@ impl Store {
             question.kept = name_of(&self.keep_other_version(fs, note, theirs, None).await?);
         }
         // The page can be saved at this moment, or not yet.
-        let file = where_it_leads(fs, note).await?;
-        let last_saved = self.last_saved(&file).await;
+        let last_saved = self.last_saved(note).await;
         let _saved = last_saved.lock().await;
         let mut text = page.to_string();
-        if let Some(file) = text_in(fs, &file).await
+        if let Some(file) = text_in(fs, note).await
             && let Some(place) = join::follow(page, &file, &question.place)
         {
             question.place = place;

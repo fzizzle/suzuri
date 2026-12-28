@@ -194,6 +194,9 @@ impl Versions {
                 anyhow::Ok((buffer, load))
             })??;
             let other = load.await?;
+            buffer.update(cx, |buffer, cx| {
+                buffer.check_link(&other.read_link_target, cx)
+            })?;
             if let Some((store, _)) = cx.update(|_, cx| KeptVersions::store(cx))?
                 && store.was_between_versions(&other.text.to_string()).await
             {
@@ -224,10 +227,7 @@ impl Versions {
                 let edits = text_diff(&ours, &joined.text);
                 let new_in_other = join::new_blocks(&ours, &theirs);
                 let is_from_here = match known {
-                    Some((note, (store, fs))) => {
-                        let look = store.is_from_here(fs.as_ref(), &note, &saved, &theirs);
-                        look.await
-                    }
+                    Some((note, (store, _))) => store.is_from_here(&note, &saved, &theirs).await,
                     None => false,
                 };
                 (
@@ -385,7 +385,7 @@ impl Versions {
     }
 
     fn note_path(&self, cx: &App) -> Option<PathBuf> {
-        Some(self.buffer.read(cx).file()?.as_local()?.abs_path(cx))
+        self.buffer.read(cx).file_read(cx)
     }
 
     /// What the page loses by the joining is kept first, and so is a version that it was asked about

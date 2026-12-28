@@ -719,11 +719,13 @@ impl WorktreeStore {
                 };
 
                 let fs = fs.clone();
-                let case_sensitive = new_worktree
-                    .read(cx)
-                    .as_local()
-                    .unwrap()
-                    .fs_is_case_sensitive();
+                let local = new_worktree_ref.as_local().unwrap();
+                let case_sensitive = local.fs_is_case_sensitive();
+                // SUZURI: Scanning the destination for the first time after the move can
+                // give a new id to the file before the old name is reported gone.
+                let load = local
+                    .unloaded_ancestor_hides_path(&new_project_path.path)
+                    .then(|| local.refresh_entries_for_paths(vec![new_project_path.path.clone()]));
 
                 let do_rename =
                     async move |fs: &dyn Fs, old_path: &Path, new_path: &Path, overwrite| {
@@ -742,6 +744,9 @@ impl WorktreeStore {
                 let rename = cx.background_spawn({
                     let abs_new_path = abs_new_path.clone();
                     async move {
+                        if let Some(mut load) = load {
+                            load.recv().await;
+                        }
                         // If we're on a case-insensitive FS and we're doing a case-only rename (i.e. `foobar` to `FOOBAR`)
                         // we want to overwrite, because otherwise we run into a file-already-exists error.
                         let overwrite = !case_sensitive

@@ -109,6 +109,7 @@ pub(super) enum Step {
     /// Another program writes over `old` with `new` in a file.
     Elsewhere(&'static str, &'static str, &'static str),
     Writes(&'static str, &'static str),
+    Links(&'static str, &'static str),
     Deletes(&'static str),
     Renames(&'static str, &'static str),
     /// The person deletes the note in the program.
@@ -211,8 +212,15 @@ impl Look {
     /// A page, file and kept version can learn the new name at different times.
     fn renamed(&mut self, old: &str, new: &str) {
         for (names, _) in &mut self.written {
-            if names.iter().any(|name| name == old) {
-                names.push(new.to_string());
+            if let Some(rest) = names
+                .iter()
+                .find_map(|name| Path::new(name).strip_prefix(old).ok())
+            {
+                let renamed: std::path::PathBuf = Path::new(new)
+                    .components()
+                    .chain(rest.components())
+                    .collect();
+                names.push(renamed.to_string_lossy().replace('\\', "/"));
             }
         }
         self.names.insert(new.to_string());
@@ -415,6 +423,7 @@ pub(super) fn take(app: &mut App, look: &mut Look, step: Step) -> Result<()> {
             look.whole.insert(lines(text));
             app.other_program(Change::Write(name, text));
         }
+        Links(name, target) => app.other_program(Change::Link(name, target)),
         Deletes(name) => {
             look.deleted.insert(name);
             app.other_program(Change::Delete(name));

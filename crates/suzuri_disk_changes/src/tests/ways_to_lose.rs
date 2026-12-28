@@ -1445,8 +1445,12 @@ fn offered(
 ) -> fn(&mut Keeper, EntityId, &mut Window, &mut Context<Keeper>) {
     let key = key(editor, cx);
     let keeper = cx.read(|cx| cx.global::<Keepers>().0.last().unwrap().upgrade().unwrap());
-    let answers = keeper.read_with(cx, |keeper, _| {
-        keeper.notes[&key].notice.as_ref().unwrap().answers()
+    let answers = keeper.read_with(cx, |keeper, cx| {
+        keeper.notes[&key]
+            .notice
+            .as_ref()
+            .unwrap()
+            .answers(link_changed(editor, cx))
     });
     let names = answers.iter().map(|(name, _)| *name).collect::<Vec<_>>();
     let answer = answers.into_iter().find(|(answer, _)| *answer == name);
@@ -2109,4 +2113,46 @@ async fn missing_page_folder_rename_follows_the_student(cx: &mut TestAppContext)
     let close = close_tab(&workspace, &mut cx);
     assert!(!cx.has_pending_prompt());
     close.await.unwrap();
+}
+
+/// The window can still show the old name after another window has seen two notes swap.
+#[gpui::test]
+async fn a_late_page_cannot_save_over_the_other_note_after_a_replacement(cx: &mut TestAppContext) {
+    let fs = notes(cx, NOTE).await;
+    let a = Path::new(PATH);
+    let b = Path::new(path!("/notes/other.md"));
+    let c = Path::new(path!("/notes/aside.md"));
+    let other = "The road is wet.\n";
+    fs.insert_file(b, other.as_bytes().to_vec()).await;
+    cx.update(|cx| KeptVersions::init(path!("/kept").into(), fs.clone(), cx));
+    let store = cx.update(|cx| KeptVersions::store(cx).unwrap().0);
+    for (name, text) in [(a, NOTE), (b, other)] {
+        store.remember(fs.as_ref(), name, text).await.unwrap();
+    }
+    fs.remove_file(a, Default::default()).await.unwrap();
+    fs.insert_file(a, NOTE.as_bytes().to_vec()).await;
+    let (workspace, editor, mut cx) =
+        open_window(fs.clone(), a.parent().unwrap(), "note.md", cx).await;
+    write(&editor, "First.", "Mine.", &mut cx);
+
+    fs.pause_events();
+    for (from, to) in [(a, c), (b, a), (c, b)] {
+        fs.rename(from, to, Default::default()).await.unwrap();
+    }
+    let mut moves = Vec::new();
+    for (from, to) in [(a, b), (b, a)] {
+        let inode = fs.metadata(to).await.unwrap().unwrap().inode;
+        moves.push((None, from.into(), to.into(), Some(inode)));
+    }
+    cx.update(|_, cx| KeptVersions::moved(moves, cx));
+    cx.run_until_parked();
+    let buffer = cx.read(|cx| note_buffer(&editor, cx).unwrap());
+    let project = workspace.read_with(&cx, |workspace, _| workspace.project().clone());
+    let save = project
+        .update(&mut cx, |p, cx| p.save_buffer(buffer, cx))
+        .await;
+    assert_eq!(file(&fs).await, other);
+    assert_eq!(fs.load(b).await.unwrap(), NOTE);
+    assert!(page(&editor, &cx).contains("Mine."));
+    assert!(save.unwrap_err().to_string().contains("another note"));
 }

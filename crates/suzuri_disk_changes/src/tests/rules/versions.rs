@@ -1779,6 +1779,242 @@ mod a_note_that_goes_and_comes_back {
     }
 }
 
+mod a_link_to_a_note {
+    use super::*;
+
+    const LINK: &str = "link.md";
+
+    #[gpui::test]
+    fn another_target_is_not_a_version_of_this_note(cx: &mut TestAppContext) {
+        let mut table = Table::new(cx, KNOWN);
+        for other in [THEIR_ROOF, MINE, NOTE] {
+            for held in [false, true] {
+                let mut steps = vec![
+                    Links(LINK, N),
+                    Start(Start::Folder),
+                    Open(LINK),
+                    Top("Alpha:"),
+                ];
+                if held {
+                    steps.extend([
+                        HoldNews(true),
+                        SameTime(N),
+                        Writes(NEW, other),
+                        NamesLocked(true),
+                    ]);
+                }
+                steps.extend([
+                    Links(LINK, NEW),
+                    Wait(AT_REST),
+                    Front(MINE),
+                    File(NEW, other),
+                    File(N, NOTE),
+                    ShowsAnywhere(STRIP),
+                    ShowsAnywhere("suzuri-answer-Save As"),
+                    Unasked(NEW),
+                    NothingPutAside(NEW),
+                ]);
+                table.row(
+                    format!("other {other:?}, held {held}"),
+                    json!({ N: NOTE, NEW: other }),
+                    Saves::ByItself,
+                    &steps,
+                );
+            }
+        }
+        table.done();
+    }
+
+    #[gpui::test]
+    fn a_renamed_link_takes_no_versions_along(cx: &mut TestAppContext) {
+        let mut table = Table::new(cx, KNOWN);
+        for (written, read) in [(N, NEW), (LINK, N)] {
+            table.row(
+                format!("write {written}, read {read}"),
+                json!({ N: SHORT }),
+                Saves::ByItself,
+                &[
+                    Links(LINK, N),
+                    Start(Start::Folder),
+                    Open(written),
+                    Top("Alpha:"),
+                    Writes(N, SHORT_THEIRS),
+                    Wait(AT_REST),
+                    ShowsAnywhere(STRIP),
+                    Button(THE_OTHER),
+                    Wait(AT_REST),
+                    Renames(LINK, NEW),
+                    Wait(AT_REST),
+                    PutAside(N, Why::GaveWay, "Alpha:"),
+                    NothingPutAside(NEW),
+                    NothingPutAside(LINK),
+                    Quit,
+                    Start(Start::Folder),
+                    Open(read),
+                    Wait(READ),
+                    Press(keys::LAST),
+                    Wait(AT_REST),
+                    Front(SHORT_MINE),
+                ],
+            );
+        }
+        table.done();
+    }
+
+    #[gpui::test]
+    fn when_the_file_behind_a_link_moves(cx: &mut TestAppContext) {
+        let mut table = Table::new(cx, KNOWN);
+        let typed = note!("Beta:The long beam holds.", "The wall stands.");
+        for swap in [false, true] {
+            let mut steps = vec![
+                Links(LINK, N),
+                Start(Start::Folder),
+                Open(LINK),
+                Top("Alpha:"),
+                Writes(N, SHORT_THEIRS),
+                Wait(AT_REST),
+                Button(THE_OTHER),
+                Wait(AT_REST),
+                PutAside(N, Why::GaveWay, "Alpha:"),
+                Top("Beta:"),
+                HoldNews(true),
+            ];
+            let notes = if swap {
+                // The link still points to the same name, now occupied by the other note.
+                steps.extend([Renames(N, ASIDE), Renames(NEW, N), Renames(ASIDE, NEW)]);
+                json!({ N: SHORT, NEW: THIRD_NOTE })
+            } else {
+                steps.extend([Renames(N, NEW), Links(LINK, NEW)]);
+                json!({ N: SHORT })
+            };
+            steps.extend([
+                HoldNews(false),
+                Wait(AT_REST),
+                Front(typed),
+                PutAside(NEW, Why::GaveWay, "Alpha:"),
+                NothingPutAside(N),
+                NothingPutAside(LINK),
+            ]);
+            if swap {
+                steps.extend([
+                    File(N, THIRD_NOTE),
+                    File(NEW, SHORT_THEIRS),
+                    ShowsAnywhere("suzuri-answer-Save As"),
+                ]);
+            } else {
+                steps.extend([NoFile(N), File(NEW, typed)]);
+            }
+            table.row(
+                format!("the linked file moves, swap {swap}"),
+                notes,
+                Saves::ByItself,
+                &steps,
+            );
+        }
+        table.row(
+            "the linked folder moves before Save".into(),
+            json!({ "first": { N: NOTE } }),
+            Saves::ByHand,
+            &[
+                Links("here", "first"),
+                Start(Start::Folder),
+                Open("here/note.md"),
+                Top("Alpha:"),
+                HoldNews(true),
+                Renames("first", "second"),
+                Links("here", "second"),
+                HoldNews(false),
+                Wait(AT_REST),
+                Front(MINE),
+                File("second/note.md", NOTE),
+                Press(keys::SAVE),
+                Wait(AT_REST),
+                File("second/note.md", MINE),
+                NoFile("first/note.md"),
+                NothingPutAside("here/note.md"),
+            ],
+        );
+        table.done();
+    }
+
+    #[gpui::test]
+    fn a_change_during_the_write_cannot_redirect_it(cx: &mut TestAppContext) {
+        let mut table = Table::new(cx, KNOWN);
+        for over in [false, true] {
+            let mut steps = vec![
+                Links("here", "first"),
+                Start(Start::Folder),
+                Open("here/note.md"),
+            ];
+            if over {
+                steps.push(WrittenOver);
+            }
+            steps.extend([
+                HoldNews(true),
+                SavingTakes(1000),
+                Top("Alpha:"),
+                Wait(DUE),
+                Links("here", "second"),
+                Wait(AT_REST),
+                File("second/note.md", THEIRS),
+                File("first/note.md", MINE),
+                NothingPutAside("second/note.md"),
+            ]);
+            table.row(
+                format!("linked folder, in place {over}"),
+                json!({ "first": { N: NOTE }, "second": { N: THEIRS } }),
+                Saves::ByItself,
+                &steps,
+            );
+        }
+        table.done();
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn a_project_save_checks_the_whole_chain(cx: &mut TestAppContext) {
+        use std::{fs, os::unix::fs::symlink};
+
+        init_test(cx);
+        cx.executor().allow_parking();
+        let folder = TempTree::new(json!({ N: NOTE, NEW: NOTE }));
+        let root = folder.path();
+        symlink(N, root.join("middle")).unwrap();
+        symlink("middle", root.join(LINK)).unwrap();
+        let fs = RealFs::new(None, cx.executor());
+        let (workspace, editor, mut cx) = open_window(fs, root, LINK, cx).await;
+        let project = workspace.read_with(&cx, |w, _| w.project().clone());
+        let buffer = editor.read_with(&cx, |e, cx| e.buffer().read(cx).as_singleton().unwrap());
+        write(&editor, "The beam", "Our beam", &mut cx);
+        project
+            .update(&mut cx, |p, cx| p.save_buffer(buffer.clone(), cx))
+            .await
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join(N)).unwrap(),
+            NOTE.replace("The beam", "Our beam")
+        );
+        assert_eq!(fs::read_link(root.join(LINK)).unwrap(), Path::new("middle"));
+        write(&editor, "Our beam", "The beam", &mut cx);
+        project
+            .update(&mut cx, |p, cx| p.save_buffer(buffer.clone(), cx))
+            .await
+            .unwrap();
+        write(&editor, "The beam", "Our beam", &mut cx);
+        symlink(NEW, root.join("next")).unwrap();
+        fs::rename(root.join("next"), root.join("middle")).unwrap();
+        let saved = project
+            .update(&mut cx, |p, cx| p.save_buffer(buffer.clone(), cx))
+            .await;
+        assert_eq!(fs::read_to_string(root.join(NEW)).unwrap(), NOTE);
+        assert_eq!(fs::read_to_string(root.join(N)).unwrap(), NOTE);
+        assert!(saved.is_err());
+        assert!(buffer.read_with(&cx, |b, _| b.is_dirty() && b.has_conflict()));
+        assert_eq!(page(&editor, &cx), NOTE.replace("The beam", "Our beam"));
+        assert_eq!(fs::read_link(root.join(LINK)).unwrap(), Path::new("middle"));
+    }
+}
+
 mod a_note_takes_everything_along_to_a_new_name {
     use super::*;
     /// The page and what is kept of its note never go to two names, also with a second window that has
