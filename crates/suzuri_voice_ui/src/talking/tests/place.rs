@@ -18,7 +18,7 @@ use fs::Fs as _;
 use gpui::{
     AnyEntity, FocusHandle, Modifiers, Subscription, Task, WeakEntity, Window, WindowVisibility,
 };
-use language::LanguageRegistry;
+use language::{Buffer, LanguageRegistry};
 use pretty_assertions::assert_eq;
 use project::Project;
 use task::SpawnInTerminal;
@@ -518,24 +518,121 @@ async fn test_a_note_that_is_renamed_keeps_its_talk(cx: &mut TestAppContext) {
     desk.has_ended();
 }
 
+impl Desk<'_> {
+    /// A note without a file.
+    async fn open_unsaved(&mut self) -> (Entity<Project>, Entity<Buffer>) {
+        let project = self.update_workspace(|workspace, _, _| workspace.project().clone());
+        let buffer = project
+            .update(self.cx, |project, cx| {
+                project.create_buffer(Some(language::markdown_lang()), false, cx)
+            })
+            .await
+            .expect("a note without a file");
+        self.note = self.update_workspace({
+            let (project, buffer) = (project.clone(), buffer.clone());
+            |workspace, window, cx| {
+                let note = cx.new(|cx| Editor::for_buffer(buffer, Some(project), window, cx));
+                workspace.add_item_to_active_pane(Box::new(note.clone()), None, true, window, cx);
+                note
+            }
+        });
+        (project, buffer)
+    }
+
+    /// The first note through a link in the folder, which gives it another copy of the text.
+    async fn open_link(&mut self) {
+        let target = path!("/notes/Cooling.md").into();
+        let files = &self.desk.file_system;
+        files.insert_symlink(path!("/notes/Twin.md"), target).await;
+        self.wait_a_moment();
+        let first = self.note.clone();
+        self.note = self.desk.open("Twin.md", self.cx).await;
+        let text = |note: &Entity<Editor>, cx: &App| note.read(cx).buffer().read(cx).as_singleton();
+        self.cx
+            .read(|cx| assert_ne!(text(&first, cx), text(&self.note, cx)));
+    }
+
+    fn keep_draft(&mut self, draft: &str) {
+        let note = self.note.clone();
+        self.desk.update_view(self.cx, |view, _, cx| {
+            view.keep_draft(&note, draft.into(), cx)
+        });
+    }
+}
+
+#[gpui::test]
+async fn test_a_draft_is_there_by_every_way_to_its_note(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx).await;
+    let first = desk.note.clone();
+    desk.keep_draft("Why");
+    desk.open_link().await;
+    assert_eq!(desk.draft(), "Why", "through a link");
+
+    let files = desk.desk.file_system.clone();
+    let (old, new) = (path!("/notes/Cooling.md"), path!("/notes/Plates.md"));
+    let renamed = files.rename(old.as_ref(), new.as_ref(), Default::default());
+    renamed.await.expect("it is renamed");
+    // A file that comes at once under the old name is the same note, put back by a sync.
+    desk.wait(3);
+    files.insert_file(old, b"It rains.\n".to_vec()).await;
+    desk.wait(1);
+    desk.note = desk.desk.open("Cooling.md", desk.cx).await;
+    assert_ne!(desk.note, first);
+    assert_eq!(desk.draft(), "", "another note has the old name");
+    desk.note = first;
+    assert_eq!(desk.draft(), "Why", "under the new name");
+    let removed = files.remove_file(new.as_ref(), Default::default());
+    removed.await.expect("it is deleted");
+    desk.wait(1);
+    assert_eq!(desk.draft(), "Why", "without its file");
+
+    desk.open_unsaved().await;
+    desk.keep_draft("How long");
+    desk.open_unsaved().await;
+    assert_eq!(desk.draft(), "", "neither of the two has a file");
+}
+
+#[gpui::test]
+async fn test_a_link_to_the_note_carries_the_talk(cx: &mut TestAppContext) {
+    let mut desk = Desk::first(cx).await;
+    let first = desk.note.clone();
+    desk.write("Why?");
+    desk.open_link().await;
+    let linked = desk.note.clone();
+    desk.write("How long?");
+    desk.press(NoticeAction::Agree);
+    let asked = desk.asked().into_iter().map(|(_, question)| question);
+    let asked = asked.collect::<String>();
+    assert!(
+        asked.contains("Why?") && asked.contains("How long?"),
+        "{asked}"
+    );
+    desk.answer("Very long.\n");
+
+    desk.note = desk.desk.open("Cooling.md", desk.cx).await;
+    assert_eq!(drawn_on(&mut desk), Some(first));
+    desk.write("Does it stop?");
+    desk.answer("No.\n");
+    desk.note = desk.desk.open("Twin.md", desk.cx).await;
+    assert_eq!(drawn_on(&mut desk), Some(linked));
+    assert_ne!(desk.talk_state(), AWAY);
+    desk.write("And then?");
+    desk.answer("Nothing.\n");
+    assert_eq!(desk.sessions(), 1);
+
+    // The next talk under either name goes on from this one.
+    let kept = questions(desk.stored("Cooling.md"));
+    assert_eq!(kept, ["Why? How long?", "Does it stop?", "And then?"]);
+    desk.ask_for(UserRequest::End);
+    desk.write("Really?");
+    desk.answer("Yes.\n");
+    assert_eq!(questions(desk.stored("Cooling.md")).len(), kept.len() + 1);
+}
+
 #[gpui::test]
 async fn test_a_note_saved_during_the_talk_is_kept_from_then_on(cx: &mut TestAppContext) {
     let mut desk = Desk::new(cx).await;
-    let project = desk.update_workspace(|workspace, _, _| workspace.project().clone());
-    let buffer = project
-        .update(desk.cx, |project, cx| {
-            project.create_buffer(Some(language::markdown_lang()), false, cx)
-        })
-        .await
-        .expect("a note without a file");
-    desk.note = desk.update_workspace({
-        let (project, buffer) = (project.clone(), buffer.clone());
-        |workspace, window, cx| {
-            let note = cx.new(|cx| Editor::for_buffer(buffer, Some(project), window, cx));
-            workspace.add_item_to_active_pane(Box::new(note.clone()), None, true, window, cx);
-            note
-        }
-    });
+    let (project, buffer) = desk.open_unsaved().await;
     desk.write("How long?");
     desk.answer("Very long.\n");
     let save = project.update(desk.cx, |project, cx| {

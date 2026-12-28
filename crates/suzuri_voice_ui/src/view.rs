@@ -11,8 +11,8 @@ use gpui::{
     Styled as _, Subscription, Task, WeakEntity, Window, canvas, div, point, px, size,
 };
 use markdown_live_preview::{
-    LayerElements, LayerOwner, PageLayer, Thing, ThingKind, bounds_of, chosen_row,
-    reading::is_reading, set_layer_formulas, set_page_layer, text_column, thing_at,
+    LayerElements, LayerOwner, NoteKey, PageLayer, Thing, ThingKind, bounds_of, chosen_row,
+    is_same_note, reading::is_reading, set_layer_formulas, set_page_layer, text_column, thing_at,
     thing_containing, thing_nearest, thing_of_attention,
 };
 use multi_buffer::{Anchor, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
@@ -22,8 +22,7 @@ use util::ResultExt as _;
 
 use crate::{
     covers::rows_kept_from_view,
-    drafts::{Drafts, NoteKey},
-    follow::is_same_note,
+    drafts::Drafts,
     line::{Line, LineDrawing, LineLook, LinePlace},
     question_field::{self, FieldPlace},
     sentences::{NoticeAction, StripNotice},
@@ -245,8 +244,8 @@ impl TalkView {
         question: SharedString,
         cx: &mut Context<Self>,
     ) {
-        let key = NoteKey::of(note, cx);
-        self.drafts.set(key.clone(), String::new());
+        let key = NoteKey::of(note.read(cx), cx);
+        self.drafts.set(key.clone(), String::new(), cx);
         self.asked_about = Some(key);
         if !self.is_about(note, cx) {
             cx.emit(UserRequest::Start {
@@ -257,17 +256,17 @@ impl TalkView {
         cx.emit(UserRequest::Write(question));
     }
 
-    pub(crate) fn question_is_sent(&mut self, question: &str) {
+    pub(crate) fn question_is_sent(&mut self, question: &str, cx: &App) {
         let Some(note) = self.asked_about.clone() else {
             return;
         };
         let mut question = question.to_string();
         if let Some(before) = self.sent.take() {
-            if before.note.is_same(&note) {
+            if before.note.is_same(&note, cx) {
                 // The talk asks what is not answered yet once more, with this after it.
                 question = format!("{} {question}", before.question);
             } else {
-                self.keep_unanswered(before);
+                self.keep_unanswered(before, cx);
             }
         }
         self.sent = Some(Sent { note, question });
@@ -280,25 +279,27 @@ impl TalkView {
     /// What was sent gets no answer, and stands in the field when that opens.
     pub(crate) fn give_question_back(&mut self, cx: &mut Context<Self>) {
         if let Some(sent) = self.sent.take() {
-            self.keep_unanswered(sent);
+            self.keep_unanswered(sent, cx);
             cx.notify();
         }
     }
 
     /// What has been begun in the field since comes first.
-    fn keep_unanswered(&mut self, sent: Sent) {
-        if self.drafts.of(&sent.note).is_empty() {
-            self.drafts.set(sent.note, sent.question);
+    fn keep_unanswered(&mut self, sent: Sent, cx: &App) {
+        if self.drafts.of(&sent.note, cx).is_empty() {
+            self.drafts.set(sent.note, sent.question, cx);
         }
     }
 
     /// What was written about `note` and not sent.
     pub(crate) fn draft(&self, note: &Entity<Editor>, cx: &App) -> String {
-        self.drafts.of(&NoteKey::of(note, cx)).to_string()
+        self.drafts
+            .of(&NoteKey::of(note.read(cx), cx), cx)
+            .to_string()
     }
 
     pub(crate) fn keep_draft(&mut self, note: &Entity<Editor>, draft: String, cx: &App) {
-        self.drafts.set(NoteKey::of(note, cx), draft);
+        self.drafts.set(NoteKey::of(note.read(cx), cx), draft, cx);
     }
 
     pub(crate) fn sent(&mut self) -> &mut Option<Sent> {
@@ -797,7 +798,7 @@ impl TalkView {
         self.is_talking
             && own_note.is_some_and(|own_note| {
                 own_note.read(cx).project() == note.read(cx).project()
-                    && is_same_note(&own_note, note, cx)
+                    && is_same_note(own_note.read(cx), note.read(cx), cx)
             })
     }
 

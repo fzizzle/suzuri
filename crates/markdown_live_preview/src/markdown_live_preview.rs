@@ -76,7 +76,7 @@ pub use note_files::{LinkedFile, find_linked_file, find_picture_of};
 pub use note_style::{
     MarkdownHeadingStyle, MarkdownHeadingStyles, MarkdownLivePreviewSettings, note_font,
 };
-pub use other_views::{NoteCovers, is_same_note, note_is_covered, note_path};
+pub use other_views::{NoteCovers, NoteKey, is_same_note, note_is_covered, note_path};
 pub use page::{
     BookStep, FigureOnPage, FormulaOnPage, TextOnPage, Thing, ThingKind, TintedBox, book_step,
     bounds_of, drawn_end, drawn_in, evening_line, evening_line_as_drawn, evening_line_at,

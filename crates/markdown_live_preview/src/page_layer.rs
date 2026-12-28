@@ -274,7 +274,7 @@ pub fn is_note_partly_off_page(editor: &Entity<Editor>, cx: &App) -> bool {
     is_partly_off_page(editor)
         || note_editors(cx).iter().any(|other| {
             let other = other.read(cx);
-            is_same_note(editor, other, cx) && is_partly_off_page(other)
+            is_partly_off_page(other) && is_same_note(editor, other, cx)
         })
 }
 
