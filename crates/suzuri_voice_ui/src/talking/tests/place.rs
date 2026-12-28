@@ -73,7 +73,7 @@ impl Desk<'_> {
         (0..self.sessions()).all(|session| self.is_dropped(session))
     }
 
-    fn update_workspace<R>(
+    pub(super) fn update_workspace<R>(
         &mut self,
         update: impl FnOnce(&mut Workspace, &mut Window, &mut gpui::Context<Workspace>) -> R,
     ) -> R {
@@ -520,7 +520,7 @@ async fn test_a_note_that_is_renamed_keeps_its_talk(cx: &mut TestAppContext) {
 
 impl Desk<'_> {
     /// A note without a file.
-    async fn open_unsaved(&mut self) -> (Entity<Project>, Entity<Buffer>) {
+    pub(super) async fn open_unsaved(&mut self) -> (Entity<Project>, Entity<Buffer>) {
         let project = self.update_workspace(|workspace, _, _| workspace.project().clone());
         let buffer = project
             .update(self.cx, |project, cx| {
@@ -1680,6 +1680,40 @@ mod review53 {
     #[gpui::test]
     async fn link_changes_while_gathering(cx: &mut TestAppContext) {
         waiting_question(cx, true, false).await;
+    }
+
+    #[gpui::test]
+    async fn link_changes_after_a_spoken_question(cx: &mut TestAppContext) {
+        use suzuri_voice::talk::Input;
+        let mut desk = Desk::aloud(cx).await;
+        let first = desk.note.clone();
+        desk.open_link().await;
+        desk.start_aloud();
+        let question = "Why is it so?";
+        desk.driver().update(desk.cx, |talk, cx| {
+            talk.handle(Input::SpeechStarted, cx);
+            talk.handle(
+                Input::Heard {
+                    text: question.into(),
+                    language: Language::English,
+                    goes_on: false,
+                },
+                cx,
+            );
+        });
+        desk.redirect_link().await;
+        let buffer = desk.note.read_with(desk.cx, |note, cx| {
+            note.buffer().read(cx).as_singleton().unwrap()
+        });
+        buffer
+            .update(desk.cx, |buffer, cx| buffer.reload(cx))
+            .await
+            .unwrap();
+        desk.wait(4);
+        assert_eq!((desk.sessions(), desk.questions()), (0, 0));
+        assert!(desk.draft().is_empty());
+        desk.note = first;
+        assert_eq!(desk.draft(), question);
     }
 
     #[gpui::test]
