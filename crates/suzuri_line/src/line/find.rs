@@ -1,3 +1,5 @@
+//! What is asked, the wishes and the rows it finds. Keys choose among them in `keys.rs`.
+
 use super::*;
 
 impl TheLine {

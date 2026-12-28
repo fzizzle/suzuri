@@ -1,3 +1,5 @@
+//! How keys choose and confirm a row or wish. `go.rs` opens what was chosen.
+
 use super::*;
 
 impl TheLine {

@@ -1,3 +1,5 @@
+//! How a chosen row opens its place. `keys.rs` decides what was chosen.
+
 use super::*;
 
 impl TheLine {

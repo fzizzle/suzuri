@@ -1,3 +1,5 @@
+//! How the line and its rows are laid out and drawn. `find.rs` fills the rows.
+
 use super::*;
 
 impl TheLine {
