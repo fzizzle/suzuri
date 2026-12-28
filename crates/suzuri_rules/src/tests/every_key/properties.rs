@@ -3,7 +3,7 @@ use serde_yaml::Value;
 
 #[gpui::test]
 async fn the_property_i_press_is_the_only_one_that_changes(cx: &mut TestAppContext) {
-    init(false, cx);
+    fields::save_after_delay(cx);
     let mut faults = vec![];
     // Only scalar fields have an exit key. Ticks act on click, and a source row
     // hands the next letter to the note, where we can undo it immediately.
@@ -41,6 +41,16 @@ async fn the_property_i_press_is_the_only_one_that_changes(cx: &mut TestAppConte
         };
         for &exit in exits {
             let mut desk = open_note(&note, cx, Desk::settle).await;
+            // The test buffer normally separates every letter. Use the app's
+            // grouping for words typed together, also in the open field.
+            let group = |editor: &Entity<Editor>, cx: &mut VisualTestContext| {
+                editor.update(cx, |editor, cx| {
+                    editor.buffer().update(cx, |buffer, cx| {
+                        buffer.set_group_interval(Duration::from_secs(5), cx)
+                    });
+                });
+            };
+            group(&desk.editor, &mut desk.cx);
             let name = if duplicate {
                 "mdlp-property-field-1"
             } else {
@@ -79,6 +89,9 @@ async fn the_property_i_press_is_the_only_one_that_changes(cx: &mut TestAppConte
                     faults.push(format!("{case} opened {:?}", opened.field));
                     continue;
                 }
+                if let Some(editor) = desk.focused_input() {
+                    group(&editor, &mut desk.cx);
+                }
                 if !input.is_empty() {
                     desk.one_key("ctrl-a");
                     desk.cx.simulate_input(input);
@@ -94,8 +107,7 @@ async fn the_property_i_press_is_the_only_one_that_changes(cx: &mut TestAppConte
                 }
             }
             let seen = desk.see();
-            desk.one_key("ctrl-s");
-            desk.settle(600);
+            desk.settle(1600);
             let saved = file(&desk.fs).await;
             let unchanged = source || exit == "escape" || expected == "untouched";
             // YAML rejects duplicate keys. Check the first row byte for byte,

@@ -874,7 +874,7 @@ fn test_parse_frontmatter_properties() {
     assert_eq!(scalar(by_key[0].1), "Some Note");
     assert_eq!(scalar(by_key[1].1), "2026-05-31T00:00:00.000Z");
     assert_eq!(scalar(by_key[2].1), "4.5");
-    assert_eq!(scalar(by_key[3].1), "false");
+    assert!(matches!(by_key[3].1, FrontmatterValue::Flag(false)));
     assert_eq!(scalar(by_key[4].1), "");
     assert_eq!(list(by_key[5].1), vec!["alpha", "beta"]);
     assert_eq!(list(by_key[6].1), vec!["one", "two"]);
@@ -929,8 +929,8 @@ fn test_parse_frontmatter_properties_toml() {
     let properties = parse_frontmatter_properties(source);
     assert_eq!(properties.len(), 2);
     assert_eq!(properties[0].key, "title");
-    assert!(matches!(&properties[0].value, FrontmatterValue::Scalar(text) if text == "TOML Note"));
-    assert!(matches!(&properties[1].value, FrontmatterValue::Scalar(text) if text == "true"));
+    assert!(matches!(&properties[0].value, FrontmatterValue::Source(text) if text == "TOML Note"));
+    assert!(matches!(&properties[1].value, FrontmatterValue::Source(text) if text == "true"));
 }
 
 #[gpui::test]

@@ -29,7 +29,9 @@ use crate::{
     column::TextRoom,
     markers::BlockRenderKind,
     page,
-    property_card::{FrontmatterValue, parse_frontmatter_properties, start_property_edit},
+    property_card::{
+        FrontmatterValue, PropertyAddress, parse_frontmatter_properties, start_property_edit,
+    },
     reading::is_reading,
     still_page::selections_open_source,
     tables::{exclude_math_pipes, fresh_table_at, unescaped_table_pipes},
@@ -264,7 +266,7 @@ fn written_line(
 /// What can be written in at an end of a line.
 enum Field {
     Cell(Range<Anchor>),
-    Property(String),
+    Property(PropertyAddress),
     /// A property that is written in its source.
     Source,
 }
@@ -338,8 +340,8 @@ fn field_at(editor: &Editor, line: &WrittenLine, cx: &App) -> Option<(Field, boo
             before.matches('\n').count() == index as usize
         })?;
     let field = match property.value {
-        FrontmatterValue::Scalar(_) => Field::Property(property.key),
-        FrontmatterValue::List(_) | FrontmatterValue::Mapping(_) => Field::Source,
+        FrontmatterValue::Scalar(_) => Field::Property(property.address()),
+        _ => Field::Source,
     };
     Some((field, place.column > 0))
 }

@@ -12,11 +12,8 @@ use gpui::{
     App, AppContext as _, Context, Entity, Focusable as _, FontWeight, MouseButton, Rems,
     SharedString, Subscription, TextStyleRefinement, WeakEntity, Window, rems,
 };
-use multi_buffer::{
-    Anchor, MultiBuffer, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _, ToPoint as _,
-};
+use multi_buffer::{Anchor, MultiBuffer, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _};
 use std::{ops::Range, sync::Arc};
-use text::Point;
 use ui::{Checkbox, ToggleState, prelude::*};
 use util::ResultExt as _;
 
@@ -32,156 +29,172 @@ pub(super) struct ActivePropertyEdit {
 
 #[derive(Clone, PartialEq)]
 pub(super) enum PropertyEditTarget {
-    /// Rewrites the value of the existing property line whose key this is.
     Value { key: String },
-    /// The "Add property" key editor; committing inserts a `<key>: ` line
-    /// before the closing delimiter.
     NewKey,
 }
 
-/// One `key: value` entry parsed from frontmatter for the Properties card.
+#[derive(Clone)]
+pub(super) struct PropertyAddress {
+    key: String,
+    start: Option<usize>,
+}
+
+// Only the "Add property" field hands back a name without a row.
+impl From<&str> for PropertyAddress {
+    fn from(key: &str) -> Self {
+        Self {
+            key: key.to_owned(),
+            start: None,
+        }
+    }
+}
+
 pub(super) struct FrontmatterProperty {
     pub(super) key: String,
-    /// Byte range of the raw value within the frontmatter source, starting
-    /// right after the `:`/`=` separator so a rewrite replaces the padding
-    /// too (mirroring how table cells rewrite between their pipes).
     pub(super) value_span: Range<usize>,
+    value_start: usize,
     pub(super) value: FrontmatterValue,
 }
 
-pub(super) enum FrontmatterValue {
-    /// Display text with surrounding quotes stripped.
-    Scalar(String),
-    /// A YAML block list or inline `[a, b]` array, rendered as pills.
-    List(Vec<String>),
-    /// A nested YAML mapping, summarized by its direct children as
-    /// `key: value` pills (`key: …` when a child nests further). Edited only
-    /// through the source view, since an in-place rewrite of the parent line
-    /// would leave the children orphaned.
-    Mapping(Vec<String>),
+impl FrontmatterProperty {
+    pub(super) fn address(&self) -> PropertyAddress {
+        PropertyAddress {
+            key: self.key.clone(),
+            start: Some(self.value_span.start),
+        }
+    }
 }
 
-/// Parses frontmatter (YAML `---` or TOML `+++`) into Properties-card rows.
-/// Deliberately shallow: top-level `key: value` lines, inline `[a, b]`
-/// arrays, and block lists. Nested mappings and multi-line scalars stay
-/// unparsed and are edited through the card's `</>` source view.
-pub(super) fn parse_frontmatter_properties(source: &str) -> Vec<FrontmatterProperty> {
-    let mut lines = Vec::new();
-    let mut offset = 0;
-    for line in source.split('\n') {
-        lines.push((offset, line));
-        offset += line.len() + 1;
-    }
+pub(super) enum FrontmatterValue {
+    Scalar(String),
+    Flag(bool),
+    List(Vec<String>),
+    Mapping(Vec<String>),
+    Source(String),
+}
 
-    let mut properties = Vec::new();
-    let mut index = 0;
-    while index < lines.len() {
-        let (line_start, line) = lines[index];
-        index += 1;
-        let trimmed = line.trim();
-        if trimmed.is_empty()
-            || trimmed == "---"
-            || trimmed == "+++"
-            || trimmed.starts_with('#')
-            || line.starts_with(char::is_whitespace)
+fn summary(value: &serde_yaml::Value) -> String {
+    use serde_yaml::Value::*;
+    match value {
+        String(text) if !text.contains(['\n', '\r']) => text.clone(),
+        Number(number) => number.to_string(),
+        Bool(flag) => flag.to_string(),
+        _ => "…".into(),
+    }
+}
+
+pub(super) fn scalar_text(raw: &str) -> String {
+    let raw = raw.trim();
+    if raw.starts_with(['"', '\''])
+        && let Ok(text) = serde_yaml::from_str::<String>(raw)
+    {
+        return text;
+    }
+    raw.to_owned()
+}
+
+fn read_value(raw: &str, toml: bool) -> FrontmatterValue {
+    use FrontmatterValue::*;
+    use serde_yaml::Value;
+    let text = raw.trim();
+    if text.is_empty() && !toml {
+        return Scalar(String::new());
+    }
+    if toml {
+        return Source(scalar_text(text));
+    }
+    match serde_yaml::from_str::<Value>(raw) {
+        Ok(Value::Sequence(items)) => List(items.iter().map(summary).collect()),
+        Ok(Value::Mapping(entries)) => Mapping(
+            entries
+                .iter()
+                .map(|(key, value)| format!("{}: {}", summary(key), summary(value)))
+                .collect(),
+        ),
+        _ if raw.contains('\n') || text.starts_with(['|', '>']) => Source("Multiline value".into()),
+        _ if matches!(text, "true" | "false") => Flag(text == "true"),
+        Ok(Value::String(words))
+            if !words.contains(['\n', '\r']) && (words == text || text.ends_with(['"', '\''])) =>
         {
+            Scalar(words)
+        }
+        Ok(Value::Number(_) | Value::Null | Value::Bool(_)) if !text.contains('#') => {
+            Scalar(text.into())
+        }
+        _ => Source(text.into()),
+    }
+}
+
+// Block markers end before the final line break. The note reader includes it.
+fn card_block(source: &str) -> Option<suzuri_note_text::PropertyBlock> {
+    suzuri_note_text::property_block(&format!("{source}\n"))
+}
+
+pub(super) fn parse_frontmatter_properties(source: &str) -> Vec<FrontmatterProperty> {
+    let Some(block) = card_block(source) else {
+        return Vec::new();
+    };
+    let mut offset = block.body.start;
+    let mut lines = source[block.body]
+        .split_inclusive('\n')
+        .map(|line| {
+            let start = offset;
+            offset += line.len();
+            (start, line.trim_end_matches(['\n', '\r']))
+        })
+        .peekable();
+    let mut properties = Vec::new();
+    while let Some((start, line)) = lines.next() {
+        if line.starts_with(char::is_whitespace) || line.starts_with('#') {
             continue;
         }
-        let plain = || line.find(':').or_else(|| line.find('='));
-        let separator = if line.starts_with('"') {
-            let mut quoted = serde_json::Deserializer::from_str(line).into_iter::<String>();
-            if matches!(quoted.next(), Some(Ok(_))) {
-                let end = quoted.byte_offset();
-                line[end..].find([':', '=']).map(|at| end + at)
-            } else {
-                // Keep a half-written name readable while its quote is open.
-                plain()
-            }
+        let separator = if block.toml {
+            line.find('=')
         } else {
-            plain()
+            // Keep a half-written name readable while its quote is open.
+            line.match_indices(':')
+                .map(|(at, _)| at)
+                .find(|&at| {
+                    let key = &line[..at];
+                    let rest = &line[at + 1..];
+                    (rest.is_empty() || rest.starts_with(char::is_whitespace))
+                        && (!key.starts_with(['"', '\''])
+                            || serde_yaml::from_str::<String>(key).is_ok())
+                })
+                .or_else(|| line.find(':'))
         };
-        let Some(separator) = separator else {
-            continue;
-        };
+        let Some(separator) = separator else { continue };
         let key = line[..separator].trim();
         if key.is_empty() {
             continue;
         }
-        let value_start = separator + 1;
-        let raw_value = line[value_start..].trim();
-        let value_span = line_start + value_start..line_start + line.len();
-        let value = if raw_value.is_empty() {
-            let mut items = Vec::new();
-            let mut entries = Vec::new();
-            let mut child_indent = None;
-            while let Some((_, next)) = lines.get(index).copied() {
-                let next_trimmed = next.trim();
-                let continues = !next_trimmed.is_empty()
-                    && (next.starts_with(char::is_whitespace) || next_trimmed.starts_with("- "));
-                if !continues {
-                    break;
-                }
-                index += 1;
-                if let Some(item) = next_trimmed.strip_prefix('-') {
-                    let item = unquote(item.trim());
-                    if !item.is_empty() {
-                        items.push(item.to_string());
-                    }
-                    continue;
-                }
-                if next_trimmed.starts_with('#') {
-                    continue;
-                }
-                let indent = next.len() - next.trim_start().len();
-                if *child_indent.get_or_insert(indent) != indent {
-                    continue;
-                }
-                let Some((child_key, child_value)) = next_trimmed.split_once(':') else {
-                    continue;
-                };
-                let child_value = unquote(child_value.trim());
-                let child_value = if child_value.is_empty() {
-                    "…"
-                } else {
-                    child_value
-                };
-                entries.push(format!("{}: {child_value}", child_key.trim()));
+        let mut value_span = start + separator + 1..start + line.len();
+        // Keep blank lines and comments between children. YAML also allows
+        // a sequence at the same indentation as its parent key.
+        while let Some(&(at, next)) = lines.peek() {
+            if next.trim().is_empty() || next.trim_start().starts_with('#') {
+                lines.next();
+                continue;
             }
-            if !items.is_empty() {
-                FrontmatterValue::List(items)
-            } else if !entries.is_empty() {
-                FrontmatterValue::Mapping(entries)
-            } else {
-                FrontmatterValue::Scalar(String::new())
+            if !next.starts_with(char::is_whitespace) && !next.starts_with("- ") && next != "-" {
+                break;
             }
-        } else if let Some(inner) = raw_value
-            .strip_prefix('[')
-            .and_then(|rest| rest.strip_suffix(']'))
-        {
-            FrontmatterValue::List(
-                inner
-                    .split(',')
-                    .map(|item| unquote(item.trim()).to_string())
-                    .filter(|item| !item.is_empty())
-                    .collect(),
-            )
-        } else {
-            FrontmatterValue::Scalar(unquote(raw_value).to_string())
-        };
+            value_span.end = at + next.len();
+            lines.next();
+        }
+        let raw = &source[value_span.clone()];
         properties.push(FrontmatterProperty {
-            key: key.to_string(),
+            key: key.into(),
+            value: read_value(raw, block.toml),
+            value_start: value_span.end - raw.trim_start().len(),
             value_span,
-            value,
         });
     }
     properties
 }
 
-/// Shortens ISO 8601 timestamps for the Properties card. Tools that write
-/// frontmatter from JavaScript store a plain date as `new Date(..)
-/// .toISOString()`, i.e. midnight UTC, so that case shows as the date alone
-/// rather than shifting to the previous day in western timezones. The source
-/// text is untouched; editing the value still shows it verbatim.
+/// JavaScript tools store plain dates at midnight UTC. Keep those dates
+/// unchanged even where the local time would be the previous evening.
 pub(super) fn display_scalar_property(text: &str) -> String {
     use chrono::{DateTime, Local, NaiveDateTime, NaiveTime, Utc};
 
@@ -205,18 +218,6 @@ pub(super) fn display_scalar_property(text: &str) -> String {
     text.to_string()
 }
 
-fn unquote(value: &str) -> &str {
-    for quote in ['"', '\''] {
-        if let Some(inner) = value
-            .strip_prefix(quote)
-            .and_then(|rest| rest.strip_suffix(quote))
-        {
-            return inner;
-        }
-    }
-    value
-}
-
 fn card_source(snapshot: &MultiBufferSnapshot, range: &Range<Anchor>) -> Option<(usize, String)> {
     let start = range.start.to_offset(snapshot);
     let end = range.end.to_offset(snapshot);
@@ -226,47 +227,106 @@ fn card_source(snapshot: &MultiBufferSnapshot, range: &Range<Anchor>) -> Option<
     Some((start.0, snapshot.text_for_range(start..end).collect()))
 }
 
-/// Re-resolves a scalar property's value span from live text (spans captured
-/// at render time go stale whenever an edit lands before the widget
-/// refreshes). Returns the absolute byte range starting right after the
-/// separator, and its current text.
-pub(super) fn resolve_property_value_span(
+fn resolve_property(
     snapshot: &MultiBufferSnapshot,
-    frontmatter_range: &Range<Anchor>,
-    key: &str,
-) -> Option<(Range<usize>, String)> {
-    let (start, source) = card_source(snapshot, frontmatter_range)?;
-    let property = parse_frontmatter_properties(&source)
+    range: &Range<Anchor>,
+    address: &PropertyAddress,
+) -> Option<FrontmatterProperty> {
+    let (start, source) = card_source(snapshot, range)?;
+    let mut rows = parse_frontmatter_properties(&source)
         .into_iter()
-        .find(|property| property.key == key)?;
-    if !matches!(property.value, FrontmatterValue::Scalar(_)) {
+        .filter(|row| {
+            row.key == address.key && address.start.is_none_or(|at| at == row.value_span.start)
+        });
+    let mut property = rows.next()?;
+    if rows.next().is_some() {
         return None;
     }
-    let text = source.get(property.value_span.clone())?.to_string();
-    let span = start + property.value_span.start..start + property.value_span.end;
-    Some((span, text))
+    property.value_start += start;
+    property.value_span = start + property.value_span.start..start + property.value_span.end;
+    Some(property)
 }
 
-/// Rewrites `key`'s value in place; used by the bool checkbox toggle.
+pub(super) fn resolve_property_value_span(
+    snapshot: &MultiBufferSnapshot,
+    range: &Range<Anchor>,
+    address: &PropertyAddress,
+) -> Option<(Range<MultiBufferOffset>, String)> {
+    let row = resolve_property(snapshot, range, address)?;
+    let FrontmatterValue::Scalar(words) = row.value else {
+        return None;
+    };
+    let span = row.value_span;
+    Some((
+        MultiBufferOffset(span.start)..MultiBufferOffset(span.end),
+        words,
+    ))
+}
+
+impl ActivePropertyEdit {
+    fn start(&self, snapshot: &MultiBufferSnapshot) -> Option<usize> {
+        let start = self.frontmatter_range.start.to_offset(snapshot).0;
+        self.source.offsets(snapshot).start.0.checked_sub(start)
+    }
+
+    pub(super) fn value(
+        &self,
+        snapshot: &MultiBufferSnapshot,
+        key: &str,
+    ) -> Option<(Range<MultiBufferOffset>, String)> {
+        let address = PropertyAddress {
+            key: key.to_owned(),
+            start: Some(self.start(snapshot)?),
+        };
+        resolve_property_value_span(snapshot, &self.frontmatter_range, &address)
+    }
+}
+
+fn written_value(original: &str, text: &str) -> String {
+    let old = original.trim();
+    let quoted = old.starts_with(['"', '\'']);
+    let text = if quoted { text } else { text.trim() };
+    if text == scalar_text(original) {
+        return original.to_owned();
+    }
+    if !quoted && text.is_empty() {
+        return String::new();
+    }
+    if matches!(old, "true" | "false")
+        || [old, text]
+            .iter()
+            .all(|word| word.parse::<serde_yaml::Number>().is_ok())
+    {
+        return format!(" {text}");
+    }
+    let quoted = serde_yaml::to_string(text)
+        .ok()
+        .filter(|value| !value.trim_end().contains([':', '\n', '\r']))
+        .unwrap_or_else(|| serde_json::Value::String(text.into()).to_string());
+    format!(" {}", quoted.trim_end())
+}
+
 fn set_property_value(
     editor: &WeakEntity<Editor>,
     frontmatter_range: &Range<Anchor>,
-    key: &str,
-    new_value: &str,
+    address: &PropertyAddress,
+    checked: bool,
     cx: &mut App,
 ) {
     editor
         .update(cx, |editor, cx| {
             let changed = cell_steps::change_note(editor, Asks::Control, cx, |note| {
                 let snapshot = note.snapshot();
-                let Some((span, _)) =
-                    resolve_property_value_span(&snapshot, frontmatter_range, key)
-                else {
+                let Some(row) = resolve_property(&snapshot, frontmatter_range, address) else {
                     return;
                 };
+                if !matches!(row.value, FrontmatterValue::Flag(flag) if flag == checked) {
+                    return;
+                }
+                let span = row.value_span;
                 note.replace([(
                     MultiBufferOffset(span.start)..MultiBufferOffset(span.end),
-                    format!(" {new_value}"),
+                    written_value(&checked.to_string(), &(!checked).to_string()),
                 )]);
             });
             if changed.is_ok() {
@@ -276,10 +336,6 @@ fn set_property_value(
         .log_err();
 }
 
-fn is_checkbox(text: &str) -> bool {
-    matches!(text, "true" | "false")
-}
-
 /// Compare with the start of the field in the current text. A new name
 /// starts before its own value, so Backtab skips that whole line.
 fn adjacent_value(
@@ -287,25 +343,25 @@ fn adjacent_value(
     range: &Range<Anchor>,
     at: Anchor,
     backwards: bool,
-) -> Option<String> {
+) -> Option<PropertyAddress> {
     let (start, source) = card_source(snapshot, range)?;
     let at = at.to_offset(snapshot).0.checked_sub(start)?;
-    let mut fields = parse_frontmatter_properties(&source).into_iter().filter(
-        |property| matches!(&property.value, FrontmatterValue::Scalar(text) if !is_checkbox(text)),
-    );
+    let mut fields = parse_frontmatter_properties(&source)
+        .into_iter()
+        .filter(|property| matches!(property.value, FrontmatterValue::Scalar(_)));
     let next = if backwards {
         fields.rfind(|property| property.value_span.start < at)
     } else {
         fields.find(|property| property.value_span.start > at)
     };
-    next.map(|property| property.key)
+    next.map(|property| property.address())
 }
 
 /// The field and its source must start with the same words.
 pub(super) fn start_property_edit(
     weak_editor: WeakEntity<Editor>,
     frontmatter_range: Range<Anchor>,
-    key: Option<String>,
+    key: Option<PropertyAddress>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -318,23 +374,28 @@ pub(super) fn start_property_edit(
         return;
     };
     let snapshot = main_editor.read(cx).buffer().read(cx).snapshot(cx);
-    let (target, span) = if let Some(key) = key {
-        let Some((span, _)) = resolve_property_value_span(&snapshot, &frontmatter_range, &key)
+    let (target, span, words) = if let Some(address) = key {
+        let Some((span, words)) =
+            resolve_property_value_span(&snapshot, &frontmatter_range, &address)
         else {
             return;
         };
-        let span = MultiBufferOffset(span.start)..MultiBufferOffset(span.end);
-        (PropertyEditTarget::Value { key }, span)
+        (PropertyEditTarget::Value { key: address.key }, span, words)
     } else {
-        let at = Point::new(frontmatter_range.end.to_point(&snapshot).row, 0).to_offset(&snapshot);
-        (PropertyEditTarget::NewKey, at..at)
+        let Some((start, source)) = card_source(&snapshot, &frontmatter_range) else {
+            return;
+        };
+        let Some(block) = card_block(&source).filter(|block| !block.toml) else {
+            return;
+        };
+        let at = MultiBufferOffset(start + block.body.end);
+        (PropertyEditTarget::NewKey, at..at, String::new())
     };
     let source = main_editor.update(cx, |editor, cx| {
         field_source::FieldSource::open(editor, &snapshot, span, cx)
     });
     let property_editor = cx.new(|cx| {
         let mut editor = Editor::single_line(window, cx);
-        // The words stay where they are while the field is open.
         editor.set_text_style_refinement(TextStyleRefinement {
             font_size: Some(TEXT_SIZE.into()),
             ..Default::default()
@@ -342,7 +403,7 @@ pub(super) fn start_property_edit(
         if target == PropertyEditTarget::NewKey {
             editor.set_placeholder_text("Property name", window, cx);
         } else {
-            fill_field(&mut editor, source.text.trim(), window, cx);
+            fill_field(&mut editor, &words, window, cx);
         }
         editor
     });
@@ -371,7 +432,7 @@ pub(super) fn start_property_edit(
                 };
                 let left = field_source::leave(editor, how, cx)?;
                 if !backwards && left.key.is_some() {
-                    return left.key;
+                    return left.key.as_deref().map(Into::into);
                 }
                 let snapshot = editor.buffer().read(cx).snapshot(cx);
                 let key = adjacent_value(&snapshot, &card, left.at?, backwards);
@@ -392,7 +453,13 @@ pub(super) fn start_property_edit(
                 if let Some(key) =
                     enter(field_source::Exit::Submit, window, cx).and_then(|left| left.key)
                 {
-                    start_property_edit(weak_editor.clone(), range.clone(), Some(key), window, cx);
+                    start_property_edit(
+                        weak_editor.clone(),
+                        range.clone(),
+                        Some(key.as_str().into()),
+                        window,
+                        cx,
+                    );
                 }
             }),
             editor.register_action(move |_: &editor::actions::Tab, window, cx| {
@@ -437,37 +504,35 @@ pub(super) fn write_active_value(
     let text = field.trim();
     let replacement = match &active.target {
         PropertyEditTarget::Value { key } => {
-            if text == active.source.text.trim() {
+            if field == scalar_text(&active.source.text) {
                 return Ok(field_source::Written::Already);
             }
-            // The value may now be a list. Check the key independently of its type.
-            if !field_source::has_key(&snapshot, span.start, key) {
+            if !active
+                .value(&snapshot, key)
+                .is_some_and(|(current, _)| current == span)
+            {
                 blocked = Some(field_source::Refusal::Changed);
             }
-            if text == active.source.original.trim() {
-                active.source.original.clone()
-            } else if text.is_empty() {
-                String::new()
-            } else {
-                format!(" {text}")
-            }
+            written_value(&active.source.original, &field)
         }
         PropertyEditTarget::NewKey => {
             let key = field_source::name(text);
             if field_source::new_key(&active.source.text) == Some(key.as_str()) {
                 return Ok(field_source::Written::Already);
             }
-            let row = active.frontmatter_range.end.to_point(&snapshot).row;
-            if span.end != Point::new(row, 0).to_offset(&snapshot) {
+            let (start, source) =
+                card_source(&snapshot, &active.frontmatter_range).unwrap_or_default();
+            if !card_block(&source)
+                .is_some_and(|block| !block.toml && start + block.body.end == span.end.0)
+            {
                 blocked = Some(field_source::Refusal::Changed);
             }
-            let before: String = snapshot
-                .text_for_range(active.frontmatter_range.start.to_offset(&snapshot)..span.start)
-                .collect();
             if key.is_empty()
-                || parse_frontmatter_properties(&before)
+                || parse_frontmatter_properties(&source)
                     .iter()
-                    .any(|property| property.key == key)
+                    .any(|property| {
+                        property.key == key && start + property.value_span.start < span.start.0
+                    })
             {
                 String::new()
             } else {
@@ -488,6 +553,7 @@ pub(super) fn render_frontmatter_block(
     range: Range<Anchor>,
     source: String,
 ) -> RenderBlock {
+    let can_add = card_block(&source).is_some_and(|block| !block.toml);
     let properties = Arc::new(parse_frontmatter_properties(&source));
 
     Arc::new(move |block_cx| {
@@ -514,6 +580,7 @@ pub(super) fn render_frontmatter_block(
                         active.target.clone(),
                         active.editor.clone(),
                         active.source.text.clone(),
+                        active.start(&snapshot),
                     )
                 })
         });
@@ -521,26 +588,38 @@ pub(super) fn render_frontmatter_block(
         let reveal_source = {
             let weak = editor.clone();
             let reveal_range = range.clone();
-            move |window: &mut Window, cx: &mut App| {
-                if reading::is_read(&weak, cx) {
+            move |address: Option<&PropertyAddress>, window: &mut Window, cx: &mut App| {
+                let Some(note) = weak
+                    .upgrade()
+                    .filter(|note| field_source::begin(note, reveal_range.end, cx))
+                else {
                     return;
-                }
-                weak.update(cx, |editor, cx| {
+                };
+                note.update(cx, |editor, cx| {
+                    let snapshot = editor.buffer().read(cx).snapshot(cx);
+                    let at = if let Some(address) = address {
+                        let Some(row) = resolve_property(&snapshot, &reveal_range, address) else {
+                            return;
+                        };
+                        row.value_start
+                    } else {
+                        let Some((start, source)) = card_source(&snapshot, &reveal_range) else {
+                            return;
+                        };
+                        let Some(block) = card_block(&source) else {
+                            return;
+                        };
+                        start + block.body.start
+                    };
                     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
                         addon.source_revealed = Some(reveal_range.clone());
                     }
-                    let snapshot = editor.buffer().read(cx).snapshot(cx);
-                    let offset = reveal_range.start.to_offset(&snapshot);
-                    editor.change_selections(Default::default(), window, cx, |selections| {
-                        selections.select_ranges([offset..offset]);
-                    });
-                })
-                .log_err();
+                    field_source::put_cursor(editor, MultiBufferOffset(at), window, cx);
+                    window.focus(&editor.focus_handle(cx), cx);
+                });
             }
         };
 
-        // Reveal the frontmatter's raw source, mirroring the table widget's
-        // `</>` button in its right-hand rail.
         let source_button = div()
             .id("mdlp-frontmatter-source")
             .h(gpui::px(22.))
@@ -562,32 +641,31 @@ pub(super) fn render_frontmatter_block(
                 let reveal_source = reveal_source.clone();
                 move |_, window, cx| {
                     cx.stop_propagation();
-                    reveal_source(window, cx);
+                    reveal_source(None, window, cx);
                 }
             });
 
-        // Styled after Zed's own markdown preview, which renders frontmatter
-        // as a bordered two-column table with a muted key column.
         let mut table = v_flex();
 
         for (index, property) in properties.iter().enumerate() {
-            let key = property.key.clone();
             // The new line is already in the file. Show its name only once, in the field.
-            if let Some((PropertyEditTarget::NewKey, _, written)) = &active
-                && field_source::new_key(written) == Some(key.as_str())
+            if let Some((PropertyEditTarget::NewKey, _, written, _)) = &active
+                && field_source::new_key(written) == Some(property.key.as_str())
             {
                 continue;
             }
             let active_value_editor = match &active {
-                Some((PropertyEditTarget::Value { key: active_key }, active_editor, _))
-                    if *active_key == key =>
+                Some((PropertyEditTarget::Value { key }, field, _, Some(at)))
+                    if *key == property.key && *at == property.value_span.start =>
                 {
-                    Some(active_editor.clone())
+                    Some(field.clone())
                 }
                 _ => None,
             };
 
-            // Both drawn and being written.
+            let editable = matches!(property.value, FrontmatterValue::Scalar(_));
+            let handle_press = active_value_editor.is_none()
+                && !matches!(property.value, FrontmatterValue::Flag(_));
             let words = |words: AnyElement| {
                 div()
                     .debug_selector(move || format!("mdlp-property-words-{index}"))
@@ -606,6 +684,7 @@ pub(super) fn render_frontmatter_block(
                         .flex_wrap()
                         .gap_1()
                         .cursor_pointer()
+                        .tooltip(ui::Tooltip::text("Edit in source"))
                         .children(items.iter().map(|item| {
                             div()
                                 .px_1p5()
@@ -613,23 +692,14 @@ pub(super) fn render_frontmatter_block(
                                 .bg(colors.element_background)
                                 .child(SharedString::from(item.clone()))
                         }))
-                        .tooltip(ui::Tooltip::text(
-                            if matches!(property.value, FrontmatterValue::List(_)) {
-                                "Edit list in source"
-                            } else {
-                                "Edit in source"
-                            },
-                        ))
-                        .on_mouse_down(MouseButton::Left, {
-                            let reveal_source = reveal_source.clone();
-                            move |_, window, cx| {
-                                cx.stop_propagation();
-                                reveal_source(window, cx);
-                            }
-                        })
                         .into_any_element(),
-                    FrontmatterValue::Scalar(text) if is_checkbox(text) => {
-                        let checked = text == "true";
+                    FrontmatterValue::Source(text) => div()
+                        .text_color(colors.text_muted)
+                        .child(SharedString::from(format!("{text} · Edit in source")))
+                        .into_any_element(),
+                    FrontmatterValue::Flag(checked) => {
+                        let checked = *checked;
+                        let address = property.address();
                         let weak = editor.clone();
                         let toggle_range = range.clone();
                         Checkbox::new(
@@ -641,46 +711,26 @@ pub(super) fn render_frontmatter_block(
                             },
                         )
                         .on_click(move |_, _, cx| {
-                            set_property_value(
-                                &weak,
-                                &toggle_range,
-                                &key,
-                                if checked { "false" } else { "true" },
-                                cx,
-                            );
+                            set_property_value(&weak, &toggle_range, &address, checked, cx);
                         })
                         .into_any_element()
                     }
-                    FrontmatterValue::Scalar(text) => {
-                        let weak = editor.clone();
-                        let edit_range = range.clone();
-                        div()
-                            .id(("mdlp-property-value", index))
-                            .w_full()
-                            .px_1()
-                            .rounded_sm()
-                            .cursor_text()
-                            .hover(|this| this.bg(colors.element_hover))
-                            .map(|this| {
-                                if text.is_empty() {
-                                    this.text_color(colors.text_muted).child("Empty")
-                                } else {
-                                    let text = SharedString::from(display_scalar_property(text));
-                                    this.child(words(text.into_any_element()))
-                                }
-                            })
-                            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                                cx.stop_propagation();
-                                start_property_edit(
-                                    weak.clone(),
-                                    edit_range.clone(),
-                                    Some(key.clone()),
-                                    window,
-                                    cx,
-                                );
-                            })
-                            .into_any_element()
-                    }
+                    FrontmatterValue::Scalar(text) => div()
+                        .id(("mdlp-property-value", index))
+                        .w_full()
+                        .px_1()
+                        .rounded_sm()
+                        .cursor_text()
+                        .hover(|this| this.bg(colors.element_hover))
+                        .map(|this| {
+                            if text.is_empty() {
+                                this.text_color(colors.text_muted).child("Empty")
+                            } else {
+                                let text = SharedString::from(display_scalar_property(text));
+                                this.child(words(text.into_any_element()))
+                            }
+                        })
+                        .into_any_element(),
                 }
             };
 
@@ -688,6 +738,27 @@ pub(super) fn render_frontmatter_block(
                 h_flex()
                     .relative()
                     .items_stretch()
+                    .when(handle_press, |row| {
+                        let address = property.address();
+                        let reveal = reveal_source.clone();
+                        let weak = editor.clone();
+                        let card = range.clone();
+                        row.when(!editable, |row| row.cursor_pointer())
+                            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                cx.stop_propagation();
+                                if editable {
+                                    start_property_edit(
+                                        weak.clone(),
+                                        card.clone(),
+                                        Some(address.clone()),
+                                        window,
+                                        cx,
+                                    );
+                                } else {
+                                    reveal(Some(&address), window, cx);
+                                }
+                            })
+                    })
                     .children(page::table_row_place(
                         &editor,
                         index,
@@ -727,7 +798,7 @@ pub(super) fn render_frontmatter_block(
         }
 
         let add_property: AnyElement =
-            if let Some((PropertyEditTarget::NewKey, active_editor, _)) = &active {
+            if let Some((PropertyEditTarget::NewKey, active_editor, ..)) = &active {
                 h_flex()
                     .gap_1p5()
                     .items_center()
@@ -773,13 +844,7 @@ pub(super) fn render_frontmatter_block(
             .child(
                 v_flex()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    // Zed's markdown preview leaves generous air above the
-                    // frontmatter table; without it the card hugs the tab
-                    // bar. The padding lives on this opaquely-painted wrapper
-                    // rather than the block's outer div: the editor still
-                    // paints the replaced first line's cursor at the block's
-                    // origin, and the background is what keeps that bar from
-                    // showing through the breathing room.
+                    // Hide the cursor that the editor paints under the card.
                     .when(!is_read, |this| {
                         this.pt(gpui::px(14.)).bg(colors.editor_background)
                     })
@@ -806,10 +871,11 @@ pub(super) fn render_frontmatter_block(
                     // A last key can arrive before the lock notification.
                     .when(
                         matches!(active, Some((PropertyEditTarget::NewKey, ..)))
-                            || editor.upgrade().is_some_and(|editor| {
-                                refusal(editor.read(block_cx.app), Asks::Field, block_cx.app)
-                                    .is_none()
-                            }),
+                            || can_add
+                                && editor.upgrade().is_some_and(|editor| {
+                                    refusal(editor.read(block_cx.app), Asks::Field, block_cx.app)
+                                        .is_none()
+                                }),
                         |this| this.child(add_property),
                     ),
             )

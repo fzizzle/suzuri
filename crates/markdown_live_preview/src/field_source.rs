@@ -156,7 +156,12 @@ pub(super) fn leave(editor: &mut Editor, how: Exit, cx: &mut Context<Editor>) ->
         let key = name(&property.editor.read(cx).text(cx));
         let snapshot = editor.buffer().read(cx).snapshot(cx);
         if !key.is_empty()
-            && resolve_property_value_span(&snapshot, &property.frontmatter_range, &key).is_none()
+            && resolve_property_value_span(
+                &snapshot,
+                &property.frontmatter_range,
+                &key.as_str().into(),
+            )
+            .is_none()
         {
             say(
                 editor,
@@ -768,14 +773,6 @@ fn refresh_cell(
     Some(())
 }
 
-pub(super) fn has_key(snapshot: &MultiBufferSnapshot, start: MultiBufferOffset, key: &str) -> bool {
-    let row = start.to_point(snapshot).row;
-    let name: String = snapshot
-        .text_for_range(Point::new(row, 0).to_offset(snapshot)..start)
-        .collect();
-    name.strip_suffix([':', '=']).map(str::trim) == Some(key)
-}
-
 fn refresh_property(
     property: &mut ActivePropertyEdit,
     snapshot: &MultiBufferSnapshot,
@@ -787,21 +784,18 @@ fn refresh_property(
         return None;
     }
     let source = &property.source;
-    if let Some(span) = source.place(snapshot) {
-        return match &property.target {
-            PropertyEditTarget::Value { key } => has_key(snapshot, span.start, key).then_some(()),
-            PropertyEditTarget::NewKey => Some(()),
-        };
-    }
     let (span, words) = match &property.target {
         PropertyEditTarget::Value { key } => {
-            let (span, raw) = resolve_property_value_span(snapshot, range, key)?;
-            (
-                MultiBufferOffset(span.start)..MultiBufferOffset(span.end),
-                raw.trim().to_owned(),
-            )
+            let value = property.value(snapshot, key)?;
+            if source.place(snapshot).as_ref() == Some(&value.0) {
+                return Some(());
+            }
+            value
         }
         PropertyEditTarget::NewKey => {
+            if source.place(snapshot).is_some() {
+                return Some(());
+            }
             let end = Point::new(range.end.to_point(snapshot).row, 0).to_offset(snapshot);
             if source.text.is_empty() {
                 // Nothing has been inserted yet. Stay just above the closing line.
