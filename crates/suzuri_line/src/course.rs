@@ -604,7 +604,8 @@ impl Search<'_> {
                 let first = (0..note.pieces.len() as u32)
                     .find(|piece| note.headings_over(*piece).any(|over| over == heading));
                 if let Some(first) = first {
-                    said_by_heading.insert(first, heading);
+                    // The outer of two such headings, which come in the order of the note.
+                    said_by_heading.entry(first).or_insert(heading);
                     if !candidates.iter().any(|(piece, ..)| *piece == first) {
                         candidates.push((first, none(), 0.));
                     }

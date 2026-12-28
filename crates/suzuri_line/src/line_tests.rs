@@ -2394,6 +2394,8 @@ async fn test_a_step_is_arrived_at_with_its_heading(cx: &mut TestAppContext) {
         format!("![Barrel]({})\n\n", path.display())
     };
     let (small, tall) = (picture(420), picture(900));
+    // A part of the step, with a heading that says what was typed as well.
+    let part = format!("{small}### Step 9 a\n\n");
     // What the step begins with, what is typed, and whether the note is read or written.
     let rows = [
         ("Ash", small.as_str(), "step 1", true),
@@ -2404,6 +2406,7 @@ async fn test_a_step_is_arrived_at_with_its_heading(cx: &mut TestAppContext) {
         ("Holly", "", "hollywort", true),
         ("Larch", "", "step 7", false),
         ("Maple", "", "maplewort", false),
+        ("Nettle", part.as_str(), "step 9", true),
     ];
     let lines = "A line.\n\n".repeat(60);
     for (number, (name, begins, ..)) in rows.iter().enumerate() {
