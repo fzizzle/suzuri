@@ -366,10 +366,10 @@ mod tests {
     /// nothing of it comes back as a version. In the named tries it goes along before the save has
     /// ended, which must not give it its old name back, or the new name comes in three reports, or
     /// the folder is renamed while the list looks at the note.
-    #[gpui::test(
-        iterations = 200,
-        seeds(401, 451, 652, 1194, 2091, 275, 343, 365, 1301, 2966, 3611)
-    )]
+    ///
+    /// The named tries are those that meet these moments. They hold for the steps a save takes now.
+    /// If a save gets more or fewer, look for new ones among 4,000, with each mend switched off.
+    #[gpui::test(iterations = 200, seeds(452, 1686, 2732, 3440, 3980, 625, 1958, 3673))]
     async fn save_while_the_folder_is_renamed(cx: &mut gpui::TestAppContext, mut rng: StdRng) {
         let fs = FakeFs::new(cx.executor());
         let root = Path::new(path!("/notes"));
