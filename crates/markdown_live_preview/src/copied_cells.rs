@@ -102,8 +102,8 @@ pub(crate) fn paste_over_selected(
     true
 }
 
-/// Pastes copied cells from the open cell on. Returns false when the clipboard has none, as words
-/// are for the cell itself.
+/// Only a bare cursor starts a paste across cells. Selected letters in the
+/// field take text, even when it came from a table.
 pub(crate) fn paste_at_open_cell(
     editor: &mut Editor,
     window: &mut Window,
@@ -112,6 +112,16 @@ pub(crate) fn paste_at_open_cell(
     let Some(cells) = cells_on_clipboard(false, cx) else {
         return false;
     };
+    if let Some(field) = crate::cells::active_cell_editor(editor) {
+        let field = field.read(cx);
+        let snapshot = field.buffer().read(cx).snapshot(cx);
+        if crate::blocks::selection_offset_ranges(field, &snapshot)
+            .iter()
+            .any(|range| !range.is_empty())
+        {
+            return false;
+        }
+    }
     let place = editor
         .addon::<LivePreviewAddon>()
         .and_then(LivePreviewAddon::open_cell)

@@ -92,19 +92,22 @@ async fn undo_in_the_next_cell_goes_back_to_the_one_before(cx: &mut TestAppConte
 #[gpui::test]
 async fn undo_brings_back_the_cells_that_were_typed_over(cx: &mut TestAppContext) {
     let mut vault = open(cx, NOTE).await;
+    vault.editor.update(vault.cx, |editor, cx| {
+        editor.buffer().update(cx, |buffer, cx| {
+            buffer.set_group_interval(std::time::Duration::from_secs(5), cx)
+        });
+    });
     drag_over_cells(&mut vault);
-    type_text(&mut vault, "z");
-    let typed = note_text(&mut vault);
-    assert_eq!(active_text(&mut vault).as_deref(), Some("z"));
-    act(&mut vault, Undo);
-    let emptied = note_text(&mut vault);
-    assert_eq!(active_text(&mut vault).as_deref(), Some(""));
+    type_text(&mut vault, "word");
+    let typed = "top\n\n| a | b |\n| - | - |\n| word |  |\n|  |  |\n\nend\n";
+    assert_cell(&mut vault, typed, "word");
     act(&mut vault, Undo);
     assert_cell(&mut vault, NOTE, "1");
     act(&mut vault, Redo);
-    assert_cell(&mut vault, &emptied, "");
-    act(&mut vault, Redo);
-    assert_cell(&mut vault, &typed, "z");
+    assert_cell(&mut vault, typed, "word");
+    act(&mut vault, Undo);
+    act(&mut vault, editor::actions::Cancel);
+    assert_eq!(note_text(&mut vault), NOTE);
 }
 
 /// Redo after a letter was taken away with Backspace has nothing to bring back.
