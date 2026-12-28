@@ -53,8 +53,10 @@ fire on every brace. The citation and heading shortcuts bind `cmd-alt-*` on macO
 the left side bar, in a note too, so bold is `cmd-ctrl-b` on macOS (the branch
 picker everywhere else) and `alt-b` on Linux and Windows.
 
-One binding still breaks this rule: `ctrl-alt-v` (`kept_versions::OpenLast`) in
-`default-windows.json`. It needs another key; do not take it as an example.
+To open the last kept version (`kept_versions::OpenLast`), hold Ctrl and press
+K then V on Windows and Linux (`ctrl-k ctrl-v`). In Markdown, releasing Ctrl
+before V opens the preview beside the note.
+On macOS, `cmd-alt-v` opens the last kept version.
 
 ## Adding a setting
 
