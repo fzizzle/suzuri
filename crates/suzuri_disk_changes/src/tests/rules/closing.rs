@@ -19,19 +19,11 @@ const LATER: &str = "Later. ";
 
 /// Rows in which the program does something else than the table says: the row, what is found, and
 /// one sentence about it. A row that fails in another way counts as a fault.
-const KNOWN: &[(&str, &str, &str)] = &[
-    (
-        "page without a file, Window, Don't Save",
-        r#"after the restart the tabs are ["other.md", "note.md", "untitled"], and the untitled page has Some("")"#,
-        "The words are gone, but an empty untitled tab comes back.",
-    ),
-    (
-        "a note opened on its own, deleted elsewhere, Tab",
-        r#"no question with "deleted somewhere else", but None"#,
-        "A file in no folder of its window is never seen to be deleted: its worktree goes, and the \
-         page stays as if the file were there.",
-    ),
-];
+const KNOWN: &[(&str, &str, &str)] = &[(
+    "page without a file, Window, Don't Save",
+    r#"after the restart the tabs are ["other.md", "note.md", "untitled"], and the untitled page has Some("")"#,
+    "The words are gone, but an empty untitled tab comes back.",
+)];
 
 /// Keys of the program's keymap. `secondary` is Ctrl, and Cmd on a Mac.
 mod keys {
@@ -954,7 +946,6 @@ fn deleted(table: &mut Table) {
         });
     }
 
-    // See KNOWN.
     table.row("a note opened on its own, deleted elsewhere, Tab", |cx| {
         let mut app = two_notes(AutosaveSetting::Off, cx);
         app.open_apart("third.md");
@@ -1322,6 +1313,49 @@ fn quitting(table: &mut Table) {
             stays_gone(&mut app)
         });
     }
+
+    // A window with a folder and one with the note alone each have a copy of their own.
+    for answer in ["Close", "Keep it"] {
+        table.row(format!("deleted, open in two copies, {answer}"), |cx| {
+            let mut app = two_notes(AutosaveSetting::Off, cx);
+            app.open_apart("note.md");
+            app.other_program(Change::Delete("note.md"));
+            app.wait(SETTLED);
+            app.disk_full(true);
+            app.quit();
+            asked(&mut app, "deleted somewhere else")?;
+            asked(&mut app, "note.md")?;
+            if answer == "Keep it" {
+                app.disk_full(false);
+            }
+            app.answer(answer);
+            has_gone(&mut app)?;
+            if answer == "Keep it" {
+                return has_text(&app, "note.md", NOTE);
+            }
+            stays_gone(&mut app)
+        });
+    }
+
+    table.row("deleted, open in two copies with other words", |cx| {
+        let mut app = two_notes(AutosaveSetting::Off, cx);
+        app.open_apart("note.md");
+        let theirs = format!("{LATER}{NOTE}");
+        type_on(&mut app, LATER, &theirs)?;
+        app.other_program(Change::Delete("note.md"));
+        app.wait(SETTLED);
+        app.disk_full(true);
+        app.quit();
+        asked(&mut app, "`note.md` contains unsaved edits")?;
+        app.answer("Don't Save");
+        asked(&mut app, "deleted somewhere else")?;
+        asked(&mut app, "note.md")?;
+        app.answer("Cancel");
+        app.window(0);
+        has_page(&mut app, "note.md", NOTE)?;
+        app.window(1);
+        has_page(&mut app, "note.md", &theirs)
+    });
 
     table.row("the file went after Don't Save in the first window", |cx| {
         let mut app = two_notes(AutosaveSetting::Off, cx);
