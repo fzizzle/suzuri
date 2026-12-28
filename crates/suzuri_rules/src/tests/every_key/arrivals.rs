@@ -74,7 +74,7 @@ impl Desk {
         self.cx.simulate_click(at, modifiers);
     }
 
-    /// Folds what is under the heading, as the arrow beside it does.
+    /// Folds what is under the heading, as a passage that I have marked.
     fn folds_the_step(&mut self, note: &str) {
         let row = |words: &str| note[..note.find(words).unwrap()].matches('\n').count() as u32;
         let (from, to) = (row("## Step 2"), row("## Step 3") - 2);
@@ -364,6 +364,105 @@ async fn a_folded_part_is_moved_as_one_line(cx: &mut TestAppContext) {
             }
             desk.closes();
         }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Keys that delete from a cursor. A Mac has one for each of them.
+const DELETING: &[&str] = &[
+    "editor::Backspace",
+    "editor::Delete",
+    "editor::DeleteToPreviousWordStart",
+    "editor::DeleteToPreviousSubwordStart",
+    "editor::DeleteToNextWordEnd",
+    "editor::DeleteToNextSubwordEnd",
+    "editor::DeleteToBeginningOfLine",
+    "editor::DeleteToEndOfLine",
+    "editor::CutToEndOfLine",
+    "editor::KillRingCut",
+];
+
+/// What I closed I do not see go. From a cursor on its line a key deletes what it does in the open
+/// note, and only a part that I have marked goes whole.
+#[gpui::test]
+async fn a_key_deletes_no_closed_part(cx: &mut TestAppContext) {
+    init(false, cx);
+    let mut wrong = Vec::new();
+    for (part, is_a_list) in [
+        ("- Step 2\n  - Yttrium is a metal.\n  - So is tin.", true),
+        ("The Step 2\n\nYttrium is a metal.\n\nSo is tin.", false),
+    ] {
+        let lines = "A line of the note.\n\n".repeat(3);
+        let note = format!("# Barrel\n\n{lines}{part}\n\n{lines}The end.\n");
+        let title = note.find("Step 2").unwrap();
+        let dots = title + "Step 2".len();
+        let end = note.find("So is tin.").unwrap() + "So is tin.".len();
+        let mut desk = open_note(&note, cx, Desk::settle).await;
+        desk.comes_to_the_front();
+        for command in DELETING {
+            for place in [title..title, dots..dots, end..end, title..end] {
+                let left = [false, true].map(|is_closed| {
+                    desk.does(editor::actions::UnfoldAll);
+                    desk.start_again(&note, &[dots..end]);
+                    if is_closed && is_a_list {
+                        desk.select(&[title..title]);
+                        desk.does(editor::actions::Fold);
+                    } else if is_closed {
+                        desk.does(editor::actions::FoldSelectedRanges);
+                    }
+                    let is_folded = desk.editor.update(&mut desk.cx, |editor, cx| {
+                        let row = note[..end].matches('\n').count() as u32;
+                        let map = editor.display_snapshot(cx);
+                        map.is_line_folded(MultiBufferRow(row))
+                    });
+                    if is_folded != is_closed {
+                        wrong.push(format!("{part:?} is closed: {is_folded}"));
+                    }
+                    desk.select(std::slice::from_ref(&place));
+                    desk.cx.update(|window, cx| {
+                        let command = cx.build_action(command, None).unwrap();
+                        window.dispatch_action(command, cx)
+                    });
+                    desk.pause(200);
+                    page(&desk.editor, &desk.cx)
+                });
+                if left[0] == note {
+                    wrong.push(format!("{command} at {place:?} does nothing"));
+                }
+                if left[0] != left[1] {
+                    let gone = left.map(|text| note.len() - text.len());
+                    wrong.push(format!(
+                        "{command} at {place:?}, end {end}: {gone:?} gone, open and closed"
+                    ));
+                }
+            }
+        }
+        // The key and the click that end a line leave the cursor behind the dots.
+        for way in ["the key", "a click"] {
+            desk.does(editor::actions::UnfoldAll);
+            desk.start_again(&note, &[title..title]);
+            if is_a_list {
+                desk.does(editor::actions::Fold);
+            } else {
+                desk.select(&[dots..end]);
+                desk.does(editor::actions::FoldSelectedRanges);
+                desk.select(&[title..title]);
+            }
+            if way == "the key" {
+                desk.one_key("end");
+            } else {
+                let at = on_words("Step 2", &mut desk) + gpui::point(px(500.), px(0.));
+                desk.cx.simulate_click(at, Default::default());
+            }
+            desk.pause(200);
+            let (_, marked) = text_and_selections(&desk.editor.clone(), &mut desk.cx);
+            if marked != [end..end] {
+                wrong.push(format!(
+                    "{way} arrives at {marked:?}, dots {dots}, end {end}"
+                ));
+            }
+        }
+        desk.closes();
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

@@ -18,9 +18,13 @@ use crate::{
     reading::{self, page::Look},
 };
 use collections::HashSet;
-use editor::{Editor, FoldPlaceholder, SelectionEffects, display_map::DisplaySnapshot};
-use gpui::{App, Context, Empty, MouseButton, SharedString, WeakEntity};
-use language::SelectionGoal;
+use editor::{
+    DisplayPoint, Editor, FoldPlaceholder, SelectionEffects,
+    display_map::{DisplaySnapshot, ToDisplayPoint as _},
+    movement,
+};
+use gpui::{Action, App, Context, Empty, MouseButton, SharedString, WeakEntity};
+use language::{Bias, SelectionGoal};
 use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _};
 use std::{any::TypeId, ops::Range, sync::Arc};
 use ui::{Checkbox, prelude::*};
@@ -65,28 +69,59 @@ pub(super) fn remove_stale_restored_folds(editor: &mut Editor, cx: &mut Context<
     }
 }
 
-/// Where the folded part begins that a cursor is in. To the editor such a cursor stands for all of
-/// the part, which the next letter would replace.
+/// Where the first folded part begins that `place` is in or goes over. To the editor a cursor in one
+/// stands for all of the part, which the next letter would replace.
 fn part_around(
-    cursor: Range<MultiBufferOffset>,
+    place: Range<MultiBufferOffset>,
     map: &DisplaySnapshot,
 ) -> Option<MultiBufferOffset> {
     let buffer = map.buffer_snapshot();
-    map.folds_in_range(cursor.clone())
-        .filter(|fold| cursor.is_empty() && fold.placeholder.type_tag.is_none())
+    map.folds_in_range(place.clone())
+        .filter(|fold| fold.placeholder.type_tag.is_none())
         .map(|fold| fold.range.start.to_offset(buffer)..fold.range.end.to_offset(buffer))
-        .filter(|part| part.start < cursor.start && cursor.start < part.end)
+        .filter(|part| part.start < place.end && place.start < part.end)
         .map(|part| part.start)
         .min()
 }
 
-/// Before something is written at the cursors.
-pub(super) fn open_at_cursors(editor: &mut Editor, cx: &mut Context<Editor>) {
+/// How far a command deletes from an empty cursor. To the editor the dots of a folded part are one
+/// character, and all of the part would go with them.
+fn deletes_to(command: &dyn Action, map: &DisplaySnapshot, at: DisplayPoint) -> DisplayPoint {
+    match command.name() {
+        "editor::Backspace" => movement::left(map, at),
+        "editor::Delete" => movement::right(map, at),
+        "editor::DeleteToPreviousWordStart" | "editor::DeleteToPreviousSubwordStart" => {
+            movement::previous_word_start_or_newline(map, at)
+        }
+        "editor::DeleteToNextWordEnd" | "editor::DeleteToNextSubwordEnd" => {
+            movement::next_word_end_or_newline(map, at)
+        }
+        "editor::DeleteToBeginningOfLine" => movement::line_beginning(map, at),
+        "editor::DeleteToEndOfLine" | "editor::CutToEndOfLine" | "editor::KillRingCut" => {
+            movement::line_end(map, at, false)
+        }
+        _ => at,
+    }
+}
+
+/// Before something is written at the cursors, or `command` deletes from them.
+pub(super) fn open_at_cursors(
+    editor: &mut Editor,
+    command: Option<&dyn Action>,
+    cx: &mut Context<Editor>,
+) {
     let map = editor.display_snapshot(cx);
     let selections = editor.selections.disjoint_anchors().iter();
     let folded = selections
         .map(|selection| selection.map(|anchor| anchor.to_offset(&map)).range())
-        .filter(|cursor| part_around(cursor.clone(), &map).is_some())
+        .filter(|cursor| cursor.is_empty())
+        .map(|Range { start: at, .. }| {
+            let to = command.map_or(at, |command| {
+                deletes_to(command, &map, at.to_display_point(&map)).to_offset(&map, Bias::Left)
+            });
+            at.min(to)..at.max(to)
+        })
+        .filter(|place| part_around(place.clone(), &map).is_some())
         .collect::<Vec<_>>();
     if !folded.is_empty() {
         editor.unfold_ranges(&folded, true, false, cx);
@@ -104,7 +139,9 @@ pub(super) fn leave_at_cursors(editor: &mut Editor, window: &mut Window, cx: &mu
         .collect::<Vec<_>>();
     let mut is_moved = false;
     for selection in &mut selections {
-        if let Some(start) = part_around(selection.range(), &map) {
+        if selection.is_empty()
+            && let Some(start) = part_around(selection.range(), &map)
+        {
             selection.collapse_to(start, SelectionGoal::None);
             is_moved = true;
         }

@@ -1020,7 +1020,7 @@ impl Addon for LivePreviewAddon {
             return Some(open_row::type_in_formula);
         }
         Some(|editor, text, window, cx| {
-            folds::open_at_cursors(editor, cx);
+            folds::open_at_cursors(editor, None, cx);
             beside::type_beside_widget(editor, text, window, cx);
             open_row::type_in_formula(editor, text, window, cx)
         })
