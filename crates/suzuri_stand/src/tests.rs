@@ -4,7 +4,7 @@
 use markdown_live_preview::reading::measures::Measures;
 use std::{cell::RefCell, path::Path, rc::Rc, sync::Arc, time::Duration};
 
-use editor::{Editor, display_map::ToDisplayPoint as _};
+use editor::{Editor, TextOverlayContext, display_map::ToDisplayPoint as _};
 use fs::{FakeFs, Fs as _};
 use gpui::{
     App, AppContext as _, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
@@ -15,10 +15,10 @@ use gpui::{
 use indoc::indoc;
 use language::{Language, LanguageConfig};
 use markdown_live_preview::{
-    ToggleSheet, bounds_of, cached_display_formula, choose_row, chosen_row, covered_from,
-    lay_sheet,
+    LayerElements, LayerOwner, PageLayer, ToggleSheet, bounds_of, cached_display_formula,
+    choose_row, chosen_row, covered_from, hide_on_page, lay_sheet,
     reading::{ToggleReadingMode, is_reading},
-    thing_containing,
+    set_page_layer, thing_containing,
 };
 use multi_buffer::{MultiBufferOffset, ToOffset as _};
 use pretty_assertions::assert_eq;
@@ -1879,6 +1879,112 @@ async fn a_new_question_waits_for_the_old_step_to_go(cx: &mut TestAppContext) {
         }
     }
     assert!(height(cx) > short * 1.5, "it is another question");
+}
+
+/// Lies on all of the page without saying which part, as Good Night does.
+struct Night;
+
+impl PageLayer for Night {
+    fn keeps_from_view(&self, _: &Editor) -> bool {
+        true
+    }
+
+    fn draw(
+        &self,
+        _: &TextOverlayContext,
+        _: &Entity<Editor>,
+        _: &mut Window,
+        _: &mut App,
+    ) -> LayerElements {
+        LayerElements::default()
+    }
+
+    fn dismiss(&self, _: &mut Window, _: &mut App) -> bool {
+        false
+    }
+}
+
+/// The stand shows the whole note, so it goes when another window covers any of it, or when the
+/// text is another one. The reader is then where they were before it, wherever the keys that are
+/// not the stand's own have taken the page meanwhile.
+#[gpui::test]
+async fn the_stand_goes_with_the_reader_where_they_were(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let note = desk.read("Rod.md", cx).await;
+    let project = Project::test(desk.fs.clone(), [path!("/notes").as_ref()], cx).await;
+    project.read_with(cx, |project, _| {
+        project.languages().add(language::markdown_lang())
+    });
+    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    let mut there = VisualTestContext::from_window(window.into(), &cx.cx);
+    let workspace = window
+        .read_with(&there, |root, _| root.workspace().clone())
+        .expect("the window is there");
+    let opened = workspace.update_in(&mut there, |workspace, window, cx| {
+        let path = Path::new(path!("/notes/Rod.md")).to_path_buf();
+        workspace.open_abs_path(path, workspace::OpenOptions::default(), window, cx)
+    });
+    let other = opened.await.expect("it opens").downcast::<Editor>();
+    let other = other.expect("in an editor");
+    draw(&mut there);
+    let cover = |is_on: bool, is_night: bool, there: &mut VisualTestContext| {
+        other.update_in(there, |editor, window, cx| {
+            if is_night {
+                let night = is_on.then(|| Rc::new(Night) as Rc<dyn PageLayer>);
+                return set_page_layer(editor, LayerOwner::Evening, night, cx);
+            }
+            let text = editor.buffer().read(cx).snapshot(cx);
+            let from = text.text().find("$$").expect("a result");
+            let covered = text.anchor_after(MultiBufferOffset(from))
+                ..text.anchor_before(MultiBufferOffset(text.len().0));
+            hide_on_page(editor, Vec::from_iter(is_on.then_some(covered)), window, cx);
+        });
+        draw(there);
+    };
+
+    put_cursor(&note, 30, cx);
+    note.update_in(cx, |note, window, cx| {
+        note.set_scroll_position(point(0., 1.5), window, cx);
+    });
+    draw(cx);
+    let place = |cx: &mut VisualTestContext| {
+        let lines = page(&note, cx).0;
+        let last = lines.last().copied().flatten().map(|line| line.y);
+        (last.expect("the end is laid out"), cursor(&note, cx))
+    };
+    let before = place(cx);
+    for goes_to_end in [false, true] {
+        for is_night in [false, true] {
+            let row = format!("goes to the end: {goes_to_end}, Good Night: {is_night}");
+            open_stand(cx);
+            if goes_to_end {
+                key("ctrl-end", cx);
+            }
+            assert!(is_open(cx), "{row}");
+            cover(true, is_night, &mut there);
+            draw(cx);
+            assert!(!is_open(cx), "{row}");
+            assert!(cx.update(|window, cx| note.focus_handle(cx).is_focused(window)));
+            open_stand(cx);
+            assert!(!is_open(cx), "it does not open on a note that is covered");
+            cover(false, is_night, &mut there);
+            draw(cx);
+            assert_eq!(place(cx), before, "{row}");
+        }
+    }
+
+    open_stand(cx);
+    key("ctrl-end", cx);
+    let new = "It is new.\n\n";
+    note.update(cx, |note, cx| {
+        note.buffer().update(cx, |text, cx| {
+            let start = MultiBufferOffset(0)..MultiBufferOffset(0);
+            text.edit([(start, new)], None, cx)
+        });
+    });
+    draw(cx);
+    assert!(!is_open(cx));
+    assert_eq!(place(cx), (before.0, before.1 + new.len()));
 }
 
 #[gpui::test]

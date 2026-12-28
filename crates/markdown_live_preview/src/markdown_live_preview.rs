@@ -73,12 +73,13 @@ pub use found_piece::{FoundPiece, Lights, PieceFormulas, PieceInk, drawn_line};
 #[cfg(any(test, feature = "test-support"))]
 pub use frame_wait::have_boxes_come_late;
 pub use frames_page::{ExportedPage, brackets_on_paper, words_on_paper};
+pub use let_go::on_a_click;
 pub use links::WikilinkTarget;
 pub use note_files::{LinkedFile, find_linked_file, find_picture_of};
 pub use note_style::{
     MarkdownHeadingStyle, MarkdownHeadingStyles, MarkdownLivePreviewSettings, note_font,
 };
-pub use other_views::{NoteCovers, note_is_covered, note_path};
+pub use other_views::{NoteCovers, NoteKey, is_same_note, note_is_covered, note_path};
 pub use page::{
     BookStep, FigureOnPage, FormulaOnPage, TextOnPage, Thing, ThingKind, TintedBox, book_step,
     bounds_of, drawn_end, drawn_in, evening_line, evening_line_as_drawn, evening_line_at,
@@ -1345,6 +1346,7 @@ mod heights;
 mod held_space;
 mod highlights;
 mod keys;
+mod let_go;
 mod level_text;
 mod line_break;
 mod line_pictures;

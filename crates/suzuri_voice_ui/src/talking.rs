@@ -15,7 +15,7 @@ use collections::HashSet;
 use db::{AppDatabase, kvp::KeyValueStore};
 use editor::Editor;
 use gpui::{App, AppContext as _, Context, Entity, SharedString, Subscription, Task, WeakEntity};
-use markdown_live_preview::thing_containing;
+use markdown_live_preview::{NoteKey, is_same_note, thing_containing};
 use multi_buffer::MultiBufferRow;
 use settings::Settings as _;
 use suzuri_voice::{
@@ -219,7 +219,7 @@ impl Talking {
             UserRequest::StopDownload => self.stop_download(cx),
             UserRequest::Write(question) => {
                 self.view
-                    .update(cx, |view, _| view.question_is_sent(question));
+                    .update(cx, |view, cx| view.question_is_sent(question, cx));
                 if self.running.is_some() {
                     self.handle(Input::Typed(question.to_string()), cx);
                 } else if let Some(wanted) = &mut self.wanted {
@@ -262,7 +262,10 @@ impl Talking {
         let questions = self
             .wanted
             .take()
-            .filter(|wanted| still_asks && wanted.note == *note)
+            .filter(|wanted| {
+                let own = wanted.note.upgrade().filter(|_| still_asks);
+                own.is_some_and(|own| is_same_note(own.read(cx), note.read(cx), cx))
+            })
             .map_or_else(Vec::new, |wanted| wanted.questions);
 
         self.handle(Input::End, cx);
@@ -875,9 +878,7 @@ fn key_value_store(cx: &App) -> Option<KeyValueStore> {
         .map(KeyValueStore::from_app_db)
 }
 
-pub(crate) fn path_of(note: &Entity<Editor>, cx: &App) -> Option<String> {
-    let buffer = note.read(cx).buffer().read(cx).as_singleton()?;
-    let file = buffer.read(cx).file()?.clone();
-    let path = file.as_local()?.abs_path(cx);
-    Some(Path::to_string_lossy(&path).into_owned())
+fn path_of(note: &Entity<Editor>, cx: &App) -> Option<String> {
+    let file = NoteKey::of(note.read(cx), cx).file(cx)?;
+    Some(file.to_string_lossy().into_owned())
 }

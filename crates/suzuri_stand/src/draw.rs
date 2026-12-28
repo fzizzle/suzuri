@@ -19,7 +19,7 @@ use gpui::{
 };
 use markdown_live_preview::{
     AskMeLater, FormulaText, TextColumn, ToggleSheet, bounds_of, cached_display_formula,
-    display_formula, hint_words, paint_figure, picture_source,
+    display_formula, hint_words, on_a_click, paint_figure, picture_source,
     reading::{
         ToggleReadingMode, is_reading,
         measures::{Measures, formula_scale},
@@ -841,10 +841,9 @@ impl Stand {
                 div()
                     .id("stand-page")
                     .size_full()
-                    .on_click(cx.listener(|stand, _, window, cx| {
-                        cx.stop_propagation();
+                    .on_click(on_a_click(cx.listener(|stand, _, window, cx| {
                         stand.click(false, window, cx);
-                    }))
+                    })))
                     .children(covers(hole, page.text_bounds.size, cover, look))
                     .child(div().relative().w_full().h(room.height).children(things)),
             );

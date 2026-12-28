@@ -9,13 +9,13 @@ use std::{any::TypeId, ops::Range, rc::Rc, time::Duration};
 use editor::{Addon, DisplayPoint, Editor, EditorEvent, TextOverlayContext};
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Bounds, Context, DispatchPhase, ElementId,
-    Entity, Focusable as _, KeyContext, MouseButton, Pixels, SharedString, Subscription,
-    WeakEntity, Window, actions, ease_out_quint, px,
+    Entity, Focusable as _, KeyContext, Pixels, SharedString, Subscription, WeakEntity, Window,
+    actions, ease_out_quint, px,
 };
 use markdown_live_preview::{
     FormulaOnPage, LayerElements, LayerOwner, LineMark, PageLayer, TextColumn, dismiss_page_layer,
-    formulas_on_page, hide_on_page, is_text_from_elsewhere, lay_sheet_again, put_sheet_aside,
-    reading::is_reading, set_page_layer, text_column,
+    formulas_on_page, hide_on_page, is_text_from_elsewhere, lay_sheet_again, on_a_click,
+    put_sheet_aside, reading::is_reading, set_page_layer, text_column,
 };
 use multi_buffer::{
     Anchor, AnchorRangeExt as _, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _,
@@ -681,18 +681,19 @@ impl PageLayer for PaperLayer {
             let is_moving = covers.moving == Some(place.step);
             let is_laid = covers.steps.get(place.step).is_some_and(|it| it.is_laid);
             if (is_laid || is_moving) && !place.is_in_quote {
-                let cover = draw_cover(&place, column, page, cx).when(is_laid, |cover| {
-                    let editor = self.0.clone();
-                    let step = place.step;
-                    cover.occlude().cursor_pointer().on_mouse_down(
-                        MouseButton::Left,
-                        move |_, window, cx| {
-                            editor
-                                .update(cx, |editor, cx| uncover(editor, step, window, cx))
-                                .log_err();
-                        },
-                    )
-                });
+                let cover = draw_cover(&place, column, page, cx)
+                    .id(("suzuri-paper-cover", place.step))
+                    .when(is_laid, |cover| {
+                        let editor = self.0.clone();
+                        let step = place.step;
+                        cover.occlude().cursor_pointer().on_click(on_a_click(
+                            move |_, window, cx| {
+                                editor
+                                    .update(cx, |editor, cx| uncover(editor, step, window, cx))
+                                    .log_err();
+                            },
+                        ))
+                    });
                 over_page = over_page.child(if is_moving {
                     let id = SharedString::from(format!("paper-{}-{is_laid}", place.step));
                     cover

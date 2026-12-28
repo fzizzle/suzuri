@@ -937,6 +937,25 @@ async fn the_line_hears_of_a_cover_in_a_window_opened_later(cx: &mut TestAppCont
     assert!(desk.found(cx).contains(&"Beach".to_string()));
 }
 
+/// A window on the note alone has its own copy of the text, and is the same note all the same.
+#[gpui::test]
+async fn a_sheet_in_a_window_of_another_folder_counts_for_the_headings(cx: &mut TestAppContext) {
+    let (desk, cx) = covering_desk(false, cx).await;
+    let path = path!("/course/Beach.md");
+    add(&desk, path, WORKBOOK, cx).await;
+    let note = open_at(&desk, path, cx).await;
+    let all = ["# A copper rod", "## Question 1", "## Tortoise ends"];
+    assert_eq!(asked(&desk, "contents", cx), all);
+    let other = second_view(&desk, &note, path, Way::OtherWindow, cx)
+        .await
+        .upgrade()
+        .expect("other window");
+    lay_sheet_at(&other, "It is $2", cx);
+    wait(900, cx);
+    focus_view(&note, cx);
+    assert_eq!(asked(&desk, "contents", cx), all[..2]);
+}
+
 #[gpui::test]
 async fn a_sheet_over_a_link_also_covers_the_original_in_the_line(cx: &mut TestAppContext) {
     let (desk, cx) = Desk::with_files(path!("/course"), false, cx, |_| {}).await;
