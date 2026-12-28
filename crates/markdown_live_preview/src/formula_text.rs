@@ -192,6 +192,12 @@ pub fn formula_in_text(
     Some(formula.into_any_element())
 }
 
+/// The key under which [`display_formula`] typesets `latex`, for
+/// [`PieceFormulas`](crate::PieceFormulas) to ask for it.
+pub fn display_key(latex: &str) -> Option<MathKey> {
+    math_key(latex, MathStyle::Display)
+}
+
 /// A formula on its own line, its LaTeX until [`set_layer_formulas`] has had it
 /// typeset. It has the size that formulas have in text of the element around
 /// it, or less if it would be wider than that element.

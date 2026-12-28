@@ -11,6 +11,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use anyhow::Result;
 use editor::Editor;
@@ -23,10 +24,14 @@ use gpui::{
     StyledImage as _, Subscription, Task, Window, actions, canvas, div, img, point, px, relative,
     rems, rgb, size,
 };
-use language::{Buffer, BufferEvent};
+use language::{Buffer, BufferEvent, LanguageRegistry};
 use markdown::{Markdown, MarkdownElement, MarkdownFont, MarkdownStyle};
-use markdown_live_preview::{NoteCovers, text_is_covered};
+use markdown_live_preview::{
+    NoteCovers, PieceFormulas, card_column, display_formula, display_key, text_is_covered,
+    wikilink_link_text,
+};
 use project::{Project, ProjectEntryId, ProjectItem, ProjectPath};
+use pulldown_cmark::{Event, Options, Parser, Tag};
 use theme::ActiveTheme as _;
 use ui::utils::WithRemSize;
 use ui::{
@@ -134,12 +139,126 @@ impl ProjectItem for CanvasItem {
     }
 }
 
+/// The text of a card. A paragraph that is one formula is drawn as a formula, as on a page; the
+/// rest goes to the markdown renderer, with each `[[link]]` drawn as the name it links to.
+struct CardBody {
+    source: SharedString,
+    languages: Arc<LanguageRegistry>,
+    blocks: Vec<CardBlock>,
+}
+
+enum CardBlock {
+    Markdown(Entity<Markdown>),
+    Formula(SharedString),
+}
+
+/// One part of a card's text, before it is made into a block.
+enum Part {
+    Markdown(SharedString),
+    Formula(SharedString),
+}
+
+impl CardBody {
+    fn new(source: SharedString, languages: Arc<LanguageRegistry>, cx: &mut App) -> Self {
+        let mut body = Self {
+            source: SharedString::default(),
+            languages,
+            blocks: Vec::new(),
+        };
+        body.reset(source, cx);
+        body
+    }
+
+    fn reset(&mut self, source: SharedString, cx: &mut App) {
+        // Markdown is parsed in the background, so a new one is empty for a moment. The old markdown
+        // keeps its text in view until the new text is parsed, so it goes to the new markdown in order.
+        let mut old =
+            std::mem::take(&mut self.blocks)
+                .into_iter()
+                .filter_map(|block| match block {
+                    CardBlock::Markdown(markdown) => Some(markdown),
+                    CardBlock::Formula(_) => None,
+                });
+        let languages = self.languages.clone();
+        for part in card_parts(&source) {
+            let block = match part {
+                Part::Markdown(text) => match old.next() {
+                    Some(markdown) => {
+                        markdown.update(cx, |markdown, cx| markdown.reset(text, cx));
+                        CardBlock::Markdown(markdown)
+                    }
+                    None => CardBlock::Markdown(
+                        cx.new(|cx| Markdown::new(text, Some(languages.clone()), None, cx)),
+                    ),
+                },
+                Part::Formula(latex) => CardBlock::Formula(latex),
+            };
+            self.blocks.push(block);
+        }
+        self.source = source;
+    }
+}
+
+/// The parts of a card's text: each paragraph that is one formula, and between them the markdown.
+fn card_parts(source: &str) -> Vec<Part> {
+    let options =
+        markdown::parser::PARSE_OPTIONS.union(Options::ENABLE_MATH | Options::ENABLE_WIKILINKS);
+    let mut parts = Vec::new();
+    let mut markdown = String::new();
+    let mut copied = 0;
+    let mut depth = 0;
+    for (event, range) in Parser::new_ext(source, options).into_offset_iter() {
+        match event {
+            Event::Start(_) => {
+                if depth == 0
+                    && let Some(latex) = lone_formula(&source[range.clone()], options)
+                {
+                    markdown.push_str(&source[copied..range.start]);
+                    push_markdown(&mut markdown, &mut parts);
+                    parts.push(Part::Formula(latex.into()));
+                    copied = range.end;
+                }
+                depth += 1;
+            }
+            Event::End(_) => depth -= 1,
+            _ => {}
+        }
+    }
+    markdown.push_str(&source[copied..]);
+    push_markdown(&mut markdown, &mut parts);
+    parts
+}
+
+/// Adds the markdown gathered so far as a part, unless it is blank.
+fn push_markdown(markdown: &mut String, parts: &mut Vec<Part>) {
+    if !markdown.trim().is_empty() {
+        parts.push(Part::Markdown(
+            wikilink_link_text(markdown).into_owned().into(),
+        ));
+    }
+    markdown.clear();
+}
+
+/// The LaTeX of a paragraph whose only content is one display formula.
+fn lone_formula(block: &str, options: Options) -> Option<String> {
+    let mut events = Parser::new_ext(block, options);
+    match (events.next(), events.next(), events.next(), events.next()) {
+        (
+            Some(Event::Start(Tag::Paragraph)),
+            Some(Event::DisplayMath(latex)),
+            Some(Event::End(_)),
+            None,
+        ) => Some(latex.to_string()),
+        _ => None,
+    }
+}
+
 /// What a card shows besides its frame, built once per node and rebuilt
 /// only when the node's own content changes.
 enum CardContent {
-    Text(Entity<Markdown>),
+    Text(Entity<CardBody>),
     Note {
-        markdown: Entity<Markdown>,
+        body: Entity<CardBody>,
         project_path: ProjectPath,
         _load: Task<()>,
     },
@@ -194,6 +313,9 @@ pub struct CanvasView {
     /// project holds buffers weakly, so without this handle a note would be
     /// dropped once loaded and its edits would never arrive.
     note_buffers: HashMap<String, (Entity<Buffer>, Subscription)>,
+    formulas: PieceFormulas,
+    /// Holds the reader of formulas, which has no text: it is only told when one is ready.
+    _formula_reader: Entity<Editor>,
     _buffer_subscription: Subscription,
 }
 
@@ -205,10 +327,12 @@ impl CanvasView {
     fn new(
         item: Entity<CanvasItem>,
         project: Entity<Project>,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let buffer = item.read(cx).buffer.clone();
+        let formula_reader = cx.new(|cx| Editor::single_line(window, cx));
+        cx.observe(&formula_reader, |_, _, cx| cx.notify()).detach();
         let buffer_subscription =
             // A reload from disk applies the change as edits, so `Edited`
             // covers agents writing the file as well as typing in the JSON.
@@ -232,6 +356,8 @@ impl CanvasView {
             viewport: Rc::default(),
             drag: None,
             note_buffers: HashMap::new(),
+            formulas: PieceFormulas::new(formula_reader.downgrade()),
+            _formula_reader: formula_reader,
             _buffer_subscription: buffer_subscription,
         };
         this.reload(cx);
@@ -293,9 +419,9 @@ impl CanvasView {
     fn card_content(&self, node: &Node, cx: &mut Context<Self>) -> CardContent {
         let languages = self.project.read(cx).languages().clone();
         match &node.kind {
-            NodeKind::Text { text } => CardContent::Text(
-                cx.new(|cx| Markdown::new(text.clone().into(), Some(languages), None, cx)),
-            ),
+            NodeKind::Text { text } => {
+                CardContent::Text(cx.new(|cx| CardBody::new(text.clone().into(), languages, cx)))
+            }
             NodeKind::File { path, subpath } => {
                 self.file_content(&node.id, path, subpath.clone(), cx)
             }
@@ -336,27 +462,26 @@ impl CanvasView {
         match extension.as_str() {
             "md" | "markdown" => {
                 let languages = project.languages().clone();
-                let markdown =
-                    cx.new(|cx| Markdown::new(SharedString::default(), Some(languages), None, cx));
+                let body = cx.new(|cx| CardBody::new(SharedString::default(), languages, cx));
                 let open_buffer = self.project.update(cx, |project, cx| {
                     project.open_buffer(project_path.clone(), cx)
                 });
                 let load = cx.spawn({
-                    let markdown = markdown.clone();
+                    let body = body.clone();
                     let node_id = node_id.to_string();
                     async move |this, cx| {
                         let Some(buffer) = open_buffer.await.log_err() else {
                             return;
                         };
                         this.update(cx, |this, cx| {
-                            show_note(&markdown, &buffer, subpath.as_deref(), cx);
+                            show_note(&body, &buffer, subpath.as_deref(), cx);
                             // Follow edits to the note, so a note being
                             // written shows its current text.
                             let subscription = cx.subscribe(&buffer, {
-                                let markdown = markdown.clone();
+                                let body = body.clone();
                                 move |_, buffer, event: &BufferEvent, cx| {
                                     if let BufferEvent::Edited { .. } = event {
-                                        show_note(&markdown, &buffer, subpath.as_deref(), cx);
+                                        show_note(&body, &buffer, subpath.as_deref(), cx);
                                     }
                                 }
                             });
@@ -366,7 +491,7 @@ impl CanvasView {
                     }
                 });
                 CardContent::Note {
-                    markdown,
+                    body,
                     project_path,
                     _load: load,
                 }
@@ -424,13 +549,13 @@ fn nfc(text: &str) -> String {
 }
 
 fn show_note(
-    markdown: &Entity<Markdown>,
+    body: &Entity<CardBody>,
     buffer: &Entity<Buffer>,
     subpath: Option<&str>,
     cx: &mut App,
 ) {
     let excerpt = canvas_model::note_excerpt(&buffer.read(cx).text(), subpath);
-    markdown.update(cx, |markdown, cx| markdown.reset(excerpt.into(), cx));
+    body.update(cx, |body, cx| body.reset(excerpt.into(), cx));
 }
 
 /// Obsidian's shades for the six preset colors.
@@ -732,14 +857,30 @@ impl CanvasView {
                 "Part of this note is covered.".into(),
                 colors.text_muted,
             ),
-            (_, Some(CardContent::Text(markdown)) | Some(CardContent::Note { markdown, .. })) => {
+            (_, Some(CardContent::Text(body)) | Some(CardContent::Note { body, .. })) => {
+                let width = (bounds.size.width - window.rem_size() * self.zoom * 2.).max(px(0.));
+                let blocks = body.read(cx).blocks.iter().map(|block| match block {
+                    CardBlock::Markdown(markdown) => {
+                        MarkdownElement::new(markdown.clone(), markdown_style.clone())
+                            .into_any_element()
+                    }
+                    // Sized by the card's text, which the card's rem size scales with the zoom.
+                    CardBlock::Formula(latex) => h_flex()
+                        .w_full()
+                        .justify_center()
+                        .text_size(markdown_style.base_text_style.font_size)
+                        .child(display_formula(latex, card_column(width), colors.text))
+                        .into_any_element(),
+                });
                 div()
                     .size_full()
                     .p(rems(1.0))
-                    .child(MarkdownElement::new(
-                        markdown.clone(),
-                        markdown_style.clone(),
-                    ))
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .debug_selector(|| format!("canvas-content-{}", node.id))
+                            .children(blocks),
+                    )
                     .into_any_element()
             }
             (_, Some(CardContent::Image { abs_path, .. })) => img(abs_path.clone())
@@ -957,7 +1098,8 @@ impl Render for CanvasView {
         if !self.fitted {
             self.zoom_to_fit();
         }
-        let colors = cx.theme().colors();
+        let theme = cx.theme().clone();
+        let colors = theme.colors();
         let viewport_size = self.viewport.get().size;
         // Cards just outside the view are kept so their labels, which sit
         // above them, do not pop in late.
@@ -977,6 +1119,8 @@ impl Render for CanvasView {
 
         let mut groups = Vec::new();
         let mut cards = Vec::new();
+        // Only the formulas of cards in sight are typeset.
+        let mut formula_keys = Vec::new();
         for node in &self.canvas.nodes {
             let bounds = self.to_view_bounds(node.bounds);
             if !bounds.intersects(&visible) {
@@ -985,9 +1129,20 @@ impl Render for CanvasView {
             if matches!(node.kind, NodeKind::Group { .. }) {
                 groups.push(self.render_group(node, bounds, cx));
             } else {
+                if let Some(CardContent::Text(body) | CardContent::Note { body, .. }) =
+                    self.cards.get(&node.id).map(|card| &card.content)
+                {
+                    for block in &body.read(cx).blocks {
+                        if let CardBlock::Formula(latex) = block {
+                            formula_keys.extend(display_key(latex));
+                        }
+                    }
+                }
                 cards.push(self.render_card(node, bounds, &markdown_style, window, cx));
             }
         }
+        self.formulas
+            .show_keys(formula_keys.into_iter().collect(), cx);
 
         let mut edges = Vec::new();
         let mut edge_labels = Vec::new();
@@ -1379,7 +1534,7 @@ mod tests {
             card_center(id, cx);
         }
         let shown = view.read_with(cx, |view, cx| match &view.cards["note"].content {
-            CardContent::Note { markdown, .. } => markdown.read(cx).source().to_string(),
+            CardContent::Note { body, .. } => body.read(cx).source.to_string(),
             _ => panic!("a markdown file is shown as a note"),
         });
         assert_eq!(
@@ -1392,6 +1547,129 @@ mod tests {
                 CardContent::Missing { .. }
             ));
         });
+    }
+
+    fn painted_text(cx: &mut VisualTestContext) -> String {
+        cx.update(|window, _| {
+            window
+                .painted_text()
+                .into_iter()
+                .map(|(_, text, _)| text.to_string())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+    }
+
+    #[gpui::test]
+    async fn links_are_drawn_by_name_and_code_keeps_its_brackets(cx: &mut TestAppContext) {
+        let canvas = json!({
+            "nodes": [{"id":"text","type":"text","x":0,"y":0,"width":600,"height":500,
+                "text":"> A quote with $q = 1$.\n\n| Note | Value |\n| --- | --- |\n| [[Continuity]] | 2 |\n\nSee [[Continuity]], and `[[Inline]]`.\n\n```text\n[[Code]] and $x$\n```"}]
+        })
+        .to_string();
+        let Fixture { cx, .. } = open_canvas_in(json!({"map.canvas": canvas}), cx).await;
+        redraw(cx);
+        let painted = painted_text(cx);
+        assert!(cx.debug_bounds("markdown-quote").is_some());
+        assert!(painted.contains("$q = 1$"), "{painted}");
+        assert!(!painted.contains("[[Continuity]]"), "{painted}");
+        assert!(painted.contains("Continuity"), "{painted}");
+        assert!(painted.contains("[[Inline]]"), "{painted}");
+        assert!(painted.contains("[[Code]]"), "{painted}");
+        assert!(painted.contains("$x$"), "{painted}");
+    }
+
+    #[gpui::test]
+    async fn a_link_does_not_change_the_content_height_at_any_zoom(cx: &mut TestAppContext) {
+        let canvas = json!({
+            "nodes": [
+                {"id":"plain","type":"text","x":0,"y":0,"width":600,"height":300,
+                 "text":"# Torricelli\n\nSee Continuity, with A v = Q."},
+                {"id":"linked","type":"text","x":650,"y":0,"width":600,"height":300,
+                 "text":"# Torricelli\n\nSee [[Continuity]], with A v = Q."}
+            ]
+        })
+        .to_string();
+        let Fixture { view, cx, .. } = open_canvas_in(json!({"map.canvas": canvas}), cx).await;
+        for zoom in [0.5, 1.0, 2.0] {
+            view.update(cx, |view, cx| {
+                view.zoom = zoom;
+                view.fitted = true;
+                cx.notify();
+            });
+            redraw(cx);
+            let plain = cx
+                .debug_bounds("canvas-content-plain")
+                .expect("plain content");
+            let linked = cx
+                .debug_bounds("canvas-content-linked")
+                .expect("linked content");
+            assert_eq!(plain.size.height, linked.size.height, "zoom {zoom}");
+        }
+    }
+
+    #[gpui::test]
+    async fn a_formula_on_its_own_line_is_drawn_and_follows_the_zoom(cx: &mut TestAppContext) {
+        let canvas = json!({
+            "nodes": [{"id":"text","type":"text","x":0,"y":0,"width":600,"height":400,
+                "text":"Before.\n\n$$v = \\sqrt{2 g h}$$\n\nAfter."}]
+        })
+        .to_string();
+        let Fixture { view, cx, .. } = open_canvas_in(json!({"map.canvas": canvas}), cx).await;
+        let mut heights = Vec::new();
+        for zoom in [0.5, 2.0] {
+            view.update(cx, |view, cx| {
+                view.zoom = zoom;
+                view.fitted = true;
+                cx.notify();
+            });
+            redraw(cx);
+            let formula = cx
+                .debug_bounds("mdlp-layer-formula")
+                .expect("the formula is typeset");
+            heights.push(formula.size.height);
+        }
+        assert!(heights[1] > heights[0], "{heights:?}");
+        assert!(!painted_text(cx).contains("$$"));
+    }
+
+    #[gpui::test]
+    async fn a_formula_inside_a_sentence_or_a_quote_stays_as_text(cx: &mut TestAppContext) {
+        let canvas = json!({
+            "nodes": [{"id":"text","type":"text","x":0,"y":0,"width":600,"height":400,
+                "text":"A sentence with $$x$$ in it.\n\n> A quote with $$y$$.\n\nAlone:\n\n$$z$$"}]
+        })
+        .to_string();
+        let Fixture { cx, .. } = open_canvas_in(json!({"map.canvas": canvas}), cx).await;
+        redraw(cx);
+        let painted = painted_text(cx);
+        assert!(painted.contains("$$x$$"), "{painted}");
+        assert!(painted.contains("$$y$$"), "{painted}");
+        assert!(!painted.contains("$$z$$"), "{painted}");
+        assert!(cx.debug_bounds("mdlp-layer-formula").is_some());
+    }
+
+    #[gpui::test]
+    async fn a_note_card_follows_a_formula_from_wrong_to_right(cx: &mut TestAppContext) {
+        let canvas = json!({
+            "nodes": [{"id":"note","type":"file","x":0,"y":0,"width":500,"height":240,"file":"note.md"}]
+        })
+        .to_string();
+        let Fixture { fs, cx, .. } = open_canvas_in(
+            json!({"map.canvas": canvas, "note.md": "$$\\frac{1}{$$"}),
+            cx,
+        )
+        .await;
+        redraw(cx);
+        assert!(painted_text(cx).contains("\\frac{1}{"));
+        fs.insert_file(
+            Path::new(path!("/vault/note.md")),
+            b"$$v = \\sqrt{2 g h}$$".to_vec(),
+        )
+        .await;
+        redraw(cx);
+        assert!(cx.debug_bounds("mdlp-layer-formula").is_some());
+        assert!(!painted_text(cx).contains("$$"));
     }
 
     #[gpui::test]
@@ -1489,10 +1767,44 @@ mod tests {
         .await;
         redraw(cx);
         let shown = view.read_with(cx, |view, cx| match &view.cards["note"].content {
-            CardContent::Note { markdown, .. } => markdown.read(cx).source().to_string(),
+            CardContent::Note { body, .. } => body.read(cx).source.to_string(),
             _ => panic!("still a note"),
         });
         assert_eq!(shown, "# Chen (2021)\nRevised.");
+    }
+
+    #[gpui::test]
+    async fn a_note_card_keeps_its_words_in_the_frame_after_an_edit(cx: &mut TestAppContext) {
+        let canvas = json!({
+            "nodes": [{"id":"note","type":"file","x":0,"y":0,"width":500,"height":240,"file":"note.md"}]
+        })
+        .to_string();
+        let Fixture { view, cx, .. } = open_canvas_in(
+            json!({"map.canvas": canvas, "note.md": "Old words here."}),
+            cx,
+        )
+        .await;
+        redraw(cx);
+        assert!(painted_text(cx).contains("Old words here."));
+        let buffer = view.read_with(cx, |view, _| view.note_buffers["note"].0.clone());
+        // A formula comes before the words: they are then in a new place in the list of blocks.
+        buffer.update(cx, |buffer, cx| {
+            buffer.edit([(0..0, "$$x$$\n\n")], None, cx);
+        });
+        // One frame, before the background work of the new text has run: the words stay in view.
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            painted_text(cx).contains("Old words here."),
+            "{}",
+            painted_text(cx)
+        );
+        redraw(cx);
+        let painted = painted_text(cx);
+        assert!(painted.contains("Old words here."), "{painted}");
+        assert!(!painted.contains("$$"), "{painted}");
     }
 
     #[gpui::test]
@@ -1549,7 +1861,7 @@ mod tests {
         .await;
 
         let shown = view.read_with(cx, |view, cx| match &view.cards["note"].content {
-            CardContent::Note { markdown, .. } => markdown.read(cx).source().to_string(),
+            CardContent::Note { body, .. } => body.read(cx).source.to_string(),
             CardContent::Missing { .. } => panic!("the note was reported missing"),
             _ => panic!("a markdown file is shown as a note"),
         });

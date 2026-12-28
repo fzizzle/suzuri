@@ -9684,6 +9684,7 @@ dependencies = [
  "markdown",
  "markdown_live_preview",
  "project",
+ "pulldown-cmark 0.13.6",
  "serde",
  "serde_json",
  "suzuri_note_text",

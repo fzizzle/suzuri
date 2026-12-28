@@ -758,6 +758,15 @@ pub fn empty_column(page: Bounds<Pixels>, cx: &App) -> TextColumn {
     }
 }
 
+/// The column of a card on a canvas: text as wide as `width`, in the reading look.
+pub fn card_column(width: Pixels) -> TextColumn {
+    TextColumn {
+        left: px(0.),
+        width,
+        look: Look::Reading,
+    }
+}
+
 /// The column of the note's own text, in the text style `window` has now.
 pub fn text_column(
     page: &TextOverlayContext,

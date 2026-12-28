@@ -74,14 +74,14 @@ pub use field_source::{FieldKind, open_kind};
 pub use formula_ink::LitPart;
 pub use formula_text::{
     CachedFormula, FormulaSizes, FormulaText, TextPart, cached_display_formula, display_formula,
-    formula_in_text, formula_sizes, set_layer_formulas,
+    display_key, formula_in_text, formula_sizes, set_layer_formulas,
 };
 pub use found_piece::{FoundPiece, Lights, PieceFormulas, PieceInk, drawn_line};
 #[cfg(any(test, feature = "test-support"))]
 pub use frame_wait::have_boxes_come_late;
 pub use frames_page::{ExportedPage, brackets_on_paper, words_on_paper};
 pub use let_go::{PageClick, is_a_click, on_a_click, on_a_click_in_window};
-pub use links::WikilinkTarget;
+pub use links::{WikilinkTarget, wikilink_link_text};
 pub use note_files::{LinkedFile, find_linked_file, find_picture_of};
 pub use note_style::{
     MarkdownHeadingStyle, MarkdownHeadingStyles, MarkdownLivePreviewSettings, note_font,
@@ -96,10 +96,10 @@ pub use page::{
 };
 pub use page_layer::{
     FootHeight, LayerElements, LayerOwner, LitFormula, PageLayer, RowLine, SheetToast, TextColumn,
-    bring_to_foot, dismiss_above, dismiss_page_layer, drawn_beside, drawn_column, empty_column,
-    foot_below_line, formula_em, has_page_layer, hint_words, layer_at_foot, layer_takes_click,
-    light_formulas, margin_below, note_editors, prepare_for_study, set_page_layer, text_column,
-    text_font,
+    bring_to_foot, card_column, dismiss_above, dismiss_page_layer, drawn_beside, drawn_column,
+    empty_column, foot_below_line, formula_em, has_page_layer, hint_words, layer_at_foot,
+    layer_takes_click, light_formulas, margin_below, note_editors, prepare_for_study,
+    set_page_layer, text_column, text_font,
 };
 /// For a picture of a note that another crate draws, so that the lamp lights it as on the page.
 pub use pdf_viewer::lamp_pictures::{page_colors, paint_figure};
