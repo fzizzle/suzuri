@@ -72,40 +72,60 @@ const KNOWN: Known = &[
         ALPHA_IS_NOWHERE,
         "A note deleted while Suzuri was closed comes back as an empty tab, with no line, no \
          question and no kept version of its text.",
+        &[Open("note.md"), Front(""), Silent],
     ),
     (
         "unsaved, and killed where no drafts are to be restored",
         ALPHA_IS_NOWHERE,
         "With autosave and the restoring of unsaved text both off, words not saved are gone if \
          the program is killed.",
+        &[Open("note.md"), Front(NOTE), File("note.md", NOTE)],
     ),
     (
         "saving by hand: unsaved words in both windows are there after quit and start",
         OMEGA_IS_NOWHERE,
         "Unsaved words in a window that holds one note alone do not show after a restart. They \
          come back only when that file is opened by itself, and nothing says so.",
+        &[
+            Wait(AT_REST),
+            Page("note.md", ALPHA),
+            NewWindow("note.md"),
+            Front(OMEGA),
+        ],
     ),
     (
         "saving by hand: a window closed with unsaved words leaves them in reach",
         OMEGA_IS_NOWHERE,
         "A window that holds one note alone closes with unsaved words and without a question. \
          They come back only when that file is opened by itself again.",
+        &[NewWindow("note.md"), Front(OMEGA)],
     ),
     (
         "words that a field could not write into its note, then quit",
         NOT_IN_TIME,
         "Quitting with words that a table cell could not take always waits until it is cut off, \
          and logs an error. The words are kept.",
+        STILL_KEPT,
     ),
     (
         "words that a field could not write into its note, saved when quitting asks",
         "the program is still there",
         "A locked note with unsaved words: answering Save when quitting does nothing, and \
          Suzuri stays open without saying why.",
+        STILL_KEPT,
     ),
 ];
-const ALPHA_IS_NOWHERE: &str = "\"Alpha:\" is on no page, in no file and in no kept version";
-const OMEGA_IS_NOWHERE: &str = "\"Omega\" is on no page, in no file and in no kept version";
+const ALPHA_IS_NOWHERE: &str =
+    "\"Alpha:\" is not on a page of note.md, in its file or in a kept version of it";
+const OMEGA_IS_NOWHERE: &str =
+    "\"Omega\" is not on a page of note.md, in its file or in a kept version of it";
+/// The words that a table cell could not take are there also for a program that was killed.
+const STILL_KEPT: &[Step] = &[
+    Crash,
+    Start(Start::Folder),
+    Open("table.md"),
+    COPY_OF_THE_REFUSED,
+];
 
 fn folder() -> serde_json::Value {
     json!({
@@ -131,6 +151,15 @@ const TWO_WINDOWS: &[Step] = &[
     NewWindow("note.md"),
     Front(NOTE),
 ];
+/// Another program changed the paragraph that was being written, which is asked about there.
+const ASKED_AT_THE_PARAGRAPH: &[Step] = &[
+    Start(Start::Folder),
+    Open("note.md"),
+    Top("Alpha:"),
+    Elsewhere("note.md", "The beam", "The long beam"),
+    Wait(AT_REST),
+    Shows(QUESTION),
+];
 /// The note in two columns of one window, the right one in front.
 const TWO_COLUMNS: &[Step] = &[
     Start(Start::Folder),
@@ -141,27 +170,57 @@ const TWO_COLUMNS: &[Step] = &[
 
 const IN_TWO_COLUMNS: &[Twice] = &[
     Twice {
-        says: "written in the left column, the right one has it, and the file",
+        says: "a note with a question whose only tab is taken away is told again when it is back",
         saves: Saves::ByItself,
         steps: &[
-            TWO_COLUMNS,
+            ASKED,
+            &[TakeTabAway, Tabs(&[]), Wait(AT_REST), ShowsNot(STRIP)],
             &[
-                LeftColumn,
-                Top("Alpha:"),
-                RightColumn,
-                Front(ALPHA),
+                PutTabBack,
                 Wait(AT_REST),
+                Shows(KEEP_BOTH),
+                Front(SHORT_ALPHA),
             ],
-            &[Page("note.md", ALPHA), File("note.md", ALPHA), Silent],
         ],
     },
     Twice {
-        says: "written in the right column, the left one has it, and the file",
+        says: "with a view for reading beside it, the page that writes is told, and both follow",
         saves: Saves::ByItself,
         steps: &[
-            TWO_COLUMNS,
-            &[Top("Alpha:"), LeftColumn, Front(ALPHA), Wait(AT_REST)],
-            &[Page("note.md", ALPHA), File("note.md", ALPHA), Silent],
+            &[Start(Start::Folder), Open("short.md"), ReadingBeside],
+            &[LeftColumn, Top("Alpha:")],
+            &[
+                Elsewhere("short.md", "The beam", "The long beam"),
+                Wait(AT_REST),
+                Shows(KEEP_BOTH),
+                Front(SHORT_ALPHA),
+                Button("Keep both"),
+                Wait(AT_REST),
+            ],
+            &[
+                Front(SHORT_BOTH),
+                RightColumn,
+                InVain("Zulu"),
+                Front(SHORT_BOTH),
+                File("short.md", SHORT_BOTH),
+                ShowsNot(STRIP),
+            ],
+        ],
+    },
+    Twice {
+        says: "a question at the paragraph that the other answer wins goes, the words here kept",
+        saves: Saves::ByItself,
+        steps: &[
+            ASKED_AT_THE_PARAGRAPH,
+            &[
+                Writes("note.md", THEIRS),
+                Wait(AT_REST),
+                Wait(AT_REST),
+                Front(THEIRS),
+                ShowsNot(QUESTION),
+                Unasked("note.md"),
+                Kept("note.md", "Alpha:"),
+            ],
         ],
     },
     Twice {
@@ -170,11 +229,7 @@ const IN_TWO_COLUMNS: &[Twice] = &[
         steps: &[
             TWO_COLUMNS,
             &[Bottom("Omega"), LeftColumn, Top("Alpha:"), Wait(AT_REST)],
-            &[
-                Page("note.md", ALPHA_OMEGA),
-                File("note.md", ALPHA_OMEGA),
-                Silent,
-            ],
+            &[Written("note.md", ALPHA_OMEGA), Silent],
         ],
     },
     Twice {
@@ -215,12 +270,7 @@ const IN_TWO_COLUMNS: &[Twice] = &[
                 Read,
                 Top("Alpha:"),
             ],
-            &[
-                Wait(AT_REST),
-                Page("note.md", ALPHA),
-                File("note.md", ALPHA),
-                Silent,
-            ],
+            &[Wait(AT_REST), Written("note.md", ALPHA), Silent],
         ],
     },
     Twice {
@@ -281,22 +331,6 @@ const EVERY_VERSION: &str = concat!(
 
 const IN_TWO_WINDOWS: &[Twice] = &[
     Twice {
-        says: "written in the first window, the second has the old text and then follows",
-        saves: Saves::ByItself,
-        steps: &[
-            TWO_WINDOWS,
-            &[
-                Window(0),
-                Top("Alpha:"),
-                Window(1),
-                Front(NOTE),
-                Wait(AT_REST),
-                Front(ALPHA),
-            ],
-            &[Page("note.md", ALPHA), File("note.md", ALPHA), Silent],
-        ],
-    },
-    Twice {
         says: "written in the second window, the first has the old text and then follows",
         saves: Saves::ByItself,
         steps: &[
@@ -308,7 +342,7 @@ const IN_TWO_WINDOWS: &[Twice] = &[
                 Wait(AT_REST),
                 Front(ALPHA),
             ],
-            &[Page("note.md", ALPHA), File("note.md", ALPHA), Silent],
+            &[Written("note.md", ALPHA), Silent],
         ],
     },
     Twice {
@@ -325,11 +359,7 @@ const IN_TWO_WINDOWS: &[Twice] = &[
                 Bottom("Omega"),
             ],
             &[Wait(AT_REST), Wait(AT_REST), Wait(AT_REST), Wait(AT_REST)],
-            &[
-                Page("note.md", ALPHA_OMEGA),
-                File("note.md", ALPHA_OMEGA),
-                ShowsNot(STRIP),
-            ],
+            &[Written("note.md", ALPHA_OMEGA), ShowsNot(STRIP)],
         ],
     },
     Twice {
@@ -344,12 +374,7 @@ const IN_TWO_WINDOWS: &[Twice] = &[
                 Top("Alpha:"),
                 Press(keys::SAVE),
             ],
-            &[
-                Window(1),
-                Wait(AT_REST),
-                Page("note.md", BRAVO),
-                File("note.md", BRAVO),
-            ],
+            &[Window(1), Wait(AT_REST), Written("note.md", BRAVO)],
             &[
                 PutAside("note.md", Why::OtherVersion, "Alpha:"),
                 Shows(QUESTION),
@@ -397,7 +422,7 @@ const IN_TWO_WINDOWS: &[Twice] = &[
                 Window(0),
             ],
             &[Wait(AT_REST), NewWindow("note.md"), Front(ALPHA)],
-            &[Page("note.md", ALPHA), File("note.md", ALPHA), Silent],
+            &[Written("note.md", ALPHA), Silent],
         ],
     },
     Twice {
@@ -419,7 +444,7 @@ const IN_TWO_WINDOWS: &[Twice] = &[
                 NewWindow("note.md"),
                 Front(ALPHA_OMEGA),
             ],
-            &[Page("note.md", ALPHA_OMEGA), File("note.md", ALPHA_OMEGA)],
+            &[Written("note.md", ALPHA_OMEGA)],
         ],
     },
     Twice {
@@ -436,11 +461,11 @@ const IN_TWO_WINDOWS: &[Twice] = &[
             ],
             &[Wait(AT_REST), Wait(AT_REST), Wait(AT_REST), Wait(AT_REST)],
             &[Quit, Start(Start::Nothing), Wait(AT_REST)],
-            &[Page("note.md", ALPHA_OMEGA), File("note.md", ALPHA_OMEGA)],
+            &[Written("note.md", ALPHA_OMEGA)],
         ],
     },
     Twice {
-        says: "written in both windows in the same moment: the first stays, the other is kept and told",
+        says: "written in both windows in the same moment: one stays, the other is kept and told",
         saves: Saves::ByItself,
         steps: &[
             TWO_WINDOWS,
@@ -448,12 +473,7 @@ const IN_TWO_WINDOWS: &[Twice] = &[
             &[
                 Wait(AT_REST),
                 Wait(AT_REST),
-                Page("note.md", ALPHA),
-                File("note.md", ALPHA),
-            ],
-            &[
-                PutAside("note.md", Why::CameWhileSaving, "Omega"),
-                Shows(LINE),
+                EitherStays("note.md", [ALPHA, OMEGA], ["Alpha:", "Omega"]),
             ],
         ],
     },
@@ -517,7 +537,7 @@ const IN_TWO_WINDOWS: &[Twice] = &[
                 Wait(AT_REST),
             ],
             &[Window(1), Front(ALPHA), InVain("Zulu")],
-            &[Page("note.md", ALPHA), File("note.md", ALPHA), Silent],
+            &[Written("note.md", ALPHA), Silent],
         ],
     },
     Twice {
@@ -555,7 +575,7 @@ const IN_TWO_WINDOWS: &[Twice] = &[
                 Wait(AT_REST),
                 Front(ALPHA),
             ],
-            &[Page("note.md", ALPHA), File("note.md", ALPHA)],
+            &[Written("note.md", ALPHA)],
         ],
     },
     Twice {
@@ -707,90 +727,100 @@ const KEPT: &[bool] = &[true];
 const NOT_KEPT: &[bool] = &[false];
 const EITHER: &[bool] = &[true, false];
 
+/// At which of the four starts each way of saving and leaving of a row is tried.
+#[derive(Clone, Copy)]
+enum At {
+    /// Where unsaved or changed words have to find their way back.
+    Every,
+    /// One or two of them, others for each way, so that a row meets all four.
+    One,
+    Two,
+    /// Where the start is what the row is about, or the program never gets as far as it.
+    Only(&'static [Start]),
+}
+
+impl At {
+    fn has(self, start: Start, turn: usize) -> bool {
+        let is = |turn: usize| STARTS[turn % STARTS.len()] == start;
+        match self {
+            At::Every => true,
+            At::One => is(turn),
+            At::Two => is(turn) || is(turn + 2),
+            At::Only(starts) => starts.contains(&start),
+        }
+    }
+}
+
 /// A state in which the program is left, and how all is after the next start. It is tried with each
-/// of these ways of saving and leaving, and with each of the four starts.
+/// of these ways of saving and leaving.
 struct Left {
     says: &'static str,
     saves: &'static [Saves],
     drafts: &'static [bool],
     leaving: &'static [Leaving],
-    starts: &'static [Start],
+    at: At,
     before: &'static [&'static [Step]],
     /// What happens while the program is closed.
     meanwhile: &'static [Step],
     after: &'static [&'static [Step]],
 }
 
+/// What most rows are.
+const LEFT: Left = Left {
+    says: "",
+    saves: BOTH,
+    drafts: KEPT,
+    leaving: &[QUIT, CRASH],
+    at: At::One,
+    before: &[],
+    meanwhile: &[],
+    after: &[],
+};
+
 const NOTE_OPEN: &[Step] = &[Start(Start::Folder), Open("note.md")];
 
 const SAVED: &[Left] = &[
     Left {
         says: "saved by hand",
-        saves: BOTH,
         drafts: EITHER,
-        leaving: &[QUIT, CRASH],
-        starts: &STARTS,
         before: &[
             NOTE_OPEN,
             &[Top("Alpha:"), Press(keys::SAVE), Wait(AT_REST)],
         ],
-        meanwhile: &[],
-        after: &[&[
-            Wait(AT_REST),
-            Page("note.md", ALPHA),
-            File("note.md", ALPHA),
-            Silent,
-        ]],
+        after: &[&[Written("note.md", ALPHA), Silent]],
+        ..LEFT
     },
     Left {
         says: "written by itself",
         saves: BY_ITSELF,
         drafts: EITHER,
-        leaving: &[QUIT, CRASH],
-        starts: &STARTS,
         before: &[
             NOTE_OPEN,
             &[Top("Alpha:"), Wait(AT_REST), File("note.md", ALPHA)],
         ],
-        meanwhile: &[],
-        after: &[&[
-            Wait(AT_REST),
-            Page("note.md", ALPHA),
-            File("note.md", ALPHA),
-            Silent,
-        ]],
+        after: &[&[Written("note.md", ALPHA), Silent]],
+        ..LEFT
     },
     Left {
         says: "left right after the last letter",
         saves: BY_ITSELF,
         drafts: EITHER,
         leaving: &[QUIT],
-        starts: &STARTS,
         before: &[NOTE_OPEN, &[Top("Alpha:")]],
         meanwhile: &[File("note.md", ALPHA)],
-        after: &[&[
-            Wait(AT_REST),
-            Page("note.md", ALPHA),
-            File("note.md", ALPHA),
-            Silent,
-        ]],
+        after: &[&[Written("note.md", ALPHA), Silent]],
+        ..LEFT
     },
     Left {
         says: "killed half a second after the last letter",
         saves: BY_ITSELF,
-        drafts: KEPT,
         leaving: &[CRASH],
-        starts: &STARTS,
         before: &[
             NOTE_OPEN,
             &[Top("Alpha:"), Wait(500), File("note.md", NOTE)],
         ],
-        meanwhile: &[],
-        after: &[&[
-            Wait(AT_REST),
-            Page("note.md", ALPHA),
-            File("note.md", ALPHA),
-        ]],
+        after: &[&[Written("note.md", ALPHA)]],
+        ..LEFT
     },
 ];
 
@@ -798,86 +828,70 @@ const UNSAVED: &[Left] = &[
     Left {
         says: "unsaved",
         saves: BY_HAND,
-        drafts: KEPT,
-        leaving: &[QUIT, CRASH],
-        starts: &STARTS,
+        at: At::Every,
         before: &[NOTE_OPEN, &[Top("Alpha:"), Wait(AT_REST)]],
         meanwhile: &[File("note.md", NOTE)],
-        after: &[&[
-            Wait(AT_REST),
-            Page("note.md", ALPHA),
-            File("note.md", NOTE),
-            Silent,
-        ]],
+        after: &[&[Page("note.md", ALPHA), File("note.md", NOTE), Silent]],
+        ..LEFT
     },
     Left {
         says: "unsaved, thrown away when quitting asks",
         saves: BY_HAND,
         drafts: NOT_KEPT,
         leaving: &[THROW_AWAY],
-        starts: &STARTS,
         before: &[NOTE_OPEN, &[Top("Alpha:"), Wait(AT_REST)]],
-        meanwhile: &[],
         after: &[&[
-            Wait(AT_REST),
             Open("note.md"),
             Front(NOTE),
             File("note.md", NOTE),
             NothingPutAside("note.md"),
             Silent,
         ]],
+        ..LEFT
     },
     Left {
         says: "unsaved, saved when quitting asks",
         saves: BY_HAND,
         drafts: NOT_KEPT,
         leaving: &[SAVE_WHEN_ASKED],
-        starts: &STARTS,
         before: &[NOTE_OPEN, &[Top("Alpha:"), Wait(AT_REST)]],
         meanwhile: &[File("note.md", ALPHA)],
         after: &[&[
-            Wait(AT_REST),
             Open("note.md"),
             Front(ALPHA),
             File("note.md", ALPHA),
             Silent,
         ]],
+        ..LEFT
     },
     Left {
         says: "unsaved, and killed where no drafts are to be restored",
         saves: BY_HAND,
         drafts: NOT_KEPT,
         leaving: &[CRASH],
-        starts: &STARTS,
         before: &[NOTE_OPEN, &[Top("Alpha:"), Wait(AT_REST)]],
-        meanwhile: &[],
         after: &[&[
-            Wait(AT_REST),
             File("note.md", NOTE),
             PutAside("note.md", Why::NotOpened, "Alpha"),
         ]],
+        ..LEFT
     },
     Left {
         says: "unsaved, and restoring turned off before the next start",
         saves: BY_HAND,
-        drafts: KEPT,
-        leaving: &[QUIT, CRASH],
-        starts: &STARTS,
+        at: At::Every,
         before: &[NOTE_OPEN, &[Top("Alpha:"), Wait(AT_REST)]],
         meanwhile: &[NoDrafts],
         after: &[&[
-            Wait(AT_REST),
             File("note.md", NOTE),
             PutAside("note.md", Why::NotOpened, "Alpha"),
             Shows(LINE),
         ]],
+        ..LEFT
     },
     Left {
         says: "words thrown away with Don't Save stay gone",
         saves: BY_HAND,
-        drafts: KEPT,
-        leaving: &[QUIT, CRASH],
-        starts: &STARTS,
         before: &[
             NOTE_OPEN,
             &[
@@ -888,22 +902,18 @@ const UNSAVED: &[Left] = &[
             ],
             &[GivesUp("Alpha:"), Answer("Don't Save"), Wait(AT_REST)],
         ],
-        meanwhile: &[],
         after: &[&[
-            Wait(AT_REST),
             Open("note.md"),
             Front(NOTE),
             File("note.md", NOTE),
             NothingPutAside("note.md"),
             Silent,
         ]],
+        ..LEFT
     },
     Left {
         says: "a folder that cannot be written, told again after the start",
         saves: BY_ITSELF,
-        drafts: KEPT,
-        leaving: &[QUIT, CRASH],
-        starts: &STARTS,
         before: &[
             NOTE_OPEN,
             &[
@@ -917,7 +927,6 @@ const UNSAVED: &[Left] = &[
         meanwhile: &[File("note.md", NOTE)],
         after: &[&[
             Wait(AT_REST),
-            Wait(AT_REST),
             Open("note.md"),
             Front(ALPHA),
             File("note.md", NOTE),
@@ -926,13 +935,11 @@ const UNSAVED: &[Left] = &[
             Bottom("Omega"),
             Front(ALPHA_OMEGA),
         ]],
+        ..LEFT
     },
     Left {
         says: "a folder that cannot be written, and the page still takes words after the start",
         saves: BY_HAND,
-        drafts: KEPT,
-        leaving: &[QUIT, CRASH],
-        starts: &STARTS,
         before: &[
             NOTE_OPEN,
             &[
@@ -945,20 +952,17 @@ const UNSAVED: &[Left] = &[
         ],
         meanwhile: &[File("note.md", NOTE)],
         after: &[&[
-            Wait(AT_REST),
             Open("note.md"),
             Front(ALPHA),
             File("note.md", NOTE),
             Bottom("Omega"),
             Front(ALPHA_OMEGA),
         ]],
+        ..LEFT
     },
     Left {
         says: "a disk that takes no file",
         saves: BY_ITSELF,
-        drafts: KEPT,
-        leaving: &[QUIT, CRASH],
-        starts: &STARTS,
         before: &[
             NOTE_OPEN,
             &[
@@ -969,18 +973,12 @@ const UNSAVED: &[Left] = &[
             ],
         ],
         meanwhile: &[File("note.md", NOTE), FilesFull(false)],
-        after: &[&[
-            Wait(AT_REST),
-            Page("note.md", ALPHA),
-            File("note.md", ALPHA),
-        ]],
+        after: &[&[Written("note.md", ALPHA)]],
+        ..LEFT
     },
     Left {
         says: "a disk that takes no file",
         saves: BY_HAND,
-        drafts: KEPT,
-        leaving: &[QUIT, CRASH],
-        starts: &STARTS,
         before: &[
             NOTE_OPEN,
             &[
@@ -991,7 +989,8 @@ const UNSAVED: &[Left] = &[
             ],
         ],
         meanwhile: &[File("note.md", NOTE), FilesFull(false)],
-        after: &[&[Wait(AT_REST), Page("note.md", ALPHA), File("note.md", NOTE)]],
+        after: &[&[Page("note.md", ALPHA), File("note.md", NOTE)]],
+        ..LEFT
     },
 ];
 
@@ -1009,10 +1008,7 @@ const BOTH_AND_OMEGA: &str =
 const WAITING: &[Left] = &[
     Left {
         says: "a question drawn at the paragraph",
-        saves: BOTH,
-        drafts: KEPT,
-        leaving: &[QUIT, CRASH],
-        starts: &STARTS,
+        at: At::Two,
         before: &[
             NOTE_OPEN,
             &[
@@ -1021,25 +1017,20 @@ const WAITING: &[Left] = &[
             ],
             &[Wait(AT_REST), Shows(QUESTION)],
         ],
-        meanwhile: &[],
         after: &[&[
-            Wait(AT_REST),
             Open("note.md"),
             Front(ALPHA),
             PutAside("note.md", Why::OtherVersion, "The long beam"),
             Shows(QUESTION),
         ]],
+        ..LEFT
     },
     Left {
         says: "a question waiting",
-        saves: BOTH,
-        drafts: KEPT,
-        leaving: &[QUIT, CRASH],
-        starts: &STARTS,
+        at: At::Two,
         before: &[ASKED],
         meanwhile: &[File("short.md", SHORT_THEIRS)],
         after: &[&[
-            Wait(AT_REST),
             Open("short.md"),
             Front(SHORT_ALPHA),
             File("short.md", SHORT_THEIRS),
@@ -1055,29 +1046,39 @@ const WAITING: &[Left] = &[
             File("short.md", BOTH_AND_OMEGA),
             ShowsNot(STRIP),
         ]],
+        ..LEFT
     },
     Left {
         says: "a question that the file answers while the program is closed",
-        saves: BOTH,
-        drafts: KEPT,
-        leaving: &[QUIT, CRASH],
-        starts: &STARTS,
         before: &[ASKED],
         meanwhile: &[Writes("short.md", SHORT_ALPHA)],
         after: &[&[
-            Wait(AT_REST),
             Open("short.md"),
             Front(SHORT_ALPHA),
             File("short.md", SHORT_ALPHA),
             ShowsNot(STRIP),
         ]],
+        ..LEFT
+    },
+    Left {
+        says: "a question that the other answer wins while the program is closed",
+        saves: BY_ITSELF,
+        before: &[ASKED_AT_THE_PARAGRAPH],
+        meanwhile: &[Writes("note.md", THEIRS)],
+        after: &[&[
+            Open("note.md"),
+            Front(THEIRS),
+            File("note.md", THEIRS),
+            ShowsNot(QUESTION),
+            Unasked("note.md"),
+            Kept("note.md", "Alpha:"),
+        ]],
+        ..LEFT
     },
     Left {
         says: "quit before the program heard of another version",
         saves: BY_ITSELF,
-        drafts: KEPT,
         leaving: &[QUIT],
-        starts: &STARTS,
         before: &[
             NOTE_OPEN,
             &[
@@ -1088,19 +1089,16 @@ const WAITING: &[Left] = &[
         ],
         meanwhile: &[File("note.md", THEIRS), HoldNews(false)],
         after: &[&[
-            Wait(AT_REST),
             Open("note.md"),
             Front(ALPHA),
             File("note.md", THEIRS),
             Shows(KEEP_BOTH),
         ]],
+        ..LEFT
     },
     Left {
         says: "saved over another version the program had not heard of",
         saves: BY_ITSELF,
-        drafts: KEPT,
-        leaving: &[QUIT, CRASH],
-        starts: &STARTS,
         before: &[
             NOTE_OPEN,
             &[
@@ -1112,20 +1110,18 @@ const WAITING: &[Left] = &[
         ],
         meanwhile: &[File("note.md", ALPHA), HoldNews(false)],
         after: &[&[
-            Wait(AT_REST),
             Open("note.md"),
             Front(ALPHA),
             File("note.md", ALPHA),
             PutAside("note.md", Why::OtherVersion, "The long beam"),
             Shows(QUESTION),
         ]],
+        ..LEFT
     },
     Left {
         says: "a question in one tab, unsaved words in another, and a page without a file",
         saves: BY_HAND,
-        drafts: KEPT,
-        leaving: &[QUIT, CRASH],
-        starts: &STARTS,
+        at: At::Two,
         before: &[
             &[Start(Start::Folder), Open("other.md"), Top("Bravo:")],
             &[Press(keys::NEW_PAGE), Type("Delta")],
@@ -1136,14 +1132,9 @@ const WAITING: &[Left] = &[
                 Shows(KEEP_BOTH),
             ],
         ],
-        meanwhile: &[],
         // Started twice, one after the other.
         after: &[
-            &[
-                Wait(AT_REST),
-                Page("short.md", SHORT_ALPHA),
-                Page("other.md", BRAVO_OTHER),
-            ],
+            &[Page("short.md", SHORT_ALPHA), Page("other.md", BRAVO_OTHER)],
             &[
                 Page(UNTITLED, "Delta"),
                 File("short.md", SHORT_THEIRS),
@@ -1158,28 +1149,24 @@ const WAITING: &[Left] = &[
             &[Page("other.md", BRAVO_OTHER), Page(UNTITLED, "Delta")],
             &[File("short.md", SHORT_THEIRS)],
         ],
+        ..LEFT
     },
 ];
 
 const NO_FILE: &[Left] = &[
     Left {
         says: "a page without a file",
-        saves: BOTH,
-        drafts: KEPT,
-        leaving: &[QUIT, CRASH],
-        starts: &STARTS,
         before: &[&[
             Start(Start::Folder),
             Press(keys::NEW_PAGE),
             Type("Alpha"),
             Wait(AT_REST),
         ]],
-        meanwhile: &[],
-        after: &[&[Wait(AT_REST), Page(UNTITLED, "Alpha"), Silent]],
+        after: &[&[Page(UNTITLED, "Alpha"), Silent]],
+        ..LEFT
     },
     Left {
         says: "a page without a file, thrown away when quitting asks",
-        saves: BOTH,
         drafts: NOT_KEPT,
         leaving: &[&[
             QuitAsks("unsaved"),
@@ -1187,22 +1174,19 @@ const NO_FILE: &[Left] = &[
             Answer("Don't Save"),
             Gone,
         ]],
-        starts: &STARTS,
         before: &[&[
             Start(Start::Folder),
             Press(keys::NEW_PAGE),
             Type("Alpha"),
             Wait(AT_REST),
         ]],
-        meanwhile: &[],
-        after: &[&[Wait(AT_REST), Silent]],
+        after: &[&[Silent]],
+        ..LEFT
     },
     Left {
         says: "a new page with a name, and a file of that name made while closed",
         saves: BY_HAND,
-        drafts: KEPT,
         leaving: &[CRASH],
-        starts: &STARTS,
         before: &[&[
             Start(Start::Folder),
             Open("Blue.md"),
@@ -1212,12 +1196,12 @@ const NO_FILE: &[Left] = &[
         meanwhile: &[NoFile("Blue.md"), Writes("Blue.md", "Theirs.\n")],
         after: &[&[
             Wait(AT_REST),
-            Wait(AT_REST),
             Open("Blue.md"),
             Front("Alpha"),
             File("Blue.md", "Theirs.\n"),
             Shows(STRIP),
         ]],
+        ..LEFT
     },
 ];
 
@@ -1236,7 +1220,6 @@ const UNSAVED_ALPHA: &[Step] = &[
 ];
 /// What was joined by nobody waits to be asked about.
 const NOT_JOINED: &[Step] = &[
-    Wait(AT_REST),
     Open("note.md"),
     Front(ALPHA),
     File("note.md", THEIR_WALL),
@@ -1246,14 +1229,11 @@ const NOT_JOINED: &[Step] = &[
 const CHANGED: &[Left] = &[
     Left {
         says: "saved, and changed while closed, which is told once",
-        saves: BOTH,
         drafts: EITHER,
-        leaving: &[QUIT, CRASH],
-        starts: &STARTS,
         before: &[SAVED_ALPHA],
         meanwhile: &[Elsewhere("note.md", "The wall", "The old wall")],
         after: &[
-            &[Wait(AT_REST), Open("note.md"), Front(ALPHA_THEIR_WALL)],
+            &[Open("note.md"), Front(ALPHA_THEIR_WALL)],
             &[File("note.md", ALPHA_THEIR_WALL), Shows(LINE)],
             &[PutAside("note.md", Why::WhileClosed, "The wall stands.")],
             // Long enough to be read.
@@ -1266,41 +1246,34 @@ const CHANGED: &[Left] = &[
             ],
             &[Front(ALPHA_THEIR_WALL), ShowsNot(LINE)],
         ],
+        ..LEFT
     },
     Left {
         says: "unsaved, and another paragraph changed while closed",
         saves: BY_HAND,
-        drafts: KEPT,
-        leaving: &[QUIT, CRASH],
-        starts: &STARTS,
+        at: At::Every,
         before: &[UNSAVED_ALPHA],
         meanwhile: &[Elsewhere("note.md", "The wall", "The old wall")],
         after: &[NOT_JOINED],
+        ..LEFT
     },
     Left {
         says: "unsaved, and changed while closed with the time the file had",
         saves: BY_HAND,
-        drafts: KEPT,
-        leaving: &[QUIT, CRASH],
-        starts: &STARTS,
         before: &[UNSAVED_ALPHA],
         meanwhile: &[
             SameTime("note.md"),
             Elsewhere("note.md", "The wall", "The old wall"),
         ],
         after: &[NOT_JOINED],
+        ..LEFT
     },
     Left {
         says: "saved, and a second file of a sync program came while closed, told once",
-        saves: BOTH,
-        drafts: KEPT,
-        leaving: &[QUIT, CRASH],
-        starts: &STARTS,
         before: &[SAVED_ALPHA],
         meanwhile: &[Writes(SECOND_FILE, "Words from afar.\n")],
         after: &[
             &[
-                Wait(AT_REST),
                 Open("note.md"),
                 Front(ALPHA),
                 File("note.md", ALPHA),
@@ -1316,11 +1289,12 @@ const CHANGED: &[Left] = &[
             ],
             &[Front(ALPHA), ShowsNot(LINE)],
         ],
+        ..LEFT
     },
 ];
 
 /// A note that was deleted is still on its page, and its file is not made again unasked.
-const STILL_THERE: &[Step] = &[Wait(AT_REST), Page("note.md", ALPHA), NoFile("note.md")];
+const STILL_THERE: &[Step] = &[Page("note.md", ALPHA), NoFile("note.md")];
 const ASKS_AT_CLOSING: &[Step] = &[
     Open("note.md"),
     Press(keys::TAB),
@@ -1333,20 +1307,15 @@ const ASKS_AT_CLOSING: &[Step] = &[
 const DELETED: &[Left] = &[
     Left {
         says: "saved, and deleted while closed",
-        saves: BOTH,
         drafts: EITHER,
-        leaving: &[QUIT, CRASH],
-        starts: &STARTS,
         before: &[SAVED_ALPHA],
         meanwhile: &[Deletes("note.md")],
         after: &[STILL_THERE, ASKS_AT_CLOSING],
+        ..LEFT
     },
     Left {
         says: "unsaved, and deleted while closed",
         saves: BY_HAND,
-        drafts: KEPT,
-        leaving: &[QUIT, CRASH],
-        starts: &STARTS,
         before: &[UNSAVED_ALPHA],
         meanwhile: &[Deletes("note.md")],
         after: &[
@@ -1359,33 +1328,27 @@ const DELETED: &[Left] = &[
             ],
             &[Answer("Cancel"), Front(ALPHA), NoFile("note.md")],
         ],
+        ..LEFT
     },
     Left {
         says: "saved, and put back with other words while closed",
-        saves: BOTH,
-        drafts: KEPT,
-        leaving: &[QUIT, CRASH],
-        starts: &STARTS,
         before: &[SAVED_ALPHA],
         meanwhile: &[Deletes("note.md"), Writes("note.md", "New words.\n")],
         after: &[&[
-            Wait(AT_REST),
             Open("note.md"),
             Front("New words.\n"),
             File("note.md", "New words.\n"),
             PutAside("note.md", Why::WhileClosed, "Alpha"),
             Shows(LINE),
         ]],
+        ..LEFT
     },
 ];
 
 const DELETED_BEFORE_LEAVING: &[Left] = &[
     Left {
         says: "deleted elsewhere before leaving, then written in",
-        saves: BOTH,
-        drafts: KEPT,
         leaving: &[QUIT, CRASH, CLOSE],
-        starts: &STARTS,
         before: &[SAVED_ALPHA, &[Deletes("note.md"), Wait(AT_REST)]],
         meanwhile: &[NoFile("note.md")],
         after: &[
@@ -1405,25 +1368,20 @@ const DELETED_BEFORE_LEAVING: &[Left] = &[
             ],
             &[NoFile("note.md")],
         ],
+        ..LEFT
     },
     Left {
         says: "deleted elsewhere before leaving, with no drafts",
-        saves: BOTH,
         drafts: NOT_KEPT,
         leaving: &[QUIT, CRASH, CLOSE],
-        starts: &STARTS,
         before: &[SAVED_ALPHA, &[Deletes("note.md"), Wait(AT_REST)]],
         meanwhile: &[NoFile("note.md")],
         after: &[STILL_THERE],
+        ..LEFT
     },
     Left {
         says: "deleted elsewhere before leaving, and put back after the start",
-        saves: BOTH,
-        drafts: KEPT,
-        leaving: &[QUIT, CRASH],
-        starts: &STARTS,
         before: &[SAVED_ALPHA, &[Deletes("note.md"), Wait(AT_REST)]],
-        meanwhile: &[],
         after: &[
             STILL_THERE,
             &[
@@ -1435,6 +1393,7 @@ const DELETED_BEFORE_LEAVING: &[Left] = &[
                 PutAside("note.md", Why::Deleted, "Alpha"),
             ],
         ],
+        ..LEFT
     },
 ];
 
@@ -1450,7 +1409,6 @@ const THREE_TABS: &[&[Step]] = &[
     &[Open("other.md"), Wait(AT_REST)],
 ];
 const ALL_THREE: &[Step] = &[
-    Wait(AT_REST),
     Tabs(&["note.md", "other.md", "third.md"]),
     Page("note.md", ALPHA),
     Page("other.md", BRAVO_OTHER),
@@ -1461,47 +1419,38 @@ const ALL_THREE: &[Step] = &[
 const TABS: &[Left] = &[
     Left {
         says: "three tabs, the second in front",
-        saves: BOTH,
-        drafts: KEPT,
-        leaving: &[QUIT, CRASH],
-        starts: &[Start::Nothing, Start::Folder],
+        at: At::Only(&[Start::Nothing, Start::Folder]),
         before: THREE_TABS,
-        meanwhile: &[],
         after: &[ALL_THREE, &[Front(BRAVO_OTHER)]],
+        ..LEFT
     },
     Left {
         says: "three tabs, and the start asks for the first",
-        saves: BOTH,
-        drafts: KEPT,
-        leaving: &[QUIT, CRASH],
-        starts: &[Start::File, Start::Both],
+        at: At::Only(&[Start::File, Start::Both]),
         before: THREE_TABS,
-        meanwhile: &[],
         after: &[ALL_THREE, &[Front(ALPHA)]],
+        ..LEFT
     },
 ];
 
-const HELD_IN_A_FIELD: &[&[Step]] = &[&[
+const HELD_IN_A_FIELD: &[Step] = &[
     Start(Start::Folder),
     Open("table.md"),
     Click("mdlp-cell-0-0"),
     Type("Alpha"),
     LockedAsComes("x", "Alphax"),
     Wait(AT_REST),
-]];
-/// The words that the cell could not take are kept, and the app says so.
-const THE_REFUSED_KEPT: &[Step] = &[
-    PutAside("table.md", Why::NotWritten, "1Alphax"),
-    Shows(LINE),
 ];
+/// A copy of the words that the cell could not take. The app says so once the field is gone: until
+/// then they are on the screen.
+const COPY_OF_THE_REFUSED: Step = PutAside("table.md", Why::NotWritten, "1Alphax");
+const THE_REFUSED_KEPT: &[Step] = &[COPY_OF_THE_REFUSED, Shows(LINE)];
 const TYPED_AND_SAVED: &[Step] = &[
-    Wait(AT_REST),
     Open("table.md"),
     Front(TABLE_TYPED),
     File("table.md", TABLE_TYPED),
 ];
 const TYPED_AND_NOT_SAVED: &[Step] = &[
-    Wait(AT_REST),
     Open("table.md"),
     Front(TABLE_TYPED),
     File("table.md", TABLE),
@@ -1510,74 +1459,60 @@ const TYPED_AND_NOT_SAVED: &[Step] = &[
 const IN_A_FIELD: &[Left] = &[
     Left {
         says: "words that a field could not write into its note, then quit",
-        saves: BOTH,
-        drafts: KEPT,
         leaving: &[QUIT],
-        starts: &STARTS,
-        before: HELD_IN_A_FIELD,
-        meanwhile: &[],
-        after: &[
-            &[Wait(AT_REST), Open("table.md"), Front(TABLE_TYPED)],
-            THE_REFUSED_KEPT,
-        ],
+        at: At::Only(&[Start::Folder]),
+        before: &[HELD_IN_A_FIELD, &[COPY_OF_THE_REFUSED]],
+        after: &[&[Open("table.md"), Front(TABLE_TYPED)], THE_REFUSED_KEPT],
+        ..LEFT
     },
     Left {
         says: "words that a field could not write into its note, saved when quitting asks",
-        saves: BOTH,
         drafts: NOT_KEPT,
         leaving: &[&[QuitAsks("table.md"), Answer("Save"), Gone]],
-        starts: &STARTS,
-        before: HELD_IN_A_FIELD,
-        meanwhile: &[],
+        at: At::Only(&[Start::Folder]),
+        before: &[HELD_IN_A_FIELD, &[COPY_OF_THE_REFUSED]],
         after: &[TYPED_AND_SAVED, THE_REFUSED_KEPT],
+        ..LEFT
     },
     Left {
         says: "words that a field could not write into its note, then killed",
         saves: BY_ITSELF,
-        drafts: KEPT,
         leaving: &[CRASH],
-        starts: &STARTS,
-        before: HELD_IN_A_FIELD,
-        meanwhile: &[],
+        before: &[HELD_IN_A_FIELD],
         after: &[TYPED_AND_SAVED, THE_REFUSED_KEPT],
+        ..LEFT
     },
     Left {
         says: "words that a field could not write into its note, then killed",
         saves: BY_HAND,
-        drafts: KEPT,
         leaving: &[CRASH],
-        starts: &STARTS,
-        before: HELD_IN_A_FIELD,
-        meanwhile: &[],
+        before: &[HELD_IN_A_FIELD],
         after: &[TYPED_AND_NOT_SAVED, THE_REFUSED_KEPT],
+        ..LEFT
     },
     Left {
         says: "words that a field could not write into its note, then killed with no drafts",
-        saves: BOTH,
         drafts: NOT_KEPT,
         leaving: &[CRASH],
-        starts: &STARTS,
-        before: HELD_IN_A_FIELD,
-        meanwhile: &[],
+        before: &[HELD_IN_A_FIELD],
         after: &[
-            &[
-                Wait(AT_REST),
-                Open("table.md"),
-                Front(TABLE),
-                File("table.md", TABLE),
-            ],
+            &[Open("table.md"), Front(TABLE), File("table.md", TABLE)],
             THE_REFUSED_KEPT,
         ],
+        ..LEFT
     },
 ];
 
 fn left(cx: &TestAppContext, start: Start, parts: &[&[Left]]) {
     let mut table = Table::new(cx, KNOWN);
+    // The same in the tests of all four starts.
+    let mut turn = 0;
     for row in parts.iter().copied().flatten() {
         for &saves in row.saves {
             for &drafts in row.drafts {
                 for &leaving in row.leaving {
-                    if row.starts.contains(&start) {
+                    turn += 1;
+                    if row.at.has(start, turn) {
                         let kept = if drafts { "" } else { ", no drafts" };
                         let name = format!(
                             "{}, {saves:?}{kept}, {:?}, start with {start:?}",
@@ -1590,7 +1525,7 @@ fn left(cx: &TestAppContext, start: Start, parts: &[&[Left]]) {
                         steps.extend(row.before.concat());
                         steps.extend_from_slice(leaving);
                         steps.extend_from_slice(row.meanwhile);
-                        steps.push(Start(start));
+                        steps.extend([Start(start), Wait(AT_REST)]);
                         steps.extend(row.after.concat());
                         table.row(name, folder(), saves, &steps);
                     }

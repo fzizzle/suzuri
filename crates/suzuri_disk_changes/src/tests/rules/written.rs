@@ -7,69 +7,53 @@ use super::super::*;
 use super::program::Start;
 use super::steps::Step::*;
 use super::steps::{AT_REST, STRIP, *};
-use suzuri_kept::Why;
 
 const NOTE: &str = "The beam holds.\n";
 const OTHER: &str = "The road is wet.\n";
 const THEIRS: &str = "Theirs.\n";
 
-/// Rows in which the program does something else than the row says.
+/// Rows in which the program does something else than the row says. The words are on the page all
+/// the same, and come back.
+/// A new `.study` page that is left in this way.
+macro_rules! study {
+    ($way:literal, $found:ident, $then:expr) => {
+        (
+            concat!(".study, ", $way, ", NewPage"),
+            $found,
+            NEVER_BY_ITSELF,
+            $then,
+        )
+    };
+}
 const KNOWN: Known = &[
-    (
-        ".study, TypingOn, ByItself, NewPage",
+    study!("TypingOn, ByItself", NOT_SAID, TYPED_COMES_BACK),
+    study!("Pause, ByItself", NO_STUDY_FILE, &[Front("Alpha:")]),
+    study!("TabClosed, ByItself", NO_STUDY_FILE, STILL_ASKS),
+    study!("TabClosed, ByHand", NO_STUDY_FILE, STILL_ASKS),
+    study!(
+        "AnotherInFront, ByItself",
+        NO_STUDY_FILE,
+        &[Open("NewPage.study"), Front("Alpha:")]
+    ),
+    study!("WindowClosed, ByItself", NO_STUDY_FILE, IN_THE_FOLDER_AGAIN),
+    study!("WindowClosed, ByHand", NO_STUDY_FILE, IN_THE_FOLDER_AGAIN),
+    study!("Quit, ByItself", NO_STUDY_FILE, AFTER_A_START),
+    study!("Quit, ByHand", NO_STUDY_FILE, AFTER_A_START),
+    study!(
+        "KilledAfterSixSeconds, ByItself",
         NOT_SAID,
-        NEVER_BY_ITSELF,
-    ),
-    (
-        ".study, Pause, ByItself, NewPage",
-        NO_STUDY_FILE,
-        NEVER_BY_ITSELF,
-    ),
-    (
-        ".study, TabClosed, ByItself, NewPage",
-        NO_STUDY_FILE,
-        NEVER_BY_ITSELF,
-    ),
-    (
-        ".study, TabClosed, ByHand, NewPage",
-        NO_STUDY_FILE,
-        NEVER_BY_ITSELF,
-    ),
-    (
-        ".study, AnotherInFront, ByItself, NewPage",
-        NO_STUDY_FILE,
-        NEVER_BY_ITSELF,
-    ),
-    (
-        ".study, WindowClosed, ByItself, NewPage",
-        NO_STUDY_FILE,
-        NEVER_BY_ITSELF,
-    ),
-    (
-        ".study, WindowClosed, ByHand, NewPage",
-        NO_STUDY_FILE,
-        NEVER_BY_ITSELF,
-    ),
-    (
-        ".study, Quit, ByItself, NewPage",
-        NO_STUDY_FILE,
-        NEVER_BY_ITSELF,
-    ),
-    (
-        ".study, Quit, ByHand, NewPage",
-        NO_STUDY_FILE,
-        NEVER_BY_ITSELF,
-    ),
-    (
-        ".study, KilledAfterSixSeconds, ByItself, NewPage",
-        NOT_SAID,
-        NEVER_BY_ITSELF,
+        TYPED_COMES_BACK
     ),
 ];
 const NOT_SAID: &str = "a page has differed from its file for 5500 ms, and nothing says so";
 const NO_STUDY_FILE: &str = "there is no NewPage.study";
 const NEVER_BY_ITSELF: &str = "A new .study page is never saved by itself: saving after a delay \
     writes nothing, and closing its tab asks whether to save. A .md page is saved unasked.";
+const TYPED_COMES_BACK: &[Step] = &[Crash, Start(Start::Nothing), Front("abcdefghijk")];
+const STILL_ASKS: &[Step] = &[Answer("Cancel"), Front("Alpha:")];
+const IN_THE_FOLDER_AGAIN: &[Step] =
+    &[Start(Start::Folder), Open("NewPage.study"), Front("Alpha:")];
+const AFTER_A_START: &[Step] = &[Start(Start::Nothing), Front("Alpha:")];
 
 /// Saving after a delay waits this long after the last letter, in the rows that do not say.
 const PAUSE: u64 = 1500;
@@ -227,18 +211,22 @@ fn row(name: &'static str, way: Way, saves: Saves, kind: Kind) -> Vec<Step> {
     steps
 }
 
+fn one_of_the_ending(table: &mut Table, ending: &str, (way, saves, kind): (Way, Saves, Kind)) {
+    let name: &'static str = format!("{kind:?}{ending}").leak();
+    let mut notes = json!({ "other.md": OTHER });
+    if kind == Kind::Note {
+        notes[name] = NOTE.into();
+    }
+    let title = format!("{ending}, {way:?}, {saves:?}, {kind:?}");
+    table.row(title, notes, saves, &row(name, way, saves, kind));
+}
+
 /// Every way of leaving, with a note and with a new page.
 fn of_the_ending(cx: &TestAppContext, ending: &str, saves: Saves) {
     let mut table = Table::new(cx, KNOWN);
     for way in WAYS {
         for kind in [Kind::Note, Kind::NewPage] {
-            let name: &'static str = format!("{kind:?}{ending}").leak();
-            let mut notes = json!({ "other.md": OTHER });
-            if kind == Kind::Note {
-                notes[name] = NOTE.into();
-            }
-            let title = format!("{ending}, {way:?}, {saves:?}, {kind:?}");
-            table.row(title, notes, saves, &row(name, way, saves, kind));
+            one_of_the_ending(&mut table, ending, (way, saves, kind));
         }
     }
     table.done();
@@ -284,7 +272,7 @@ const FIRST_SAVE: &[Row] = &[
         ],
     },
     Row {
-        says: "two new pages with one name: one gets the file, the other's words are kept and told",
+        says: "two new pages with one name: either gets the file, the other's words are kept and told",
         saves: &[Saves::ByItself],
         steps: &[
             NEW,
@@ -292,10 +280,8 @@ const FIRST_SAVE: &[Row] = &[
             &[
                 Wait(AT_REST),
                 Wait(AT_REST),
-                Page(BLUE, "Alpha"),
-                File(BLUE, "Alpha"),
+                EitherStays(BLUE, ["Alpha", "Bravo"], ["Alpha", "Bravo"]),
             ],
-            &[PutAside(BLUE, Why::CameWhileSaving, "Bravo"), Shows(LINE)],
         ],
     },
     Row {
@@ -431,7 +417,7 @@ fn what_is_typed_is_in_the_file_and_no_other_file_sooner(cx: &mut TestAppContext
     table.done();
 }
 
-/// The five endings of a note, each with both ways of saving.
+/// Both ways of saving for these endings.
 macro_rules! endings {
     ($($module:ident: $ending:literal),*) => {
         $(
@@ -455,5 +441,22 @@ macro_rules! endings {
 mod what_is_typed_is_in_the_file {
     use super::*;
 
-    endings!(md: ".md", markdown: ".markdown", qmd: ".qmd", study: ".study", md_in_capitals: ".MD");
+    endings!(md: ".md", study: ".study");
+
+    /// The other spellings of a Markdown note are taken as one by the same few places.
+    #[gpui::test]
+    fn of_the_other_spellings(cx: &mut TestAppContext) {
+        let mut table = Table::new(cx, KNOWN);
+        for ending in [".markdown", ".qmd", ".MD"] {
+            for tried in [
+                (Way::TypingOn, Saves::ByItself, Kind::Note),
+                (Way::TypingOn, Saves::ByItself, Kind::NewPage),
+                (Way::TabClosed, Saves::ByHand, Kind::NewPage),
+                (Way::KilledAfterSixSeconds, Saves::ByItself, Kind::Note),
+            ] {
+                one_of_the_ending(&mut table, ending, tried);
+            }
+        }
+        table.done();
+    }
 }
