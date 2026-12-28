@@ -235,7 +235,7 @@ Files: `crates/markdown_live_preview/src/line_break.rs`, `crates/editor/src/brok
 
 Diagrams with a slider in a note: a page that holds one finished SVG for each setting (`<script id="frames">`) is read, never run, and drawn as shapes, without a texture; the slider below it can play, at five speeds (`diagram_speed`, or `0.5x` in the line), and by itself where the line says `autoplay`. Named by an iframe, an embed or the picture beside it; an export gets the start setting as a picture
 
-Files: `crates/markdown_live_preview/src/frames_page.rs` and `frames_page/` (reading, drawing, the block, the slider, playing, the words in a line), `crates/markdown_live_preview/src/markers.rs`, `extraction.rs` and `blocks.rs` (`BlockRenderKind::SliderPage`), `crates/markdown_export/src/preprocess.rs` (`place_drawing`)
+Files: `crates/markdown_live_preview/src/frames_page.rs` and `frames_page/` (reading, drawing, the block, the slider, playing, the words in a line), `crates/markdown_live_preview/src/markers.rs`, `extraction.rs` and `blocks.rs` (`BlockRenderKind::SliderPage`), `crates/markdown_export/src/preprocess/embeds.rs` (`place_drawing`)
 
 ## On a page the keys go on by whole screens, the same ones in both directions
 
