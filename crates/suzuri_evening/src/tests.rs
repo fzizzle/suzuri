@@ -819,11 +819,42 @@ async fn good_night_in_the_book(
 
 #[gpui::test]
 async fn evening_words_cover_nothing_of_a_step(cx: &mut TestAppContext) {
-    let (on_page, field, window, ..) = good_night_in_the_book(1600., cx).await;
+    let (on_page, field, window, _, evening, cx) = good_night_in_the_book(1600., cx).await;
     assert!(field.intersects(&window), "{field:?}");
     for bounds in &on_page {
         assert!(!field.intersects(bounds), "{field:?} on {bounds:?}");
     }
+    // Nor is what comes next faded, as long as the words lie beside the step.
+    let note = evening.read_with(cx, |evening, _| evening.note.upgrade());
+    let note = note.expect("the note is open");
+    let next = "Insert both into the bending formula:";
+    frames(cx);
+    let in_the_evening = is_faded(&rows_of(&note, next, cx), cx);
+    cx.simulate_input("the middle");
+    cx.simulate_keystrokes("enter enter");
+    draw(cx);
+    let workspace = cx.update(|window, _| window.root::<MultiWorkspace>().flatten());
+    let workspace = workspace
+        .expect("it is the window")
+        .read_with(cx, |root, _| root.workspace().clone());
+    workspace.update_in(cx, |workspace, window, cx| workspace.hide_modal(window, cx));
+    frames(cx);
+    assert!(cx.debug_bounds("evening-words-away").is_some());
+    let in_the_morning = is_faded(&rows_of(&note, next, cx), cx);
+    assert_eq!((in_the_evening, in_the_morning), (false, false));
+}
+
+/// Whether a fade, which is the one thing of two colors, lies over any of `rows`.
+fn is_faded(rows: &[Bounds<Pixels>], cx: &mut VisualTestContext) -> bool {
+    assert!(!rows.is_empty(), "what is looked at is on the page");
+    cx.update(|window, _| {
+        let scale = window.scale_factor();
+        window.painted_quads().iter().any(|quad| {
+            let shown = quad.bounds.intersect(&quad.content_mask.bounds);
+            quad.background.as_solid().is_none()
+                && rows.iter().any(|row| shown.intersects(&row.scale(scale)))
+        })
+    })
 }
 
 #[gpui::test]
