@@ -408,7 +408,10 @@ async fn test_what_grows_late_does_not_move_the_text(cx: &mut TestAppContext) {
     put_cursor(&mut vault, 0);
     show(&mut vault, "line030", 90.);
     let first = first_visible(&mut vault);
-    assert!(first.starts_with("line"));
+    assert!(
+        first.starts_with("line02"),
+        "scrolled to the middle, got {first}"
+    );
     let y = y_of(&mut vault, &first);
     for reopened in [false, true] {
         if reopened {

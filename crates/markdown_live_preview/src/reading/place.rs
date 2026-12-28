@@ -685,9 +685,11 @@ pub(crate) fn remember_top(editor: &Entity<Editor>, window: &Window, cx: &mut Ap
     }
     let bounds = note.last_bounds()?;
     let top = bounds.top() + question_strip::covered(note);
+    let addon = note.addon::<LivePreviewAddon>()?;
     let is_at_top = |body: &&WeakEntity<Editor>| {
         let bounds = body
             .upgrade()
+            .filter(|body| page::is_drawn(addon, body))
             .and_then(|body| body.read(cx).last_bounds().copied());
         bounds.is_some_and(|bounds| bounds.top() < top && top < bounds.bottom())
     };

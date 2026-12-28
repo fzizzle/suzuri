@@ -56,9 +56,18 @@ pub(super) struct CalloutBodyCache {
 struct Measurement {
     body: std::sync::Weak<CalloutBody>,
     needed: bool,
+    at_target: bool,
 }
 
 impl CalloutBodyCache {
+    /// Keep the measured row map while a hold still points into this box.
+    /// If it were evicted we would create an editor on every frame.
+    pub(super) fn at_target(&mut self, id: gpui::EntityId) {
+        if let Some(measured) = self.measured.get_mut(&id) {
+            measured.at_target = true;
+        }
+    }
+
     /// A jump can leave all the boxes behind, so the last measured bodies
     /// need a sweep even when there is no new body to draw.
     pub(super) fn after_frame(
@@ -110,7 +119,7 @@ impl CalloutBodyCache {
             // Live sizes (for example a picture in a table) are measured on
             // every visit. Keep that editor only while it is being visited.
             let is_live = addon.is_some_and(|addon| addon.heights.has_live_inputs);
-            if needed && is_live {
+            if std::mem::take(&mut measurement.at_target) || needed && is_live {
                 return true;
             }
             if !Self::has_reader_state(editor, window, cx)
@@ -530,9 +539,14 @@ impl CalloutBodyEditor {
                 .is_some_and(|outer| outer.read(cx).is_measuring_ahead());
             let body = Arc::downgrade(&self.body);
             if is_only_measured {
-                cache
-                    .measured
-                    .insert(editor.entity_id(), Measurement { body, needed: true });
+                cache.measured.insert(
+                    editor.entity_id(),
+                    Measurement {
+                        body,
+                        needed: true,
+                        at_target: false,
+                    },
+                );
             } else {
                 cache.drawn.insert(editor.entity_id(), body);
             }

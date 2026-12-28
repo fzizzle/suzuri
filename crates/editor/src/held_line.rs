@@ -69,6 +69,7 @@ enum Goal {
         y: Pixels,
         edits: usize,
         body: (EntityId, Anchor),
+        rows: crate::display_map::RowsId,
     },
     /// A saved place either identified the first visible text, or only
     /// the row at the top and the fraction scrolled past it.
@@ -172,10 +173,19 @@ impl Editor {
         cx: &App,
     ) {
         if !self.has_scroll_goal() {
+            let Some(drawn) = &self.last_position_map else {
+                return;
+            };
+            let rows = drawn.snapshot.rows_id();
             let edits = self.buffer.read(cx).snapshot(cx).edit_count();
             self.scroll_manager.hold = Some(Hold {
                 text,
-                goal: Goal::Inside { y, edits, body },
+                goal: Goal::Inside {
+                    y,
+                    edits,
+                    body,
+                    rows,
+                },
             });
         }
     }
@@ -286,6 +296,7 @@ impl Editor {
         let text = hold.text;
         let mut position = self.scroll_manager.scroll_position(map, cx);
         let y = match hold.goal {
+            Goal::Inside { ref rows, .. } if *rows == map.rows_id() => position.y,
             Goal::Measured(_, ref measure) => {
                 let page = MeasuredPage {
                     map,

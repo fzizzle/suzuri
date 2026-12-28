@@ -495,7 +495,7 @@ async fn a_long_box_out_of_sight_follows_the_width(cx: &mut TestAppContext) {
         let mut vault = away(&mut cx, &body).await;
         vault.cx.executor().set_block_on_ticks(0..=0);
         let note = vault.editor.clone();
-        let mut total = |vault: &mut super::note_files::Vault, row| {
+        let total = |vault: &mut super::note_files::Vault, row| {
             scroll(vault, row);
             vault.cx.update(|window, cx| {
                 window.refresh();

@@ -125,20 +125,24 @@ impl Measured {
         self.body.as_ref().is_none_or(|body| body.is_final)
     }
 
-    fn current(&self, cx: &App) -> bool {
+    fn current(&self, needs_body: bool, cx: &App) -> bool {
         if self.resource == Some(Status::Pending) {
             return false;
         }
         self.body.as_ref().is_none_or(|body| {
-            body.editor.upgrade().map_or(body.is_final, |editor| {
-                editor
-                    .read(cx)
-                    .addon::<LivePreviewAddon>()
-                    .is_some_and(|addon| {
-                        let child = &addon.heights;
-                        child.version.revision.get() == body.revision && !child.has_live_inputs
-                    })
-            })
+            // An evicted editor can still tell us how tall its box is. At
+            // the target we need its new row map as well as that height.
+            body.editor
+                .upgrade()
+                .map_or(body.is_final && !needs_body, |editor| {
+                    editor
+                        .read(cx)
+                        .addon::<LivePreviewAddon>()
+                        .is_some_and(|addon| {
+                            let child = &addon.heights;
+                            child.version.revision.get() == body.revision && !child.has_live_inputs
+                        })
+                })
         })
     }
 }
@@ -175,7 +179,7 @@ struct Pass<'a> {
 }
 
 impl Pass<'_> {
-    fn rows(&mut self, block: &Block, window: &mut Window, cx: &mut App) -> f64 {
+    fn rows(&mut self, block: &Block, needs_body: bool, window: &mut Window, cx: &mut App) -> f64 {
         let BlockId::Custom(id) = block.id() else {
             return f64::from(block.height());
         };
@@ -189,7 +193,11 @@ impl Pass<'_> {
         let exact = self.map.uses_exact_heights();
         let is_known = self.sizes.contains_key(&id)
             || heights.given.contains_key(&id)
-            || !input.live && heights.measured.get(&id).is_some_and(|it| it.current(cx));
+            || !input.live
+                && heights
+                    .measured
+                    .get(&id)
+                    .is_some_and(|it| it.current(needs_body, cx));
         if !is_known {
             let live = input.live;
             heights.resource.set(None);
@@ -216,9 +224,19 @@ impl Pass<'_> {
                         .insert(index, (bounds.top() - origin)..(bounds.bottom() - origin));
                 }
             }
-            self.live |= live || !measured.current(cx);
+            self.live |= live || !measured.current(false, cx);
             self.measured.insert(id, measured);
             self.sizes.insert(id, size.rows);
+        }
+        if needs_body
+            && let Some(addon) = self.editor.read(cx).addon::<LivePreviewAddon>()
+            && let Some(body) = self
+                .measured
+                .get(&id)
+                .or_else(|| addon.heights.measured.get(&id))
+                .and_then(|it| it.body.as_ref())
+        {
+            addon.body_cache.lock().at_target(body.editor.entity_id());
         }
         self.visited.insert(id);
         self.sizes
@@ -229,7 +247,7 @@ impl Pass<'_> {
 
     /// Take a screen at a time in each direction, including the block that
     /// crosses the edge. All row numbers belong to the same immutable map.
-    fn around(&mut self, at: f64, screen: f64, window: &mut Window, cx: &mut App) {
+    fn around(&mut self, at: f64, screen: f64, target: bool, window: &mut Window, cx: &mut App) {
         let map = self.map;
         let end = map.max_point().row().0 + 1;
         let line = (at.floor() as u32).min(end);
@@ -241,7 +259,7 @@ impl Pass<'_> {
             if left < 0. {
                 return self.above(line, screen, window, cx);
             }
-            let rows = self.rows(block, window, cx);
+            let rows = self.rows(block, target && start.0 <= line, window, cx);
             if start.0 >= line {
                 left -= rows;
             }
@@ -265,7 +283,7 @@ impl Pass<'_> {
                 if left < 0. {
                     return;
                 }
-                let rows = self.rows(block, window, cx);
+                let rows = self.rows(block, false, window, cx);
                 if bottom <= end {
                     left -= rows;
                 }
@@ -320,9 +338,9 @@ pub(super) fn prepare(
     };
     if let Some(viewport) = space.viewport {
         let screen = f64::from(viewport.height / space.line_height).max(1.);
-        pass.around(scroll, screen, window, cx);
+        pass.around(scroll, screen, false, window, cx);
         if let Some(at) = destination {
-            pass.around(at, screen, window, cx);
+            pass.around(at, screen, true, window, cx);
         }
         let started = Instant::now();
         waiting.retain(|id| !pass.visited.contains(id));
@@ -332,7 +350,7 @@ pub(super) fn prepare(
             if !pass.visited.contains(&id)
                 && let Some(block) = map.block_for_id(BlockId::Custom(id))
             {
-                pass.rows(&block, window, cx);
+                pass.rows(&block, false, window, cx);
             }
         }
         if !waiting.is_empty() {
@@ -340,7 +358,7 @@ pub(super) fn prepare(
         }
     } else {
         for (_, block) in map.blocks_in_range(DisplayRow(0)..map.max_point().row().next_row()) {
-            pass.rows(block, window, cx);
+            pass.rows(block, false, window, cx);
         }
         waiting.clear();
     }
