@@ -26,96 +26,116 @@ use crate::{LivePreviewAddon, markers::BlockRenderKind};
 /// The listeners that come before all others of the note.
 pub(crate) fn register(editor: &mut Editor, cx: &mut Context<Editor>) -> Vec<Subscription> {
     vec![
-        on::<MoveLeft>(editor, cx, |editor, window, cx| {
+        on_move::<MoveLeft>(editor, cx, |editor, window, cx| {
             step(editor, Step::Sign, false, false, window, cx)
         }),
-        on::<MoveRight>(editor, cx, |editor, window, cx| {
+        on_move::<MoveRight>(editor, cx, |editor, window, cx| {
             step(editor, Step::Sign, true, false, window, cx)
         }),
-        on::<SelectLeft>(editor, cx, |editor, window, cx| {
+        on_move::<SelectLeft>(editor, cx, |editor, window, cx| {
             step(editor, Step::Sign, false, true, window, cx)
         }),
-        on::<SelectRight>(editor, cx, |editor, window, cx| {
+        on_move::<SelectRight>(editor, cx, |editor, window, cx| {
             step(editor, Step::Sign, true, true, window, cx)
         }),
-        on::<MoveToPreviousWordStart>(editor, cx, |editor, window, cx| {
+        on_move::<MoveToPreviousWordStart>(editor, cx, |editor, window, cx| {
             step(editor, Step::Term, false, false, window, cx)
         }),
-        on::<MoveToNextWordEnd>(editor, cx, |editor, window, cx| {
+        on_move::<MoveToNextWordEnd>(editor, cx, |editor, window, cx| {
             step(editor, Step::Term, true, false, window, cx)
         }),
-        on::<SelectToPreviousWordStart>(editor, cx, |editor, window, cx| {
+        on_move::<SelectToPreviousWordStart>(editor, cx, |editor, window, cx| {
             step(editor, Step::Term, false, true, window, cx)
         }),
-        on::<SelectToNextWordEnd>(editor, cx, |editor, window, cx| {
+        on_move::<SelectToNextWordEnd>(editor, cx, |editor, window, cx| {
             step(editor, Step::Term, true, true, window, cx)
         }),
-        on::<MoveToBeginningOfLine>(editor, cx, |editor, window, cx| {
+        on_move::<MoveToBeginningOfLine>(editor, cx, |editor, window, cx| {
             step(editor, Step::Row, false, false, window, cx)
         }),
-        on::<MoveToEndOfLine>(editor, cx, |editor, window, cx| {
+        on_move::<MoveToEndOfLine>(editor, cx, |editor, window, cx| {
             step(editor, Step::Row, true, false, window, cx)
         }),
-        on::<SelectToBeginningOfLine>(editor, cx, |editor, window, cx| {
+        on_move::<SelectToBeginningOfLine>(editor, cx, |editor, window, cx| {
             step(editor, Step::Row, false, true, window, cx)
         }),
-        on::<SelectToEndOfLine>(editor, cx, |editor, window, cx| {
+        on_move::<SelectToEndOfLine>(editor, cx, |editor, window, cx| {
             step(editor, Step::Row, true, true, window, cx)
         }),
-        on::<MoveUp>(editor, cx, |editor, window, cx| {
+        on_move::<MoveUp>(editor, cx, |editor, window, cx| {
             go_to_row_beside(editor, false, window, cx)
                 || enter_from_text(editor, false, window, cx)
         }),
-        on::<MoveDown>(editor, cx, |editor, window, cx| {
+        on_move::<MoveDown>(editor, cx, |editor, window, cx| {
             go_to_row_beside(editor, true, window, cx) || enter_from_text(editor, true, window, cx)
         }),
-        on::<Tab>(editor, cx, |editor, window, cx| {
+        on_edit::<Tab>(editor, cx, |editor, window, cx| {
             go_along_rows(editor, true, window, cx)
         }),
-        on::<Backtab>(editor, cx, |editor, window, cx| {
+        on_edit::<Backtab>(editor, cx, |editor, window, cx| {
             go_along_rows(editor, false, window, cx)
         }),
-        on::<Newline>(editor, cx, start_next_row),
-        on::<Paste>(editor, cx, paste_over_carried),
-        on::<Backspace>(editor, cx, delete_back),
-        on::<Delete>(editor, cx, delete_onward),
-        on::<Cancel>(editor, cx, |editor, window, cx| {
-            // A list of completions is over the row, and closed first.
-            crate::keys::table(editor).is_none()
-                && !editor.context_menu_visible()
-                && leave(editor, window, cx)
-        }),
+        on_edit::<Newline>(editor, cx, start_next_row),
+        on_edit::<Paste>(editor, cx, paste_over_carried),
+        on_edit::<Backspace>(editor, cx, delete_back),
+        on_edit::<Delete>(editor, cx, delete_onward),
+        {
+            let weak_editor = cx.weak_entity();
+            editor.register_action::<Cancel>(move |_, window, cx| {
+                let left = weak_editor
+                    .update(cx, |editor, cx| {
+                        // A list of completions is over the row, and closed first.
+                        crate::keys::table(editor).is_none()
+                            && !editor.context_menu_visible()
+                            && leave(editor, window, cx)
+                    })
+                    .unwrap_or(false);
+                if !left {
+                    cx.propagate();
+                }
+            })
+        },
     ]
 }
 
-/// Whether the handler took the key.
 type Handler = fn(&mut Editor, &mut Window, &mut Context<Editor>) -> bool;
 
-fn on<A: Action>(editor: &mut Editor, cx: &mut Context<Editor>, handler: Handler) -> Subscription {
+fn on_move<A: Action>(
+    editor: &mut Editor,
+    cx: &mut Context<Editor>,
+    handler: Handler,
+) -> Subscription {
     let weak_editor = cx.weak_entity();
-    editor.register_action::<A>(move |action, window, cx| {
-        let is_done = weak_editor
+    editor.register_action::<A>(move |_, window, cx| {
+        let moved = weak_editor
             .update(cx, |editor, cx| {
-                let key = (action as &dyn Action).as_any();
-                let edits = key.is::<Tab>()
-                    || key.is::<Backtab>()
-                    || key.is::<Newline>()
-                    || key.is::<Paste>()
-                    || key.is::<Backspace>()
-                    || key.is::<Delete>();
-                if edits && editor.refuses_command(action, window, cx) {
-                    // A table selection may still use this key.
-                    return false;
-                }
-                let handled = handler(editor, window, cx);
-                if handled && !edits && !key.is::<Cancel>() {
+                let moved = handler(editor, window, cx);
+                if moved {
                     // A step within one row may send no selection event.
                     crate::keys::set(editor, crate::keys::KeysAt::Note, cx);
                 }
-                handled
+                moved
             })
             .unwrap_or(false);
-        if !is_done {
+        if !moved {
+            cx.propagate();
+        }
+    })
+}
+
+fn on_edit<A: Action>(
+    editor: &mut Editor,
+    cx: &mut Context<Editor>,
+    handler: Handler,
+) -> Subscription {
+    let weak_editor = cx.weak_entity();
+    editor.register_action::<A>(move |action, window, cx| {
+        let edited = weak_editor
+            .update(cx, |editor, cx| {
+                !editor.refuses_command(action, window, cx) && handler(editor, window, cx)
+            })
+            .unwrap_or(false);
+        if !edited {
             cx.propagate();
         }
     })
