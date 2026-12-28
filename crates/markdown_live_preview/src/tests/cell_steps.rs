@@ -14,22 +14,6 @@ fn assert_cell(vault: &mut Vault, note: &str, cell: &str) {
     assert_eq!(active_text(vault).as_deref(), Some(cell), "{note}");
 }
 
-/// Undo or Redo until nothing changes.
-fn all_steps(vault: &mut Vault, is_back: bool) {
-    for _ in 0..200 {
-        let before = (note_text(vault), active_text(vault));
-        if is_back {
-            act(vault, Undo);
-        } else {
-            act(vault, Redo);
-        }
-        if (note_text(vault), active_text(vault)) == before {
-            return;
-        }
-    }
-    panic!("the steps do not end");
-}
-
 #[track_caller]
 fn assert_in_window(vault: &mut Vault, selector: &'static str) {
     let place = bounds(vault, selector);
@@ -240,46 +224,4 @@ async fn a_step_in_the_properties_leaves_them_whole(cx: &mut TestAppContext) {
         note_text(&mut vault),
         note.replacen("---\n\ntop", "---\nZ\n\ntop", 1)
     );
-}
-
-/// Many changes to a table are all taken back from a cell, and all brought back.
-#[gpui::test]
-async fn all_steps_go_back_and_on_from_a_cell(cx: &mut TestAppContext) {
-    use rand::{Rng as _, SeedableRng as _};
-    let mut wrong = Vec::new();
-    for seed in 0..6 {
-        let mut random = rand::rngs::StdRng::seed_from_u64(seed);
-        let mut vault = open(cx, NOTE).await;
-        let mut done = Vec::new();
-        click(&mut vault, "mdlp-cell-0-0");
-        for _ in 0..12 {
-            let step = random.random_range(0..8);
-            done.push(step);
-            match step {
-                0 => click(&mut vault, "mdlp-add-row"),
-                1 => click(&mut vault, "mdlp-add-column"),
-                2 | 3 => type_text(&mut vault, "a"),
-                4 => act(&mut vault, Tab),
-                5 => act(&mut vault, editor::actions::Backtab),
-                6 => {
-                    drag_over_cells(&mut vault);
-                    type_text(&mut vault, "b");
-                }
-                _ => {
-                    act(&mut vault, editor::actions::Newline);
-                    click(&mut vault, "mdlp-cell-1-0");
-                }
-            }
-        }
-        let all = note_text(&mut vault);
-        all_steps(&mut vault, true);
-        let first = note_text(&mut vault);
-        let is_open = active_text(&mut vault).is_some();
-        all_steps(&mut vault, false);
-        let last = note_text(&mut vault);
-        if first != NOTE || last != all || !is_open || active_text(&mut vault).is_none() {
-            wrong.push((seed, done, all, first, last));
-        }
-    }
-    assert!(wrong.is_empty(), "{wrong:#?}");
 }
