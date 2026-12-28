@@ -115,7 +115,7 @@ pub(crate) fn saved_as(page: &Entity<Buffer>, old: Option<&dyn language::File>, 
             .and_then(|f| f.as_local())
             .filter(|f| f.disk_state().is_deleted())
         {
-            KeptVersions::moved([(Some(page.entity_id()), old.abs_path(cx), name)], cx);
+            KeptVersions::moved([(Some(page.entity_id()), old.abs_path(cx), name, None)], cx);
         } else {
             KeptVersions::observe(page, name, cx);
         }

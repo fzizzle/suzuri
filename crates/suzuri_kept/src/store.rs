@@ -25,7 +25,7 @@ use std::{
 };
 use uuid::Uuid;
 
-/// Has the path of the note, by which the list of names can be made again.
+/// The path when this folder was made. Later moves are in the names table.
 pub(crate) const OF_NOTE: &str = ".note";
 /// Stands before the name of a version that nobody was told of yet.
 const UNTOLD: &str = ".untold ";
@@ -181,6 +181,7 @@ pub struct Store {
     noted_folders: Arc<Mutex<HashSet<PathBuf>>>,
     /// One change of the folder at a time.
     pub(crate) changes: Arc<Mutex<()>>,
+    pub(crate) names: Arc<parking_lot::Mutex<crate::names::Names>>,
     pub(crate) naming: Arc<Mutex<()>>,
     notes: Arc<Mutex<HashMap<PathBuf, Arc<Mutex<LastSaved>>>>>,
     /// One change of what is asked at a time.
@@ -245,6 +246,7 @@ impl Store {
             run: Uuid::new_v4(),
             noted_folders: Default::default(),
             changes: Default::default(),
+            names: Default::default(),
             naming: Default::default(),
             notes: Default::default(),
             asking: Default::default(),
@@ -409,7 +411,7 @@ impl Store {
         let of_note = folder.join(OF_NOTE);
         if !home.displaced && !fs.is_file(&of_note).await {
             fs.create_private_dir(&folder).await?;
-            write_new(fs, &of_note, &home.record()?).await?;
+            write_new(fs, &of_note, home.name.as_os_str().as_encoded_bytes()).await?;
         }
         Ok(folder)
     }
@@ -586,7 +588,6 @@ impl Store {
         file: &str,
         page: &str,
     ) -> Result<Vec<Kept>> {
-        let _lock = self.naming(fs).await?;
         let homes = if text_in(fs, note).await.as_deref() == Some(file) {
             self.on_open(fs, note).await?
         } else {

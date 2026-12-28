@@ -26,12 +26,11 @@ pub use suzuri_note_text::{is_markdown, study_file_for, study_list_beside};
 pub use taking_apart::TakingApart;
 pub use unread::Unread;
 
-use anyhow::{Error, Result, bail};
+use anyhow::{Context as _, Error, Result, bail};
 use chrono::Local;
 use collections::{HashMap, HashSet};
 use fs::Fs;
 use futures::{FutureExt as _, future::Shared};
-use gpui::FutureExt as _;
 use gpui::{App, AppContext as _, Context, Entity, EntityId, EventEmitter, Global, Task};
 use names::Home;
 use std::{
@@ -58,14 +57,12 @@ pub struct KeptVersions {
     /// The notes for which what their pages were given last was written in another window.
     followed_from_here: HashSet<PathBuf>,
     _tidying: Task<()>,
-    /// A second rename must see every name from the first, even on a closed page.
-    moving: Shared<Task<()>>,
     pages: HashMap<u64, Page>,
-    recent: HashMap<PathBuf, (std::time::Instant, Vec<EntityId>, PathBuf, Page)>,
+    recent: HashMap<PathBuf, (std::time::Instant, Vec<EntityId>, PathBuf)>,
 }
 
 type Page = Shared<Task<Option<Home>>>;
-type Move = (Option<EntityId>, PathBuf, PathBuf);
+type Move = (Option<EntityId>, PathBuf, PathBuf, Option<u64>);
 
 struct GlobalKeptVersions(Entity<KeptVersions>);
 
@@ -113,7 +110,6 @@ impl KeptVersions {
             untold,
             followed_from_here: HashSet::default(),
             _tidying: Task::ready(()),
-            moving: Task::ready(()).shared(),
             pages: Default::default(),
             recent: Default::default(),
         });
@@ -259,13 +255,11 @@ impl KeptVersions {
         if let Some(this) = Self::global(cx).filter(|_| is_note(&name)) {
             this.update(cx, |this, cx| {
                 let (store, fs) = (this.store.clone(), this.fs.clone());
-                let moving = this.moving.clone();
+                let mut before = (*store).clone();
+                before.names = Arc::new(parking_lot::Mutex::new(store.names.lock().clone()));
                 let read = cx.background_spawn(async move {
-                    // The history that belongs to this name can still have another one.
-                    moving.await;
-                    let fs = fs.as_ref();
-                    let _lock = store.naming(fs).await.ok()?;
-                    store.on_open(fs, &name).await.ok()?.into_iter().next()
+                    let homes = before.on_open(fs.as_ref(), &name).await.ok()?;
+                    homes.into_iter().next()
                 });
                 let id = page.entity_id().as_u64();
                 if this.pages.insert(id, read.shared()).is_none() {
@@ -286,11 +280,11 @@ impl KeptVersions {
 
     pub fn comes_back(name: &Path, cx: &mut App) -> Option<Vec<EntityId>> {
         Self::global(cx)?.update(cx, |this, cx| {
-            let (until, pages, from, _) = this.recent.remove(name)?;
+            let (until, pages, from) = this.recent.remove(name)?;
             if cx.background_executor().now() >= until {
                 return None;
             }
-            this.follow([(pages.first().copied(), from, name.into())], cx);
+            this.follow([(pages.first().copied(), from, name.into(), None)], cx);
             Some(pages)
         })
     }
@@ -300,99 +294,42 @@ impl KeptVersions {
         self.recent.retain(|_, (until, ..)| *until > now);
         let mut batch = Vec::new();
         let mut leaving = HashMap::default();
-        for (page, old, new) in moves {
+        for (page, old, new, inode) in moves {
             if old == new || !is_note(&old) {
                 continue;
             }
-            let slot = page.and_then(|id| self.pages.get_mut(&id.as_u64()));
-            if let Some((_, pages, to, next)) = self.recent.get_mut(&old)
-                && *to == new
-            {
-                pages.extend(page);
-                if let Some(slot) = slot {
-                    *slot = next.clone();
-                }
-                continue;
-            }
-            let (send, read) = futures::channel::oneshot::channel();
-            let next = cx.background_spawn(async move { read.await.ok() }).shared();
-            let before = slot.map(|t| std::mem::replace(t, next.clone()));
+            let seen = page.and_then(|id| self.pages.get(&id.as_u64()).cloned());
             let until = now + REPLACED_WITHIN;
-            let report = (until, Vec::from_iter(page), new.clone(), next);
-            self.recent.insert(old.clone(), report);
+            let report = self
+                .recent
+                .entry(old.clone())
+                .or_insert((until, vec![], new.clone()));
+            if report.2 != new {
+                *report = (until, vec![], new.clone());
+            }
+            report.1.extend(page);
             leaving.insert(old.clone(), new.clone());
-            batch.push((before, old, new, send));
+            batch.push((old, new, inode, seen));
         }
         if batch.is_empty() {
             return;
         }
-        let linked = leaving.values().any(|to| leaving.contains_key(to));
-        if linked {
-            cx.emit(KeptEvent::Swapped(leaving.clone()));
-        } else {
-            batch.sort_by_key(|(before, ..)| before.is_none());
+        if leaving.values().any(|to| leaving.contains_key(to)) {
+            cx.emit(KeptEvent::Swapped(leaving));
         }
         let (store, fs) = (self.store.clone(), self.fs.clone());
-        let previous = self.moving.clone();
-        let moving = cx.spawn(async move |_, cx| {
-            previous.await;
-            let fs = fs.as_ref();
-            let mut sources = Vec::new();
-            for (before, old, new, send) in batch {
-                let seen = futures::future::OptionFuture::from(before).await.flatten();
-                sources.push((seen, old, new, send));
-            }
-            let moved = async {
-                let mut lock = Some(store.naming(fs).await?);
-                let homes = store.all_homes(fs).await?;
-                for (seen, old, new, send) in sources {
-                    // A chain or swap must finish before any of its names can be used again.
-                    let _turn = if linked {
-                        None
-                    } else {
-                        Some(match lock.take() {
-                            Some(first) => first,
-                            None => store.naming(fs).await?,
-                        })
-                    };
-                    let open = seen.is_some();
-                    let from = seen.unwrap_or_else(|| Store::at(&homes, &old).remove(0));
-                    if from.name != old {
-                        send.send(from).ok();
-                        continue;
-                    }
-                    let displace = !leaving.contains_key(&new);
-                    let to = Store::at(&homes, &new);
-                    if !open && !store.known(fs, &from).await && !store.known(fs, &to[0]).await {
-                        continue;
-                    }
-                    let target = store.with_homes(to);
-                    let result = target.bind(fs, Some(&from), &new, displace).await;
-                    if result.is_err() {
-                        cx.update(Self::unavailable);
-                    }
-                    let home = store.read_home(fs, from.folder.clone()).await;
-                    if home.name != new {
-                        send.send(from).ok();
-                        continue;
-                    }
-                    let folder = store.folder_of(&home);
-                    send.send(home).ok();
-                    cx.update(|cx| {
-                        for k in result.into_iter().flatten() {
-                            Self::tell(k, cx);
-                        }
-                        Self::emit(KeptEvent::Renamed { folder, note: new }, cx);
-                    });
+        let report = Arc::new((uuid::Uuid::new_v4(), batch));
+        store.names.lock().pending.push_back(report);
+        let written = cx.background_spawn(async move { store.flush_names(fs.as_ref()).await });
+        cx.spawn(async move |_, cx| match written.await {
+            Ok(events) => cx.update(|cx| {
+                for event in events {
+                    Self::emit(event, cx);
                 }
-                anyhow::Ok(())
-            }
-            .await;
-            if moved.is_err() {
-                cx.update(Self::unavailable);
-            }
-        });
-        self.moving = moving.shared();
+            }),
+            Err(_) => cx.update(Self::unavailable),
+        })
+        .detach();
     }
 
     pub fn for_save(
@@ -406,29 +343,32 @@ impl KeptVersions {
             self.recent.remove(&note);
         }
         let seen = self.pages.get(&page).cloned();
-        // The note that had this name before takes its history along first.
-        let moving = new.then(|| self.moving.clone());
-        let executor = cx.background_executor().clone();
         let (store, fs) = (self.store.clone(), self.fs.clone());
         cx.background_spawn(async move {
             let fs = fs.as_ref();
+            let seen = futures::future::OptionFuture::from(seen.filter(|_| !new))
+                .await
+                .flatten();
             let mut kept = Vec::new();
             let check = async {
-                let (seen, _lock) = async {
-                    let seen = futures::future::OptionFuture::from(seen.filter(|_| !new)).await;
-                    futures::future::OptionFuture::from(moving).await;
-                    anyhow::Ok((seen.flatten(), store.naming(fs).await?))
+                // Only another process can be moving names without telling us its plan.
+                let lock = store.folder.join(".naming");
+                let local = !store.names.lock().pending.is_empty();
+                if !local && fs.is_file(&lock).await && store.naming.try_lock().is_some() {
+                    fs.try_lock_file(&lock, fs::FileLockKind::Shared)
+                        .await?
+                        .context("Names busy")?;
                 }
-                .with_timeout(Duration::from_secs(1), &executor)
-                .await??;
-                if new || seen.as_ref().is_some_and(|home| home.name != note) {
-                    kept = store.bind(fs, seen.as_ref(), &note, true).await?;
+                let homes = store.homes(fs, &note).await?;
+                if new && !fs.is_file(&note).await && store.known(fs, &homes[0]).await {
+                    kept = store.fresh(fs, &note).await?;
+                    return store.homes(fs, &note).await;
                 }
-                anyhow::Ok((seen, store.homes(fs, &note).await?))
+                Ok(homes)
             }
             .await;
-            let Ok((seen, homes)) = check else {
-                return Ok(((*store).clone(), false, kept));
+            let Ok(homes) = check else {
+                return Ok((store.with_homes(Vec::new()), false, kept));
             };
             if seen.is_some_and(|home| home.folder != homes[0].folder) {
                 bail!("This name belongs to another note. Try again or Save As.");

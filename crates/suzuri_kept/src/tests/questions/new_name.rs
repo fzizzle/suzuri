@@ -317,19 +317,19 @@ fn faults_in(texts: &[String], file: Option<&str>, there: Vec<String>) -> Vec<St
 
 /// The page of each of these has another name now, and keeps it.
 async fn rename_all(names: &[(&Path, &Path)], fs: &FakeFs, store: &Store) {
-    let mut pages = Vec::new();
+    let mut moves = Vec::new();
     for (old, new) in names {
-        pages.push((store.home(fs, old).await.unwrap(), new));
+        let inode = fs.metadata(new).await.unwrap().unwrap().inode;
+        moves.push((old.to_path_buf(), new.to_path_buf(), Some(inode), None));
     }
-    for (home, new) in pages {
-        store.bind(fs, Some(&home), new, true).await.unwrap();
-    }
+    let batch = Arc::new((uuid::Uuid::new_v4(), moves));
+    store.names.lock().pending.push_back(batch);
+    store.flush_names(fs).await.unwrap();
 }
 
 /// Another note had the new name before, only the capitals change, or two notes swap their names.
 /// Wherever the program ends, nothing is gone from the disk at that moment, and after the next
-/// start each note has its own history. Between the two reports of a swap the second history
-/// is still there as that of an earlier note.
+/// start each note has its own history. Both sides of a swap must agree.
 #[gpui::test]
 async fn a_renaming_may_be_cut_off_anywhere(cx: &mut TestAppContext) {
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -411,6 +411,9 @@ async fn a_renaming_may_be_cut_off_anywhere(cx: &mut TestAppContext) {
                 fault(format!("the kiln: {found}"));
             }
             if let Some(other) = other {
+                if names == Names::Swapped {
+                    assert_eq!(is_known, open_at(&fs, NOTE).await == [other.asked.clone()]);
+                }
                 if open_at(&fs, NOTE).await == [other.asked.clone()] {
                     for found in other.faults(old, &fs).await {
                         fault(format!("the road: {found}"));
@@ -490,30 +493,30 @@ async fn the_last_words_stay_with_the_note(cx: &mut TestAppContext) {
         } else {
             fs.rename(a, dest, Default::default()).await.unwrap();
         }
-        store.bind(fs, Some(&first), dest, true).await.unwrap();
+        report(&store, fs, &first, dest).await.unwrap();
         save_at(dest, fs, &cx.executor(), &store, unique, BASE).await;
         let second = store.home(fs, dest).await.unwrap();
         match change {
             Returned | SecondWindow | SecondProgram => {
                 clean(fs, &again, |_| false).await.unwrap();
                 fs.insert_file(a, BASE.as_bytes().to_vec()).await;
-                store.bind(fs, Some(&second), a, true).await.unwrap();
+                report(&store, fs, &second, a).await.unwrap();
                 if matches!(change, SecondWindow) {
                     fs.rename(b, c, Default::default()).await.unwrap();
-                    store.bind(fs, Some(&second), c, true).await.unwrap();
+                    report(&store, fs, &second, c).await.unwrap();
                 } else if matches!(change, SecondProgram) {
-                    again.bind(fs, Some(&late), b, true).await.unwrap();
+                    report(&again, fs, &late, b).await.unwrap();
                 }
                 dest = a;
             }
             LaterName => {
                 fs.rename(b, c, Default::default()).await.unwrap();
-                store.bind(fs, Some(&second), c, true).await.unwrap();
-                again.bind(fs, Some(&late), b, true).await.unwrap();
+                report(&store, fs, &second, c).await.unwrap();
+                report(&again, fs, &late, b).await.unwrap();
                 dest = c;
             }
             SlowPage | Reused => {
-                store.bind(fs, None, a, true).await.unwrap();
+                store.fresh(fs, a).await.unwrap();
                 save(
                     fs,
                     &cx.executor(),
@@ -527,7 +530,7 @@ async fn the_last_words_stay_with_the_note(cx: &mut TestAppContext) {
                 if matches!(change, SlowPage) {
                     cx.executor()
                         .advance_clock(std::time::Duration::from_secs(5));
-                    again.bind(fs, Some(&late), b, true).await.unwrap();
+                    report(&again, fs, &late, b).await.unwrap();
                 }
                 assert_ne!(again.home(fs, a).await.unwrap().folder, first.folder);
             }
@@ -568,7 +571,7 @@ async fn a_late_program_cannot_give_a_stranger_a_question(cx: &mut TestAppContex
         fs.rename(from, to, Default::default()).await.unwrap();
         rename(fs, &one, from, to).await;
     }
-    two.bind(fs, Some(&stale), b, true).await.unwrap();
+    report(&two, fs, &stale, b).await.unwrap();
     let store = Store::new(STORE.into());
     assert!(store.versions(fs, b).await.unwrap().is_empty());
     let other = "Different note, nothing in common.\n";
@@ -587,7 +590,7 @@ async fn an_earlier_note_is_safe_even_before_a_new_file_is_written(cx: &mut Test
     let store = Store::new(STORE.into());
     store.remember(fs, a, OLD).await.unwrap();
     fs.remove_file(a, Default::default()).await.unwrap();
-    store.bind(fs, None, a, true).await.unwrap();
+    store.fresh(fs, a).await.unwrap();
     let store = Store::new(STORE.into());
     clean(fs, &store, |_| false).await.unwrap();
     let kept = store.versions(fs, a).await.unwrap();
@@ -739,7 +742,9 @@ async fn the_page_that_watches_only_one_file(cx: &mut TestAppContext) {
         });
         cx.run_until_parked();
         fs.rename(a, b, Default::default()).await.unwrap();
-        cx.update(|cx| KeptVersions::moved([(Some(one.entity_id()), a.into(), b.into())], cx));
+        cx.update(|cx| {
+            KeptVersions::moved([(Some(one.entity_id()), a.into(), b.into(), None)], cx)
+        });
         cx.run_until_parked();
         let first = one.entity_id().as_u64();
         let second = two.entity_id().as_u64();
@@ -754,7 +759,9 @@ async fn the_page_that_watches_only_one_file(cx: &mut TestAppContext) {
             assert_eq!(open_at(fs, NEW).await, [mine.asked]);
         } else {
             fs.rename(b, c, Default::default()).await.unwrap();
-            cx.update(|cx| KeptVersions::moved([(Some(one.entity_id()), b.into(), c.into())], cx));
+            cx.update(|cx| {
+                KeptVersions::moved([(Some(one.entity_id()), b.into(), c.into(), None)], cx)
+            });
             drop(
                 keeper
                     .update(cx, |v, cx| v.for_save(first, c.into(), false, cx))
@@ -763,7 +770,9 @@ async fn the_page_that_watches_only_one_file(cx: &mut TestAppContext) {
             );
             fs.insert_file(b, OLD.as_bytes().to_vec()).await;
             cx.executor().advance_clock(Duration::from_secs(5));
-            cx.update(|cx| KeptVersions::moved([(Some(two.entity_id()), a.into(), b.into())], cx));
+            cx.update(|cx| {
+                KeptVersions::moved([(Some(two.entity_id()), a.into(), b.into(), None)], cx)
+            });
             assert!(
                 keeper
                     .update(cx, |v, cx| v.for_save(second, b.into(), false, cx))
@@ -802,9 +811,23 @@ async fn the_old_file_may_still_be_there_after_a_restart(cx: &mut TestAppContext
             }
         }
         fs.insert_file(a, THEIRS.as_bytes().to_vec()).await;
-        let restart = Store::new(STORE.into());
+        let (page, keeper, restart) = cx.update(|cx| {
+            KeptVersions::init(STORE.into(), d.clone(), cx);
+            let page = cx.new(|_| ());
+            KeptVersions::observe(&page, a.into(), cx);
+            (
+                page,
+                KeptVersions::global(cx).unwrap(),
+                KeptVersions::store(cx).unwrap().0,
+            )
+        });
+        cx.run_until_parked();
         restart.opened(fs, a, THEIRS, THEIRS).await.unwrap();
-        let versions = restart.versions(fs, a).await.unwrap();
+        let id = page.entity_id().as_u64();
+        let check = keeper.update(cx, |v, cx| v.for_save(id, a.into(), false, cx));
+        let (history, ready, _) = check.await.unwrap();
+        assert!(ready);
+        let versions = history.versions(fs, a).await.unwrap();
         let found = versions.iter().find(|k| k.path == old.path).unwrap();
         assert_eq!(found.is_left, case == "moved", "{case}");
     }
@@ -822,6 +845,7 @@ async fn one_save_does_not_hold_a_second_notes_name(cx: &mut TestAppContext) {
         .await
         .unwrap();
     assert!(ready);
+    fs.create_dir(Path::new(STORE)).await.unwrap();
     assert!(
         fs.try_lock_file(
             Path::new(STORE).join(".naming").as_path(),
@@ -852,10 +876,9 @@ async fn a_page_can_open_during_the_first_write_of_its_record(cx: &mut TestAppCo
     assert_eq!(seen, store.home(fs, note).await.unwrap());
 }
 
-/// The disk just after the first rename. At restart each history can be found
-/// under its last recorded name, including notes still waiting for their turn.
+/// As soon as one note has its new name, a restart finds the entire batch.
 #[gpui::test]
-async fn a_folder_rename_interrupted_between_notes(cx: &mut TestAppContext) {
+async fn a_folder_rename_is_one_step(cx: &mut TestAppContext) {
     let fs = disk(cx, OLD).await;
     let (a, b) = (Path::new(NOTE), Path::new(NEW));
     let one = Thing::new("kiln", a, &fs, &cx.executor()).await;
@@ -881,7 +904,7 @@ async fn a_folder_rename_interrupted_between_notes(cx: &mut TestAppContext) {
             }
         });
         KeptVersions::moved(
-            [a, b, Path::new(ASIDE)].map(|old| (None, old.into(), new(old))),
+            [a, b, Path::new(ASIDE)].map(|old| (None, old.into(), new(old), Some(0))),
             cx,
         );
         watching
@@ -894,7 +917,7 @@ async fn a_folder_rename_interrupted_between_notes(cx: &mut TestAppContext) {
     let store = Store::new(STORE.into());
     clean(restart.as_ref(), &store, |_| false).await.unwrap();
     let again = store.all_untold(restart.as_ref()).await.unwrap();
-    for (name, thing) in [(new(a), &one), (b.to_owned(), &two)] {
+    for (name, thing) in [(new(a), &one), (new(b), &two)] {
         assert!(
             again
                 .iter()
@@ -921,7 +944,7 @@ async fn a_folder_rename_follows_the_previous_one(cx: &mut TestAppContext) {
         KeptVersions::init(STORE.into(), fs.clone(), cx);
         for (from, to) in [("/notes", "/middle"), ("/middle", "/last")] {
             KeptVersions::moved(
-                [a, b].map(|old| (None, under(from, old), under(to, old))),
+                [a, b].map(|old| (None, under(from, old), under(to, old), Some(0))),
                 cx,
             );
         }
@@ -946,59 +969,152 @@ async fn the_destination_moved_while_the_folder_was_being_renamed(cx: &mut TestA
     let batch = store.with_homes(store.homes(fs, b).await.unwrap());
     fs.rename(b, aside, Default::default()).await.unwrap();
     rename_all(&[(b, aside)], fs, &store).await;
-    batch.bind(fs, Some(&from), b, true).await.unwrap();
+    report(&batch, fs, &from, b).await.unwrap();
     assert_eq!(road.faults(aside, fs).await, Vec::<String>::new());
 }
 
-/// The notes of a renamed folder get their turn one after another. Meanwhile the student opens one
-/// of them, or writes a new one under a name that another is only now leaving.
+/// The writer has not even taken the file lock. A new page and a first save
+/// already know which history belongs to which note.
 #[gpui::test(iterations = 5)]
 async fn nobody_comes_between_while_a_folder_is_renamed(cx: &mut TestAppContext) {
-    for is_new_note in [false, true] {
+    for (open, reuse) in [(true, false), (false, true), (true, true)] {
         let fs = disk(cx, OLD).await;
-        let store = Store::new(STORE.into());
         let (old, new) = (Path::new(NEW), Path::new("/books/other name.md"));
-        let mut names = Vec::new();
-        for n in 0..20 {
-            names.push(PathBuf::from(format!("/notes/{n}.md")));
-            fs.insert_file(&names[n], OLD.as_bytes().to_vec()).await;
-            store.remember(fs.as_ref(), &names[n], OLD).await.unwrap();
-        }
-        let last = Thing::new("road", old, &fs, &cx.executor()).await;
-        names.push(old.into());
+        let road = Thing::new("road", old, &fs, &cx.executor()).await;
+        let beam = "# Beam\n\nThe beam bends.\n";
         fs.rename(Path::new("/notes"), Path::new("/books"), Default::default())
             .await
             .unwrap();
-        let (send, begun) = futures::channel::oneshot::channel();
-        let (page, keeper, _watch) = cx.update(|cx| {
+        fs.create_dir(Path::new("/notes")).await.unwrap();
+        if open && reuse {
+            fs.insert_file(old, beam.as_bytes().to_vec()).await;
+        }
+        let (keeper, store, page) = cx.update(|cx| {
             KeptVersions::init(STORE.into(), fs.clone(), cx);
-            let keeper = KeptVersions::global(cx).unwrap();
-            let mut once = Some(send);
-            let watch = cx.subscribe(&keeper, move |_, event, _| {
-                if matches!(event, KeptEvent::Renamed { .. })
-                    && let Some(once) = once.take()
-                {
-                    once.send(()).unwrap();
-                }
-            });
-            let to = |old: &PathBuf| Path::new("/books").join(old.file_name().unwrap());
-            KeptVersions::moved(names.iter().map(|old| (None, old.clone(), to(old))), cx);
-            (cx.new(|_| ()), keeper, watch)
+            (
+                KeptVersions::global(cx).unwrap(),
+                KeptVersions::store(cx).unwrap().0,
+                cx.new(|_| ()),
+            )
         });
-        begun.await.unwrap();
-        let name = if is_new_note { old } else { new };
-        if !is_new_note {
-            cx.update(|cx| KeptVersions::observe(&page, new.into(), cx));
+        let lock = store.naming(fs.as_ref()).await.unwrap();
+        let inode = fs.metadata(new).await.unwrap().unwrap().inode;
+        cx.update(|cx| KeptVersions::moved([(None, old.into(), new.into(), Some(inode))], cx));
+        if !open {
+            let (history, ready, _) = keeper
+                .update(cx, |v, cx| v.for_save(0, new.into(), false, cx))
+                .await
+                .unwrap();
+            assert!(ready);
+            save_at(new, &fs, &cx.executor(), &history, &road.text, &road.text).await;
+            assert_ne!(inode, fs.metadata(new).await.unwrap().unwrap().inode);
+        }
+        let name = if reuse { old } else { new };
+        if open {
+            cx.update(|cx| KeptVersions::observe(&page, name.into(), cx));
+            let text = if reuse { beam } else { &road.text };
+            let task = cx.background_spawn({
+                let (store, fs, text) = (store.clone(), fs.clone(), text.to_owned());
+                async move { store.opened(fs.as_ref(), name, &text, &text).await }
+            });
+            cx.run_until_parked();
+            let told = task
+                .now_or_never()
+                .expect("opening waited for the rename")
+                .unwrap();
+            assert_eq!(told.is_empty(), reuse);
         }
         let id = page.entity_id().as_u64();
         for _ in 0..2 {
-            let check = keeper.update(cx, |v, cx| v.for_save(id, name.into(), is_new_note, cx));
-            let (_, has_history, _) = check.await.unwrap();
-            assert!(has_history, "new {is_new_note}");
+            let check = keeper.update(cx, |v, cx| v.for_save(id, name.into(), !open, cx));
             cx.run_until_parked();
+            let (history, ready, _) = check
+                .now_or_never()
+                .expect("saving waited for the rename")
+                .unwrap();
+            assert!(ready);
+            if !open && !fs.is_file(old).await {
+                let saved = save(
+                    fs.as_ref(),
+                    &cx.executor(),
+                    &history,
+                    old,
+                    new_text(beam, None),
+                )
+                .await;
+                saved.mtime.unwrap();
+                assert!(saved.recorded);
+            }
         }
-        let faults = last.faults(new, &fs).await;
-        assert_eq!(faults, Vec::<String>::new(), "new {is_new_note}");
+        drop(lock);
+        cx.run_until_parked();
+        assert_eq!(fs.load(new).await.unwrap(), road.text);
+        assert!(road.faults(new, &fs).await.is_empty());
+        if reuse {
+            assert_eq!(fs.load(old).await.unwrap(), beam);
+            assert!(
+                store
+                    .versions(fs.as_ref(), new)
+                    .await
+                    .unwrap()
+                    .iter()
+                    .all(|v| text_of(&fs, &v.path) != beam)
+            );
+        }
+    }
+}
+
+#[gpui::test]
+async fn one_report_twice_or_a_second_move(cx: &mut TestAppContext) {
+    let (a, b) = (Path::new(NOTE), Path::new(NEW));
+    for again in [false, true] {
+        for delay in [10, 5000] {
+            for reuse in [false, true] {
+                let fs = disk(cx, OLD).await;
+                let road = Thing::new("road", a, &fs, &cx.executor()).await;
+                let keepers = cx.update(|cx| {
+                    [(); 2].map(|_| {
+                        KeptVersions::init(STORE.into(), fs.clone(), cx);
+                        KeptVersions::global(cx).unwrap()
+                    })
+                });
+                fs.rename(a, b, Default::default()).await.unwrap();
+                let inode = fs.metadata(b).await.unwrap().unwrap().inode;
+                let report = |cx: &mut TestAppContext, i: usize, inode| {
+                    keepers[i].update(cx, |v, cx| {
+                        v.follow([(None, a.into(), b.into(), Some(inode))], cx)
+                    });
+                    cx.run_until_parked();
+                };
+                report(cx, 0, inode);
+                let beam = if reuse {
+                    Some(Thing::new("beam", a, &fs, &cx.executor()).await)
+                } else {
+                    None
+                };
+                cx.executor().advance_clock(Duration::from_millis(delay));
+                report(cx, usize::from(again), inode);
+                assert!(
+                    road.faults(b, &fs).await.is_empty(),
+                    "{again} {delay} {reuse}"
+                );
+                if let Some(beam) = beam {
+                    assert!(beam.faults(a, &fs).await.is_empty());
+                    fs.rename(
+                        a,
+                        b,
+                        fs::RenameOptions {
+                            overwrite: true,
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
+                    report(cx, 0, fs.metadata(b).await.unwrap().unwrap().inode);
+                    assert!(beam.faults(b, &fs).await.is_empty());
+                }
+            }
+        }
     }
 }
 
@@ -1019,7 +1135,283 @@ async fn a_folder_is_renamed_right_after_a_note_was_opened(cx: &mut TestAppConte
         .await
         .unwrap();
     let id = page.entity_id();
-    cx.update(|cx| KeptVersions::moved([(Some(id), old.into(), new.into())], cx));
+    cx.update(|cx| KeptVersions::moved([(Some(id), old.into(), new.into(), None)], cx));
     cx.run_until_parked();
     assert_eq!(road.faults(new, &fs).await, Vec::<String>::new());
+}
+
+/// Both windows of the same note can hear the same report. Also try no window at all.
+#[gpui::test]
+async fn the_history_follows_the_file(cx: &mut TestAppContext) {
+    let (a, b, c, cap) = (
+        Path::new(NOTE),
+        Path::new(NEW),
+        Path::new(ASIDE),
+        Path::new(CAPITALS),
+    );
+    for how in [
+        "twice",
+        "back",
+        "roundtrip",
+        "swap",
+        "chain",
+        "early",
+        "sync",
+        "capitals",
+    ] {
+        for windows in 0..=2 {
+            let fs = disk(cx, OLD).await;
+            let one = Thing::new("kiln", a, &fs, &cx.executor()).await;
+            let linked = matches!(how, "swap" | "chain");
+            let two = if linked {
+                Some(Thing::new("road", b, &fs, &cx.executor()).await)
+            } else {
+                None
+            };
+            let (pages, keeper) = cx.update(|cx| {
+                KeptVersions::init(STORE.into(), fs.clone(), cx);
+                let pages = (0..windows)
+                    .map(|_| {
+                        let p = cx.new(|_| ());
+                        KeptVersions::observe(&p, a.into(), cx);
+                        p
+                    })
+                    .collect::<Vec<_>>();
+                (pages, KeptVersions::global(cx).unwrap())
+            });
+            cx.run_until_parked();
+            if how == "sync" {
+                fs.remove_file(a, Default::default()).await.unwrap();
+                fs.insert_file(a, one.text.as_bytes().to_vec()).await;
+            }
+            if how == "capitals" {
+                fs.set_case_sensitive(false);
+            }
+            let to = if how == "capitals" { cap } else { b };
+            let inode = fs.metadata(a).await.unwrap().unwrap().inode;
+            if linked {
+                fs.rename(b, c, Default::default()).await.unwrap();
+            }
+            fs.rename(a, to, Default::default()).await.unwrap();
+            let other = if how == "swap" { a } else { c };
+            if how == "swap" {
+                fs.rename(c, a, Default::default()).await.unwrap();
+            }
+            if how == "early" {
+                let fresh = Store::new(STORE.into());
+                fresh
+                    .opened(fs.as_ref(), b, &one.text, &one.text)
+                    .await
+                    .unwrap();
+            }
+            let mut reports = vec![(None, a.to_path_buf(), to.to_path_buf(), Some(inode))];
+            if linked {
+                reports.push((
+                    None,
+                    b.to_path_buf(),
+                    other.to_path_buf(),
+                    Some(fs.metadata(other).await.unwrap().unwrap().inode),
+                ));
+            }
+            let again = matches!(how, "twice" | "back" | "roundtrip");
+            let end = match how {
+                "twice" => c,
+                "back" | "roundtrip" => a,
+                _ => to,
+            };
+            cx.update(|cx| {
+                for n in 0..windows.max(1) {
+                    reports[0].0 = pages.get(n).map(|p| p.entity_id());
+                    KeptVersions::moved(reports.clone(), cx);
+                }
+            });
+            if again {
+                fs.rename(b, end, Default::default()).await.unwrap();
+                cx.update(|cx| {
+                    KeptVersions::moved(
+                        [(
+                            pages.first().map(|p| p.entity_id()),
+                            b.into(),
+                            end.into(),
+                            Some(inode),
+                        )],
+                        cx,
+                    )
+                });
+            }
+            cx.run_until_parked();
+            let end = if how == "roundtrip" {
+                fs.rename(a, c, Default::default()).await.unwrap();
+                cx.update(|cx| {
+                    KeptVersions::moved(
+                        [(
+                            pages.first().map(|p| p.entity_id()),
+                            a.into(),
+                            c.into(),
+                            Some(inode),
+                        )],
+                        cx,
+                    )
+                });
+                cx.run_until_parked();
+                c
+            } else {
+                end
+            };
+            let errors = one.faults(end, &fs).await;
+            assert!(errors.is_empty(), "{how} {windows}: {errors:?}");
+            if let Some(two) = two {
+                assert!(two.faults(other, &fs).await.is_empty(), "{how} {windows}");
+            }
+            for p in pages {
+                let check = keeper.update(cx, |v, cx| {
+                    v.for_save(p.entity_id().as_u64(), end.into(), false, cx)
+                });
+                assert!(check.await.unwrap().1, "{how} {windows}");
+            }
+        }
+    }
+}
+
+#[gpui::test]
+async fn both_copies_of_the_names(cx: &mut TestAppContext) {
+    let (a, b, c) = (Path::new(NOTE), Path::new(NEW), Path::new(ASIDE));
+    let last = Path::new("/kept/.names0");
+    let previous = Path::new("/kept/.names1");
+    for how in [
+        "whole", "short", "byte", "older", "both", "newer", "preview",
+    ] {
+        let fs = disk(cx, OLD).await;
+        let one = Thing::new("kiln", a, &fs, &cx.executor()).await;
+        let store = Store::new(STORE.into());
+        let first = store.home(fs.as_ref(), a).await.unwrap();
+        for (old, new) in [(a, b), (b, c)] {
+            fs.rename(old, new, Default::default()).await.unwrap();
+            rename(&fs, &store, old, new).await;
+        }
+        let mut bytes = fs.load_bytes(last).await.unwrap();
+        match how {
+            "short" => bytes.truncate(bytes.len() / 2),
+            "byte" => bytes[3] ^= 1,
+            "older" => bytes = fs.load_bytes(previous).await.unwrap(),
+            "both" => {
+                bytes.clear();
+                fs.write(previous, b"torn").await.unwrap();
+            }
+            "newer" => bytes[0] = b'2',
+            _ => {}
+        }
+        fs.write(last, &bytes).await.unwrap();
+        let restart = Store::new(STORE.into());
+        match how {
+            "both" => {
+                fs.insert_file(a, THEIRS.as_bytes().to_vec()).await;
+                assert!(open_at(&fs, NOTE).await.is_empty());
+                let kept = restart.versions(fs.as_ref(), a).await.unwrap();
+                assert!(!kept.is_empty() && kept.iter().all(|k| k.is_left));
+                let untold = restart.all_untold(fs.as_ref()).await.unwrap();
+                assert!(
+                    untold
+                        .iter()
+                        .any(|k| k.is_left && text_of(&fs, &k.path) == one.untold)
+                );
+            }
+            "newer" => {
+                assert!(report(&restart, fs.as_ref(), &first, b).await.is_err());
+                assert_eq!(fs.load_bytes(last).await.unwrap(), bytes);
+            }
+            "preview" => {
+                // Preview c uses the original path, then moves that folder and its marks.
+                let folder = store.folder_of(&first);
+                assert_eq!(
+                    PathBuf::from(fs.load(&folder.join(".note")).await.unwrap()),
+                    a
+                );
+                let plain = Store::new(STORE.into());
+                let dest = plain.home(fs.as_ref(), b).await.unwrap();
+                fs.write(&folder.join("preview.md"), b"Earlier words.")
+                    .await
+                    .unwrap();
+                fs.rename(&folder, &store.folder_of(&dest), Default::default())
+                    .await
+                    .unwrap();
+                fs.write(&store.folder_of(&dest).join(".note"), NEW.as_bytes())
+                    .await
+                    .unwrap();
+                for label in ["file", "asked", "own", "questions", "unread"] {
+                    let old = store.seen_path(&first, label);
+                    if fs.is_file(&old).await {
+                        fs.rename(&old, &store.seen_path(&dest, label), Default::default())
+                            .await
+                            .unwrap();
+                    }
+                }
+                assert_eq!(open_at(&fs, NEW).await, [one.asked]);
+                assert!(
+                    restart
+                        .versions(fs.as_ref(), b)
+                        .await
+                        .unwrap()
+                        .iter()
+                        .any(|k| text_of(&fs, &k.path) == "Earlier words.")
+                );
+                assert_eq!(
+                    restart.home(fs.as_ref(), a).await.unwrap().folder,
+                    first.folder
+                );
+            }
+            _ => assert_eq!(
+                open_at(&fs, if how == "whole" { ASIDE } else { NEW }).await,
+                [one.asked],
+                "{how}"
+            ),
+        }
+    }
+}
+
+#[gpui::test]
+async fn a_full_store_leaves_the_batch_for_the_next_rename(cx: &mut TestAppContext) {
+    use std::{cell::Cell, rc::Rc};
+    let (a, b, c) = (Path::new(NOTE), Path::new(NEW), Path::new(ASIDE));
+    let fs = disk(cx, OLD).await;
+    let road = Thing::new("road", a, &fs, &cx.executor()).await;
+    let warnings = Rc::new(Cell::new(0));
+    let (keeper, _watch) = cx.update(|cx| {
+        KeptVersions::init(STORE.into(), fs.clone(), cx);
+        let keeper = KeptVersions::global(cx).unwrap();
+        let count = warnings.clone();
+        let watch = cx.subscribe(&keeper, move |_, event, _| {
+            if matches!(event, KeptEvent::Unavailable) {
+                count.set(count.get() + 1);
+            }
+        });
+        (keeper, watch)
+    });
+    fs.rename(a, b, Default::default()).await.unwrap();
+    fs.set_full(true);
+    cx.update(|cx| KeptVersions::moved([(None, a.into(), b.into(), Some(0))], cx));
+    cx.run_until_parked();
+    fs.set_full(false);
+    assert_eq!(warnings.get(), 1);
+    let (store, _, _) = keeper
+        .update(cx, |v, cx| v.for_save(1, b.into(), false, cx))
+        .await
+        .unwrap();
+    let typed = format!("{}More.", road.text);
+    let saved = save(
+        fs.as_ref(),
+        &cx.executor(),
+        &store,
+        b,
+        new_text(&typed, Some(&road.text)),
+    )
+    .await;
+    saved.mtime.unwrap();
+    assert_eq!(fs.load(b).await.unwrap(), typed);
+    fs.rename(b, c, Default::default()).await.unwrap();
+    cx.update(|cx| KeptVersions::moved([(None, b.into(), c.into(), Some(0))], cx));
+    cx.run_until_parked();
+    assert_eq!(warnings.get(), 1);
+    assert_eq!(open_at(&fs, ASIDE).await, [road.asked]);
+    assert_eq!(fs.load(c).await.unwrap(), typed);
 }

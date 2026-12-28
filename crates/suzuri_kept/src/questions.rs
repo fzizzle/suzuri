@@ -319,11 +319,12 @@ impl Store {
     /// may be written only when this has succeeded. Resolves to what [`Self::did_not_ask`] takes
     /// back.
     pub async fn ask(&self, fs: &dyn Fs, asking: Asking<'_>) -> Result<Asked> {
-        let _lock = self.naming(fs).await?;
         let Asking { note, .. } = asking;
-        let home = self.home(fs, note).await?;
+        let store = self.with_homes(self.homes(fs, note).await?);
+        let _lock = self.naming(fs).await?;
+        let home = store.home(fs, note).await?;
         let theirs = asking.theirs.as_bytes();
-        let kept = self.keep_other_version(fs, note, theirs, None).await?;
+        let kept = store.keep_other_version(fs, note, theirs, None).await?;
         let _reading = kept.while_reading(fs).await?;
         let name = name_of(&kept);
         let asked = asking.apart.contested.iter().map(|contested| Question {
@@ -437,7 +438,7 @@ impl Store {
     pub async fn ask_again(&self, fs: &dyn Fs, page: &str, question: &Question) -> Result<()> {
         let _lock = self.naming(fs).await?;
         let mut question = question.clone();
-        let home = self.read_home(fs, question.home.folder.clone()).await;
+        let home = self.read_home(fs, question.home.folder.clone()).await?;
         anyhow::ensure!(!home.displaced, "The note has changed names.");
         let note = &home.name;
         let versions = self.versions(fs, note).await?;
