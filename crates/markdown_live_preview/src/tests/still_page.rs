@@ -449,37 +449,61 @@ async fn test_a_repaired_equation_drops_the_error(cx: &mut TestAppContext) {
     assert!(!draws(&mut cx, "mdlp-math-error"));
 }
 
+/// Types key by key, so that the editor closes brackets as it does for a student, and finds no
+/// message on the way.
+fn type_without_a_message(cx: &mut EditorTestContext, note: &str, typed: &str) {
+    cx.set_state(note);
+    cx.executor().run_until_parked();
+    for key in typed.chars() {
+        cx.simulate_input(&key.to_string());
+        cx.executor().run_until_parked();
+        let text = cx.buffer_text();
+        assert!(!draws(cx, "mdlp-math-error"), "{text}");
+    }
+}
+
 #[gpui::test]
 async fn test_a_formula_being_typed_is_not_called_wrong(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;
-    // What is typed, one piece after the other, at the end of a formula and before its braces.
-    for (note, pieces) in [
-        (
-            "above\n\n$$\na = bˇ\n$$\n\nbelow",
-            &[" + \\", "frac", "{x}", "{", "y} + z^", "{2"][..],
-        ),
-        (
-            "above\n\n$$\na = \\sqrt{bˇ}\n$$\n\nbelow",
-            &[" + \\frac", "{c}"],
-        ),
+    let own_line = "above\n\n$$\na = bˇ\n$$\n\nbelow";
+    let aligned = "above\n\n$$\n\\begin{aligned}\na &= bˇ\n\\end{aligned}\n$$\n\nbelow";
+    let one_line = "above\n\n$$a = bˇ$$\n\nbelow";
+    for typed in [
+        r" + \frac{x}{a}",
+        r" + e^{-\frac{x}{a}}",
+        r" + (\frac{x}{a})",
+        r" + \left( \frac{x}{a} \right)",
+        r" + \left[ x \right]",
+        r" + \sqrt[3]{x}",
+    ] {
+        for note in [own_line, aligned, one_line] {
+            type_without_a_message(&mut cx, note, typed);
+        }
+    }
+
+    // Nor where it stops half way, until the caret leaves.
+    for typed in [r" + z^", r" + \sqrt[3", r" + \left( x"] {
+        type_without_a_message(&mut cx, own_line, typed);
+        assert!(formula_failed(&mut cx), "{typed}");
+        move_to(&mut cx, 3, 0);
+        assert!(draws(&mut cx, "mdlp-math-error"), "{typed}");
+        move_to(&mut cx, 0, 0);
+        assert!(draws(&mut cx, "mdlp-math-wrong"), "{typed}");
+    }
+
+    // A mistake is told at once: with more of the formula behind the caret, and before
+    // closing signs.
+    for (note, typed) in [
+        ("above\n\n$$\na = ˇ + c\n$$\n\nbelow", r"\left("),
+        ("above\n\n$$\na = (ˇ)\n$$\n\nbelow", "x^2^3"),
+        (aligned, "^2^3"),
+        (aligned, " + }"),
     ] {
         cx.set_state(note);
         cx.executor().run_until_parked();
-        for typed in pieces {
-            type_text(&mut cx, typed);
-            let text = cx.buffer_text();
-            assert!(!draws(&mut cx, "mdlp-math-error"), "{text}");
-        }
-        assert!(formula_failed(&mut cx));
-        move_to(&mut cx, 3, 0);
-        assert!(draws(&mut cx, "mdlp-math-error"), "the caret has left");
+        type_text(&mut cx, typed);
+        assert!(draws(&mut cx, "mdlp-math-error"), "{note} {typed}");
     }
-
-    // With more of the formula behind the caret, it is told at once.
-    cx.set_state("above\n\n$$\na = ˇ + c\n$$\n\nbelow");
-    cx.executor().run_until_parked();
-    type_text(&mut cx, "\\left(");
-    assert!(draws(&mut cx, "mdlp-math-error"));
 }
 
 #[gpui::test]

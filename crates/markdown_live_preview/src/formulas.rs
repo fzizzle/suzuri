@@ -576,6 +576,7 @@ pub(super) fn math_source_fallback(
     match entry {
         Some(MathEntry::Failed { message }) => text
             .id(id)
+            .debug_selector(|| "mdlp-math-wrong".into())
             .text_decoration_1()
             .text_decoration_wavy()
             .text_decoration_color(cx.theme().status().error)

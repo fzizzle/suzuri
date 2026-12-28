@@ -367,7 +367,7 @@ fn formula_in_rows(
 }
 
 /// Whether the formula fails only because there is more to come, and the caret is where that
-/// would be typed: behind it the formula has nothing but closing braces.
+/// would be typed.
 pub(crate) fn is_being_typed(
     entry: &MathEntry,
     editor: &WeakEntity<Editor>,
@@ -393,19 +393,28 @@ pub(crate) fn is_being_typed(
     else {
         return false;
     };
-    // What the parser says when the input ran out or an argument is missing. A brace that the
-    // editor typed ahead stands where the argument is still to come.
+    // A lone backslash is a command about to be typed, whatever stands behind it.
+    let backslashes = snapshot.reversed_chars_at(caret).take_while(|&c| c == '\\');
+    // Behind the caret may stand what the editor typed ahead, and the end of an environment with
+    // all that follows it.
+    let signs = behind
+        .split_once("\\end{")
+        .map_or(behind, |(signs, _)| signs);
+    // What the parser says when the input ran out or an argument is missing.
     let ran_out = [
         "end of input",
         "got 'EOF'",
+        r"got '\end'",
         "size: 'EOF'",
         "Expected group",
         "Expected delimiter",
     ];
-    (ran_out.iter().any(|said| message.contains(said))
-        || message.ends_with("sequence: \\")
-        || message.contains("Extra }") && behind.contains('}'))
-        && behind.chars().all(|c| c == '}' || c.is_whitespace())
+    backslashes.count() % 2 == 1
+        || signs
+            .chars()
+            .all(|c| c.is_whitespace() || "})]".contains(c))
+            && (ran_out.iter().any(|said| message.contains(said))
+                || message.contains("Extra }") && signs.contains('}'))
 }
 
 /// What stays under the source of a display formula that is not typeset yet,
