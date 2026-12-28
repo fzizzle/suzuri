@@ -484,6 +484,7 @@ pub(super) fn delete_adjacent_to_block(
                 let mut ranges = addon
                     .applied_blocks
                     .iter()
+                    .filter(|block| !block.below)
                     .map(|block| {
                         block.range.start.to_offset(&snapshot).0
                             ..block.range.end.to_offset(&snapshot).0

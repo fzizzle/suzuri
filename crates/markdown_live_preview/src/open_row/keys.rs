@@ -534,18 +534,8 @@ pub(crate) fn after_closers(
 ) -> MultiBufferOffset {
     let mut at = cursor;
     while at < end {
-        let sign = if snapshot.contains_str_at(at, WRITTEN_RIGHT) {
-            WRITTEN_RIGHT
-        } else {
-            "}"
-        };
-        if snapshot.contains_str_at(at, sign)
-            && open(editor).is_some_and(|formula| {
-                formula.written.iter().any(|pair| {
-                    pair.closer.start.to_offset(snapshot) == at
-                        && pair.closer.end.to_offset(snapshot) == at + sign.len()
-                })
-            })
+        if let Some((_, sign)) =
+            open(editor).and_then(|formula| formula.written_pair(at.0, snapshot))
         {
             at += sign.len();
         } else if matches!(snapshot.chars_at(at).next(), Some('}' | ')' | ']'))
@@ -739,15 +729,19 @@ fn delete_back(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor
     if head == 0 {
         return true;
     }
+    let at = formula.offset_in_note(formula.open, head, &snapshot);
     if row.text[..head].ends_with('{')
         && row.text[head..].starts_with('}')
         && !is_escaped(&row.text, head - 1)
     {
-        let at = formula.offset_in_note(formula.open, head, &snapshot);
         delete_range(editor, at - 1..at + 1, window, cx);
-        return true;
+    } else if row.text[..head].ends_with(r"\left(")
+        && formula.written_pair(at, &snapshot) == Some((at - r"\left(".len(), WRITTEN_RIGHT))
+    {
+        delete_range(editor, at - 1..at + WRITTEN_RIGHT.len(), window, cx);
+    } else {
+        editor.backspace(&Backspace, window, cx);
     }
-    editor.backspace(&Backspace, window, cx);
     true
 }
 
@@ -841,7 +835,7 @@ fn interval_end(
     if depth != 0 || commas != 1 || bounds.trim_end().ends_with(',') {
         return None;
     }
-    crate::before_edit::in_formula(at, end, snapshot).then_some(at.0..at.0 + take)
+    crate::before_edit::in_formula(at, end, snapshot, Some(typed)).then_some(at.0..at.0 + take)
 }
 
 /// See [`editor::Addon::typed_text`]. A few keys do in a formula what one means by them there. Any
@@ -969,6 +963,24 @@ fn write_pairs(
 }
 
 impl OpenFormula {
+    /// Where the pair opens and what the row supplied at `at`, if it still stands there.
+    fn written_pair(
+        &self,
+        at: usize,
+        snapshot: &MultiBufferSnapshot,
+    ) -> Option<(usize, &'static str)> {
+        let sign = ["}", WRITTEN_RIGHT]
+            .into_iter()
+            .find(|sign| snapshot.contains_str_at(MultiBufferOffset(at), sign))?;
+        self.written
+            .iter()
+            .find(|pair| {
+                pair.closer.start.to_offset(snapshot).0 == at
+                    && pair.closer.end.to_offset(snapshot).0 == at + sign.len()
+            })
+            .map(|pair| (pair.opener.to_offset(snapshot).0, sign))
+    }
+
     /// How much at the cursor, which is at `at` in the note, is a closing sign that gives way to
     /// `typed`, the closing sign somebody types themselves. It does if it closes what is open before
     /// the cursor, and the typed one beside it would be one too many: the row wrote it for that very
@@ -1004,13 +1016,8 @@ impl OpenFormula {
         };
         let opener = self.offset_in_note(self.open, unclosed(before, open, close).pop()?, snapshot);
         // What the row wrote gives way to any sign, as in `(0, 1]`.
-        let is_written_for_it = after.starts_with(written)
-            && self.written.iter().any(|pair| {
-                pair.opener.to_offset(snapshot).0 == opener
-                    && pair.closer.start.to_offset(snapshot).0 == at
-                    && pair.closer.end.to_offset(snapshot).0 == at + written.len()
-            });
-        if is_written_for_it {
+        if after.starts_with(written) && self.written_pair(at, snapshot) == Some((opener, written))
+        {
             return Some(written.len());
         }
         // Another's gives way only to the very same sign. One such as `\}` or `\rangle` is not known

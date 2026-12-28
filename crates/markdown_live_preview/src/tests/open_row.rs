@@ -2254,8 +2254,9 @@ async fn what_is_typed_in_full_stands_as_typed_and_the_help_still_helps(cx: &mut
             r"\right\}",
             r"\left\langle x \right\}\right\rangle",
         ),
-        // Only the bracket behind `\left` is deleted and typed again.
+        // Backspace takes away only a closer the row supplied.
         ("", r"\left(⌫(x\right)", r"\left(x\right)"),
+        (r"\left(ˇ\right)", "⌫", r"\left\right)"),
         // A closing sign is deleted and typed again.
         (r"\frac{x^{2}ˇ}{3}", "⌫}", r"\frac{x^{2}}{3}"),
         // A dead key behind what the row has just edited replaces its own mark.
@@ -2362,6 +2363,63 @@ async fn brackets_typed_in_full_stand_once_in_every_view(cx: &mut TestAppContext
                 faults.push(format!("{view} {keys}: {written:?} at {at}"));
             }
         }
+
+        cx.update_multibuffer(|buffer, cx| {
+            buffer.set_group_interval(Duration::from_secs(60), cx);
+        });
+        for (keys, formula) in [
+            ("f((⌫x)", "f(x)"),
+            ("a + [⌫b", "a + b"),
+            (r"\left(⌫[x]", r"\left[x]"),
+            ("[0, 1)⌫]", "[0, 1]"),
+            ("]0, 1[⌫]", "]0, 1]"),
+            ("0 < x < L", "0 < x < L"),
+            (r"For $x \in [0, 1)$", r"For $x \in [0, 1)$"),
+            (r"For $x \in ]0, 1[$", r"For $x \in ]0, 1[$"),
+        ] {
+            for pause in [false, true] {
+                let expected = if keys.contains('$') {
+                    cx.set_state("ˇ");
+                    format!("{formula}ˇ")
+                } else {
+                    open_at("top\n\n$$\nqˇ\n$$\n\nbelow\n", &mut cx);
+                    act(Backspace, &mut cx);
+                    assert_eq!(now(&mut cx).is_some(), row, "{view} before {keys}");
+                    format!("top\n\n$$\n{formula}ˇ\n$$\n\nbelow\n")
+                };
+                cx.update_editor(|editor, _, cx| editor.finalize_last_transaction(cx));
+                let mut undo = vec![text(&mut cx)];
+                let halfway = keys.chars().count() / 2;
+                let mut keys = keys.chars();
+                if pause {
+                    let first = keys.by_ref().take(halfway).collect::<String>();
+                    type_keys(&first, &mut cx);
+                    cx.update_editor(|editor, _, cx| editor.finalize_last_transaction(cx));
+                    undo.push(text(&mut cx));
+                }
+                type_keys(keys.as_str(), &mut cx);
+                let mut written = text(&mut cx);
+                written.insert(head(&mut cx), 'ˇ');
+                if written != expected {
+                    faults.push(format!("{view} {formula}, pause {pause}: {written:?}"));
+                }
+                for before in undo.into_iter().rev() {
+                    act(Undo, &mut cx);
+                    let after = text(&mut cx);
+                    if after != before {
+                        faults.push(format!(
+                            "{view} {formula}, pause {pause}, undo: {after:?}, wanted {before:?}"
+                        ));
+                        break;
+                    }
+                }
+            }
+        }
+        cx.set_state("«x + yˇ»");
+        type_keys("<", &mut cx);
+        if text(&mut cx) != "<x + y>" {
+            faults.push(format!("{view}: < did not surround a selection"));
+        }
     }
     // Neither an author's closing sign nor one for a pair around a comma is an interval end.
     for (before, keys, expected) in [
@@ -2371,6 +2429,8 @@ async fn brackets_typed_in_full_stand_once_in_every_view(cx: &mut TestAppContext
         ("$$\nˇ\n$$", "[a, [", "$$\n[a, [ˇ]]\n$$"),
         ("A $x=ˇ + 1$.", "[0, 1)", "A $x=[0, 1)ˇ + 1$."),
         ("A $x=ˇ + 1$.", "]0, 1[", "A $x=]0, 1[ˇ + 1$."),
+        ("A $x$ and ˇ", "[0, 1)", "A $x$ and [0, 1)ˇ]"),
+        (r"A \$x=ˇ", "[0, 1)", r"A \$x=[0, 1)ˇ]"),
         ("A `$x=ˇ + 1$`.", "[0, 1)", "A `$x=[0, 1)ˇ] + 1$`."),
         ("ˇ", "[label](url) [", "[label](url) [ˇ]"),
         ("ˇ", "f(xˆ2) + (", "f(x^2) + (ˇ)"),

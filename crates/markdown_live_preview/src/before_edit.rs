@@ -647,7 +647,7 @@ pub(super) fn newline_after_pair(
         if wiki
             || link
             || (crate::open_row::after_closers(editor, snapshot, selection.id, at, end) == end
-                && in_formula(at, end, snapshot))
+                && in_formula(at, end, snapshot, None))
         {
             selection.collapse_to(end, language::SelectionGoal::None);
             moved = true;
@@ -670,6 +670,7 @@ pub(super) fn in_formula(
     at: MultiBufferOffset,
     end: MultiBufferOffset,
     snapshot: &MultiBufferSnapshot,
+    interval_end: Option<&str>,
 ) -> bool {
     let mut node = snapshot.syntax_ancestor(at..at).map(|(node, _)| node);
     while let Some(here) = node {
@@ -689,8 +690,21 @@ pub(super) fn in_formula(
     let lines: String = snapshot
         .text_for_range(Point::new(first, 0)..end.to_point(snapshot))
         .collect();
-    !crate::unclosed_dollars(&lines).is_empty()
-        || crate::tables::cell_math_ranges(lines.rsplit('\n').next().unwrap_or_default())
+    if !crate::unclosed_dollars(&lines).is_empty() {
+        return true;
+    }
+    let line = lines.rsplit('\n').next().unwrap_or_default();
+    let column = point.column as usize;
+    let inside = |line: &str| {
+        crate::tables::cell_math_ranges(line)
             .iter()
-            .any(|(span, _)| span.contains(&(point.column as usize)))
+            .any(|(span, _)| span.contains(&column))
+    };
+    // The last dollar of an inline formula comes after the interval. Ask the same
+    // reader what it would see if that dollar were typed next.
+    inside(line)
+        || interval_end.is_some_and(|sign| {
+            let (before, after) = line.split_at(column);
+            before.contains('$') && inside(&format!("{before}{sign}${after}"))
+        })
 }
