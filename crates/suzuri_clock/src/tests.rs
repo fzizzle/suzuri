@@ -2756,6 +2756,60 @@ fn what_stands_under_a_heading_for_data_shows() {
 }
 
 #[test]
+fn every_assumption_shows_by_its_name_on_a_line_of_its_own() {
+    const NAMES: [&str; 5] = [
+        "Open to the air",
+        "Wide barrel",
+        "No friction",
+        "Steady jet",
+        "No leaks",
+    ];
+    let with_formula = "The surface hardly moves, so $v_1 \\approx 0$.";
+    let in_words = "The water loses nothing on its way.";
+    let mut wrong = Vec::new();
+    for (count, explained) in [1, 3, 5]
+        .into_iter()
+        .flat_map(|count| [(count, with_formula), (count, in_words)])
+    {
+        let items: Vec<String> = (1..=count)
+            .zip(NAMES)
+            .map(|(at, name)| format!("{at}. **{name}.**"))
+            .collect();
+        let list: Vec<String> = items
+            .iter()
+            .map(|item| format!("{item} {explained}"))
+            .collect();
+        let note = format!(
+            "## Problem statement\n\nWater runs.\n\n- **(a)** Find the speed.\n\
+             - **(b)** Find the time.\n\n## Assumptions\n\n{}\n\n## (a) The speed\n\n\
+             It is 3.\n\n## (b) The time\n\nIt is 4.\n",
+            list.join("\n")
+        );
+        for question in find(&note) {
+            let part = question.part.as_deref().unwrap_or_default();
+            let answered = [&question.shown[..], &question.answer[..]].concat();
+            for (when, shown) in [("asked", &question.shown), ("answered", &answered)] {
+                let mut page = note.clone();
+                for hidden in crate::questions::all_but(&note, shown).into_iter().rev() {
+                    page.replace_range(hidden, "");
+                }
+                let heading = (when == "answered").then(|| format!("## ({part}) "));
+                let lost: Vec<&str> = items
+                    .iter()
+                    .chain(&heading)
+                    .filter(|start| !page.lines().any(|line| line.starts_with(start.as_str())))
+                    .map(String::as_str)
+                    .collect();
+                if !lost.is_empty() {
+                    wrong.push(format!("{count} {explained:.9} {part} {when}: {lost:?}"));
+                }
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[test]
 fn a_drawing_that_was_asked_for_is_covered() {
     for (question, is_given) in [
         ("Sketch the bending moment diagram.", false),
