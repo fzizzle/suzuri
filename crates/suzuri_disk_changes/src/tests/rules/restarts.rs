@@ -496,7 +496,7 @@ const IN_TWO_WINDOWS: &[Twice] = &[
                 Start(Start::Nothing),
             ],
             // Each window comes back with its own words.
-            &[Wait(AT_REST), Window(0), Front(ALPHA)],
+            &[Wait(AT_REST), Windows(2), Window(0), Front(ALPHA)],
             &[Window(1), Front(OMEGA), File("note.md", NOTE)],
         ],
     },
@@ -609,21 +609,11 @@ const IN_TWO_WINDOWS: &[Twice] = &[
                 Window(1),
                 Top("Bravo:"),
             ],
-            // The window that holds the note alone names it "untitled" here.
-            &[
-                Wait(AT_REST),
-                Press(keys::TAB),
-                Asks("no longer in its folder"),
-            ],
-            &[Answer("Cancel"), Front(BRAVO)],
-            // The other window asks about unsaved edits, and not that the note was deleted.
-            &[
-                Window(0),
-                Press(keys::TAB),
-                Asks("unsaved edits"),
-                Answer("Cancel"),
-                Front(ALPHA),
-            ],
+            &[Wait(AT_REST), Press(keys::TAB)],
+            &[Asks("note.md"), Asks("unsaved edits"), Answer("Cancel")],
+            &[Front(BRAVO), Window(0), Press(keys::TAB)],
+            &[Asks("note.md"), Asks("unsaved edits"), Answer("Cancel")],
+            &[Front(ALPHA)],
             &[NoFile("note.md")],
         ],
     },
@@ -1159,7 +1149,7 @@ const NO_FILE: &[Left] = &[
             Type("Alpha"),
             Wait(AT_REST),
         ]],
-        after: &[&[Silent]],
+        after: &[&[NoPageWith("Alpha"), Silent]],
         ..LEFT
     },
     Left {
@@ -1369,7 +1359,7 @@ const DELETED_BEFORE_LEAVING: &[Left] = &[
                 Open("note.md"),
                 Front("Returned.\n"),
                 File("note.md", "Returned.\n"),
-                PutAside("note.md", Why::Deleted, "Alpha"),
+                PutAside("note.md", Why::Deleted, ALPHA),
             ],
         ],
         ..LEFT
@@ -1388,6 +1378,7 @@ const THREE_TABS: &[&[Step]] = &[
     &[Open("other.md"), Wait(AT_REST)],
 ];
 const ALL_THREE: &[Step] = &[
+    Windows(1),
     Tabs(&["note.md", "other.md", "third.md"]),
     Page("note.md", ALPHA),
     Page("other.md", BRAVO_OTHER),

@@ -65,6 +65,7 @@ pub(super) enum Step {
     Open(&'static str),
     NewWindow(&'static str),
     Window(usize),
+    Windows(usize),
     SecondColumn,
     LeftColumn,
     RightColumn,
@@ -109,6 +110,7 @@ pub(super) enum Step {
     /// What has to be there. The page in front, and every page of a file.
     Front(&'static str),
     Page(&'static str, &'static str),
+    NoPageWith(&'static str),
     File(&'static str, &'static str),
     NoFile(&'static str),
     /// Every page of the note has this text, and so has its file.
@@ -268,6 +270,10 @@ pub(super) fn take(app: &mut App, look: &mut Look, step: Step) -> Result<()> {
             ensure!(app.window_count() == before + 1, "no new window opened");
         }
         Window(window) => app.window(window),
+        Windows(wanted) => {
+            let count = app.window_count();
+            ensure!(count == wanted, "{count} windows, expected {wanted}");
+        }
         SecondColumn => {
             app.press(keys::SPLIT);
             ensure!(app.columns() == 2, "there is no second column");
@@ -378,6 +384,11 @@ pub(super) fn take(app: &mut App, look: &mut Look, step: Step) -> Result<()> {
                     "a page of {name} has {:?}, not {text:?}",
                     page.1
                 );
+            }
+        }
+        NoPageWith(words) => {
+            for (note, text) in app.all_pages() {
+                ensure!(!text.contains(words), "{note} still has {words:?}");
             }
         }
         File(name, text) => {
