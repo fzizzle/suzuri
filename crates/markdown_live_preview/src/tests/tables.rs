@@ -1,7 +1,12 @@
 //! A table selection belongs to the text that was selected, even between drawings.
 
+use super::note_files::Vault;
 use super::*;
-use editor::actions::{Backspace, Copy, ExpandAllDiffHunks};
+use editor::{
+    actions::{Backspace, Copy, ExpandAllDiffHunks},
+    display_map::DisplayRow,
+};
+use gpui::Pixels;
 
 const NOTE: &str = "top\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n| 5 | 6 |\n\nend\n";
 const WITHOUT_SECOND: &str = "top\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n| 5 | 6 |\n\nend\n";
@@ -172,6 +177,63 @@ async fn without_marks_the_cursor_has_the_keys(cx: &mut TestAppContext) {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What the page drew: each row of the note's own text, and each cell of a table, which has no
+/// words of its own here.
+pub(super) struct Drawn {
+    pub words: String,
+    pub top: Pixels,
+    pub bottom: Pixels,
+    pub kind: DrawnKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum DrawnKind {
+    Line,
+    /// By row and column. The first row is the header.
+    Cell(usize, usize),
+}
+
+pub(super) fn drawn(vault: &mut Vault) -> Vec<Drawn> {
+    let mut drawn = vault.editor.read_with(vault.cx, |editor, _| {
+        let text = editor.drawn_text().expect("the note was drawn");
+        let rows = text.visible_rows();
+        let rows = (rows.start.0..rows.end.0).map(DisplayRow);
+        let rows = rows.filter(|row| !text.snapshot().is_block_line(*row));
+        rows.map(|row| {
+            let height = text.height_of_row(row);
+            Drawn {
+                words: text.snapshot().line(row),
+                top: height.start,
+                bottom: height.end,
+                kind: DrawnKind::Line,
+            }
+        })
+        .collect::<Vec<_>>()
+    });
+    let mut cell = |row: usize, column: usize| {
+        let name = row.checked_sub(1).map_or("h".into(), |row| row.to_string());
+        let bounds = vault
+            .cx
+            .debug_bounds(format!("mdlp-cell-{name}-{column}").leak())?;
+        Some(Drawn {
+            words: String::new(),
+            top: bounds.top(),
+            bottom: bounds.bottom(),
+            kind: DrawnKind::Cell(row, column),
+        })
+    };
+    for row in 0.. {
+        let cells = (0..)
+            .map_while(|column| cell(row, column))
+            .collect::<Vec<_>>();
+        if cells.is_empty() {
+            break;
+        }
+        drawn.extend(cells);
+    }
+    drawn
 }
 
 mod undo;
