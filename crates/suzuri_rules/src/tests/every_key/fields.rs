@@ -342,6 +342,19 @@ async fn a_click_in_a_missing_cell_of_a_short_row(cx: &mut TestAppContext) {
     assert_eq!(desk.look().text, note.replace("| 1 |", "| 1 |   | x |"));
 }
 
+#[gpui::test]
+async fn a_formula_row_is_saved_before_closing(cx: &mut TestAppContext) {
+    save_after_delay(cx);
+    let note = "Top\n\n$$\nF = 6\n$$\n\nEnd\n";
+    let mut desk = open(note, cx).await;
+    let place = note.find('6').expect("value");
+    desk.select(&[place..place]);
+    desk.one_key("2");
+    desk.one_key("ctrl-w");
+    desk.cx.run_until_parked();
+    assert_eq!(file(&desk.fs).await, note.replace('6', "26"));
+}
+
 const ROWS: &str =
     "---\ntitle: Rods\n---\n\n| a | b |\n| --- | --- |\n| red | one |\n| blue | two |\n\nEnd.\n";
 
