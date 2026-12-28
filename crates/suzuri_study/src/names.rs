@@ -20,7 +20,7 @@ use gpui::{
 };
 use markdown_live_preview::{TextColumn, TintedBox};
 
-pub(crate) use arrange::{Room, Slot, arrange, between_letters, foot, settle, wires};
+pub(crate) use arrange::{Room, between_letters, foot, settle, wires};
 use colours::Colour;
 use label::{Look, flat_label, label};
 pub(crate) use label::{Words, measure, said};
