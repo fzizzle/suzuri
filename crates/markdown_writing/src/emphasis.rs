@@ -17,6 +17,10 @@ mod page;
 #[cfg(test)]
 mod tests;
 
+pub(crate) fn is_literal_line(text: &str, start: usize) -> bool {
+    Page::read(text).is_literal(text, start)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Emphasis {
     Bold,

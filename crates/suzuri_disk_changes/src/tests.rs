@@ -1620,19 +1620,44 @@ async fn a_kept_version_opens_beside_the_note(cx: &mut TestAppContext) {
 /// One key opens what the line is about.
 #[gpui::test]
 async fn one_key_opens_what_was_kept_last(cx: &mut TestAppContext) {
-    let (fs, workspace, _editor, mut cx) = open_note(NOTE, cx).await;
-    let cx = &mut cx;
-    for text in [NOTE.replace("Fourth.\n", ""), "# Beam\n".to_string()] {
-        write_elsewhere(&fs, &text, cx).await;
-        wait(SETTLED, cx);
+    for (system, key) in [
+        ("windows", "ctrl-k ctrl-v"),
+        ("linux", "ctrl-k ctrl-v"),
+        ("macos", "cmd-alt-v"),
+    ] {
+        let mut app = cx.new_app();
+        let (fs, workspace, editor, mut cx) = open_note(NOTE, &mut app).await;
+        let cx = &mut cx;
+        for text in [NOTE.replace("Fourth.\n", ""), "# Beam\n".to_string()] {
+            write_elsewhere(&fs, &text, cx).await;
+            wait(SETTLED, cx);
+        }
+        assert_eq!(kept_lines(cx).len(), 1, "the first has all of the second");
+        cx.update(|window, cx| {
+            let path = format!("keymaps/default-{system}.json");
+            let keys = settings::KeymapFile::load_asset_allow_partial_failure(&path, cx).unwrap();
+            cx.clear_key_bindings();
+            cx.bind_keys(keys);
+            window.draw(cx).clear(cx);
+            let shown = window.bindings_for_action(&kept::OpenLast);
+            let expected = gpui::KeyBinding::new(key, kept::OpenLast, None);
+            assert_eq!(shown.len(), 1, "{system}");
+            assert_eq!(shown[0].keystrokes(), expected.keystrokes(), "{system}");
+        });
+        let before = page(&editor, cx);
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        assert_eq!(kept_lines(cx), []);
+        let opened = workspace.read_with(cx, |workspace, cx| workspace.active_item(cx).unwrap());
+        let opened = opened.downcast::<Editor>().unwrap();
+        assert_eq!(page(&opened, cx), NOTE);
+        assert_eq!(
+            page(&editor, cx),
+            before,
+            "{system}: the key typed into the note"
+        );
+        app.quit();
     }
-    assert_eq!(kept_lines(cx).len(), 1, "the first has all of the second");
-    cx.dispatch_action(kept::OpenLast);
-    cx.run_until_parked();
-    assert_eq!(kept_lines(cx), []);
-    let opened = workspace.read_with(cx, |workspace, cx| workspace.active_item(cx).unwrap());
-    let opened = opened.downcast::<Editor>().unwrap();
-    assert_eq!(page(&opened, cx), NOTE);
 }
 
 /// An older version is drawn as the note is drawn, at what is not in the note any more, and nothing

@@ -833,14 +833,14 @@ async fn a_slow_disk_is_not_taken_for_another_program(cx: &mut TestAppContext) {
 }
 
 /// Real files do not wait for the clock of the test.
-async fn pass_time(cx: &VisualTestContext) {
+pub(super) async fn pass_time(cx: &VisualTestContext) {
     cx.background_executor
         .spawn(async { std::thread::sleep(Duration::from_millis(5)) })
         .await;
 }
 
 /// What is kept of real files is to be on a real disk too.
-fn keep_in(folder: &TempTree, cx: &mut TestAppContext) {
+pub(super) fn keep_in(folder: &TempTree, cx: &mut TestAppContext) {
     let folder = folder.path().join(".kept");
     let fs = RealFs::new(None, cx.executor());
     cx.update(|cx| KeptVersions::init(folder, fs, cx));
