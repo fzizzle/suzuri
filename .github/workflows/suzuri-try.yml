@@ -49,6 +49,9 @@ jobs:
       fail-fast: false
       matrix:
         part: ${{ fromJSON(inputs.parts == '3' && '[1,2,3]' || inputs.parts == '2' && '[1,2]' || '[1]') }}
+    # A red test here is an answer that somebody asked for, not a broken program: the job shows it, the run
+    # ends well, and nobody gets a letter. `on-github wait` reads the jobs. Trains go through suzuri-check.yml.
+    continue-on-error: true
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v5
