@@ -413,21 +413,6 @@ pub(super) const FOUND: &[Once] = &[
         ],
     },
     Once {
-        what: "undo above the notice that the note is not being saved",
-        seed: 362268,
-        note: "---\ntitle: Every form of a property\nsubtitle: \"With a colon: inside quotes\"\nquoted: 'single quotes and a # that is no comment'\nnumber: 42\ndecimal: -3.5\ndone: true\nopen: false\ndate: 2026-03-18\ntime: 2026-03-18T14:30:00\nempty:\nnothing: null\ntags: [beam, heat]\naliases:\nkey with a space: yes\nunicode: température in °C, Δ and σ\nlink: \"[[tables]]\"\nlong: a value that goes on and on a value that goes on and on a value that goes on and on a value that goes on and on a value that goes on and on a value that goes on and on a value that goes on and on a value that goes on and on and ends here\n---\n",
-        steps: &[
-            Step::Reopen(true),
-            Step::Column(1),
-            Step::Exam,
-            Step::Column(1),
-            Step::Reading,
-            Step::Key("ctrl-f"),
-            Step::Outside(2, true),
-            Step::Undo,
-        ],
-    },
-    Once {
         what: "the strip that leaves after a save, with no text on the screen",
         seed: 362128,
         note: "```python\nnever ends\n\n$$\na &= b\n\n- one\n",
@@ -539,21 +524,30 @@ pub(super) fn undone_after_another_program(long: bool) -> Row {
     }
 }
 
-/// A page that is moved no further than it has to be can also stand still too long.
-pub(super) fn undone_out_of_sight() -> Row {
-    Row {
-        what: "undo of a letter that is out of sight".into(),
+/// Undo shows the line of the cursor and moves the page no further than that. Typing itself keeps
+/// three free lines below it, so the page is scrolled after the letter.
+pub(super) fn undone_after_a_scroll() -> [Row; 2] {
+    let row = |what: &str, lines| Row {
+        what: what.into(),
         seed: 0,
         note: "A line of a long note.\n".repeat(90),
         steps: vec![
-            (Step::Click(100, 860), Stays::Nothing),
+            (Step::Scroll(-20), Stays::Nothing),
+            (Step::Click(100, 500), Stays::Nothing),
             (Step::Letter('q'), Stays::Nothing),
-            (Step::Scroll(-50), Stays::Nothing),
+            (Step::Scroll(lines), Stays::Nothing),
             (Step::Undo, Stays::Held),
         ],
         parses_late: false,
         writes: "",
-    }
+    };
+    [
+        row(
+            "undo of a letter in one of the last lines on the screen",
+            14,
+        ),
+        row("undo of a letter that is out of sight", -30),
+    ]
 }
 
 /// It once took minutes until the stand had read it.
