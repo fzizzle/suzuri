@@ -7,8 +7,9 @@ use editor::{Editor, EditorEvent, TextOverlayContext};
 use gpui::{
     AnyElement, AnyWindowHandle, App, Bounds, Context, DispatchPhase, Entity, EntityId,
     EventEmitter, Focusable as _, HitboxBehavior, Hsla, InteractiveElement as _, IntoElement as _,
-    MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, ScrollHandle, SharedString,
-    Styled as _, Subscription, Task, WeakEntity, Window, canvas, div, point, px, size,
+    MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Role, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity,
+    Window, canvas, div, point, px, size,
 };
 use markdown_live_preview::{
     LayerElements, LayerOwner, PageLayer, Thing, ThingKind, bounds_of, chosen_row,
@@ -17,7 +18,7 @@ use markdown_live_preview::{
 };
 use multi_buffer::{Anchor, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
 use suzuri_voice::{claude_code::INSTALL_PAGE, context::Rows};
-use ui::ActiveTheme as _;
+use ui::{ActiveTheme as _, Icon, IconName, StyledTypography as _, h_flex, v_flex};
 use util::ResultExt as _;
 
 use crate::{
@@ -80,6 +81,7 @@ pub struct TalkView {
     is_in_writing: bool,
     is_speaking: bool,
     line: Line,
+    status: Option<(bool, &'static str)>,
     /// Moves the line along with the microphone, only while it bends.
     follows_level: Option<Task<()>>,
     subject: Subject,
@@ -208,13 +210,8 @@ impl TalkView {
             // What drew the field before has to close.
             cx.notify();
         }
-        if self.is_drawn_on(note) && !self.is_talking {
-            self.give_question_back(cx);
-            // Words that were never sent stay under the field, to be read after it.
-            let notice = self.notice.as_ref();
-            if notice.is_none_or(|strip| strip.notice.unsent().is_none()) {
-                self.empty_strip(cx);
-            }
+        if self.is_drawn_on(note) {
+            self.yield_foot(cx);
         }
         self.field = Some(Field {
             note: note.downgrade(),
@@ -224,6 +221,17 @@ impl TalkView {
             self.hang_layer(note, true, cx);
         }
         Self::bring_to_foot(note, cx);
+    }
+
+    /// Unsent words wait under a question field or another tool until it closes.
+    fn yield_foot(&mut self, cx: &mut Context<Self>) {
+        if !self.is_talking {
+            self.give_question_back(cx);
+            let notice = self.notice.as_ref();
+            if notice.is_none_or(|strip| strip.notice.unsent().is_none()) {
+                self.empty_strip(cx);
+            }
+        }
     }
 
     fn bring_to_foot(note: &Entity<Editor>, cx: &mut App) {
@@ -335,6 +343,7 @@ impl TalkView {
     pub fn set_talking(&mut self, is_talking: bool, cx: &mut Context<Self>) {
         if self.is_talking != is_talking {
             self.is_talking = is_talking;
+            self.status = None;
             self.offers_changed(cx);
         }
     }
@@ -348,6 +357,12 @@ impl TalkView {
         if self.is_speaking != is_speaking {
             self.is_speaking = is_speaking;
             self.offers_changed(cx);
+        }
+    }
+
+    pub(crate) fn set_status(&mut self, status: (bool, &'static str), cx: &mut App) {
+        if self.status.replace(status) != Some(status) {
+            self.redraw(cx);
         }
     }
 
@@ -1100,6 +1115,7 @@ impl TalkView {
         let mut elements = LayerElements::default();
         let has_field = self.is_written_on(note);
         let mut foot = px(0.);
+        let status_height = self.status.map_or(px(0.), |_| window.rem_size() * 1.65);
         if has_field {
             let column = text_column(page, note, window, cx);
             elements.foot = Some(question_field::make_room(column, cx.weak_entity(), window));
@@ -1107,12 +1123,38 @@ impl TalkView {
         } else if self.is_drawn_on(note)
             && !self.is_covered
             && let Some((strip, height)) = self.draw_strip(page, note, window, cx)
-            && !self.is_in_the_way(height, page, note, cx)
+            && !self.is_in_the_way(height + status_height, page, note, cx)
         {
             elements.foot = Some(strip);
             foot = height;
         }
         if self.is_drawn_on(note) && !self.is_covered {
+            if let Some((open, activity)) = self.status {
+                let on = ("Mic on", IconName::Mic);
+                let off = ("Mic off", IconName::MicMute);
+                let (mic, icon) = if open { on } else { off };
+                let label = |text: &'static str| div().debug_selector(|| text.into()).child(text);
+                let row = h_flex().h(status_height).px_2().gap_1p5().justify_end();
+                let row = row.font_ui(cx).text_ui(cx).bg(crate::words::background(cx));
+                let row = row.id("microphone").role(Role::Status);
+                let row = row
+                    .aria_label(format!("{mic}, {activity}"))
+                    .child(Icon::new(icon))
+                    .child(label(mic))
+                    .child("·")
+                    .child(label(activity));
+                let limit = page.text_bounds.size.height - status_height;
+                let cursor = seen_cursor(page, note, cx);
+                let row = if foot == px(0.) && cursor.is_some_and(|y| y > limit - page.line_height)
+                {
+                    row.absolute().right_0().bottom(limit)
+                } else {
+                    foot += status_height;
+                    row.w_full()
+                };
+                let strip = v_flex().children(elements.foot.take()).child(row);
+                elements.foot = Some(strip.into_any_element());
+            }
             let line = self.draw_line(page, note, foot, window, cx);
             elements.over_page = Some(self.over_page(line, page, note, cx));
         }
@@ -1309,9 +1351,8 @@ impl PageLayer for TalkLayer {
                 }
                 if covered {
                     view.give_keyboard_back(cx);
-                    if !view.is_talking {
-                        view.give_question_back(cx);
-                        view.empty_strip(cx);
+                    view.yield_foot(cx);
+                    if view.note.is_none() {
                         cx.emit(UserRequest::End);
                         return;
                     }

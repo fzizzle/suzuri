@@ -207,25 +207,24 @@ impl Page {
         }
     }
 
-    /// Has the line say what the computer does. Without a microphone it is there
-    /// only for what is being thought about or was answered, as it would seem to
-    /// listen otherwise.
+    /// Speaking and listening can happen together. Only the device tells us if the mic is open.
     pub(crate) fn follow(&self, state: State, microphone_is_open: bool, cx: &mut App) {
-        let look = match state {
-            State::Hearing => Some(LineLook::Hearing),
-            State::Thinking => Some(LineLook::Thinking),
-            State::Speaking => Some(LineLook::Speaking),
-            State::CannotHear => Some(LineLook::CannotHear),
-            State::Listening if microphone_is_open => Some(LineLook::Listening),
-            // It lies beside what the answer is about for as long as that is read.
-            State::Listening
-                if self.has_written_answer && !self.view.read(cx).is_answer_put_away() =>
-            {
-                Some(LineLook::Speaking)
-            }
-            State::Listening | State::Away | State::Stuck | State::Ended => None,
+        use LineLook::*;
+        let written = self.has_written_answer && !self.view.read(cx).is_answer_put_away();
+        let (look, activity) = match state {
+            State::Listening if microphone_is_open => (Some(Listening), "Listening"),
+            State::Listening if written => (Some(Speaking), "Written answer"),
+            State::Listening => (None, "In writing"),
+            State::Hearing => (Some(Hearing), "Speech detected"),
+            State::Thinking => (Some(Thinking), "Thinking"),
+            State::Speaking => (Some(Speaking), "Speaking"),
+            State::CannotHear => (Some(CannotHear), "No audio"),
+            State::Away => (None, "Paused"),
+            State::Stuck => (None, "Needs attention"),
+            State::Ended => (None, "Ended"),
         };
         self.view.update(cx, |view, cx| {
+            view.set_status((microphone_is_open, activity), cx);
             view.set_look(look, cx);
             view.set_speaking(state == State::Speaking, cx);
         });

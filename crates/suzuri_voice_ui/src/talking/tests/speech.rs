@@ -1475,8 +1475,12 @@ async fn test_the_microphone_is_open_only_in_front(cx: &mut TestAppContext) {
     let sentence = "The heat goes through the plate and leaves on both of its faces at once.";
     desk.answer(&format!("{sentence}\n"));
     desk.listen_until_shown(sentence);
+    draw(desk.cx);
+    assert!(desk.cx.debug_bounds("Mic on").is_some());
     desk.ask_for(UserRequest::Pause);
     desk.until("the devices are closed", |desk| desk.devices().are_closed());
+    draw(desk.cx);
+    assert!(desk.cx.debug_bounds("Mic off").is_some());
     assert_eq!(desk.programs(), 1);
 
     // The voice goes on in another loudspeaker, with the same program.
@@ -1487,6 +1491,9 @@ async fn test_the_microphone_is_open_only_in_front(cx: &mut TestAppContext) {
     desk.be_quiet_until("the turn is over", |desk| {
         look(desk) == Some(LineLook::Listening)
     });
+
+    draw(desk.cx);
+    assert!(desk.cx.debug_bounds("Mic on").is_some());
 
     // Whatever wants to listen when the note is not in front does not.
     desk.note = desk.desk.open("Other.md", desk.cx).await;
@@ -1678,7 +1685,9 @@ async fn only_the_words_that_never_reached_the_partner_are_left(cx: &mut TestApp
 }
 
 #[gpui::test]
-async fn test_the_question_field_leaves_the_words_that_were_not_sent(cx: &mut TestAppContext) {
+async fn the_words_that_were_not_sent_wait_under_the_field_and_other_tools(
+    cx: &mut TestAppContext,
+) {
     let mut desk = Desk::aloud(cx).await;
     let understanding = desk.outside.borrow().speech.understanding.clone();
     desk.start_aloud();
@@ -1697,6 +1706,13 @@ async fn test_the_question_field_leaves_the_words_that_were_not_sent(cx: &mut Te
     // The words are on the page again when the field has gone.
     desk.cx.dispatch_action(menu::Cancel);
     desk.wait_a_moment();
+    assert!(desk.cx.debug_bounds("unsent-text").is_some());
+
+    super::place::stand(&mut desk, true);
+    assert!(desk.cx.debug_bounds("unsent-text").is_none());
+    super::place::stand(&mut desk, false);
+    desk.wait_a_moment();
+    assert_eq!(desk.detail(), left);
     assert!(desk.cx.debug_bounds("unsent-text").is_some());
 }
 

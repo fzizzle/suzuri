@@ -736,6 +736,36 @@ async fn test_a_place_in_a_callout(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn the_page_says_whether_the_microphone_is_open_in_every_state(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx).await;
+    desk.write("Which way does heat flow?");
+    let page = crate::apply::Page::new(desk.desk.view.clone(), ModelChoice::ClaudeByLength);
+    let mut missing = Vec::new();
+    for (state, closed, open) in [
+        (State::Listening, "In writing", "Listening"),
+        (State::Hearing, "Speech detected", "Speech detected"),
+        (State::Thinking, "Thinking", "Thinking"),
+        (State::Speaking, "Speaking", "Speaking"),
+        (State::CannotHear, "No audio", "No audio"),
+        (State::Away, "Paused", "Paused"),
+        (State::Stuck, "Needs attention", "Needs attention"),
+        (State::Ended, "Ended", "Ended"),
+    ] {
+        for (on, activity) in [(true, open), (false, closed)] {
+            desk.cx.update(|_, cx| page.follow(state, on, cx));
+            draw(desk.cx);
+            if desk.cx.debug_bounds("Mic on").is_some() != on
+                || desk.cx.debug_bounds("Mic off").is_some() == on
+                || desk.cx.debug_bounds(activity).is_none()
+            {
+                missing.push((state, on, activity));
+            }
+        }
+    }
+    assert!(missing.is_empty(), "{missing:?}");
+}
+
+#[gpui::test]
 async fn test_shift_twice_offers_writing_without_the_speech_program(cx: &mut TestAppContext) {
     let mut desk = Desk::new(cx).await;
     desk.start(StartedBy::Voice);
@@ -751,6 +781,8 @@ async fn test_shift_twice_offers_writing_without_the_speech_program(cx: &mut Tes
     assert_eq!(desk.asked().len(), 1);
     assert_eq!(look(&mut desk), Some(LineLook::Thinking));
     desk.answer("Because.\n");
+    assert!(desk.cx.debug_bounds("Mic off").is_some());
+    assert!(desk.cx.debug_bounds("Written answer").is_some());
     // The line is there for what the answer is about, and hears nothing.
     assert_eq!(look(&mut desk), Some(LineLook::Speaking));
     desk.ask_for(UserRequest::Quiet(true));

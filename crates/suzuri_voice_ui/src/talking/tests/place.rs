@@ -1363,7 +1363,7 @@ async fn test_without_ai_nothing_is_open(cx: &mut TestAppContext) {
     assert_eq!(desk.devices().openings(), 1);
 }
 
-fn stand(desk: &mut Desk<'_>, open: bool) {
+pub(super) fn stand(desk: &mut Desk<'_>, open: bool) {
     use gpui::{IntoElement as _, Styled as _, div, px};
     use markdown_live_preview::{LayerElements, LayerOwner, PageLayer, set_page_layer};
     struct Stand;
