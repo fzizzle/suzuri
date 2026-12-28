@@ -32,6 +32,7 @@ struct StillMoves {
     why: &'static str,
 }
 
+const PROPERTIES_SCROLL: &str = "P3: the page scrolls 38 pixels with the cursor already in sight";
 const NEW_PICTURE: &str = "a picture nobody has seen has no height before it is read";
 const LATE_BOX: &str = "P4: the height of a box is known only once its text is parsed";
 const COVERED: &str = "P3: F7 closes what is open at the cursor, and the line of the cursor moves";
@@ -47,19 +48,17 @@ const STILL_MOVES: &[StillMoves] = &[
     StillMoves {
         row: "properties.md: writing",
         steps: &[0],
-        why: "P3: the page scrolls 84 pixels, and the line was in sight. P2: 46 of them are for \
-              properties that are measured two rows too high",
+        why: PROPERTIES_SCROLL,
     },
     StillMoves {
         row: "properties.md: a value",
         steps: &[4],
-        why: "P3: the page scrolls 38 pixels, and the line was in sight",
+        why: PROPERTIES_SCROLL,
     },
     StillMoves {
         row: "properties.md: a value given up",
         steps: &[4],
-        why: "P3: the page scrolls 84 pixels, and the line was in sight. P2: 46 of them are for \
-              properties that are measured two rows too high",
+        why: PROPERTIES_SCROLL,
     },
     StillMoves {
         row: "tables.md: a cell",
@@ -105,8 +104,7 @@ const STILL_MOVES: &[StillMoves] = &[
     StillMoves {
         row: "windows.md: a cell given up",
         steps: &[4],
-        why: "P2: a table that is made anew is measured a row too high in its first frame, not known \
-              why",
+        why: "P4: the cell shows its previous parse for one frame after Escape",
     },
     StillMoves {
         row: once::LATE_PARSE,
@@ -129,6 +127,12 @@ const STILL_MOVES: &[StillMoves] = &[
         why: LATE_BOX,
     },
     StillMoves {
+        row: once::SEED_18826,
+        steps: &[2],
+        why: "P3: search takes focus before the first frame, then the new property field closes \
+              and its row appears 23 pixels high",
+    },
+    StillMoves {
         row: once::SEED_9072,
         steps: &[3],
         why: "P4: the size of a drawing is forgotten when the note is opened again",
@@ -141,8 +145,7 @@ const STILL_MOVES: &[StillMoves] = &[
     StillMoves {
         row: "the scroll to what another program wrote, while the note is read",
         steps: &[2],
-        why: "the property above it loses 44 pixels four frames later, while the line of Ctrl+P is \
-              open, not known why",
+        why: "P3: the opening for the line of Ctrl+P shrinks by 44 pixels after four frames",
     },
     StillMoves {
         row: "the scroll to what undo gave back",

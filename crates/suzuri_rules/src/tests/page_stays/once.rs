@@ -339,7 +339,7 @@ const PARSED_LATE: &[Once] = &[
     },
 ];
 
-/// Found by random runs and not mended yet.
+/// Shortened from random runs. Some still move, as recorded in STILL_MOVES.
 pub(super) const FOUND: &[Once] = &[
     Once {
         what: "copying the properties on the stand",
@@ -349,6 +349,16 @@ pub(super) const FOUND: &[Once] = &[
             Step::Stand,
             Step::Drag(959, 992, 655, 160),
             Step::Key("ctrl-c"),
+        ],
+    },
+    Once {
+        what: SEED_18826,
+        seed: 18826,
+        note: "---\ntitle: A note\n---\n\nThe line below the properties.\n",
+        steps: &[
+            Step::Place("mdlp-add-property"),
+            Step::Letter('x'),
+            Step::Key("ctrl-f"),
         ],
     },
     Once {
@@ -377,6 +387,7 @@ pub(super) const FOUND: &[Once] = &[
     },
 ];
 
+pub(super) const SEED_18826: &str = "opening search from a new property";
 pub(super) const SEED_9017: &str = "a table in a column that has become narrower";
 pub(super) const SEED_9058: &str = "the rules above what another program wrote";
 pub(super) const SEED_9072: &str = "a drawing that was seen before, in a note opened again";
