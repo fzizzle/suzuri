@@ -516,11 +516,6 @@ impl Worktree {
             .context("failed to stat worktree path")?;
 
         let fs_case_sensitive = fs.is_case_sensitive().await;
-        // SUZURI: A parent above the project can itself be a link.
-        let root_target = read_link_target(fs.as_ref(), &abs_path)
-            .await
-            .ok()
-            .flatten();
 
         let root_file_handle = if metadata.as_ref().is_some() {
             fs.open_handle(&abs_path)
@@ -594,7 +589,7 @@ impl Worktree {
                     &metadata,
                     ProjectEntryId::new(&next_entry_id),
                     snapshot.root_char_bag,
-                    root_target.map(Into::into),
+                    None,
                 );
                 if metadata.is_dir {
                     if !scanning_enabled {
@@ -6012,6 +6007,18 @@ impl BackgroundScanner {
 
         let mut state = self.state.lock().await;
         let doing_recursive_update = scan_queue_tx.is_some();
+
+        // SUZURI: A link above the project is visible only in the resolved root.
+        let target =
+            (root_abs_path != root_canonical_path).then_some(root_canonical_path.as_path());
+        if let Some(root) = state.snapshot.root_entry()
+            && root.is_dir()
+            && root.canonical_path.as_deref() != target
+        {
+            let mut root = root.clone();
+            root.canonical_path = target.map(Into::into);
+            state.snapshot.entries_by_path.insert_or_replace(root, ());
+        }
 
         // Remove any entries for paths that no longer exist or are being recursively
         // refreshed. Do this before adding any new entries, so that renames can be
