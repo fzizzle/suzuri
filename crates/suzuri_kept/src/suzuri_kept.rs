@@ -21,7 +21,7 @@ pub use own::{Own, has_to_be_told};
 pub use questions::{Asked, Asking, Question, Questions};
 pub use save::{Expected, Format, IS_GONE, NewText, Saved, save};
 pub use store::{Kept, Store, Why, base_digest};
-pub use suzuri_note_text::is_markdown;
+pub use suzuri_note_text::{is_markdown, study_file_for, study_list_beside};
 pub use taking_apart::TakingApart;
 pub use unread::Unread;
 

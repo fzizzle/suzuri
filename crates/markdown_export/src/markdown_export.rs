@@ -228,10 +228,7 @@ fn build_request(
         return Err("Save the note first — export works on the file on disk.".to_string());
     };
     if suzuri_note_text::is_quarto(&path) {
-        return Err(
-            "Can’t export this Quarto note. Its code cells would lose their line breaks."
-                .to_string(),
-        );
+        return Err(format!("{}.", preprocess::QUARTO_WAITS));
     }
     if !has_export_command(&path) {
         return Err("Export works on markdown notes.".to_string());
@@ -592,7 +589,7 @@ impl ProjectVault {
 
     fn add(&mut self, relative: &str, absolute: impl FnOnce() -> PathBuf) {
         let path = Path::new(relative);
-        if suzuri_note_text::is_markdown(path) && !suzuri_note_text::is_quarto(path) {
+        if suzuri_note_text::is_markdown(path) {
             self.notes.push(VaultNote {
                 relative: relative.to_lowercase(),
                 absolute: absolute(),
@@ -716,8 +713,9 @@ mod tests {
             ("Part.one", Some("Part.one.md")),
             ("Part.one.md", Some("Part.one.md")),
             ("Other", None),
-            ("Code", None),
-            ("Code.qmd", None),
+            // Found as the page finds it; the export then says why it leaves it out.
+            ("Code", Some("Code.QMD")),
+            ("Code.qmd", Some("Code.QMD")),
         ] {
             assert_eq!(
                 vault.resolve(link, Some(root)),
@@ -1225,8 +1223,7 @@ print(answer)
         if !document.contains("A separate note.")
             || !document.contains("The last step.")
             || document.contains("print(answer)")
-            || !said.contains("without one embedded note")
-            || !said.contains("Code.qmd")
+            || !said.contains("Code.qmd (Quarto notes can’t be exported yet)")
         {
             wrong.push(format!("embedded notes: {said}\n{document}"));
         }
@@ -1344,9 +1341,7 @@ print(answer)
         start(Format::Html, cx);
         cx.run_until_parked();
         let said = last_said(cx);
-        if !said.contains("Quarto")
-            || !said.contains("code")
-            || quarto.with_extension("html").exists()
+        if said != "Quarto notes can’t be exported yet." || quarto.with_extension("html").exists()
         {
             wrong.push(format!("Quarto export: {said:?}"));
         }

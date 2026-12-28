@@ -487,7 +487,7 @@ impl Stand {
         let note = note.clone();
         Some(cx.spawn(async move |stand, cx| {
             // Most notes have none, and then the note says what it can.
-            let file = fs.load(&path.with_extension("study")).await;
+            let file = fs.load(&suzuri_note_text::study_list_beside(&path)).await;
             let file = file.unwrap_or_default();
             let Ok(pictures) = stand.update(cx, |_, cx| book::find_pictures(&note, &file, cx))
             else {

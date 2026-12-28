@@ -71,6 +71,10 @@ impl<'a> Desk<'a> {
     }
 
     async fn open_with(cx: &'a mut TestAppContext, note: &str, study: &str) -> Self {
+        Self::open_named(cx, "Swing.md", note, study).await
+    }
+
+    async fn open_named(cx: &'a mut TestAppContext, name: &str, note: &str, study: &str) -> Self {
         cx.update(|cx| {
             zlog::init_test();
             let settings = SettingsStore::test(cx);
@@ -93,9 +97,9 @@ impl<'a> Desk<'a> {
             cx.set_reduce_motion(true);
         });
         let fs = FakeFs::new(cx.executor());
-        let files = json!({ "Swing.md": note, "Swing.study": study });
+        let files = json!({ name: note, "Swing.study": study });
         fs.insert_tree(path!("/notes"), files).await;
-        Self::window(cx, fs, "Swing.md").await
+        Self::window(cx, fs, name).await
     }
 
     async fn window(cx: &'a mut TestAppContext, fs: Arc<FakeFs>, name: &str) -> Self {

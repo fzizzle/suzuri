@@ -4667,13 +4667,19 @@ fn test_embed_section_extraction() {
     assert!(embed_section(note, "Nowhere").is_none());
 }
 
-#[test]
-fn preview_and_saving_recognize_the_same_notes() {
+#[gpui::test]
+async fn preview_and_saving_recognize_the_same_notes(cx: &mut TestAppContext) {
+    init_test(cx);
+    let languages = Arc::new(language::LanguageRegistry::test(cx.executor()));
+    languages.add(language::markdown_lang());
     for (name, note) in [
         ("a.md", true),
         ("a.MD", true),
+        ("a.Md", true),
         ("a.markdown", true),
+        ("a.Markdown", true),
         ("a.qmd", true),
+        ("a.QMD", true),
         ("a.QmD", true),
         ("a.mdx", false),
         ("a.study", false),
@@ -4689,6 +4695,15 @@ fn preview_and_saving_recognize_the_same_notes() {
             note || name == "a.study",
             "{name}"
         );
+        if note {
+            let file: Arc<dyn language::File> = Arc::new(language::TestFile {
+                path: util::rel_path::rel_path(name).into(),
+                root_name: "vault".into(),
+                local_root: None,
+            });
+            let found = cx.update(|cx| languages.language_for_file(&file, None, cx));
+            assert!(found.is_some(), "{name} opens as plain text");
+        }
     }
 }
 
@@ -4716,6 +4731,8 @@ async fn test_resolve_embed_target(cx: &mut TestAppContext) {
         "/vault/Index.qmd",
         "/vault/notes/Analysis.qmd",
         "/vault/notes/Results.markdown",
+        "/vault/Summary.md",
+        "/vault/notes/Summary.MD",
     ] {
         fs.insert_file(path, Vec::new()).await;
     }
@@ -4754,6 +4771,10 @@ async fn test_resolve_embed_target(cx: &mut TestAppContext) {
     assert_eq!(
         resolve(None, "notes/Results.markdown", cx),
         Some(PathBuf::from("/vault/notes/Results.markdown"))
+    );
+    assert_eq!(
+        resolve(None, "notes/Summary.MD", cx),
+        Some(PathBuf::from("/vault/notes/Summary.MD"))
     );
     // Quarto documents are notes too. A bare name still prefers the `.md`
     // note, whose path matches it in full; spelling out `.qmd` picks the
