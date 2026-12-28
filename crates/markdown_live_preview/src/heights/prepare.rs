@@ -196,11 +196,10 @@ impl Pass<'_> {
             self.sizes.insert(id, size.rows);
         }
         self.visited.insert(id);
-        match self.sizes.get(&id) {
-            Some(rows) if exact => *rows,
-            Some(rows) => rows.ceil(),
-            None => self.map.rows_of(block),
-        }
+        self.sizes
+            .get(&id)
+            .copied()
+            .unwrap_or_else(|| self.map.rows_of(block))
     }
 
     /// Take a screen at a time in each direction, including the block that

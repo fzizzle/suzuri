@@ -164,11 +164,21 @@ pub struct BlockSize {
 
 /// The one sum for a height in rows, whoever adds it up. The screen only has whole pixels, so the
 /// same height is the same number, at any scale of the screen.
-pub fn block_rows(height: Pixels, line_height: Pixels, scale_factor: f32) -> f64 {
+pub fn block_rows(height: Pixels, line_height: Pixels, scale_factor: f32, exact: bool) -> f64 {
     let scale = f64::from(scale_factor);
     let pixels = (f64::from(height) * scale).round();
     // A row without any height would count as a whole one.
-    (pixels / (f64::from(line_height) * scale)).max(0.001)
+    let rows = (pixels / (f64::from(line_height) * scale)).max(0.001);
+    if exact {
+        rows
+    } else {
+        f64::from(block_span(rows))
+    }
+}
+
+/// Even a block drawn at its exact height occupies whole rows in the display map.
+pub(crate) fn block_span(rows: f64) -> u32 {
+    (rows.ceil() as u32).max(1)
 }
 
 impl DisplaySnapshot {
@@ -202,7 +212,7 @@ impl BlockSpace<'_> {
         };
         editor.update(cx, |editor, _| editor.blocks_ahead.is_measuring = true);
         let width = self.margins.viewport_width;
-        let height = window.with_id("before-scroll", |window| {
+        let (_, rows) = window.with_id("before-scroll", |window| {
             let child = custom.render(&mut BlockContext {
                 window,
                 app: cx,
@@ -226,16 +236,12 @@ impl BlockSpace<'_> {
                 window,
                 cx,
             )
-            .height
         });
         let body = editor.update(cx, |editor, _| {
             editor.blocks_ahead.is_measuring = false;
             editor.blocks_ahead.body.take()
         });
-        Some(BlockSize {
-            rows: block_rows(height, self.line_height, window.scale_factor()),
-            body,
-        })
+        Some(BlockSize { rows, body })
     }
 }
 
@@ -247,14 +253,18 @@ pub(crate) fn layout(
     exact: bool,
     window: &mut Window,
     cx: &mut App,
-) -> Size<Pixels> {
+) -> (Size<Pixels>, f64) {
     let natural = element.layout_as_root(size(width, AvailableSpace::MinContent), window, cx);
-    let rounded = (natural.height / line_height).ceil() * line_height;
-    if exact || natural.height == rounded {
+    let rows = block_rows(natural.height, line_height, window.scale_factor(), exact);
+    // The second layout centres the content. At a fractional scale its box can snap a
+    // fraction of a pixel past the last row. Counting that box would add a whole row.
+    let height = line_height * rows as f32;
+    let size = if exact || natural.height == height {
         natural
     } else {
-        element.layout_as_root(size(width, rounded.into()), window, cx)
-    }
+        element.layout_as_root(size(width, height.into()), window, cx)
+    };
+    (size, rows)
 }
 
 impl Editor {

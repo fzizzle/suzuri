@@ -770,15 +770,10 @@ pub(crate) fn render_page_block(
             }
         };
         let content = page::placed_ink(&editor, content, block_cx.block_id, block_cx.app);
-        // Writing rounds up to whole rows. Stay a pixel inside the last row so rounding
-        // cannot add another one. Reading uses the diagram's height and its own spacing.
-        let height = if Look::of_weak(&editor, block_cx.app).is_reading() {
-            height
-        } else {
-            line_height * rows_for(height, 0., line_height) as f32 - px(1.)
-        };
         room.in_the_middle(content)
-            .h(height)
+            .when(Look::of_weak(&editor, block_cx.app).is_reading(), |room| {
+                room.h(height)
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 reveal_source_on_mouse_down(editor.clone(), range.start),

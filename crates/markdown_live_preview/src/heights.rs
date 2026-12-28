@@ -154,7 +154,8 @@ impl Setting {
         let height = parts
             .iter()
             .fold(px(0.), |height, part| height + self.snap(*part));
-        block_rows(height, self.line_height, self.scale_factor)
+        let exact = self.look.is_reading();
+        block_rows(height, self.line_height, self.scale_factor, exact)
     }
 
     /// As `render_math_block` draws it, in rows.

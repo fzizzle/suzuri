@@ -3772,7 +3772,7 @@ impl EditorElement {
         let exact_heights = snapshot
             .exact_block_heights()
             .filter(|_| matches!(block, Block::Custom(_)) && !block.place_near());
-        let final_size = blocks_ahead::layout(
+        let (final_size, mut rows) = blocks_ahead::layout(
             &mut element,
             available_width,
             line_height,
@@ -3780,18 +3780,13 @@ impl EditorElement {
             window,
             cx,
         );
-        let mut rows =
-            blocks_ahead::block_rows(final_size.height, line_height, window.scale_factor());
-        if exact_heights.is_none() {
-            rows = rows.ceil();
-        }
         if let BlockId::Custom(id) = block_id {
             let known = snapshot.rows_of(block);
             rows = self
                 .editor
                 .update(cx, |editor, _| editor.settling.take_drawn(id, rows, known));
         }
-        let mut element_height_in_lines = (rows.ceil() as u32).max(1);
+        let mut element_height_in_lines = blocks_ahead::block_span(rows);
 
         let effective_row_start = block_row_start.0 as i32 + *block_resize_offset;
         debug_assert!(effective_row_start >= 0);

@@ -274,7 +274,8 @@ impl WholePlace {
         // height even during the glide. The editor centres it in whole lines.
         let padding = window.pixel_snap(writing_padding(line_height));
         let height = window.pixel_snap(fitted.height) + padding * 2.;
-        let allocated = line_height * (height / line_height).ceil().max(1.);
+        let allocated = line_height
+            * editor::block_rows(height, line_height, window.scale_factor(), false) as f32;
         let em = if full.width > Pixels::ZERO {
             em * (fitted.width / full.width)
         } else {

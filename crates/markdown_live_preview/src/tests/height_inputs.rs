@@ -437,7 +437,7 @@ async fn check_page(cx: &mut TestAppContext, container: &str) {
     });
     at_rest(&mut vault, "a new text size");
     assert_ne!(before, text_size(&mut vault));
-    for scale in [1., 1.25, 1.5, 2.] {
+    for scale in [1., 1.1, 1.25, 1.5, 1.75, 2.] {
         vault.cx.simulate_scale_factor_change(scale);
         for width in [560., 700., 1100.] {
             vault.cx.simulate_resize(size(px(width), px(9000.)));
