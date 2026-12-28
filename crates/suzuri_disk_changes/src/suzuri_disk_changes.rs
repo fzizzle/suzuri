@@ -1266,7 +1266,7 @@ impl Keeper {
 }
 
 /// The page gets lower by the height of the notice, which is not to push the line that is being
-/// written out of it.
+/// written out of it. A page on which that line stays whole stands still.
 fn make_room_below_cursor(item: &dyn ItemHandle, cx: &mut App) {
     const NEAR_THE_END: f64 = 4.;
 
@@ -1281,8 +1281,9 @@ fn make_room_below_cursor(item: &dyn ItemHandle, cx: &mut App) {
         let top = map.visual_y_for_row(editor.scroll_position(cx).y);
         let row = editor.selections.newest_display(&map).head().row();
         let cursor = map.visual_y_for_row(f64::from(row.0)) - top;
-        if (lines - NEAR_THE_END..lines).contains(&cursor) {
-            editor.request_autoscroll(Autoscroll::fit(), cx);
+        // A letter that was just typed has asked for more room than this.
+        if (lines - NEAR_THE_END..lines).contains(&cursor) && !editor.has_autoscroll_request() {
+            editor.request_autoscroll(Autoscroll::in_sight(), cx);
         }
     });
 }

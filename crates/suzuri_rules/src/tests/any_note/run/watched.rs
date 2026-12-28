@@ -366,6 +366,14 @@ impl World {
             Stays::LinesOfTheStepBefore => &self.watched.long_before,
             _ => &self.watched.before,
         };
+        // A page that does not scroll at all would pass for one that stands still.
+        if *stays == Stays::Held
+            && run.steps[step] == Step::Undo
+            && let Some(now) = now.as_ref()
+            && !now.is_on_screen(now.cursor)
+        {
+            moved.push("undo did not bring the cursor in sight".into());
+        }
         let mut has_to_scroll = false;
         if let Some((before, now)) = before.as_ref().zip(now.as_ref()) {
             let lines = match stays {
