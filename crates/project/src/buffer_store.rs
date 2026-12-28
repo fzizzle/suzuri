@@ -588,16 +588,27 @@ impl LocalBufferStore {
         worktree: &Entity<Worktree>,
         cx: &mut Context<BufferStore>,
     ) {
-        cx.subscribe(worktree, |this, worktree, event, cx| {
+        // The old folder can already be gone when we hear of a rename through a link.
+        let mut previous = worktree.read(cx).snapshot();
+        cx.subscribe(worktree, move |this, worktree, event, cx| {
             if worktree.read(cx).is_local()
                 && let worktree::Event::UpdatedEntries(changes) = event
             {
-                Self::local_worktree_entries_changed(this, &worktree, changes, cx);
+                Self::local_worktree_entries_changed(this, &worktree, &previous, changes, cx);
+                previous = worktree.read(cx).snapshot();
             }
             // SUZURI: The window has only this note, or its whole folder has another name.
             if let worktree::Event::UpdatedRootAbsPath { old } = event {
                 let snapshot = worktree.read(cx).snapshot();
                 let worktree_id = snapshot.id();
+                for page in this.buffers() {
+                    if let Some(target) = &page.read(cx).read_link_target
+                        && let Ok(rest) = target.strip_prefix(old.as_path())
+                    {
+                        let target = snapshot.abs_path().join(rest);
+                        page.update(cx, |page, _| page.read_link_target = Some(target));
+                    }
+                }
                 let moves = snapshot.files(true, 0).map(|entry| {
                     let path = entry.path.clone();
                     let page = this.get_by_path(&ProjectPath { worktree_id, path });
@@ -606,6 +617,7 @@ impl LocalBufferStore {
                     (page.map(|p| p.entity_id()), from, to)
                 });
                 KeptVersions::moved(moves, cx);
+                previous = snapshot;
             }
         })
         .detach();
@@ -614,6 +626,7 @@ impl LocalBufferStore {
     fn local_worktree_entries_changed(
         this: &mut BufferStore,
         worktree_handle: &Entity<Worktree>,
+        previous: &worktree::Snapshot,
         changes: &[(Arc<RelPath>, ProjectEntryId, PathChange)],
         cx: &mut Context<BufferStore>,
     ) {
@@ -631,24 +644,45 @@ impl LocalBufferStore {
                 .is_some_and(|e| e.is_file() && !moved.contains_key(&e.id))
         };
         let worktree_id = snapshot.id();
-        let moves = moved.iter().filter_map(|(id, &path)| {
-            let entry = snapshot
-                .entry_for_id(*id)
-                .filter(|e| e.canonical_path.is_none() && !replacement(path))?;
-            let from = suzuri_note::file_behind(&snapshot, path);
-            let path = path.clone();
-            let page = this.get_by_path(&ProjectPath { worktree_id, path });
+        let moves = changes.iter().filter_map(|(path, id, how)| {
+            let entry = snapshot.entry_for_id(*id)?;
+            if !entry.is_file() || entry.canonical_path.is_some() {
+                return None;
+            }
+            match how {
+                PathChange::Removed if moved.contains_key(id) && !replacement(path) => {}
+                // The folder itself can become a link. Follow the same file only.
+                PathChange::Updated
+                    if previous.entry_for_path(path).is_some_and(|old| {
+                        old.inode == entry.inode && old.canonical_path.is_none()
+                    }) => {}
+                _ => return None,
+            }
+            let from = suzuri_note::file_behind(previous, path);
             let to = suzuri_note::file_behind(&snapshot, &entry.path);
+            if from == to {
+                return None;
+            }
+            let page = this.get_by_path(&ProjectPath {
+                worktree_id,
+                path: path.clone(),
+            });
             Some((page.map(|p| p.entity_id()), from, to))
         });
-        // A rename can arrive under the real folder alone, leaving its alias untouched.
+        // Both the page that moved and pages reached by other names follow the file.
         let moves: Vec<_> = moves.collect();
         if !moves.is_empty() {
             for page in this.buffers() {
-                if let Some(target) = &page.read(cx).read_link_target
-                    && let Some((_, _, to)) = moves.iter().find(|(_, from, _)| from == target)
+                let buffer = page.read(cx);
+                if let Some(source) = buffer.file_read(cx)
+                    && let Some((_, _, to)) = moves.iter().find(|(_, from, _)| *from == source)
+                    && let Some(file) = File::from_dyn(buffer.file())
                 {
-                    page.update(cx, |page, _| page.read_link_target = Some(to.clone()));
+                    let tree = file.worktree.read(cx);
+                    let entry = file.entry_id.and_then(|id| tree.entry_for_id(id));
+                    let name = tree.absolutize(entry.map_or(&file.path, |entry| &entry.path));
+                    let target = (to != &name).then(|| to.clone());
+                    page.update(cx, |page, _| page.read_link_target = target);
                 }
             }
         }
@@ -663,6 +697,13 @@ impl LocalBufferStore {
                 &replacement,
                 cx,
             );
+        }
+        for page in this.buffers() {
+            if page.read(cx).link_changed
+                && let Some(check) = suzuri_note::check_note_link(&page, cx)
+            {
+                check.detach();
+            }
         }
     }
 
@@ -740,11 +781,6 @@ impl LocalBufferStore {
             return None;
         }
 
-        if buffer.read(cx).link_changed
-            && let Some(check) = suzuri_note::check_note_link(&buffer, cx)
-        {
-            check.detach();
-        }
         let events = buffer.update(cx, |buffer, cx| {
             let file = buffer.file()?;
             let old_file = File::from_dyn(Some(file))?;

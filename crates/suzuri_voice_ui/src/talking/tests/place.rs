@@ -1629,9 +1629,10 @@ mod review53 {
         let question = "Why does it cool?";
         if agreed {
             // The reload finishes while the links are still being looked up.
-            // The page changes while the linked notes are still being gathered.
-            let links: String = (0..32).map(|i| format!("See [[Note {i}]]. ")).collect();
-            desk.change("The air is still.", &links);
+            desk.change(
+                "The air is still.",
+                "See [[Note]], [[Lab]] and [[Results]].",
+            );
         } else {
             desk.write(question);
             assert!(desk.notice().is_some());

@@ -516,6 +516,11 @@ impl Worktree {
             .context("failed to stat worktree path")?;
 
         let fs_case_sensitive = fs.is_case_sensitive().await;
+        // SUZURI: A parent above the project can itself be a link.
+        let root_target = read_link_target(fs.as_ref(), &abs_path)
+            .await
+            .ok()
+            .flatten();
 
         let root_file_handle = if metadata.as_ref().is_some() {
             fs.open_handle(&abs_path)
@@ -589,7 +594,7 @@ impl Worktree {
                     &metadata,
                     ProjectEntryId::new(&next_entry_id),
                     snapshot.root_char_bag,
-                    None,
+                    root_target.map(Into::into),
                 );
                 if metadata.is_dir {
                     if !scanning_enabled {
@@ -6030,7 +6035,9 @@ impl BackgroundScanner {
                         &metadata,
                         entry_id,
                         state.snapshot.root_char_bag,
-                        if metadata.is_symlink {
+                        if metadata.is_symlink
+                            || (path.is_empty() && canonical_path.as_path() != abs_path.as_ref())
+                        {
                             Some(canonical_path.as_path().to_path_buf().into())
                         } else {
                             None
