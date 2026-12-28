@@ -413,6 +413,17 @@ pub(super) const FOUND: &[Once] = &[
         ],
     },
     Once {
+        what: "the strip that leaves after a save, with no text on the screen",
+        seed: 362128,
+        note: "```python\nnever ends\n\n$$\na &= b\n\n- one\n",
+        steps: &[
+            Step::Click(149, 802),
+            Step::Outside(5, true),
+            Step::Stand,
+            Step::Save,
+        ],
+    },
+    Once {
         what: "copying the properties on the stand",
         seed: 18716,
         note: PROPERTIES,
