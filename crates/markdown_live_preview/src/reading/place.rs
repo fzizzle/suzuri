@@ -105,7 +105,7 @@ pub(super) fn keep(
     }
 }
 
-fn line_height(editor: &mut Editor, window: &Window, cx: &Context<Editor>) -> Pixels {
+pub(super) fn line_height(editor: &mut Editor, window: &Window, cx: &Context<Editor>) -> Pixels {
     editor
         .style(cx)
         .text
