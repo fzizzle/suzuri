@@ -730,9 +730,7 @@ fn delete_back(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor
         return true;
     }
     let at = formula.offset_in_note(formula.open, head, &snapshot);
-    if row.text[..head].ends_with('{')
-        && row.text[head..].starts_with('}')
-        && !is_escaped(&row.text, head - 1)
+    if row.text[..head].ends_with('{') && formula.written_pair(at, &snapshot) == Some((at - 1, "}"))
     {
         delete_range(editor, at - 1..at + 1, window, cx);
     } else if row.text[..head].ends_with(r"\left(")
