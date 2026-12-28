@@ -1597,8 +1597,9 @@ impl Editor {
         let is_changed = self.selections.covered() != ranges.as_slice();
         self.selections.set_covered(ranges, &buffer);
         if is_changed {
-            // The search bar and the outline panel show less now, or more.
+            // The search bar, the outline panel and the path over the page show less now, or more.
             cx.emit(workspace::searchable::SearchEvent::MatchesInvalidated);
+            cx.emit(EditorEvent::BreadcrumbsChanged);
         }
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         if let Some(previous) = previous {

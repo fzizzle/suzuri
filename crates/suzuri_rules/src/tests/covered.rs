@@ -49,6 +49,8 @@ s = c L
 $$
 ";
 
+const HOST: &str = "The papaya, and then:\n\n![[note]]\n";
+
 /// What the card and a look say of the signs, and how one row of the formula comes from the next.
 const STUDY: &str = r#"{"study": 1, "list": ["a  the quasar", "b  the mango", "c  the quasar"], "rows": [
     {"row": "\\begin{aligned} @1{u} + @2{a} &= @3{b}"},
@@ -73,9 +75,12 @@ enum Place {
     Page, Copied, Cut, Found, FoundEverywhere, FoundThroughLink, Line, Contents, Stand, Card, Look,
     Tab, Preview, Embed, Older, ColumnBefore, ColumnAfter, WindowBefore, WindowAfter, Linked,
     Renamed, PrintOffered, MenuAfter, CopyLatex, CellCopy, Dragged, Outline, Replaced,
-    FoundNext,
+    FoundNext, SelectedAll, Finder, Canvas, OutlineWindow, ReplacedEverywhere,
     // These are open, or selected, when the cover is laid.
     LineLaid, LookLaid, MenuLaid, RowLaid, FoundLaid, OutlineLaid, PathLaid,
+    ReplacedLaid,
+    // The cover was laid and is lifted again.
+    FoundAgain,
 }
 
 /// The words that show. All others show nowhere. Two covers paint words and lay ink over them, which
@@ -86,10 +91,14 @@ fn may_show(cover: Cover, place: Place) -> &'static [&'static str] {
     use Place as P;
     match (cover, place) {
         // A second note has the word that a list of results can still give.
-        (C::None, P::FoundEverywhere | P::FoundThroughLink | P::Embed) => &WORDS,
+        (C::None, P::FoundEverywhere | P::FoundThroughLink | P::Finder | P::Embed) => &WORDS,
+        (C::None, P::ReplacedEverywhere | P::ReplacedLaid) | (_, P::FoundAgain) => &WORDS,
         (C::GoodNight, P::Embed) => &WORDS,
         // A note with a cover is left out of results and quotations, all of it.
-        (_, P::FoundEverywhere | P::FoundThroughLink | P::Embed) => &["papaya"],
+        (_, P::FoundEverywhere | P::FoundThroughLink | P::Finder | P::Embed) => &["papaya"],
+        // Nor is it written in.
+        (_, P::ReplacedEverywhere | P::ReplacedLaid) => &["papaya"],
+        (C::Sheet | C::Exam | C::Paper, P::Canvas) => NOTHING,
         (C::None, P::Stand) => &["quasar", "quince"],
         // An exam holds the keys and the clicks. A page that is only read offers no copy of a cell,
         // and no step of a covered page can be asked about.
@@ -99,8 +108,10 @@ fn may_show(cover: Cover, place: Place) -> &'static [&'static str] {
         (C::Sheet, P::Look) => &["mango"],
         (C::None, P::Card) => &["walnut", "mango", "quasar"],
         (C::Sheet, P::Card) => &["walnut", "mango"],
-        (C::None, P::Contents | P::Outline | P::OutlineLaid) => &["almond", "quince"],
-        (C::Sheet | C::Exam | C::Paper, P::Contents | P::Outline | P::OutlineLaid) => &["almond"],
+        (C::None, P::Contents | P::Outline | P::OutlineLaid | P::OutlineWindow) => {
+            &["almond", "quince"]
+        }
+        (_, P::Contents | P::Outline | P::OutlineLaid | P::OutlineWindow) => &["almond"],
         // The path over the page names the headings that the cursor stood under. New ones come when
         // it moves.
         (C::None, P::PathLaid) => &["quince"],
@@ -149,6 +160,8 @@ fn has_cell(cover: Cover, place: Place) -> bool {
         (C::Sheet, P::Stand) => false,
         // There the key of the look uncovers the next step.
         (C::Paper, P::Look) => false,
+        // A page that is only read selects no word in all its places.
+        (C::Exam | C::Paper, P::SelectedAll) => false,
         // The first key or click ends the night.
         #[rustfmt::skip]
         (C::GoodNight, place) => !matches!(place,
@@ -156,7 +169,8 @@ fn has_cell(cover: Cover, place: Place) -> bool {
                 | P::Contents | P::Stand | P::Card | P::Look | P::MenuAfter | P::CopyLatex
                 | P::CellCopy | P::Dragged | P::Outline | P::LineLaid | P::LookLaid | P::MenuLaid
                 | P::RowLaid | P::FoundLaid | P::OutlineLaid | P::Replaced | P::FoundNext
-                | P::PathLaid),
+                | P::PathLaid | P::SelectedAll | P::Finder | P::OutlineWindow
+                | P::ReplacedEverywhere | P::ReplacedLaid | P::FoundAgain),
         _ => true,
     }
 }
@@ -165,9 +179,6 @@ fn has_cell(cover: Cover, place: Place) -> bool {
 /// (run 52268675249). A mend takes its cells out of this list, or the test fails.
 #[rustfmt::skip]
 const RED: &[(&[Cover], &[Place], &str)] = &[
-    // Search in all notes shows every line of a covered note.
-    (&[Cover::Sheet, Cover::Exam, Cover::Paper], &[Place::FoundEverywhere, Place::FoundThroughLink],
-        "almond mango papaya quasar quince walnut"),
     // An older version opens beside, without the cover.
     (&[Cover::Exam, Cover::Paper], &[Place::Older], "almond mango quasar quince walnut"),
 ];
@@ -221,6 +232,8 @@ async fn what_is_covered_shows_nowhere(cover: Cover, cx: &mut TestAppContext) {
         cx.set_reduce_motion(true);
         markdown_preview::init(cx);
         outline_panel::init(cx);
+        outline::init(cx);
+        json_canvas::init(cx);
     });
     let mut wrong = Vec::new();
     for (number, place) in Place::iter().enumerate() {
@@ -229,7 +242,6 @@ async fn what_is_covered_shows_nowhere(cover: Cover, cx: &mut TestAppContext) {
         }
         let fs = FakeFs::new(cx.executor());
         let folder = format!("{}/{number}/notes", path!("/cells"));
-        let host = "The papaya, and then:\n\n![[note]]\n";
         // The places that copy from a table have one, above the cover or under it.
         let note = match place {
             Place::CellCopy => NOTE.replace(
@@ -242,7 +254,14 @@ async fn what_is_covered_shows_nowhere(cover: Cover, cx: &mut TestAppContext) {
             ),
             _ => NOTE.into(),
         };
-        let files = json!({ "note.md": note, "note.study": STUDY, "host.md": host });
+        let canvas = json!({ "edges": [], "nodes": [{
+            "id": "note", "type": "file", "file": "note.md",
+            "x": 0, "y": 0, "width": 600, "height": 900,
+        }] });
+        let files = json!({
+            "note.md": note, "note.study": STUDY, "host.md": HOST,
+            "all.canvas": canvas.to_string(),
+        });
         fs.insert_tree(&folder, files).await;
         if matches!(place, Place::Linked | Place::FoundThroughLink) {
             fs.insert_symlink(Path::new(&folder).join("link.md"), "note.md".into())

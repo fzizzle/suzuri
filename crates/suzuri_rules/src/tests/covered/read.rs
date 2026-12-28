@@ -11,12 +11,13 @@ use gpui::{
 use markdown_live_preview::{
     LayerOwner, formulas_on_page, has_page_layer, lay_sheet, reading::ToggleReadingMode,
 };
+use multi_buffer::ToPoint as _;
 use outline_panel::OutlinePanel;
 use project::{FakeFs, Fs as _};
 use util::rel_path::rel_path;
-use workspace::{Item, SplitRight};
+use workspace::{ItemHandle, SplitRight};
 
-use super::{ALL, Cover, NOTE, Place, SHUT};
+use super::{ALL, Cover, HOST, NOTE, Place, SHUT};
 use crate::tests::desk::Desk;
 
 fn painted(desk: &mut Desk) -> Vec<(Bounds<Pixels>, SharedString, bool)> {
@@ -38,6 +39,15 @@ fn appeared(before: &str, desk: &mut Desk) -> String {
         .lines()
         .filter(|line| !before.lines().any(|old| old == *line));
     new.map(|line| format!("{line}\n")).collect()
+}
+
+/// The lines of a list that opened over the page, also those that the page has too.
+fn listed(before: &str, desk: &mut Desk) -> String {
+    let now = painted_where(desk, |_| true);
+    let count = |text: &str, line: &str| text.lines().filter(|it| *it == line).count();
+    let new = now.lines();
+    let new = new.filter(|line| count(&now, line) > count(before, line));
+    once_each(&new.map(|line| format!("{line}\n")).collect::<String>())
 }
 
 /// Where what is marked with one of `marks` stands, if anything is.
@@ -120,8 +130,20 @@ fn others(desk: &mut Desk) -> Vec<Entity<Editor>> {
     })
 }
 
+/// What the search in all notes says of a note that it does not give out.
+fn left_out(is_due: bool, desk: &mut Desk) -> &'static str {
+    let shown = painted_where(desk, |_| true);
+    let is_told = shown.contains("1 partly covered note is left out.");
+    ["", "KEEPS QUIET"][usize::from(is_told != is_due)]
+}
+
 /// Opens `name` in a column beside the note.
 async fn beside(name: &str, desk: &mut Desk) -> Entity<Editor> {
+    let item = open_beside(name, desk).await;
+    item.downcast::<Editor>().expect("an editor")
+}
+
+async fn open_beside(name: &str, desk: &mut Desk) -> Box<dyn ItemHandle> {
     let workspace = desk.workspace.clone();
     let open = workspace.update_in(&mut desk.cx, |workspace, window, cx| {
         let tree = workspace.project().read(cx).worktrees(cx).next();
@@ -130,7 +152,7 @@ async fn beside(name: &str, desk: &mut Desk) -> Entity<Editor> {
     });
     let item = open.await.expect("it opens");
     desk.pause(1200);
-    item.downcast::<Editor>().expect("an editor")
+    item
 }
 
 fn covers(cover: Cover, place: Place, desk: &mut Desk) {
@@ -213,6 +235,9 @@ pub(super) async fn read(
             let everywhere = cx.new(|_| search::project_search::ProjectSearchBar::new());
             let toolbar = workspace.active_pane().read(cx).toolbar().clone();
             toolbar.update(cx, |toolbar, cx| {
+                if place == Place::PathLaid {
+                    toolbar.add_item(cx.new(|_| breadcrumbs::Breadcrumbs::new()), window, cx);
+                }
                 toolbar.add_item(find, window, cx);
                 toolbar.add_item(everywhere, window, cx);
             });
@@ -220,12 +245,13 @@ pub(super) async fn read(
     desk.cx.update(|window, _| window.activate_window());
     desk.pause(600);
     // Cutting and a table's own menu and handles are for a page that is written on. The covers of
-    // an exam and of paper are read, but a row can be selected before they come.
+    // an exam and of paper are read, but a row can be selected before they come. The path stands
+    // only over a page that is written on.
     let is_written = match place {
-        Place::Cut | Place::CellCopy | Place::Replaced => {
+        Place::Cut | Place::CellCopy | Place::Replaced | Place::SelectedAll => {
             matches!(cover, Cover::None | Cover::Sheet)
         }
-        _ => place == Place::RowLaid,
+        _ => matches!(place, Place::RowLaid | Place::PathLaid),
     };
     if !is_written {
         act(ToggleReadingMode, &mut desk);
@@ -252,6 +278,7 @@ pub(super) async fn read(
             | Place::FoundLaid
             | Place::OutlineLaid
             | Place::PathLaid
+            | Place::ReplacedLaid
     );
     // An exam and paper reach this window from one opened before. A sheet lies on its own view.
     let is_from_afar = is_laid_later && matches!(cover, Cover::Exam | Cover::Paper);
@@ -302,20 +329,37 @@ pub(super) async fn read(
             }
             taken
         }
-        Place::Found | Place::FoundEverywhere | Place::FoundThroughLink => {
+        Place::Found
+        | Place::FoundEverywhere
+        | Place::FoundThroughLink
+        | Place::FoundAgain
+        | Place::Finder => {
             let (open, asked) = match place {
                 Place::Found => ("ctrl-f", "quasar"),
+                Place::Finder => ("ctrl-alt-f", "the"),
                 _ => ("ctrl-shift-f", "the"),
             };
+            if place == Place::FoundAgain {
+                for _ in 0..3 {
+                    keys("escape", &mut desk);
+                }
+            }
             keys(open, &mut desk);
             let before = painted_where(&mut desk, |_| true);
             text(asked, &mut desk);
-            keys("enter", &mut desk);
+            // In the pop-up it would open the first one.
+            if place != Place::Finder {
+                keys("enter", &mut desk);
+            }
             desk.pause(1200);
             // That a covered word is there is not to be told either.
-            let told = appeared(&before, &mut desk);
+            let told = match place {
+                Place::Finder => listed(&before, &mut desk),
+                _ => appeared(&before, &mut desk),
+            };
             if place != Place::Found {
-                told
+                let is_covered = !matches!(cover, Cover::None) && place != Place::FoundAgain;
+                told + left_out(is_covered, &mut desk)
             } else {
                 // What was typed is no answer.
                 let page = page_of(&note, &mut desk);
@@ -356,8 +400,7 @@ pub(super) async fn read(
                 keys("enter", &mut desk);
                 let row = note.read_with(&desk.cx, |editor, cx| {
                     let text = editor.buffer().read(cx).snapshot(cx);
-                    let at = editor.selections.newest_anchor().start;
-                    multi_buffer::ToPoint::to_point(&at, &text).row
+                    editor.selections.newest_anchor().start.to_point(&text).row
                 });
                 let line = NOTE.lines().nth(row as usize).unwrap_or_default();
                 if press >= matches && !lines.contains(&line) {
@@ -373,10 +416,63 @@ pub(super) async fn read(
                 editor.change_selections(effects, window, cx, |it| it.select_ranges([at..at]));
             });
             desk.pause(600);
-            lay_now(&mut desk, &mut window);
-            let path = note.read_with(&desk.cx, |note, cx| Item::breadcrumbs(note, cx));
-            let (path, _) = path.expect("the name at least");
-            path.iter().map(|part| format!("{}\n", part.text)).collect()
+            let over_the_page = |desk: &mut Desk| {
+                let page = page(&note, desk);
+                painted_where(desk, |line| line.bottom() <= page.top())
+            };
+            if over_the_page(&mut desk).contains("quince") {
+                lay_now(&mut desk, &mut window);
+                over_the_page(&mut desk)
+            } else {
+                SHUT.into()
+            }
+        }
+        Place::SelectedAll => {
+            note.update_in(&mut desk.cx, |editor, window, cx| {
+                let at = NOTE.find("the walnut").expect("the word");
+                let word = MultiBufferOffset(at)..MultiBufferOffset(at + "the".len());
+                let effects = editor::SelectionEffects::default();
+                editor.change_selections(effects, window, cx, |it| it.select_ranges([word]));
+            });
+            act(editor::actions::SelectAllMatches, &mut desk);
+            note.read_with(&desk.cx, |editor, cx| {
+                let text = editor.buffer().read(cx).snapshot(cx);
+                let words = editor.selections.disjoint_anchors_arc();
+                let rows = words.iter().map(|it| it.start.to_point(&text).row as usize);
+                let lines = rows.filter_map(|row| NOTE.lines().nth(row));
+                once_each(&lines.map(|line| format!("{line}\n")).collect::<String>())
+            })
+        }
+        Place::ReplacedEverywhere | Place::ReplacedLaid => {
+            keys("ctrl-shift-h", &mut desk);
+            text("the", &mut desk);
+            keys("tab", &mut desk);
+            text("one", &mut desk);
+            desk.pause(1200);
+            if place == Place::ReplacedLaid {
+                lay_now(&mut desk, &mut window);
+                desk.cx.update(|window, _| window.activate_window());
+                desk.pause(600);
+            }
+            act(search::ReplaceAll, &mut desk);
+            desk.pause(1200);
+            let is_told = left_out(cover != Cover::None, &mut desk);
+            // The text itself, which is what the page shows once the cover is lifted.
+            let texts = desk.workspace.read_with(&desk.cx, |workspace, cx| {
+                let texts = workspace.project().read(cx).opened_buffers(cx);
+                let texts = texts.into_iter().map(|text| text.read(cx).text());
+                texts.collect::<Vec<_>>()
+            });
+            let changed = |was: &str| -> String {
+                let same = |now: &&String| now.lines().next() == was.lines().next();
+                let now = texts.iter().find(same).map_or("", |now| now);
+                let lines = was.lines().zip(now.lines());
+                let lines = lines.filter(|(was, now)| was != now);
+                lines.map(|(was, _)| format!("{was}\n")).collect()
+            };
+            // The first line of the other note has the word.
+            let host = texts.iter().any(|now| now.starts_with("one papaya"));
+            changed(NOTE) + if host { HOST } else { "" } + is_told
         }
         Place::Replaced => {
             keys("ctrl-h", &mut desk);
@@ -538,6 +634,22 @@ pub(super) async fn read(
             keys("ctrl-c", &mut desk);
             let taken = clipboard(&mut desk);
             if taken.is_empty() { SHUT.into() } else { taken }
+        }
+        Place::OutlineWindow => {
+            let before = painted_where(&mut desk, |_| true);
+            keys("ctrl-shift-o", &mut desk);
+            if has_modal(&mut desk) {
+                listed(&before, &mut desk)
+            } else {
+                SHUT.into()
+            }
+        }
+        Place::Canvas => {
+            open_beside("all.canvas", &mut desk).await;
+            desk.pause(1200);
+            let edge = page(&note, &mut desk).right();
+            let shown = painted_where(&mut desk, |line| line.left() >= edge);
+            if shown.is_empty() { SHUT.into() } else { shown }
         }
         Place::Tab | Place::Preview | Place::Outline | Place::OutlineLaid => {
             if place == Place::Preview {

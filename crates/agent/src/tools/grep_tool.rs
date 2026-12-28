@@ -7,6 +7,7 @@ use gpui::{App, Entity, SharedString, Task};
 use language::{OffsetRangeExt, ParseStatus, Point};
 use project::{
     Project, ProjectPath, SearchResults, WorktreeSettings,
+    project_search::LeftOut,
     search::{SearchQuery, SearchResult},
 };
 use schemars::JsonSchema;
@@ -400,7 +401,14 @@ impl AgentTool for GrepTool {
                     "Found {matches_found} matches, but the search limit was reached and later matches may be missing. Use a narrower regex or include_pattern to find them:\n{output}"
                 ))
             } else if matches_found == 0 {
-                Ok("No matches found".into())
+                // SUZURI: One of these may have it.
+                let left_out = project
+                    .upgrade()
+                    .and_then(|project| cx.update(|cx| LeftOut::notice(&project, cx)));
+                Ok(match left_out {
+                    Some(left_out) => format!("No matches found. {left_out}"),
+                    None => "No matches found".into(),
+                })
             } else if has_more_matches {
                 Ok(format!(
                     "Showing matches {}-{} (there were more matches found; use offset: {} to see next page):\n{output}",

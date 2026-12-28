@@ -14,9 +14,9 @@ use crate::{
 use collections::HashMap;
 use editor::Editor;
 use gpui::{App, Context, Entity, EntityId, Window};
-use language::BufferSnapshot;
+use language::{Buffer, BufferSnapshot};
 use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _};
-use project::Project;
+use project::{Project, project_search::LeftOut, study_file_for};
 
 /// What covers a note. One of each lies on a view at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -289,10 +289,49 @@ pub(crate) fn path_is_covered(path: &Path, project: Option<&Entity<Project>>, cx
 }
 
 pub(crate) fn is_covered(note: &NoteKey, cx: &App) -> bool {
-    covers_told(cx).any(|(_, told)| {
+    covered_notes(cx).any(|told| told.note.is_same(note, cx))
+}
+
+/// Good Night covers a window and no note.
+fn covered_notes(cx: &App) -> impl Iterator<Item = &Told> {
+    let told = covers_told(cx).map(|(_, told)| told);
+    told.filter(|told| {
         let mut ranges = told.laid.iter().flat_map(|(_, cover)| cover.ranges());
-        ranges.next().is_some() && told.note.is_same(note, cx)
+        ranges.next().is_some()
     })
+}
+
+/// Whether `text` is of a covered note, or is the list of names beside one, which has its words.
+pub fn text_is_covered(text: &Entity<Buffer>, cx: &App) -> bool {
+    let text = NoteKey::of_text(Some(text.clone()), cx);
+    let file = text.file(cx);
+    covered_notes(cx).any(|told| {
+        let names = || study_file_for(&told.note.file(cx)?);
+        told.note.is_same(&text, cx) || file.is_some() && names() == file
+    })
+}
+
+/// The search in all files knows no covers. It asks this.
+pub(crate) fn init(cx: &mut App) {
+    cx.set_global(LeftOut {
+        contains: text_is_covered,
+        count: |project, cx| {
+            let project = project.read(cx);
+            let mut notes = Vec::<&NoteKey>::new();
+            for told in covered_notes(cx) {
+                let text = told.text.as_singleton().map(|text| text.remote_id());
+                let is_here = text.is_some_and(|it| project.buffer_for_id(it, cx).is_some())
+                    || told
+                        .note
+                        .file(cx)
+                        .is_some_and(|file| project.find_worktree(&file, cx).is_some());
+                if is_here && !notes.iter().any(|note| note.is_same(&told.note, cx)) {
+                    notes.push(&told.note);
+                }
+            }
+            notes.len()
+        },
+    });
 }
 
 /// Whether something else than its sheet keeps a part of the note from the reader in this view.

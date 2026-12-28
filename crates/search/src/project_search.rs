@@ -35,6 +35,7 @@ use menu::Confirm;
 use multi_buffer;
 use project::{
     Project, ProjectPath, SearchResults,
+    project_search::LeftOut,
     search::{SearchInputKind, SearchQuery, SearchResult},
     search_history::SearchHistoryCursor,
 };
@@ -3381,6 +3382,14 @@ impl Render for ProjectSearchBar {
                     .ml_2()
             });
 
+        // SUZURI: Neither a search nor a replacement reaches these notes.
+        let left_out_line = LeftOut::notice(&search.entity.read(cx).project, cx).map(|words| {
+            Label::new(words)
+                .size(LabelSize::Small)
+                .color(Color::Muted)
+                .ml_2()
+        });
+
         let filter_error_line = search
             .panels_with_errors
             .get(&InputPanel::Include)
@@ -3432,6 +3441,7 @@ impl Render for ProjectSearchBar {
             .child(search_line)
             .children(query_error_line)
             .children(replace_line)
+            .children(left_out_line)
             .children(filter_line)
             .children(filter_error_line)
             .into_any_element()

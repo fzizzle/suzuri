@@ -252,9 +252,15 @@ Files: `crates/markdown_live_preview/src/covered.rs` (`lay_cover`), `page_layer.
 
 ## Zed's own search and outline keep to what shows
 
-While something is covered in a view, its search finds and replaces only what shows, and says so: "Only what shows is searched." The outline panel and the path over the page name no covered heading. The search and the panel look again when a cover is laid or lifted, and what they had before is left alone. `what_is_covered_shows_nowhere` (suzuri_rules) and `test_a_match_from_before_the_cover_is_left_alone` fail if a merge drops it
+While something is covered in a view, its search finds and replaces only what shows, and says so: "Only what shows is searched." The outline panel and the path over the page name no covered heading. The search, the panel and the path look again when a cover is laid or lifted, and what they had before is left alone. `what_is_covered_shows_nowhere` (suzuri_rules) and `test_a_match_from_before_the_cover_is_left_alone` fail if a merge drops it
 
 Files: `crates/editor/src/items.rs` (`find_matches`, `replace`, `replace_all`, `activate_match`, `select_matches`), `editor.rs` (`breadcrumbs_inner`), `document_symbols.rs` (`buffer_outline_items`), `selection.rs` (`set_covered`), `selections_collection.rs` (`is_covered`), `crates/search/src/buffer_search.rs` (`covered_line`), `crates/outline_panel/src/outline_panel.rs` (the tagged lines at `MatchesInvalidated`)
+
+## The search in all files leaves covered notes out
+
+The search in all files gives out no note that is partly covered in any view, nor the list of names beside it: not on the page of results, not in the pop-up and not to an agent. So "Replace all" does not reach it either. The page and the pop-up say how many covered notes the project has, but neither which ones nor whether they have the word. In a list that was open before, the note is folded, and nothing is copied or replaced in it. The card of a canvas says that the note is covered. `what_is_covered_shows_nowhere` (suzuri_rules) fails if a merge drops it
+
+Files: `crates/markdown_live_preview/src/covered.rs` (`text_is_covered`), `other_views.rs` (`cover_excerpts`), `crates/project/src/project_search.rs` (`LeftOut`), `crates/search/src/project_search.rs` (`left_out_line`), `crates/search/src/text_finder/delegate.rs` (`render_footer`), `crates/agent/src/tools/grep_tool.rs`, `crates/json_canvas/src/json_canvas.rs`
 
 ## Text from elsewhere uncovers nothing
 

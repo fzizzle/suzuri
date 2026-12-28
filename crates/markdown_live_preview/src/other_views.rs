@@ -9,7 +9,7 @@ use std::{
 
 use crate::{
     LivePreviewAddon,
-    covered::{self, NoteCovers, is_covered},
+    covered::{self, NoteCovers, text_is_covered},
     folds::hidden_placeholder,
     is_enabled, page_layer, reading, sheet,
 };
@@ -49,7 +49,7 @@ impl NoteKey {
         Self::of_text(editor.buffer().read(cx).as_singleton(), cx)
     }
 
-    fn of_text(text: Option<Entity<Buffer>>, cx: &App) -> Self {
+    pub(crate) fn of_text(text: Option<Entity<Buffer>>, cx: &App) -> Self {
         let buffer = text.as_ref().map(|text| text.read(cx));
         Self {
             file: buffer.and_then(|buffer| file_of(buffer, cx)),
@@ -284,23 +284,31 @@ fn cover_excerpts(editor: &mut Editor, cx: &mut Context<Editor>) {
         return;
     }
     let text = editor.buffer().read(cx);
-    let snapshot = text.read(cx);
+    let snapshot = text.snapshot(cx);
+    // Each excerpt on its own: a fold does not go over what stands between two of them.
     let mut hidden = text
         .all_buffers_iter()
-        .filter(|buffer| is_covered(&NoteKey::of_text(Some((*buffer).clone()), cx), cx))
-        .filter_map(|buffer| snapshot.range_for_buffer(buffer.read(cx).remote_id()))
+        .filter(|buffer| text_is_covered(buffer, cx))
+        .flat_map(|buffer| snapshot.excerpts_for_buffer(buffer.read(cx).remote_id()))
+        .filter_map(|excerpt| snapshot.anchor_range_in_buffer(excerpt.context))
+        .map(|range| range.start.to_offset(&snapshot)..range.end.to_offset(&snapshot))
         .filter(|range| !range.is_empty())
         .collect::<Vec<_>>();
     hidden.sort_by_key(|range| range.start);
-    let ranges = hidden
+    let hidden = hidden
         .into_iter()
+        .map(|range| snapshot.anchor_before(range.start)..snapshot.anchor_after(range.end))
+        .collect::<Vec<_>>();
+    let ranges = hidden
+        .iter()
         .map(|range| Concealment {
-            range: snapshot.anchor_before(range.start)..snapshot.anchor_after(range.end),
+            range: range.clone(),
             placeholder: hidden_placeholder(),
             content_key: 0,
         })
         .collect();
-    drop(snapshot);
+    // Nothing is copied or replaced there either.
+    editor.set_covered(hidden, cx);
     struct CoveredExcerpts;
     editor.set_concealments(TypeId::of::<CoveredExcerpts>(), ranges, cx);
 }

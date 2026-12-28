@@ -3467,6 +3467,7 @@ mod tests {
             None,
         );
         let query = query.unwrap().with_replacement("two".into());
+        let mut events = cx.events::<EditorEvent, _>(&editor);
         editor.update_in(cx, |editor, window, cx| {
             let text = editor.buffer.read(cx).snapshot(cx);
             let range = |from, to| {
@@ -3486,7 +3487,12 @@ mod tests {
 
             editor.replace(&matches[0], &query, token, window, cx);
             assert_eq!(editor.text(cx), "two\nmore\none\nend\n");
+            // The same cover once more is no news.
+            editor.set_covered(editor.selections.covered().to_vec(), cx);
         });
+        let events = std::iter::from_fn(|| events.try_recv().ok());
+        let told = events.filter(|event| matches!(event, EditorEvent::BreadcrumbsChanged));
+        assert_eq!(told.count(), 1, "the path over the page is drawn anew once");
     }
 
     #[gpui::test]
