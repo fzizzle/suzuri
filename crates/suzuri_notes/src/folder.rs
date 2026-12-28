@@ -178,61 +178,57 @@ mod tests {
         project
     }
 
-    async fn is_notes(folder: Value, cx: &mut TestAppContext) -> bool {
-        let project = open(folder, cx).await;
-        project.read_with(cx, |project, cx| is_folder_of_notes(project, cx))
-    }
-
     #[gpui::test]
-    async fn test_a_course_folder_is_for_notes(cx: &mut TestAppContext) {
-        assert!(
-            is_notes(
+    async fn test_which_folders_are_for_notes(cx: &mut TestAppContext) {
+        for (rule, folder, for_notes) in [
+            (
+                "a course folder with a script is for notes",
                 json!({
                     "Lectures": { "L05.md": "", "L05.pdf": "", "figure.svg": "" },
                     "TD": { "TD4 Exercise 2.md": "", "TD4.tex": "", "solve.py": "" },
                 }),
-                cx
-            )
-            .await
-        );
-    }
-
-    #[gpui::test]
-    async fn test_a_vault_is_for_notes_whatever_it_holds(cx: &mut TestAppContext) {
-        assert!(
-            is_notes(
+                true,
+            ),
+            (
+                "a vault is for notes whatever it holds",
                 json!({
                     ".obsidian": { "app.json": "" },
                     "note.md": "",
                     "scripts": { "a.py": "", "b.py": "", "c.py": "" },
                 }),
-                cx
-            )
-            .await
-        );
-    }
-
-    #[gpui::test]
-    async fn test_a_folder_of_code_with_a_readme_is_not_for_notes(cx: &mut TestAppContext) {
-        assert!(
-            !is_notes(
-                json!({
-                    "README.md": "",
-                    "src": { "main.rs": "", "lib.rs": "" },
-                }),
-                cx
-            )
-            .await
-        );
-    }
-
-    #[gpui::test]
-    async fn test_a_folder_of_documents_or_nothing_is_for_notes(cx: &mut TestAppContext) {
-        assert!(is_notes(json!({ "slides": { "week 1.PDF": "" } }), cx).await);
-        assert!(is_notes(json!({}), cx).await);
-        assert!(is_notes(json!({ "Lectures": {}, "TD": {} }), cx).await);
-        assert!(!is_notes(json!({ "a.txt": "", "Makefile": "" }), cx).await);
-        assert!(!is_notes(json!({ ".dockerignore": "" }), cx).await);
+                true,
+            ),
+            (
+                "code with a README is not for notes",
+                json!({ "README.md": "", "src": { "main.rs": "", "lib.rs": "" } }),
+                false,
+            ),
+            (
+                "documents alone are for notes",
+                json!({ "slides": { "week 1.PDF": "" } }),
+                true,
+            ),
+            ("an empty folder is for notes", json!({}), true),
+            (
+                "empty folders are for notes",
+                json!({ "Lectures": {}, "TD": {} }),
+                true,
+            ),
+            (
+                "other files without a note are not for notes",
+                json!({ "a.txt": "", "Makefile": "" }),
+                false,
+            ),
+            (
+                "a hidden file is not nothing",
+                json!({ ".dockerignore": "" }),
+                false,
+            ),
+        ] {
+            let project = open(folder.clone(), cx).await;
+            let answer = project.read_with(cx, |project, cx| is_folder_of_notes(project, cx));
+            assert_eq!(answer, for_notes, "{rule}: {folder}");
+        }
     }
 
     #[gpui::test]
