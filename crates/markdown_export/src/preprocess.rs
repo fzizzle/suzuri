@@ -174,7 +174,8 @@ struct Source<'a> {
 /// block survives: an embedded note's frontmatter is metadata about that note
 /// and has no meaning in the middle of another document.
 fn split_frontmatter(text: &str) -> (Option<&str>, &str) {
-    match suzuri_note_text::properties(text) {
+    // Pandoc also takes `...` for the line that closes a `---` block, which the page does not.
+    match suzuri_note_text::properties(&text.replace("\n...", "\n---")) {
         Some(range) => (Some(&text[range.clone()]), &text[range.end..]),
         None => (None, text),
     }
@@ -1724,6 +1725,9 @@ mod tests {
         let output = run(source);
         assert!(output.starts_with("---\ntitle: A #hash and [[brackets]]\ncsl: ieee\n---\n"));
         assert!(output.ends_with("Body Note.\n"));
+
+        let block = "---\ntitle: A #hash and [[brackets]]\n...\n";
+        assert!(run(&format!("{block}\nBody [[Note]].\n")).starts_with(block));
     }
 
     #[test]

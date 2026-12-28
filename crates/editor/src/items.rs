@@ -2662,9 +2662,12 @@ async fn restore_draft(
                 suzuri_kept::KeptVersions::store(cx),
             )
         });
-        // A draft from an older version has no recorded destination. Keep it even
-        // when we cannot establish that the current link led to this file.
-        let target = file_read.filter(|name| name != path);
+        // A draft from an older version does not say which file it was written for, so the one
+        // that was just read is taken, and compared with it below.
+        let target = match file_read {
+            Some(name) => (name != path).then_some(name),
+            None => buffer.read_with(cx, |page, _| page.read_link_target.clone()),
+        };
         if buffer.read_with(cx, |page, _| page.read_link_target != target) {
             anyhow::ensure!(
                 !buffer.read_with(cx, |page, _| page.is_dirty()),
