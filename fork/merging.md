@@ -72,9 +72,10 @@ that driver needs `git config merge.ours.driver true` once per clone.
 
 ### The two files with rules
 
-`AGENTS.md` is Zed's (it replaced `.rules` in zed#66716). The fork's one change there is the removal
-of upstream's README review-banner rule (`7b71f9e3c5e`); a merge that brings it back resolves by
-dropping it again. Upstream deleted its `CLAUDE.md`, so every merge that touches it is a
+`AGENTS.md` is Zed's (it replaced `.rules` in zed#66716). The fork changes two things there. The
+first lines, marked `SUZURI`, send every agent to `CLAUDE.md`, because only Claude opens that file by
+itself. And upstream's README review-banner rule is gone (`7b71f9e3c5e`); a merge that brings it back
+resolves by dropping it again. Upstream deleted its `CLAUDE.md`, so every merge that touches it is a
 modify/delete conflict: keep ours.
 
 ## Keeping the vendor surface small
