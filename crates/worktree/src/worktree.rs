@@ -2735,6 +2735,13 @@ impl Snapshot {
         }
     }
 
+    pub fn unloaded_ancestor_hides_path(&self, path: &RelPath) -> bool {
+        path.ancestors()
+            .skip(1)
+            .find_map(|ancestor| self.entry_for_path(ancestor))
+            .is_some_and(|entry| entry.kind.is_unloaded())
+    }
+
     pub fn absolutize(&self, path: &RelPath) -> PathBuf {
         if path.file_name().is_some() {
             let mut abs_path = self.abs_path.to_string();

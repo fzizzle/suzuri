@@ -751,7 +751,7 @@ impl LocalBufferStore {
 
         if snapshot.entry_for_id(entry_id).is_none()
             && snapshot.entry_for_path(path.as_ref()).is_none()
-            && Self::unloaded_ancestor_hides_path(snapshot, path)
+            && snapshot.unloaded_ancestor_hides_path(path)
         {
             let mut refresh = worktree
                 .read(cx)
@@ -764,7 +764,7 @@ impl LocalBufferStore {
                     refresh.next().await;
                     this.update(cx, |this, cx| {
                         let snapshot = worktree.read(cx).snapshot();
-                        if Self::unloaded_ancestor_hides_path(&snapshot, &path) {
+                        if snapshot.unloaded_ancestor_hides_path(&path) {
                             log::warn!(
                                 "buffer path {path:?} is still hidden by an unloaded directory after a refresh"
                             );
@@ -887,13 +887,6 @@ impl LocalBufferStore {
         }
 
         None
-    }
-
-    fn unloaded_ancestor_hides_path(snapshot: &worktree::Snapshot, path: &RelPath) -> bool {
-        path.ancestors()
-            .skip(1)
-            .find_map(|ancestor| snapshot.entry_for_path(ancestor))
-            .is_some_and(|entry| entry.kind == worktree::EntryKind::UnloadedDir)
     }
 
     fn save_buffer(
