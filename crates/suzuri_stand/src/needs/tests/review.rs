@@ -3,7 +3,7 @@ use super::super::*;
 
 const UNRELATED: &str = "Given $k_{9} = 919$ kg.\n\n";
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum C<'a> {
     At(usize, usize, usize),
     Work(&'a str),
@@ -105,73 +105,57 @@ fn check_side(rule: &str, name: &str, note: &str, checks: &[C<'_>]) {
             );
         }
         let rows = needs_for(&note, file, ex, &all, &Default::default());
-        let all_n = &rows[st_i];
-        let bef: Vec<&Need> = all_n.iter().filter(|n| !n.with_result).collect();
-        for c in checks {
-            let (ok, exp) = match *c {
+        let Some(all_needs) = rows.get(st_i) else {
+            fail(
+                rule,
+                &case,
+                &note,
+                &format!("row {st_i}"),
+                &format!("{} rows", rows.len()),
+            );
+        };
+        let before: Vec<_> = all_needs.iter().filter(|need| !need.with_result).collect();
+        for check in checks {
+            let given = |text, exact| {
+                before.iter().any(|need| {
+                    matches!(need.key, NeedKey::Given(_)) && has_line(need, text, exact)
+                })
+            };
+            let ok = match *check {
                 C::At(..) | C::File(_) | C::Work(_) | C::Extra => continue,
-                C::Giv(s) => (
-                    bef.iter()
-                        .any(|n| matches!(n.key, NeedKey::Given(_)) && has_line(n, s, false)),
-                    format!("given has {s}"),
-                ),
-                C::Exact(s) => (
-                    bef.iter()
-                        .any(|n| matches!(n.key, NeedKey::Given(_)) && has_line(n, s, true)),
-                    format!("given eq {s}"),
-                ),
-                C::Cap(cap, s) => (
-                    bef.iter().any(|n| {
-                        matches!(n.key, NeedKey::Given(_))
-                            && n.caption == cap
-                            && has_line(n, s, true)
-                    }),
-                    format!("given {cap}:{s}"),
-                ),
-                C::From(p, f) => (
-                    bef.iter().any(|n| {
-                        matches!(n.key, NeedKey::Taken(_))
-                            && n.caption.starts_with(p)
-                            && has_formula(n, f)
-                    }),
-                    format!("taken {p}:{f}"),
-                ),
-                C::Found(s, p, cap, f) => (
-                    bef.iter().any(|n| {
-                        n.key == NeedKey::Found(s, p) && n.caption == cap && has_formula(n, f)
-                    }),
-                    format!("found({s},{p}) {cap}:{f}"),
-                ),
-                C::ResFormula(f) => (
-                    all_n.iter().any(|n| n.with_result && has_formula(n, f)),
-                    format!("res formula {f}"),
-                ),
-                C::No(s) => (!bef.iter().any(|n| need_has(n, s)), format!("no {s}")),
-                C::NoAll(s) => (
-                    !all_n.iter().any(|n| need_has(n, s)),
-                    format!("no(all) {s}"),
-                ),
-                C::NoLine(s) => (
-                    !bef.iter().any(|n| has_line(n, s, true)),
-                    format!("no line {s}"),
-                ),
-                C::NoCap(s) => (
-                    !all_n.iter().any(|n| n.caption.contains(s)),
-                    format!("no cap {s}"),
-                ),
-                C::Empty => (bef.is_empty(), "empty before".into()),
+                C::Giv(text) => given(text, false),
+                C::Exact(text) => given(text, true),
+                C::Cap(caption, text) => before.iter().any(|need| {
+                    matches!(need.key, NeedKey::Given(_))
+                        && need.caption == caption
+                        && has_line(need, text, true)
+                }),
+                C::From(caption, formula) => before.iter().any(|need| {
+                    matches!(need.key, NeedKey::Taken(_))
+                        && need.caption.starts_with(caption)
+                        && has_formula(need, formula)
+                }),
+                C::Found(step, piece, caption, formula) => before.iter().any(|need| {
+                    need.key == NeedKey::Found(step, piece)
+                        && need.caption == caption
+                        && has_formula(need, formula)
+                }),
+                C::ResFormula(formula) => all_needs
+                    .iter()
+                    .any(|need| need.with_result && has_formula(need, formula)),
+                C::No(text) => !before.iter().any(|need| need_has(need, text)),
+                C::NoAll(text) => !all_needs.iter().any(|need| need_has(need, text)),
+                C::NoLine(text) => !before.iter().any(|need| has_line(need, text, true)),
+                C::NoCap(text) => !all_needs.iter().any(|need| need.caption.contains(text)),
+                C::Empty => before.is_empty(),
             };
             if !ok {
                 fail(
                     rule,
                     &case,
                     &note,
-                    &exp,
-                    &format!(
-                        "before=[{}], all=[{}]",
-                        format!("{bef:?}"),
-                        format!("{all_n:?}")
-                    ),
+                    &format!("{check:?}"),
+                    &format!("before={before:?}, all={all_needs:?}"),
                 );
             }
         }
@@ -349,17 +333,22 @@ fn side_view_ambiguity_and_captions() {
         "## Question\n\n| Sign | Cold | Hot |\n| --- | --- | --- |\n| $L$ | 35 mm | 48 mm |\n\n### Step 1: Double\n\n$$\nD = 2L\n$$",
         &[Work("D = 2L"), No("$L$ = 35"), Extra],
     );
-    check_side(
-        "N3",
-        "n3_two_study_names_no_first_pick",
-        r,
-        &[
-            File(&f2),
-            Work("D=2R=36"),
-            Cap("given", "$R = 18$ mm"),
-            NoCap("resistance"),
-        ],
-    );
+    for (name, file) in [
+        ("n3_two_study_names_no_first_pick", &f2),
+        ("n3_study_name_wrong_value", &fw),
+    ] {
+        check_side(
+            "N3",
+            name,
+            r,
+            &[
+                File(file),
+                Work("D=2R=36"),
+                Cap("given", "$R = 18$ mm"),
+                NoCap("resistance"),
+            ],
+        );
+    }
     check_side(
         "N3",
         "n3_study_caption_hides_answer",
@@ -369,17 +358,6 @@ fn side_view_ambiguity_and_captions() {
             Work("D=L/2=9"),
             Cap("given", "$L = 18$ mm"),
             NoCap("D=9"),
-        ],
-    );
-    check_side(
-        "N3",
-        "n3_study_name_wrong_value",
-        r,
-        &[
-            File(&fw),
-            Work("D=2R=36"),
-            Cap("given", "$R = 18$ mm"),
-            NoCap("resistance"),
         ],
     );
 }
