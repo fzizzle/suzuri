@@ -848,6 +848,19 @@ async fn a_note_that_cannot_be_saved_is_told(cx: &mut TestAppContext) {
     assert!(!is_told(&workspace, &editor, cx));
 }
 
+#[test]
+fn says_when() {
+    let at = |day, hour, minute| {
+        Local
+            .with_ymd_and_hms(2026, 12, day, hour, minute, 0)
+            .unwrap()
+    };
+    let now = at(23, 0, 5);
+    assert_eq!(when(at(23, 0, 1), now), "today at 00:01");
+    assert_eq!(when(at(22, 23, 59), now), "yesterday at 23:59");
+    assert_eq!(when(at(3, 9, 0), now), "on 3 December");
+}
+
 /// Saving by hand looks at the file as autosave does.
 #[gpui::test]
 async fn saving_by_hand_notices_a_change_not_yet_reported(cx: &mut TestAppContext) {
