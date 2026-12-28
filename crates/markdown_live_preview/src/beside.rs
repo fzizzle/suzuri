@@ -97,8 +97,9 @@ impl Beside {
             }
         });
         let pressed_editor = editor.clone();
+        let pressed_hitbox = hitbox.clone();
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-            if !phase.bubble() || !hitbox.is_hovered(window) {
+            if !phase.bubble() || !pressed_hitbox.is_hovered(window) {
                 return;
             }
             if event.button == MouseButton::Middle && stays_drawn(&pressed_editor, widget, cx) {
@@ -116,6 +117,7 @@ impl Beside {
         window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
             if phase.bubble()
                 && event.button == MouseButton::Left
+                && hitbox.is_hovered(window)
                 && let Some(editor) = editor.upgrade()
                 && let Some(line) =
                     written_line(editor.read(cx), editor.entity_id(), widget, event, cx)
@@ -286,10 +288,14 @@ fn written_line(
         return None;
     }
     let applied = find_widget(editor, widget)?;
-    if is_below(editor_id, editor, applied, at.y) {
+    let line = line_at(editor, applied, place, cx)?;
+    let y = event.position.y;
+    if is_below(editor_id, editor, applied, at.y) || is_below(editor_id, editor, applied, y) {
         return None;
     }
-    line_at(editor, applied, place, cx)
+    let up = page::end_of_line(editor_id, editor, applied, y, false, cx)?;
+    let down = place.to_point(&editor.buffer().read(cx).snapshot(cx));
+    (up.row == down.row).then_some(line)
 }
 
 pub(super) fn line_at(

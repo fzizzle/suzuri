@@ -6,7 +6,7 @@ use crate::{
     column::TextRoom,
     field_source::{self, Asks, refusal},
     leave_formula_cursor,
-    let_go::ended_where_it_began,
+    let_go::{PageClick as _, ended_where_it_began},
     page, reading,
 };
 use editor::{Editor, display_map::RenderBlock};
@@ -623,10 +623,10 @@ pub(super) fn render_frontmatter_block(
                 })
         });
 
-        let reveal_source = {
+        let reveal_source = |address: Option<PropertyAddress>| {
             let weak = editor.clone();
             let reveal_range = range.clone();
-            move |address: Option<&PropertyAddress>, window: &mut Window, cx: &mut App| {
+            move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
                 let Some(note) = weak
                     .upgrade()
                     .filter(|note| field_source::begin(note, reveal_range.end, cx))
@@ -635,7 +635,7 @@ pub(super) fn render_frontmatter_block(
                 };
                 note.update(cx, |editor, cx| {
                     let snapshot = editor.buffer().read(cx).snapshot(cx);
-                    let at = if let Some(address) = address {
+                    let at = if let Some(address) = &address {
                         let Some(row) = resolve_property(&snapshot, &reveal_range, address) else {
                             return;
                         };
@@ -660,6 +660,7 @@ pub(super) fn render_frontmatter_block(
 
         let source_button = div()
             .id("mdlp-frontmatter-source")
+            .debug_selector(|| "mdlp-frontmatter-source".into())
             .h(gpui::px(22.))
             .flex()
             .items_center()
@@ -675,13 +676,7 @@ pub(super) fn render_frontmatter_block(
                     .color(Color::Muted),
             )
             .tooltip(ui::Tooltip::text("Edit frontmatter source"))
-            .on_mouse_down(MouseButton::Left, {
-                let reveal_source = reveal_source.clone();
-                move |_, window, cx| {
-                    cx.stop_propagation();
-                    reveal_source(None, window, cx);
-                }
-            });
+            .on_page_click(reveal_source(None));
 
         let mut table = v_flex();
 
@@ -719,6 +714,7 @@ pub(super) fn render_frontmatter_block(
                 match &property.value {
                     FrontmatterValue::List(items) | FrontmatterValue::Mapping(items) => h_flex()
                         .id(("mdlp-property-list", index))
+                        .debug_selector(|| "mdlp-property-list".into())
                         .flex_wrap()
                         .gap_1()
                         .cursor_pointer()
@@ -780,26 +776,26 @@ pub(super) fn render_frontmatter_block(
                 h_flex()
                     .relative()
                     .items_stretch()
+                    .id(("mdlp-property-row", index))
                     .when(handle_press, |row| {
                         let address = property.address();
-                        let reveal = reveal_source.clone();
+                        if !editable {
+                            return row
+                                .cursor_pointer()
+                                .on_page_click(reveal_source(Some(address)));
+                        }
                         let weak = editor.clone();
                         let card = range.clone();
-                        row.when(!editable, |row| row.cursor_pointer())
-                            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                                cx.stop_propagation();
-                                if editable {
-                                    start_property_edit(
-                                        weak.clone(),
-                                        card.clone(),
-                                        Some(address.clone()),
-                                        window,
-                                        cx,
-                                    );
-                                } else {
-                                    reveal(Some(&address), window, cx);
-                                }
-                            })
+                        row.on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            cx.stop_propagation();
+                            start_property_edit(
+                                weak.clone(),
+                                card.clone(),
+                                Some(address.clone()),
+                                window,
+                                cx,
+                            );
+                        })
                     })
                     .children(page::table_row_place(
                         &editor,
@@ -869,8 +865,7 @@ pub(super) fn render_frontmatter_block(
                             .color(Color::Muted),
                     )
                     .child("Add property")
-                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                        cx.stop_propagation();
+                    .on_page_click(move |_, window, cx| {
                         start_property_edit(weak.clone(), add_range.clone(), None, window, cx);
                     })
                     .into_any_element()

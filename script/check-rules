@@ -84,12 +84,14 @@ for path in [ROOT / "CLAUDE.md", INDEX, *files]:
             problems.append(f"{path.relative_to(ROOT)} names {wanted_name}, which is not there.")
 
 # Ordinary clicks in the page go through PageClick. Icon buttons use the same callback wrapper.
-pages = ["markdown_live_preview", "suzuri_clock", "suzuri_asked", "suzuri_study", "suzuri_stand", "suzuri_paper"]
+pages = ["markdown_live_preview", "suzuri_clock", "suzuri_asked", "suzuri_study", "suzuri_stand", "suzuri_paper", "suzuri_line", "suzuri_disk_changes"]
 for crate in pages:
     for path in (ROOT / "crates" / crate / "src").rglob("*.rs"):
-        if "tests" in path.parts or path.name in ("tests.rs", "let_go.rs", "print.rs"):
-            continue  # Tests, the wrapper itself and print notifications.
-        for match in re.finditer(r"\.on_click\((?!\s*(?:crate::let_go::)?on_a_click\()", path.read_text()):
+        if "tests" in path.parts or path.name in ("tests.rs", "let_go.rs", "print.rs", "kept.rs", "suzuri_disk_changes.rs"):
+            continue  # Tests, the wrapper, print notifications and disk status buttons.
+        for match in re.finditer(r"\.on_click(?:_ext)?\((?!\s*(?:crate::let_go::)?on_a_click\()", path.read_text()):
+            if re.match(r"[^}]*(?:ended_where_it_began\(|this\.go\(index, Opens::Here,)", match.string[match.end():]):
+                continue  # The guarded checkbox or a row in the results list.
             line = match.string.count("\n", 0, match.start()) + 1
             problems.append(f"{path.relative_to(ROOT)}:{line}: use on_page_click for a page action")
 

@@ -1359,6 +1359,16 @@ async fn test_a_result_is_marked_until_the_next_key_or_click(cx: &mut TestAppCon
         if ends_with_key {
             press(&mut vault, "down");
         } else {
+            let from = gpui::point(gpui::px(400.), gpui::px(300.));
+            vault
+                .cx
+                .simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+            let to = from + gpui::point(gpui::px(3.), gpui::px(3.));
+            vault
+                .cx
+                .simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+            frames(&mut vault);
+            assert_eq!(marked(&mut vault, &editor, RESULT), ["velocity"]);
             click(&mut vault, 400., 300.);
         }
         assert!(marked(&mut vault, &editor, RESULT).is_empty());
