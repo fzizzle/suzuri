@@ -364,8 +364,12 @@ mod tests {
 
     /// At whatever step of the save another program renames its folder, the page goes along, and
     /// nothing of it comes back as a version. In the named tries it goes along before the save has
-    /// ended, which must not give it its old name back, or the new name comes in three reports.
-    #[gpui::test(iterations = 200, seeds(401, 451, 652, 1194, 2091, 275, 343, 365))]
+    /// ended, which must not give it its old name back, or the new name comes in three reports, or
+    /// the folder is renamed while the list looks at the note.
+    #[gpui::test(
+        iterations = 200,
+        seeds(401, 451, 652, 1194, 2091, 275, 343, 365, 1301, 2966, 3611)
+    )]
     async fn save_while_the_folder_is_renamed(cx: &mut gpui::TestAppContext, mut rng: StdRng) {
         let fs = FakeFs::new(cx.executor());
         let root = Path::new(path!("/notes"));

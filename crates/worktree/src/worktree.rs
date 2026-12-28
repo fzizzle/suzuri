@@ -5997,7 +5997,13 @@ impl BackgroundScanner {
                 .map(|abs_path| async move {
                     let metadata = self.fs.metadata(abs_path).await?;
                     if let Some(metadata) = metadata {
-                        let canonical_path = self.fs.canonicalize(abs_path).await?;
+                        let canonical_path = match self.fs.canonicalize(abs_path).await {
+                            // SUZURI: It was renamed since the line above, so it is gone.
+                            Err(_) if self.fs.metadata(abs_path).await?.is_none() => {
+                                return Ok(None);
+                            }
+                            path => path?,
+                        };
 
                         // If we're on a case-insensitive filesystem (default on macOS), we want
                         // to only ignore metadata for non-symlink files if their absolute-path matches
