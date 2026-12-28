@@ -106,13 +106,14 @@ pub(crate) fn prepare_edit(
         take_widgets_off(editor, &reach, cx);
         return;
     };
-    let command = command.as_any();
+    let key = command;
+    let command = key.as_any();
     let moves_lines = command.is::<MoveLineUp>() || command.is::<MoveLineDown>();
     if moves_lines || command.is::<DuplicateLineUp>() || command.is::<DuplicateLineDown>() {
         folds::leave_at_cursors(editor, window, cx);
     } else if !command.is::<Undo>() && !command.is::<Redo>() {
         // Those two can change the note at another place.
-        folds::open_at_cursors(editor, cx);
+        folds::open_at_cursors(editor, Some(key), cx);
     }
     let reach = Reach::Rows(rows_in_reach_of_selections(editor, cx));
     show_hidden_text(editor, &reach, false, cx);
