@@ -171,6 +171,7 @@ pub struct WrittenAnswer {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Notice {
+    NotSent(String),
     NotInstalled,
     SignIn,
     Unavailable(String),
@@ -808,19 +809,29 @@ impl Talk {
         self.stop_sound(outputs);
         self.away_since = Some(now);
         self.set_microphone(outputs);
+        let over = self.over.take();
+        self.unsent.retain(|part| !is_echo(&part.text, &over));
+        let mut left = joined(&self.unsent);
         self.unsent.clear();
-        if let Some(answer) = &mut self.answer {
-            answer.restated = None;
+        if let Some(answer) = &mut self.answer
+            && let Some(words) = answer.restated.take()
+        {
+            let sent = last_spoken(&answer.said).unwrap_or_default();
+            let more = after_sent(&words, sent);
+            left = format!("{more} {left}").trim().to_string();
         }
         // The page is cleared, and still it is known what has to come back.
         outputs.push(Output::Show(Show::Nothing));
         let comes_back = matches!(
             &self.page,
             Some(Show::Notice(notice))
-                if self.stuck.as_ref() == Some(notice)
+                if matches!(notice, Notice::NotSent(_))
+                    || self.stuck.as_ref() == Some(notice)
                     || self.connection.as_ref().is_some_and(|problem| notice.is_of(problem))
         );
-        if !comes_back {
+        if holds_words(&left) {
+            self.page = Some(Show::Notice(Notice::NotSent(left)));
+        } else if !comes_back {
             self.page = None;
         }
     }

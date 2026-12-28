@@ -161,10 +161,29 @@ fn leaving_in_the_middle_of_a_word() {
     );
     assert_eq!(script.on(heard("is it cubed")), NOTHING);
     assert_eq!(script.on(Input::SpeechStarted), NOTHING);
-    assert_eq!(script.on(Input::NoteBack), ["microphone true"]);
+    assert_eq!(
+        script.on(Input::NoteBack),
+        ["microphone true", r#"notice: NotSent("why")"#]
+    );
     assert_eq!(script.on(heard("is it cubed")), NOTHING);
     assert_eq!(script.talk.state(), State::Listening);
     assert_eq!(script.hear("now"), ["question: now", "ask 1: now"]);
+}
+
+#[test]
+fn leaving_keeps_only_the_new_words_of_a_longer_clip() {
+    let mut script = Script::new();
+    script.hear("Why is this?");
+    script.on(Input::SpeechStarted);
+    script.on(Input::SpeechStarted);
+    script.on(went_on("Why is this? And this?"));
+    for _ in 0..2 {
+        script.on(Input::NoteLeft);
+        assert_eq!(
+            script.on(Input::NoteBack),
+            ["microphone true", r#"notice: NotSent("And this?")"#]
+        );
+    }
 }
 
 #[test]

@@ -112,6 +112,11 @@ impl StripNotice {
         }
     }
 
+    fn not_sent(self, said: &str) -> Self {
+        self.detail(format!("{NOT_SENT}{said}"))
+            .offer([NoticeAction::Copy])
+    }
+
     fn detail(mut self, detail: String) -> Self {
         self.detail = Some(detail.into());
         self
@@ -157,9 +162,7 @@ pub fn notice(condition: &Condition, model: &ModelChoice) -> StripNotice {
             };
             match &ending.not_sent {
                 // It stays until it is put away, to be read and said again.
-                Some(said) => StripNotice::new(sentence)
-                    .detail(format!("{NOT_SENT}{said}"))
-                    .offer([NoticeAction::Copy]),
+                Some(said) => StripNotice::new(sentence).not_sent(said),
                 None => StripNotice::new(sentence).leave_after(ENDING_STAYS),
             }
         }
@@ -228,6 +231,9 @@ pub fn notice(condition: &Condition, model: &ModelChoice) -> StripNotice {
 fn talk_notice(notice: &talk::Notice, model: &ModelChoice) -> StripNotice {
     let name = name_of(model);
     match notice {
+        talk::Notice::NotSent(said) => {
+            StripNotice::new("The talk paused while you were speaking.").not_sent(said)
+        }
         talk::Notice::NotInstalled => {
             StripNotice::new("Talking needs Claude Code on this computer.")
                 .detail("When it is installed, press Shift twice.".to_string())
@@ -489,6 +495,12 @@ mod tests {
         let sent = "gets your words, this note with its figures, and the notes it links to.";
         let cases: Vec<(Condition, &str, Option<String>, &[&str])> = vec![
             (
+                Condition::Talk(Notice::NotSent("Why?".into())),
+                "The talk paused while you were speaking.",
+                Some("Not sent: Why?".into()),
+                &["Copy"],
+            ),
+            (
                 Condition::Talk(Notice::NotInstalled),
                 "Talking needs Claude Code on this computer.",
                 Some("When it is installed, press Shift twice.".into()),
@@ -720,7 +732,8 @@ mod tests {
     #[test]
     fn every_talk_notice_has_a_sentence() {
         let waits_for_the_talk = |notice: &Notice| match notice {
-            Notice::NotInstalled
+            Notice::NotSent(_)
+            | Notice::NotInstalled
             | Notice::SignIn
             | Notice::Unavailable(_)
             | Notice::Offline { .. }
@@ -744,6 +757,7 @@ mod tests {
             | Notice::Listening(_) => false,
         };
         for talk_notice in [
+            Notice::NotSent("Why?".into()),
             Notice::NotInstalled,
             Notice::SignIn,
             Notice::Unavailable("raw text".into()),

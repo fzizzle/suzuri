@@ -1734,6 +1734,36 @@ async fn only_the_words_that_never_reached_the_partner_are_left(cx: &mut TestApp
 }
 
 #[gpui::test]
+async fn a_tool_does_not_take_the_words_still_being_spoken(cx: &mut TestAppContext) {
+    use suzuri_voice::talk::Input;
+    let mut desk = Desk::aloud(cx).await;
+    desk.start_aloud();
+    desk.driver().update(desk.cx, |talk, cx| {
+        talk.handle(Input::SpeechStarted, cx);
+        talk.handle(Input::SpeechStarted, cx);
+        talk.handle(
+            Input::Heard {
+                text: "Why is this?".into(),
+                language: Language::English,
+                goes_on: false,
+            },
+            cx,
+        );
+    });
+    draw(desk.cx);
+    assert_eq!(desk.last_question(), "Why is this?");
+    assert_eq!(desk.questions(), 0);
+    super::place::stand(&mut desk, true);
+    assert!(desk.cx.debug_bounds("unsent-text").is_none());
+    super::place::stand(&mut desk, false);
+    desk.until("the microphone returns", |desk| desk.devices().are_open());
+    desk.wait(3);
+    assert_eq!(desk.questions(), 0);
+    assert_eq!(desk.detail().as_deref(), Some("Not sent: Why is this?"));
+    assert!(desk.cx.debug_bounds("unsent-text").is_some());
+}
+
+#[gpui::test]
 async fn the_words_that_were_not_sent_wait_under_the_field_and_other_tools(
     cx: &mut TestAppContext,
 ) {
