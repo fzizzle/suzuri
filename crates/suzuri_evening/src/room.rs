@@ -19,12 +19,10 @@ impl Global for Rooms {}
 struct Room {
     /// The editor that draws the line, which in a callout is not that of the note.
     drawn_in: WeakEntity<Editor>,
-    ours: (Anchor, f32),
-    /// Of `ours`, as it was asked for.
-    height: Pixels,
+    ours: (Anchor, Pixels),
     page_height: Pixels,
     /// What was open in the page before, as under a paragraph in two versions.
-    before: Option<(Anchor, f32)>,
+    before: Option<(Anchor, Pixels)>,
     /// The page was scrolled to bring the room into sight.
     has_moved: bool,
 }
@@ -159,10 +157,9 @@ pub(super) fn make(
     let editor = holder.read(cx);
     let is_open = cx.try_global::<Rooms>().is_some_and(|rooms| {
         rooms.0.get(&note.entity_id()).is_some_and(|room| {
-            room.height == height
+            room.ours == (below, height)
                 && room.drawn_in == holder
                 && room.page_height == page_height
-                && room.ours.0 == below
                 && editor.opening(cx) == Some(room.ours)
         })
     });
@@ -196,24 +193,18 @@ pub(super) fn make(
             note.update(cx, give_back);
         }
         holder.update(cx, |editor, cx| {
-            let row = editor
-                .style(cx)
-                .text
-                .line_height_in_pixels(window.rem_size());
-            let ours = (below, height / row);
+            let ours = (below, height);
             let before = editor.opening(cx);
             let drawn_in = cx.weak_entity();
             let rooms = cx.default_global::<Rooms>();
             let room = rooms.0.entry(id).or_insert(Room {
                 drawn_in,
                 ours,
-                height,
                 page_height,
                 before,
                 has_moved,
             });
             room.ours = ours;
-            room.height = height;
             room.page_height = page_height;
             room.has_moved |= overflow > px(0.) && moves == Moves::Freely;
             editor.set_opening(Some(ours), cx);

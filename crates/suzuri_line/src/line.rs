@@ -1727,7 +1727,7 @@ impl TheLine {
         self.y = Glide::at(self.y.goal(), now);
         self.applied = self.height.goal();
         if let Some(page) = &self.page {
-            page.open(px(self.applied), px(self.y.goal()), window, cx);
+            page.open(px(self.applied), px(self.y.goal()), cx);
         }
     }
 
@@ -1751,7 +1751,7 @@ impl TheLine {
             Phase::Open | Phase::Leaving => {
                 if let Some(page) = &self.page {
                     let (height, y) = (self.height.value(now), self.y.value(now));
-                    page.open(px(height), px(y), window, cx);
+                    page.open(px(height), px(y), cx);
                     self.applied = height;
                 } else {
                     self.applied = self.height.goal();

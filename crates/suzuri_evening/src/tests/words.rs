@@ -26,6 +26,10 @@ fn wait(milliseconds: u64, cx: &mut VisualTestContext) {
     frames(cx);
 }
 
+fn is_shown(cx: &mut VisualTestContext) -> bool {
+    cx.debug_bounds("evening-words-away").is_some()
+}
+
 /// The foot of the line that the words are under.
 fn foot_of_line(note: &Entity<Editor>, row: u32, cx: &mut VisualTestContext) -> Option<Pixels> {
     cx.update(|_, cx| {
@@ -50,9 +54,17 @@ async fn the_words_stay_while_the_page_is_read(cx: &mut TestAppContext) {
     desk.close(cx).await;
     let note = desk.open(path!("/notes/Intervals.md"), cx).await;
     frames(cx);
+    let line_height = |cx: &mut VisualTestContext| {
+        note.update_in(cx, |note, window, cx| {
+            let text = &note.style(cx).text;
+            text.line_height_in_pixels(window.rem_size())
+        })
+    };
+    let written = line_height(cx);
     cx.dispatch_action(ToggleReadingMode);
     frames(cx);
-    assert!(has_room(&note, cx));
+    assert_ne!(line_height(cx), written);
+    assert!(is_shown(cx), "the words are on the page that is read");
 
     wheel(3., cx);
     wait(200, cx);
@@ -64,6 +76,9 @@ async fn the_words_stay_while_the_page_is_read(cx: &mut TestAppContext) {
     wait(200, cx);
     assert!(has_room(&note, cx), "a key does not take them away");
     assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
+    cx.simulate_keystrokes("escape");
+    wait(200, cx);
+    assert!(!has_room(&note, cx), "nothing is left open under the line");
 }
 
 #[gpui::test]
@@ -249,7 +264,7 @@ async fn the_words_make_way_and_come_back(cx: &mut TestAppContext) {
     // For what asks for the room in the page, which gives it back.
     let theirs = note.read_with(cx, |note, cx| {
         let text = note.buffer().read(cx).snapshot(cx);
-        Some((text.anchor_after(Point::new(2, 0)), 3.))
+        Some((text.anchor_after(Point::new(2, 0)), px(75.)))
     });
     note.update(cx, |note, cx| note.set_opening(theirs, cx));
     wait(100, cx);

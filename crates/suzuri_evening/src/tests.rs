@@ -1533,14 +1533,14 @@ async fn the_evening_takes_the_row_of_the_page_as_it_is_now(cx: &mut TestAppCont
     cx.simulate_keystrokes("escape");
     frames(cx);
 
-    let opening = |rows: Option<f32>, cx: &mut App| {
+    let opening = |height: Option<Pixels>, cx: &mut App| {
         desk.note.update(cx, |note, cx| {
             let text = note.buffer().read(cx).snapshot(cx);
             let top = text.anchor_after(MultiBufferOffset(0));
-            note.set_opening(rows.map(|rows| (top, rows)), cx);
+            note.set_opening(height.map(|height| (top, height)), cx);
         });
     };
-    cx.update(|_, cx| opening(Some(6.), cx));
+    cx.update(|_, cx| opening(Some(px(150.)), cx));
     frames(cx);
     // The page is not drawn between the two.
     cx.update(|window, cx| {

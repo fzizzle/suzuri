@@ -659,8 +659,8 @@ impl BoxPlace {
 struct Room {
     /// The editor that draws the row, which in a callout is not that of the note.
     drawn_in: WeakEntity<Editor>,
-    ours: (Anchor, f32),
-    before: Option<(Anchor, f32)>,
+    ours: (Anchor, Pixels),
+    before: Option<(Anchor, Pixels)>,
     /// How far the note was scrolled before it was moved for this room, and since then.
     moved: Option<(gpui::Point<f64>, f64)>,
 }
@@ -674,20 +674,18 @@ impl Room {
         cx: &mut App,
     ) -> Self {
         let (drawn_in, below) = crate::page::drawn_in(note, below, cx);
-        let height_of_line = |editor: &mut Editor, window: &Window, cx: &App| {
-            let text = editor.style(cx).text.clone();
+        let line = note.update(cx, |note, cx| {
+            let text = &note.style(cx).text;
             text.line_height_in_pixels(window.rem_size())
-        };
+        });
+        let height = line * 2. + window.rem_size();
         let mut room = Self {
             drawn_in: drawn_in.downgrade(),
-            ours: (below, 0.),
+            ours: (below, height),
             before: None,
             moved: None,
         };
-        let line = note.update(cx, |note, cx| height_of_line(note, window, cx));
-        let height = line * 2. + window.rem_size();
         drawn_in.update(cx, |editor, cx| {
-            room.ours.1 = height / height_of_line(editor, window, cx);
             room.before = editor.opening(cx);
             editor.set_opening(Some(room.ours), cx);
         });
