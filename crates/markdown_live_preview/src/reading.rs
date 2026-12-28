@@ -406,9 +406,10 @@ fn follow(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     let focus_handle = editor.focus_handle(cx);
     let is_in_use = focus_handle.contains_focused(window, cx);
     let place = place::Place::take(editor, window, cx);
+    let mut show_cursor = false;
     if is_reading(editor) {
         place::settle_cursor(editor, place::Wanted::Paragraph, window, cx);
-        place::leave_widget(editor, window, cx);
+        show_cursor = place::leave_widget(editor, window, cx) && is_in_use;
         behaviour::forget_selected_in_bodies(editor, cx);
     } else {
         if behaviour::finish_editing(editor, cx).is_none() {
@@ -425,7 +426,7 @@ fn follow(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     }
     recompute(editor, cx);
     if is_in_use || place.is_some() {
-        place::keep(place, editor, is_in_use && !is_reading(editor), cx);
+        place::keep(place, editor, show_cursor, cx);
     }
 }
 

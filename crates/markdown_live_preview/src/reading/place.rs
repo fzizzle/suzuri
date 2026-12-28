@@ -459,19 +459,25 @@ pub(super) fn settle_cursor(
 
 /// Before the note is written again: a click on the page may have left the cursor in a formula or
 /// a callout, where it would open the source. It goes to the line beside that. One that was there
-/// before the note was read stays.
-pub(super) fn leave_widget(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+/// before the note was read stays. Returns whether to bring it into view.
+pub(super) fn leave_widget(
+    editor: &mut Editor,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> bool {
     let head = editor.selections.newest_anchor().head();
     let snapshot = editor.buffer().read(cx).snapshot(cx);
     let Some(addon) = editor.addon::<LivePreviewAddon>() else {
-        return;
+        return true;
     };
     if addon.reading.written_at == Some(head) {
-        return;
+        return true;
     }
     let Some(widget) = widget_at(addon, head.to_point(&snapshot), &snapshot) else {
-        return;
+        return true;
     };
+    let fence = matches!(widget.kind, BlockRenderKind::Markdown)
+        && lines_of_code(widget, Look::of(editor), window, cx).is_some();
     let after = widget.range.end.to_point(&snapshot).row + 1;
     let before = widget.range.start.to_point(&snapshot).row.checked_sub(1);
     let beside = [Some(after), before]
@@ -492,15 +498,19 @@ pub(super) fn leave_widget(editor: &mut Editor, window: &mut Window, cx: &mut Co
             Some((past_edge_of(editor, span)?.abs(), line))
         })
         .min_by_key(|(distance, _)| *distance);
-    let place = match nearest {
-        Some((distance, line)) if distance <= px(1.) => Some(line),
-        _ => first_text(editor, Wanted::Paragraph, window, cx)
-            .map(|p| p.text)
-            .or_else(|| nearest.map(|(_, line)| line)),
-    };
+    let place = nearest
+        .filter(|(distance, _)| *distance <= px(1.))
+        .map(|(_, line)| line)
+        .or_else(|| first_text(editor, Wanted::Paragraph, window, cx).map(|p| p.text));
     if let Some(place) = place {
         super::behaviour::put_cursor(editor, place, window, cx);
+    } else if fence && let Some((_, line)) = nearest {
+        // A box has a cursor in its own text. A fence has none. Park
+        // the cursor beside it until the reader actually types.
+        super::behaviour::put_cursor(editor, line, window, cx);
+        return false;
     }
+    true
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -569,6 +579,26 @@ fn first_text_within(
                 return Some(widget);
             }
             let start = range.start.to_offset(snapshot);
+            // The font of a code block changes with the look. Anchor a
+            // visible line of the example, not the top of its fence.
+            if let Some(block) = widget_at(
+                editor.addon::<LivePreviewAddon>()?,
+                range.start.to_point(snapshot),
+                snapshot,
+            ) && matches!(block.kind, BlockRenderKind::Markdown)
+                && let Some((above, height)) = lines_of_code(block, Look::of(editor), window, cx)
+            {
+                let index = ((screen.start - y - above) / height).ceil().max(0.) as u32;
+                let row = range.start.to_point(snapshot).row + 1 + index;
+                let line = y + above + height * index as f32;
+                if row <= range.end.to_point(snapshot).row && line < screen.end {
+                    return Some(Place {
+                        text: snapshot.anchor_after(Point::new(row, 0)),
+                        y: line,
+                        widget_top: Some(y),
+                    });
+                }
+            }
             let inside = body_at(editor, start, snapshot).and_then(|(parent, body)| {
                 body.update(cx, |body, cx| {
                     let place = first_text_within(body, screen, Wanted::Anything, window, cx)?;

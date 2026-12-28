@@ -420,7 +420,7 @@ async fn test_the_cursor_waits_or_goes_where_the_reader_is(cx: &mut TestAppConte
 }
 
 #[track_caller]
-fn assert_cursor_in_view(vault: &mut Vault) {
+pub(super) fn assert_cursor_in_view(vault: &mut Vault) {
     let (y, bounds) = active(vault).update_in(vault.cx, |editor, window, cx| {
         let map = editor.display_snapshot(cx);
         let cursor = editor.selections.newest_anchor().head();
@@ -492,14 +492,39 @@ async fn test_no_source_opens_when_the_reader_goes_on_writing(cx: &mut TestAppCo
 /// into text and expose the Markdown inside the example.
 #[gpui::test]
 async fn writing_again_beside_a_fence_taller_than_the_page(cx: &mut TestAppContext) {
-    let source = format!("Title\n\n````\n{}", "example\n".repeat(75));
+    let lines = (0..75)
+        .map(|row| format!("example {row}\n"))
+        .collect::<String>();
+    let source = format!("Title\n\n````\n{lines}");
     let mut vault = read(cx, &[("Note.md", &source)], "Note.md").await;
     put_cursor(&mut vault, 1);
     switch(&mut vault);
     scroll_to(&mut vault, 15.);
+    let line = |vault: &mut Vault, row| {
+        active(vault).update_in(vault.cx, |editor, window, cx| {
+            let buffer = editor.buffer().read(cx).snapshot(cx);
+            let at = buffer.anchor_after(Point::new(row, 0));
+            crate::reading::screen_y(editor, at, window, cx)
+                .unwrap()
+                .start
+        })
+    };
+    let first = (3..78)
+        .find(|row| line(&mut vault, *row) >= px(28.))
+        .unwrap();
+    let before = line(&mut vault, first);
+    assert!(
+        (px(28.)..px(60.)).contains(&before),
+        "{first} at {before:?}"
+    );
     switch(&mut vault);
-    assert_cursor_in_view(&mut vault);
+    let after = line(&mut vault, first);
+    assert!(
+        (after - before).abs() <= px(1.5),
+        "{first} at {before:?} to {after:?}"
+    );
     press(&mut vault, "g");
+    assert_cursor_in_view(&mut vault);
     assert_eq!(text(&mut vault), source.replacen("\n\n", "\ng\n", 1));
 }
 

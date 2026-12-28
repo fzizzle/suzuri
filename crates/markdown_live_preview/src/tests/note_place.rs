@@ -519,6 +519,32 @@ async fn the_words_in_a_box_after_a_page_turn_survive_a_change_of_width(cx: &mut
 }
 
 #[gpui::test]
+async fn writing_again_in_a_wrapped_box_keeps_the_line_being_read(cx: &mut TestAppContext) {
+    let words = "and more words that make it a line that needs two rows or three of them";
+    let line = format!("line029 {words}");
+    let boxed = callout("Long box", 0..60)
+        .replace("of the *box*", words)
+        .replace(&line, &line.replace("them", "ours"));
+    let paragraphs = long_note().replace("with **bold**", words);
+    let note = format!(
+        "{paragraphs}{boxed}\n{}",
+        paragraphs.replace("para", "tail")
+    );
+    let mut vault = open(cx, &[("Note.md", &note)]).await;
+    put_cursor(&mut vault, 0);
+    switch(&mut vault);
+    show(&mut vault, "line030", 90.);
+    // The first complete row is the continuation of line029. The gap
+    // before line030 changes with the look. Watch the words being read.
+    let before = y_of(&mut vault, "ours");
+    let edge = top(&mut vault);
+    assert!(y_of(&mut vault, "line029") < edge && before >= edge);
+    switch(&mut vault);
+    assert_at(&mut vault, "ours", before);
+    super::reading_behaviour::assert_cursor_in_view(&mut vault);
+}
+
+#[gpui::test]
 async fn the_match_in_a_box_stays_on_the_way_back_to_a_wide_page(cx: &mut TestAppContext) {
     let words = "and more words that make it a line that needs two rows or three of them";
     let boxed = callout("Long box", 0..60).replace("of the *box*", words);
