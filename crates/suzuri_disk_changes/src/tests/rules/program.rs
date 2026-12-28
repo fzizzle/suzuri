@@ -1125,15 +1125,22 @@ impl App {
         })
     }
 
+    pub(super) fn file_number(&self, name: &str) -> u64 {
+        self.metadata(name).inode
+    }
+
+    fn metadata(&self, name: &str) -> fs::Metadata {
+        let path = Path::new(NOTES).join(name);
+        self.disk
+            .foreground_executor
+            .block_test(self.fs.metadata(&path))
+            .expect("can be asked")
+            .expect("the file is there")
+    }
+
     /// What another program writes next has the very time that this file has now.
     pub(super) fn same_time_as(&self, name: &str) {
-        let path = Path::new(NOTES).join(name);
-        let metadata = self
-            .disk
-            .foreground_executor
-            .block_test(self.fs.metadata(&path));
-        let metadata = metadata.expect("can be asked").expect("the file is there");
-        let time = metadata.mtime.timestamp_for_user();
+        let time = self.metadata(name).mtime.timestamp_for_user();
         self.fs.set_next_mtime(time - Duration::from_nanos(100));
     }
 
