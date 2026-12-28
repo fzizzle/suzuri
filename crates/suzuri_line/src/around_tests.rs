@@ -18,10 +18,8 @@ fn open_views(path: &str, cx: &mut VisualTestContext) -> usize {
         let notes = note_editors(cx).into_iter();
         let notes = notes.filter(|note| path_of(note, cx).as_deref() == Some(Path::new(path)));
         let notes = notes.collect::<Vec<_>>();
-        let is_open = |note: &Entity<Editor>, cx: &mut App| {
-            under_sheet(note, cx).is_none() && !is_partly_off_page(note.read(cx))
-        };
-        notes.iter().filter(|note| is_open(note, cx)).count()
+        let is_open = |note: &&Entity<Editor>| covered_in_view(note.read(cx), cx).is_empty();
+        notes.iter().filter(is_open).count()
     })
 }
 

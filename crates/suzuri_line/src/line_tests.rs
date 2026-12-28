@@ -8,7 +8,7 @@ use gpui::{
 use language::{Language, LanguageConfig};
 use markdown_live_preview::{
     Cover, CoverOf, MeantBy, bounds_of, choose_row, chosen_row, covered_formula, covered_from,
-    lay_cover,
+    is_partly_off_page, lay_cover,
     reading::{ToggleReadingMode, is_reading},
     row_meant, text_font, thing_containing,
 };

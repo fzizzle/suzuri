@@ -650,26 +650,6 @@ fn names_in(snapshots: &[Snapshot], before: u64) -> Option<(u64, Files)> {
     Some((sum, Files::new(entries)))
 }
 
-/// A covered note can be listed under a link or with different capitals.
-pub(crate) fn include_other_names(paths: &mut HashSet<Arc<Path>>, cx: &App) {
-    if paths.is_empty() {
-        return;
-    }
-    let Some(readers) = cx.try_global::<Readers>() else {
-        return;
-    };
-    let mut names = Vec::new();
-    for (_, reader) in &readers.0 {
-        let other_names = &reader.read(cx).other_names;
-        for path in paths.iter() {
-            if let Some(also) = other_names.get(path) {
-                names.extend(also.iter().cloned());
-            }
-        }
-    }
-    paths.extend(names);
-}
-
 fn notes_in(snapshots: &[Snapshot], case_sensitive: bool) -> (Vec<File>, OtherNames) {
     let mut other_names = OtherNames::default();
     let mut files = Vec::new();

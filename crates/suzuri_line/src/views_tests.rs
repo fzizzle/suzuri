@@ -437,9 +437,7 @@ async fn test_a_second_view_of_an_older_text_shows_nothing_covered(cx: &mut Test
             }),
             _ => cx.dispatch_action(suzuri_paper::CoverThisStep),
         }
-        assert!(cx.update(|_, cx| {
-            is_partly_off_page(note.read(cx)) || under_sheet(&note, cx).is_some()
-        }));
+        assert!(cx.update(|_, cx| !covered_in_view(note.read(cx), cx).is_empty()));
         let saved = desk.file_system.load(Path::new(&path)).await;
         assert_eq!(saved.expect("it is there"), WORKBOOK);
         let known = views(&path, cx);

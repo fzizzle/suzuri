@@ -204,6 +204,28 @@ impl Told {
 
     /// The same in the text of another view.
     pub(crate) fn lent_to(&self, text: &MultiBufferSnapshot) -> Vec<Range<Anchor>> {
+        if let Some(ranges) = self.found_in(text, self.lent()) {
+            return ranges;
+        }
+        // One window has unsaved changes. Nothing that may be covered shows.
+        let starts = self
+            .lent()
+            .filter(|range| range.start.cmp(&range.end, &self.text).is_lt())
+            .map(|range| range.start.to_offset(&self.text).0);
+        let from = starts
+            .min()
+            .map(|first| sheet::boundary_in(&self.text.text(), first, None, &text.text()).0);
+        let anchor = |at| text.anchor_before(MultiBufferOffset(at));
+        let ranges = from.map(|from| anchor(from)..text.anchor_after(text.len()));
+        ranges.into_iter().collect()
+    }
+
+    /// These parts of its text in `text`. `None` if that has other words.
+    fn found_in<'a>(
+        &'a self,
+        text: &MultiBufferSnapshot,
+        ranges: impl Iterator<Item = &'a Range<Anchor>>,
+    ) -> Option<Vec<Range<Anchor>>> {
         let is_same_buffer = |other: &BufferSnapshot| {
             let buffer = text.as_singleton();
             buffer.is_some_and(|buffer| buffer.remote_id() == other.remote_id())
@@ -213,30 +235,22 @@ impl Told {
                 let (anchor, _) = self.text.anchor_to_buffer_anchor(anchor)?;
                 text.anchor_in_buffer(anchor)
             };
-            let ranges = self.lent();
             let ranges = ranges.filter_map(|range| Some(here(range.start)?..here(range.end)?));
-            return ranges
-                .filter(|range| range.start.cmp(&range.end, text).is_lt())
-                .collect();
+            let ranges = ranges.filter(|range| range.start.cmp(&range.end, text).is_lt());
+            return Some(ranges.collect());
+        }
+        if self.text.text() != text.text() {
+            return None;
         }
         let offsets = |range: &Range<Anchor>| {
             range.start.to_offset(&self.text).0..range.end.to_offset(&self.text).0
         };
-        let ranges = self.lent().map(offsets).filter(|range| !range.is_empty());
-        let mut ranges = ranges.collect::<Vec<_>>();
-        let (old, new) = (self.text.text(), text.text());
-        if old != new
-            && let Some(first) = ranges.iter().map(|range| range.start).min()
-        {
-            // One window has unsaved changes. Nothing that may be covered shows.
-            let (from, _) = sheet::boundary_in(&old, first, None, &new);
-            ranges = vec![from..new.len()];
-        }
-        let ranges = ranges.into_iter().map(|range| {
+        let ranges = ranges.map(offsets).filter(|range| !range.is_empty());
+        let ranges = ranges.map(|range| {
             text.anchor_before(MultiBufferOffset(range.start))
                 ..text.anchor_after(MultiBufferOffset(range.end))
         });
-        ranges.collect()
+        Some(ranges.collect())
     }
 
     pub(crate) fn has_exam(&self) -> bool {
@@ -352,6 +366,84 @@ fn covered_notes(cx: &App) -> impl Iterator<Item = &Told> {
 pub fn covered_files(cx: &App) -> HashSet<PathBuf> {
     let files = covered_notes(cx).filter_map(|told| told.note.file(cx));
     files.collect()
+}
+
+pub fn is_anything_covered(cx: &App) -> bool {
+    covered_notes(cx).next().is_some()
+}
+
+/// What covers a [`CoveredPart`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CoveredBy {
+    Sheet,
+    Other,
+    /// Another window has other words in it. Nobody can say which of these its covers mean, so it
+    /// is all of the note.
+    OtherWords,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CoveredPart {
+    pub by: CoveredBy,
+    pub range: Range<usize>,
+}
+
+/// What a reader without a view may not have: all that is covered in this view of the note or in
+/// another one, in the order of the note.
+pub fn covered_in_any_view(editor: &Editor, cx: &App) -> Vec<CoveredPart> {
+    let text = editor.buffer().read(cx).snapshot(cx);
+    let part = |by, range: &Range<Anchor>| CoveredPart {
+        by,
+        range: range.start.to_offset(&text).0..range.end.to_offset(&text).0,
+    };
+    let all = |by| CoveredPart {
+        by,
+        range: 0..text.len().0,
+    };
+    let mut parts = Vec::new();
+    if let Some(covers) = covers(editor) {
+        let sheet = covers.laid_by(CoverOf::Sheet).flat_map(Cover::ranges);
+        parts.extend(sheet.map(|range| part(CoveredBy::Sheet, range)));
+        parts.extend(
+            covers
+                .besides_sheet()
+                .map(|range| part(CoveredBy::Other, range)),
+        );
+    }
+    if is_wholly_off_page(editor) {
+        parts.push(all(CoveredBy::Other));
+    }
+    let note = NoteKey::of(editor, cx);
+    for told in covered_notes(cx).filter(|told| told.note.is_same(&note, cx)) {
+        for (by, cover) in &told.laid {
+            let by = match by {
+                CoverOf::Sheet => CoveredBy::Sheet,
+                _ => CoveredBy::Other,
+            };
+            if *cover == Cover::All {
+                continue;
+            }
+            match told.found_in(&text, cover.ranges()) {
+                Some(ranges) => parts.extend(ranges.iter().map(|range| part(by, range))),
+                None => parts.push(all(CoveredBy::OtherWords)),
+            }
+        }
+    }
+    parts.retain(|part| !part.range.is_empty());
+    parts.sort_by_key(|part| (part.range.start, part.range.end));
+    parts.dedup();
+    parts
+}
+
+/// What this one view does not show.
+pub fn covered_in_view(editor: &Editor, cx: &App) -> Vec<Range<usize>> {
+    let text = editor.buffer().read(cx).snapshot(cx);
+    if is_wholly_off_page(editor) {
+        return vec![0..text.len().0];
+    }
+    let ranges = covers(editor).into_iter().flat_map(Covers::ranges);
+    let ranges = ranges.map(|range| range.start.to_offset(&text).0..range.end.to_offset(&text).0);
+    ranges.filter(|range| !range.is_empty()).collect()
 }
 
 /// Whether `text` is of a covered note, or is the list of names beside one, which has its words.
