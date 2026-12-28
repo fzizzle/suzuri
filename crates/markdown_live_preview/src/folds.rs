@@ -18,8 +18,9 @@ use crate::{
     reading::{self, page::Look},
 };
 use collections::HashSet;
-use editor::{Editor, FoldPlaceholder, display_map::DisplaySnapshot};
+use editor::{Editor, FoldPlaceholder, SelectionEffects, display_map::DisplaySnapshot};
 use gpui::{App, Context, Empty, MouseButton, SharedString, WeakEntity};
+use language::SelectionGoal;
 use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _};
 use std::{any::TypeId, ops::Range, sync::Arc};
 use ui::{Checkbox, prelude::*};
@@ -91,6 +92,27 @@ pub(super) fn open_at_cursors(editor: &mut Editor, cx: &mut Context<Editor>) {
         editor.unfold_ranges(&folded, true, false, cx);
         // Unfolding takes away the widgets in its way.
         apply_decorations(editor, cx);
+    }
+}
+
+/// Before a part is moved or copied as the one line that it is: its cursor goes to that line.
+pub(super) fn leave_at_cursors(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    let map = editor.display_snapshot(cx);
+    let selections = editor.selections.disjoint_anchors().iter();
+    let mut selections = selections
+        .map(|selection| selection.map(|anchor| anchor.to_offset(&map)))
+        .collect::<Vec<_>>();
+    let mut is_moved = false;
+    for selection in &mut selections {
+        if let Some(start) = part_around(selection.range(), &map) {
+            selection.collapse_to(start, SelectionGoal::None);
+            is_moved = true;
+        }
+    }
+    if is_moved {
+        editor.change_selections(SelectionEffects::no_scroll(), window, cx, |all| {
+            all.select(selections)
+        });
     }
 }
 

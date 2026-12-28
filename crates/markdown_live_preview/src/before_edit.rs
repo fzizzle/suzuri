@@ -17,7 +17,9 @@ use std::{
 use collections::HashSet;
 use editor::{
     Editor, RowMotion,
-    actions::{Copy, CopyAndTrim, MoveLineDown, MoveLineUp, Redo, Undo},
+    actions::{
+        Copy, CopyAndTrim, DuplicateLineDown, DuplicateLineUp, MoveLineDown, MoveLineUp, Redo, Undo,
+    },
     display_map::{BlockId, Concealment, CustomBlockId, DisplaySnapshot},
 };
 use gpui::{Action, Context, Subscription, Window};
@@ -105,13 +107,16 @@ pub(crate) fn prepare_edit(
         return;
     };
     let command = command.as_any();
-    // These two can change the note at another place.
-    if !command.is::<Undo>() && !command.is::<Redo>() {
+    let moves_lines = command.is::<MoveLineUp>() || command.is::<MoveLineDown>();
+    if moves_lines || command.is::<DuplicateLineUp>() || command.is::<DuplicateLineDown>() {
+        folds::leave_at_cursors(editor, window, cx);
+    } else if !command.is::<Undo>() && !command.is::<Redo>() {
+        // Those two can change the note at another place.
         folds::open_at_cursors(editor, cx);
     }
     let reach = Reach::Rows(rows_in_reach_of_selections(editor, cx));
     show_hidden_text(editor, &reach, false, cx);
-    if command.is::<MoveLineUp>() || command.is::<MoveLineDown>() {
+    if moves_lines {
         // A line moves past all of a widget, and takes one the cursor is on
         // along. Selected lines can still end where the next widget starts.
         let snapshot = editor.buffer().read(cx).snapshot(cx);

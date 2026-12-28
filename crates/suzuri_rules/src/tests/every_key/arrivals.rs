@@ -291,8 +291,8 @@ async fn one_letter_after_an_arrival_takes_nothing_away(cx: &mut TestAppContext)
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// A folded part is moved and copied as the one line that it is when the cursor is at its heading,
-/// and what changes at another place leaves it closed. Nothing is marked after any of this, or the next
+/// A folded part is moved and copied as the one line that it is, also when the cursor is in it, and
+/// what changes at another place leaves it closed. Nothing is marked after any of this, or the next
 /// letter would take it away.
 #[gpui::test]
 async fn a_folded_part_is_moved_as_one_line(cx: &mut TestAppContext) {
@@ -309,9 +309,6 @@ async fn a_folded_part_is_moved_as_one_line(cx: &mut TestAppContext) {
             ("another program", 1),
             ("ctrl-z", 1),
         ] {
-            if is_inside && what.contains("alt-") {
-                continue;
-            }
             let mut desk = open_note(&note, cx, Desk::settle).await;
             desk.select(&[2..2]);
             desk.cx.simulate_input("x");
