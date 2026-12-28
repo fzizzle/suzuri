@@ -5,7 +5,7 @@ use crate::{
     question_strip::{holds_answer, holds_hint},
 };
 use gpui::{App, Hsla};
-use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+use pulldown_cmark::{Event, Parser, Tag};
 use std::ops::Range;
 use ui::prelude::*;
 
@@ -168,56 +168,44 @@ pub(super) fn callout_body(source: &str) -> String {
         .join("\n")
 }
 
-/// What a note keeps folded by its own marks, in bytes of it.
-pub fn folded_in_source(note: &str) -> Vec<Range<usize>> {
-    folded_by_mark(note, 1)
+/// The rows under the titles of a text's callouts, in bytes of it, also of those inside others.
+#[derive(Default)]
+pub struct CalloutBodies {
+    /// Of those that begin folded.
+    pub folded: Vec<Range<usize>>,
+    /// Of those with a hint or an answer.
+    pub answers: Vec<Range<usize>>,
 }
 
-/// What stands under the titles of the callouts that hold a hint or an answer.
-pub fn answers_in_source(note: &str) -> Vec<Range<usize>> {
-    callout_bodies(note, 1, |(kind, title, _)| {
-        holds_answer(kind, title) || holds_hint(kind, title)
-    })
-}
-
-/// The bodies of the callouts that begin folded, of those that stand at least `depth_of_first`
-/// quotes deep.
-pub(super) fn folded_by_mark(text: &str, depth_of_first: usize) -> Vec<Range<usize>> {
-    callout_bodies(text, depth_of_first, |(.., collapse)| {
-        collapse == Some(true)
-    })
-}
-
-/// The rows under the titles of the callouts that `is_meant` takes by their header. What stands
-/// inside one of them belongs to it.
-fn callout_bodies(
-    text: &str,
-    depth_of_first: usize,
-    is_meant: impl Fn((&str, &str, Option<bool>)) -> bool,
-) -> Vec<Range<usize>> {
-    let mut bodies: Vec<Range<usize>> = Vec::new();
-    let mut depth = 0;
+pub fn callout_bodies(text: &str) -> CalloutBodies {
+    let mut bodies = CalloutBodies::default();
     for (event, range) in Parser::new(text).into_offset_iter() {
-        match event {
-            Event::Start(Tag::BlockQuote(_)) => {
-                depth += 1;
-                let title = text[range.clone()].split_inclusive('\n').next();
-                let title = title.unwrap_or_default();
-                let body = range.start + title.len()..range.end;
-                let is_inside = bodies.last().is_some_and(|last| body.start < last.end);
-                if depth >= depth_of_first
-                    && !is_inside
-                    && !body.is_empty()
-                    && callout_header(title).is_some_and(&is_meant)
-                {
-                    bodies.push(body);
-                }
+        let first = text[range.clone()].split_inclusive('\n').next();
+        let first = first.unwrap_or_default();
+        let body = range.start + first.len()..range.end;
+        if matches!(event, Event::Start(Tag::BlockQuote(_)))
+            && let Some((kind, title, collapse)) = callout_header(first)
+            && !body.is_empty()
+        {
+            if holds_answer(kind, title) || holds_hint(kind, title) {
+                bodies.answers.push(body.clone());
             }
-            Event::End(TagEnd::BlockQuote(_)) => depth -= 1,
-            _ => {}
+            if collapse == Some(true) {
+                bodies.folded.push(body);
+            }
         }
     }
     bodies
+}
+
+/// What is in one of `these` and in one of `those`.
+pub fn in_both(these: &[Range<usize>], those: &[Range<usize>]) -> Vec<Range<usize>> {
+    let both = these.iter().flat_map(|this| {
+        those
+            .iter()
+            .map(|that| this.start.max(that.start)..this.end.min(that.end))
+    });
+    both.filter(|both| !both.is_empty()).collect()
 }
 
 /// Rows a callout showing only its title takes up.

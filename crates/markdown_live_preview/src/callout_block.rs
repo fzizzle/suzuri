@@ -2,7 +2,7 @@
 
 use crate::{
     LivePreviewAddon, attach_live_preview,
-    callout_text::{CalloutKind, folded_by_mark, quote_line_prefix_len},
+    callout_text::{CalloutKind, callout_bodies, parse_callout_header, quote_line_prefix_len},
     callout_title::{self, CalloutTitle},
     clicked_in_sight, column,
     formulas::awaits_formulas,
@@ -853,7 +853,9 @@ fn set_callout_collapsed(
         addon
             .callout_collapse
             .retain(|(existing, _)| existing.start.to_offset(&snapshot) != start);
-        addon.callout_collapse.push((range.clone(), collapsed));
+        // It goes along with what is written right above it.
+        let range = snapshot.anchor_after(start)..range.end;
+        addon.callout_collapse.push((range, collapsed));
     }
     recompute(editor, cx);
 }
@@ -913,7 +915,10 @@ fn folded_rows(editor: &Editor, cx: &App) -> Option<Vec<Range<u32>>> {
                 .text_for_range(Point::new(start, 0)..end)
                 .collect::<String>();
             let row = |at: usize| start + source[..at].lines().count() as u32;
-            let inside = folded_by_mark(&source, 2).into_iter();
+            // The first is its own then, which the reader has opened.
+            let begins_folded = matches!(parse_callout_header(&source), Some((.., Some(true))));
+            let bodies = callout_bodies(&source).folded.into_iter();
+            let inside = bodies.skip(usize::from(begins_folded));
             folded.extend(inside.map(|body| row(body.start)..row(body.end)));
         }
     }

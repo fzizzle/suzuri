@@ -5,7 +5,7 @@ use crate::{
     callout_block::toggle_callout,
     callout_text::{
         CALLOUT_TITLE_ROWS, CalloutKind, CalloutSyntax, QuartoCallout, body_height_estimate,
-        callout_body, callout_height_estimate, folded_by_mark, parse_callout_header,
+        callout_bodies, callout_body, callout_height_estimate, parse_callout_header,
         parse_quarto_div_opener, quarto_attribute_spans, quarto_callout_body,
         quote_height_estimate,
     },
@@ -4517,41 +4517,46 @@ async fn test_collapsed_callout_hides_its_body(cx: &mut TestAppContext) {
 }
 
 #[test]
-fn test_what_begins_folded_inside_a_quote() {
-    let cases: [(&str, &[&str]); 8] = [
+fn test_what_callouts_hold() {
+    let cases: [(&str, &[&str], &[&str]); 7] = [
         (
-            "> Words.\n>\n> > [!hint]- Title\n> > Folded.\n> >\n> > Too.\n>\n> Not.",
+            "> Words.\n>\n> > [!note]- Title\n> > Folded.\n> >\n> > Too.\n>\n> Not.",
             &["> > Folded.\n> >\n> > Too.\n"],
+            &[],
         ),
         (
-            "> > [!hint]- One\n> > Folded.\n>\n> > [!hint]- Two\n> > Folded.",
-            &["> > Folded.\n", "> > Folded."],
+            "> [!hint]- One\n> Folded.\n\n> [!answer]+ Two\n> Open.",
+            &["> Folded.\n"],
+            &["> Folded.\n", "> Open."],
         ),
         (
             "> [!note] Outer\n> > [!tip] Open\n> > > [!hint]- Deep\n> > > Folded.\n>\n> > Not.",
             &["> > > Folded.\n"],
+            &["> > > Folded.\n"],
         ),
         (
-            "> > [!hint]- Outer\n> > > [!tip] Inside\n> > > Folded.",
-            &["> > > [!tip] Inside\n> > > Folded."],
+            "> [!hint]- Outer\n> > [!tip]- Hint\n> > Folded.",
+            &["> > [!tip]- Hint\n> > Folded.", "> > Folded."],
+            &["> > [!tip]- Hint\n> > Folded.", "> > Folded."],
         ),
         (
-            "> > [!hint]+ Open\n> > Not.\n>\n> > [!hint] No mark\n> > Not.",
-            &[],
+            "> [!note]- Outer\n> > [!hint]+ Inside\n> > Folded.",
+            &["> > [!hint]+ Inside\n> > Folded."],
+            &["> > Folded."],
         ),
-        // The quote's own title: whether that is folded is the reader's to say.
-        ("> [!hint]- Opened\n> Not.", &[]),
         // A row that goes on without the mark of its quote, and a mark in code.
         (
             "> > [!hint]- Title\n> > Folded,\n> as is this,\nand this é",
             &["> > Folded,\n> as is this,\nand this é"],
+            &["> > Folded,\n> as is this,\nand this é"],
         ),
-        ("> ```\n> > [!hint]- Code\n> > Not.\n> ```", &[]),
+        ("> ```\n> > [!hint]- Code\n> > Not.\n> ```", &[], &[]),
     ];
-    for (quote, folded) in cases {
-        let found = folded_by_mark(quote, 2).into_iter();
-        let found = found.map(|body| &quote[body]).collect::<Vec<_>>();
-        assert_eq!(found, folded, "{quote}");
+    for (note, folded, answers) in cases {
+        let bodies = callout_bodies(note);
+        let [is_folded, holds_one] = [bodies.folded, bodies.answers]
+            .map(|list| list.into_iter().map(|body| &note[body]).collect::<Vec<_>>());
+        assert_eq!((&*is_folded, &*holds_one), (folded, answers), "{note}");
     }
 }
 
@@ -4838,6 +4843,31 @@ async fn test_clicking_a_callout_title_toggles_it(cx: &mut TestAppContext) {
 
     click_debug_element(&mut cx, "mdlp-callout-title-Folded");
     assert_eq!(callout_collapse_states(&mut cx), vec![true]);
+}
+
+/// What is written above a callout does not turn it back to how its own mark has it.
+#[gpui::test]
+async fn test_a_callout_stays_as_it_was_clicked(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    for (mark, is_folded) in [('-', false), ('+', true)] {
+        cx.set_state(&format!("ˇPlain line.\n\n> [!note]{mark} Title\n> Body.\n"));
+        cx.executor().run_until_parked();
+        click_debug_element(&mut cx, "mdlp-callout-title-Title");
+        assert_eq!(callout_collapse_states(&mut cx), [is_folded]);
+        for (place, words) in [("Plain", "New. "), ("\n>", "\nNew.\n"), (">", "New.\n\n")] {
+            cx.update_editor(|editor, _, cx| {
+                let at = editor.text(cx).find(place).expect("it is there");
+                let at = MultiBufferOffset(at);
+                editor.edit([(at..at, words)], cx);
+            });
+            cx.executor().run_until_parked();
+            assert_eq!(
+                callout_collapse_states(&mut cx),
+                [is_folded],
+                "{words:?} before {place:?}"
+            );
+        }
+    }
 }
 
 #[gpui::test]

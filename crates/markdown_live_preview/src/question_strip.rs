@@ -1265,7 +1265,7 @@ pub fn holds_answer(kind: &str, title: &str) -> bool {
 }
 
 /// The same for a hint.
-pub fn holds_hint(kind: &str, title: &str) -> bool {
+pub(crate) fn holds_hint(kind: &str, title: &str) -> bool {
     let title = fold(title);
     let mut words = title.split(|character: char| !character.is_alphanumeric());
     is_of_kind(kind, &["hint"]) || words.any(|word| matches!(word, "hint" | "hints"))
