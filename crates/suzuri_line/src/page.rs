@@ -163,7 +163,7 @@ impl OpenPage {
                 note.set_opening(lent.filter(|_| is_same_text), cx);
             }
             if self.is_laid_out_anew {
-                note.scroll_text_to_window_y(self.anchor, self.y_before, cx);
+                note.hold_page_at(Some((self.anchor, self.y_before)), false, cx);
             } else {
                 note.set_scroll_position(self.scrolled, window, cx);
             }
