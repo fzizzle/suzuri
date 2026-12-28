@@ -1641,7 +1641,16 @@ fn spoken_words(text: &str) -> impl Iterator<Item = (usize, String)> + '_ {
         let (word, more) = rest.split_at(rest.find(separator).unwrap_or(rest.len()));
         rest = more;
         let word = word.trim_end_matches(['\'', '’']);
-        (!word.is_empty()).then(|| (start, word.to_lowercase().replace('’', "'")))
+        (!word.is_empty()).then(|| {
+            let word = word.to_lowercase().replace('’', "'");
+            // Read as the long word. The text keeps what was said.
+            let word = if word == "mic" {
+                "microphone".into()
+            } else {
+                word
+            };
+            (start, word)
+        })
     })
 }
 
@@ -1660,6 +1669,14 @@ fn after_sent<'a>(mut text: &'a str, sent: &str) -> &'a str {
         text = text[end..].trim_start();
     }
     text
+}
+
+/// Whether `verb` can stand before the subject of a question. All that end in "n't" can.
+fn is_helping(verb: &str) -> bool {
+    let plain = [
+        "do", "does", "did", "can", "could", "would", "will", "should",
+    ];
+    verb.ends_with("n't") || plain.contains(&verb)
 }
 
 /// A recogniser can turn a pause into a comma, a question mark or nothing.
@@ -1690,6 +1707,8 @@ fn ending(text: &str, may_be_goodbye: bool) -> Option<&str> {
                 goodbye = true;
                 rest
             }
+            // Alone it ends nothing, but it can follow the request.
+            [rest @ .., "that's", "it"] if !rest.is_empty() => rest,
             _ => break,
         };
     }
@@ -1704,20 +1723,17 @@ fn ending(text: &str, may_be_goodbye: bool) -> Option<&str> {
         | [rest @ .., "turn", "the" | "your", "microphone", "off"]
         | [rest @ .., "arrête", "d'écouter"]
         | [rest @ .., "arrête", "de", "m'écouter"]
-        | [rest @ .., "microphone" | "mic", "off"] => rest,
+        | [rest @ .., "microphone", "off"] => rest,
         [] if goodbye && may_be_goodbye => return Some(""),
         _ => return None,
     };
     let question = |word: &str| matches!(word, "how" | "why" | "when");
-    let auxiliaries = [
-        "do", "does", "did", "can", "could", "would", "will", "should", "can't", "doesn't",
-    ];
     match before {
-        [.., "don't" | "not" | "never"] => return None,
+        [.., "do", "not"] | [.., "don't" | "never"] => return None,
         [.., how, "to"] if question(how) => return None,
         [.., how, "is" | "was", "the" | "my" | "your"] if question(how) => return None,
         [.., how, verb, _] | [.., how, verb, "the" | "a" | "my" | "your", _]
-            if question(how) && auxiliaries.contains(verb) =>
+            if question(how) && is_helping(verb) =>
         {
             return None;
         }

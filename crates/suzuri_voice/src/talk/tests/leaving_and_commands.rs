@@ -310,6 +310,15 @@ fn what_ends_the_talk_and_what_does_not() {
         ("Leave voice mode now.", ALWAYS),
         ("Microphone off.", ALWAYS),
         ("Turn off the microphone, please.", ALWAYS),
+        ("Turn off the mic, please.", ALWAYS),
+        ("Don't turn the mic off.", NEVER),
+        ("Do not turn the mic off.", NEVER),
+        ("Why didn't you stop listening?", NEVER),
+        ("Why won't it stop listening?", NEVER),
+        ("Why don't you stop listening?", NEVER),
+        ("Maybe not. Stop listening.", ALWAYS),
+        ("Why not? Stop listening.", ALWAYS),
+        ("Stop listening, that's it.", ALWAYS),
         ("Arrête d’écouter.", ALWAYS),
         ("Arrête de m’écouter.", ALWAYS),
         ("Goodbye.", ALONE),
@@ -399,24 +408,54 @@ fn claude_neither_ends_the_talk_nor_holds_it_open() {
 
 #[test]
 fn an_echo_before_the_student_is_as_good_as_silence() {
-    let listen = |first: &str, second: &str| {
+    // Claude is speaking, and `open` clips have begun.
+    let speaking = |open: usize| {
         let mut script = Script::new();
         script.hear("why?");
         script.reply("The slope is zero in the middle.\n");
         script.sound(10);
-        script.on(Input::SpeechStarted);
-        script.on(Input::SpeechStarted);
+        for _ in 0..open {
+            script.on(Input::SpeechStarted);
+        }
+        script
+    };
+    // What two of them held is known.
+    let listen = |open: usize, first: &str, second: &str| {
+        let mut script = speaking(open);
         let mut lines = script.on(heard(first));
         lines.extend(script.on(heard(second)));
         lines
     };
-    for student in ["why is that", "Stop.", "In French.", "Stop listening."] {
-        let alone = listen("", student);
-        if student == "Stop listening." {
-            assert_eq!(alone.last().unwrap(), "end: Asked, 1");
+    let mut wrong = Vec::new();
+    // With a third clip still open, the student's words only come to the page.
+    for open in [2, 3] {
+        for student in ["why is that", "Stop.", "In French.", "Stop listening."] {
+            let alone = listen(open, "", student);
+            if (open, student) == (2, "Stop listening.") {
+                assert_eq!(alone.last().unwrap(), "end: Asked, 1");
+            }
+            let lines = listen(open, "slope is zero in the", student);
+            if lines != alone {
+                wrong.push(format!("{student:?} of {open}: {lines:?}"));
+            }
         }
-        assert_eq!(listen("slope is zero in the", student), alone, "{student}");
     }
+    // Two clips too short to be known for an echo are one together.
+    let lines = listen(2, "the slope", "is zero");
+    if lines.iter().any(|line| line.starts_with("ask ")) {
+        wrong.push(format!("in two halves: {lines:?}"));
+    }
+    // What is typed while a clip is open is sent without the echo.
+    let mut script = speaking(2);
+    script.on(heard("slope is zero in the"));
+    let lines = script.type_in("what is a slope");
+    if !lines
+        .iter()
+        .any(|line| line.starts_with("ask 2: what is a slope (typed)"))
+    {
+        wrong.push(format!("typed: {lines:?}"));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[test]
@@ -513,6 +552,10 @@ fn what_was_said_before_the_words_that_end_goes_with_the_end() {
             load,
         ),
         (vec![heard(load), heard("Microphone off.")], load),
+        (
+            vec![heard("The mic is on. Turn off the mic.")],
+            "The mic is on.",
+        ),
         (
             vec![heard(load), heard("And the span."), heard("End the talk.")],
             "The load is 10.5 kN. And the span.",
