@@ -65,6 +65,8 @@ The hold does not have these, which scroll by themselves and stay there: `suzuri
 `suzuri_disk_changes/src/spread.rs`, `suzuri_lines` (`suzuri_lines.rs`, `paper.rs`), `open_row/keys.rs`
 and `frames_page/block.rs`.
 
+A picture pasted from the clipboard (`reading/place.rs`, `show_pasted_caret`, called from the Paste command in `markdown_live_preview.rs`) holds the caret line with the room below it that typing keeps. The reader sees the caret and, if it fits, the picture above it; a picture that gets its height later moves the page to them, until the reader scrolls or clicks elsewhere. A picture pasted while the caret is well above the foot of the window moves nothing. A picture dropped into the note takes no part in this; its drop path is unchanged.
+
 ### Allowed movement between frames
 
 | What moves | Why | Row |

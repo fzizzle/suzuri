@@ -714,3 +714,342 @@ async fn test_a_link_in_a_note_that_was_never_saved(cx: &mut TestAppContext) {
         }
     }
 }
+
+/// Sixty lines of this text, so that a caret on line `n` is at `n * LINE.len()`.
+const LINE: &str = "a line of the long note\n";
+
+#[derive(Clone, Copy)]
+struct PastedPicture {
+    what: &'static str,
+    format: gpui::ImageFormat,
+    size: (u32, u32),
+    caret_line: usize,
+    /// The height of the window in pixels.
+    window: f32,
+    /// The picture fits the window, so it has to be in sight with the caret.
+    fits: bool,
+    /// The page does not move at all.
+    stays: bool,
+}
+
+const PASTED_PICTURES: [PastedPicture; 5] = [
+    PastedPicture {
+        what: "at the foot",
+        format: gpui::ImageFormat::Png,
+        size: (300, 400),
+        caret_line: 60,
+        window: 700.,
+        fits: true,
+        stays: false,
+    },
+    PastedPicture {
+        what: "at the foot, as an svg",
+        format: gpui::ImageFormat::Svg,
+        size: (300, 400),
+        caret_line: 60,
+        window: 700.,
+        fits: true,
+        stays: false,
+    },
+    PastedPicture {
+        what: "taller than the window",
+        format: gpui::ImageFormat::Png,
+        size: (300, 1600),
+        caret_line: 60,
+        window: 700.,
+        fits: false,
+        stays: false,
+    },
+    PastedPicture {
+        what: "in a window of about five lines",
+        format: gpui::ImageFormat::Png,
+        size: (300, 400),
+        caret_line: 60,
+        window: 130.,
+        fits: false,
+        stays: false,
+    },
+    PastedPicture {
+        what: "in the middle, where all fits",
+        format: gpui::ImageFormat::Png,
+        size: (300, 400),
+        caret_line: 1,
+        window: 700.,
+        fits: true,
+        stays: true,
+    },
+];
+
+/// The window as the reader sees it: the picture and the caret as lines, the lines in sight and
+/// where the page stands.
+#[derive(Debug)]
+struct Sight {
+    height: Option<u32>,
+    picture: std::ops::Range<f64>,
+    caret: std::ops::Range<f64>,
+    viewport: std::ops::Range<f64>,
+    y: f64,
+    line_px: f32,
+}
+
+fn is_in_sight(range: &std::ops::Range<f64>, viewport: &std::ops::Range<f64>) -> bool {
+    range.start >= viewport.start && range.end <= viewport.end
+}
+
+fn picture(format: gpui::ImageFormat, (width, height): (u32, u32)) -> gpui::Image {
+    let bytes = match format {
+        gpui::ImageFormat::Svg => format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}"><rect width="{width}" height="{height}"/></svg>"#
+        )
+        .into_bytes(),
+        _ => {
+            let mut bytes = Vec::new();
+            image::RgbaImage::from_pixel(width, height, image::Rgba([200, 60, 60, 255]))
+                .write_to(
+                    &mut std::io::Cursor::new(&mut bytes),
+                    image::ImageFormat::Png,
+                )
+                .expect("a picture is encoded");
+            bytes
+        }
+    };
+    gpui::Image::from_bytes(format, bytes)
+}
+
+async fn open_note(cx: &mut TestAppContext, window: f32) -> Vault<'_> {
+    let note = LINE.repeat(60);
+    let vault = Vault::open(cx, &[("Note.md", &note)], "Note.md", "Note.md").await;
+    vault
+        .cx
+        .simulate_resize(gpui::size(gpui::px(900.), gpui::px(window)));
+    vault
+}
+
+fn put_caret(vault: &mut Vault, line: usize) {
+    vault.editor.update_in(vault.cx, |editor, window, cx| {
+        let at = multi_buffer::MultiBufferOffset(line * LINE.len());
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([at..at]);
+        });
+    });
+}
+
+/// Pastes as the app does, where the picture is read after the paste: the paste is dispatched
+/// and one frame is drawn before the test lets the background work run.
+/// `dispatch_action` would run that work first, and the picture would have its height at once.
+fn paste(vault: &mut Vault, picture: &gpui::Image) {
+    vault
+        .cx
+        .update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_image(picture)));
+    vault
+        .cx
+        .update(|window, cx| window.dispatch_action(Box::new(editor::actions::Paste), cx));
+    vault.cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+}
+
+fn sight(vault: &mut Vault) -> Sight {
+    vault.editor.update_in(vault.cx, |editor, window, cx| {
+        let map = editor.display_snapshot(cx);
+        let addon = editor.addon::<LivePreviewAddon>().expect("live preview");
+        // Before the paste has been read, there is no picture yet.
+        let picture_block = addon
+            .applied_blocks
+            .iter()
+            .find(|block| matches!(block.kind, BlockRenderKind::Image { .. }))
+            .map(|block| (block.block_id, block.range.start));
+        let height = picture_block
+            .and_then(|(block_id, _)| map.block_for_id(BlockId::Custom(block_id)))
+            .map(|block| block.height());
+        let line_height = editor
+            .style(cx)
+            .text
+            .line_height_in_pixels(window.rem_size());
+        let caret = editor.selections.newest_anchor().head();
+        let caret = editor.text_span(caret, None, &map, line_height, window, cx);
+        let start = match picture_block {
+            Some((_, start)) => {
+                editor
+                    .text_span(start, None, &map, line_height, window, cx)
+                    .start
+            }
+            None => caret.start,
+        };
+        let y = editor.scroll_position(cx).y;
+        let top = map.visual_y_for_row(y);
+        let bottom = top + editor.visible_line_count().expect("the note is drawn");
+        Sight {
+            height,
+            picture: start..start + f64::from(height.unwrap_or(0)),
+            caret,
+            viewport: top..bottom,
+            y,
+            line_px: f32::from(line_height),
+        }
+    })
+}
+
+async fn paste_at_a_line(cx: &mut TestAppContext, case: PastedPicture) -> Result<(), String> {
+    let mut vault = open_note(cx, case.window).await;
+    put_caret(&mut vault, case.caret_line);
+    draw(&mut vault);
+    let before = sight(&mut vault).y;
+
+    paste(&mut vault, &picture(case.format, case.size));
+    let first = sight(&mut vault);
+    draw(&mut vault);
+    let last = sight(&mut vault);
+
+    let mut problems = Vec::new();
+    if first.height == last.height {
+        problems.push(format!(
+            "the height was final in the first frame: {first:?}"
+        ));
+    }
+    if case.stays && last.y != before {
+        problems.push(format!("the page moved from {before} to {}", last.y));
+    }
+    if !is_in_sight(&last.caret, &last.viewport) {
+        problems.push("the caret is out of sight".to_string());
+    }
+    if case.fits && !is_in_sight(&last.picture, &last.viewport) {
+        problems.push("the picture is out of sight".to_string());
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("{}: {}; {last:?}", case.what, problems.join(", ")))
+    }
+}
+
+#[gpui::test]
+async fn test_a_pasted_picture_and_the_caret_are_seen(cx: &mut TestAppContext) {
+    let mut failures = Vec::new();
+    for case in PASTED_PICTURES {
+        if let Err(failure) = paste_at_a_line(cx, case).await {
+            failures.push(failure);
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+fn scroll_away(vault: &mut Vault) {
+    vault.editor.update_in(vault.cx, |editor, window, cx| {
+        editor.set_scroll_position(gpui::point(0., 0.), window, cx);
+    });
+}
+
+fn click_another_line(vault: &mut Vault) {
+    vault.editor.update_in(vault.cx, |editor, window, cx| {
+        editor.change_selections(
+            editor::SelectionEffects::no_scroll(),
+            window,
+            cx,
+            |selections| {
+                selections.select_ranges([
+                    multi_buffer::MultiBufferOffset(0)..multi_buffer::MultiBufferOffset(0)
+                ]);
+            },
+        );
+    });
+}
+
+/// The reader acts after the paste and before the picture has its height; the page stays where
+/// the reader put it, and the picture gets its height afterwards.
+async fn leave_before_the_height(
+    cx: &mut TestAppContext,
+    leave: fn(&mut Vault),
+) -> Result<(), String> {
+    let mut vault = open_note(cx, 700.).await;
+    put_caret(&mut vault, 60);
+    draw(&mut vault);
+
+    paste(&mut vault, &picture(gpui::ImageFormat::Png, (300, 400)));
+    let at_leave = sight(&mut vault);
+    leave(&mut vault);
+    let left = sight(&mut vault).y;
+    draw(&mut vault);
+    let last = sight(&mut vault);
+
+    let mut problems = Vec::new();
+    if at_leave.height == last.height {
+        problems.push(format!(
+            "the height was final before the reader left: {at_leave:?}"
+        ));
+    }
+    if last.height.is_none() {
+        problems.push("the picture never got its height".to_string());
+    }
+    if last.y != left {
+        problems.push(format!("the page moved from {left} to {}", last.y));
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("{}; {last:?}", problems.join(", ")))
+    }
+}
+
+#[gpui::test]
+async fn test_a_reader_who_leaves_before_the_height_stays(cx: &mut TestAppContext) {
+    let rows: [(&str, fn(&mut Vault)); 2] = [
+        ("scrolls away", scroll_away),
+        ("clicks another line", click_another_line),
+    ];
+    let mut failures = Vec::new();
+    for (what, leave) in rows {
+        if let Err(failure) = leave_before_the_height(cx, leave).await {
+            failures.push(format!("{what}: {failure}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A picture is pasted, and then the reader types one letter: the page does not move at that letter.
+async fn type_after_a_paste(cx: &mut TestAppContext, window: f32) -> Result<(), String> {
+    let mut vault = open_note(cx, window).await;
+    put_caret(&mut vault, 60);
+    draw(&mut vault);
+    paste(&mut vault, &picture(gpui::ImageFormat::Png, (300, 400)));
+    draw(&mut vault);
+    let before = sight(&mut vault);
+
+    vault.editor.update_in(vault.cx, |editor, window, cx| {
+        editor.insert("x", window, cx);
+    });
+    draw(&mut vault);
+    let after = sight(&mut vault);
+
+    let mut problems = Vec::new();
+    if !is_in_sight(&before.caret, &before.viewport) {
+        problems.push("the caret was out of sight after the paste".to_string());
+    }
+    if after.y != before.y {
+        problems.push(format!(
+            "typing moved the page by {} pixels",
+            (after.y - before.y) * f64::from(before.line_px)
+        ));
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("{}; {after:?}", problems.join(", ")))
+    }
+}
+
+#[gpui::test]
+async fn test_typing_after_a_pasted_picture_does_not_move_the_page(cx: &mut TestAppContext) {
+    let rows = [
+        ("at the foot", 700.),
+        ("in a window of about five lines", 130.),
+    ];
+    let mut failures = Vec::new();
+    for (what, window) in rows {
+        if let Err(failure) = type_after_a_paste(cx, window).await {
+            failures.push(format!("{what}: {failure}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
