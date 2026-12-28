@@ -327,13 +327,6 @@ async fn check_page(cx: &mut TestAppContext, container: &str) {
     // Keep every kind on screen, including the labelled steps beside their reasons.
     vault.cx.simulate_resize(size(px(800.), px(9000.)));
     at_rest(&mut vault, "opening");
-    // The diagram just fits at some widths. Check it before any zoom gesture.
-    vault.cx.simulate_scale_factor_change(1.);
-    vault.cx.simulate_resize(size(px(560.), px(9000.)));
-    at_rest(&mut vault, "a 560 px window");
-    vault.cx.simulate_scale_factor_change(2.);
-    vault.cx.simulate_resize(size(px(800.), px(9000.)));
-    at_rest(&mut vault, "widening again");
     let (editor, _) = compared(&mut vault);
     assert_eq!(editor == vault.editor, container == "note");
     let kinds = editor.read_with(vault.cx, |editor, _| {

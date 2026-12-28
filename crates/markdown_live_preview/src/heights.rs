@@ -4,6 +4,18 @@
 //!
 //! A finished formula already has dimensions. Other widgets report their natural
 //! size in the same space in which the editor will draw them.
+//!
+//! The way of a height, from the start of a frame:
+//! 1. The editor calls [`before_layout`], in its prepaint. The editor of a box is called by the
+//!    block around it, which has to know its height ([`BlockSpace::prepare_body`]).
+//! 2. [`refresh_page`] and [`refresh`] run when what a height depends on has changed. They ask
+//!    `pages::sizes` for the drawings, and [`changed_pages`] does when their shapes arrive.
+//! 3. `prepare::prepare` goes over the blocks around the screen. `Pass::rows` takes the height the
+//!    editor's map has, or measures the block.
+//! 4. `Editor::set_block_heights_ahead` puts the new ones in that map, the only place they are kept.
+//!
+//! A block that turns out otherwise as it is drawn has the height it was drawn with for the rest of
+//! the frame (`Settling::take_drawn` in the editor).
 
 mod pages;
 mod prepare;
