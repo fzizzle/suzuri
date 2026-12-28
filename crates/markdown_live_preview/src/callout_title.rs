@@ -353,7 +353,9 @@ impl TitlePiece {
             cx,
         );
         let scale = (row / layout.element_height()).min(1.);
-        (layout.width * scale, scale)
+        // Layout snaps each formula separately. Accumulating unsnapped
+        // widths can leave too much room for the last piece.
+        (window.pixel_snap(layout.width * scale), scale)
     }
 }
 

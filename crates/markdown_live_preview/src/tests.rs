@@ -74,6 +74,7 @@ mod aim;
 mod ask_again;
 mod autoplay;
 mod before_edit;
+mod before_scroll;
 mod beside;
 mod block_inputs;
 mod book;
@@ -92,6 +93,7 @@ mod edge;
 mod equation_numbers;
 mod formula_ink;
 mod frames_page;
+mod height_inputs;
 mod heights;
 mod lamp_cost;
 mod line_break;
@@ -10185,6 +10187,19 @@ fn settle_mermaid(cx: &mut EditorTestContext) {
     cx.executor().run_until_parked();
 }
 
+fn zoom_mermaid(cx: &mut gpui::VisualTestContext, position: gpui::Point<gpui::Pixels>) {
+    cx.simulate_event(gpui::ScrollEvent {
+        position,
+        delta: gpui::ScrollDelta::Lines(gpui::point(0., 1.)),
+        modifiers: Modifiers {
+            platform: true,
+            ..Default::default()
+        },
+        touch_phase: gpui::TouchPhase::Moved,
+        source: Default::default(),
+    });
+}
+
 /// Live preview leaves in-place diagram zoom to the vendor `markdown` crate
 /// (#208): Cmd/Ctrl+scroll over a rendered diagram must reach its handler
 /// ahead of the editor's own scroll listener, and the zoom must survive the
@@ -10202,16 +10217,7 @@ async fn test_mermaid_zooms_in_place_with_modified_scroll(cx: &mut TestAppContex
         cx.update_editor(|editor, window, cx| editor.snapshot(window, cx).scroll_position());
 
     for _ in 0..5 {
-        cx.cx.simulate_event(gpui::ScrollEvent {
-            position: before.center(),
-            delta: gpui::ScrollDelta::Lines(gpui::point(0., 1.)),
-            modifiers: Modifiers {
-                platform: true,
-                ..Default::default()
-            },
-            touch_phase: gpui::TouchPhase::Moved,
-            source: Default::default(),
-        });
+        zoom_mermaid(&mut cx.cx, before.center());
     }
     settle_mermaid(&mut cx);
 
@@ -10240,6 +10246,11 @@ async fn test_mermaid_zooms_in_place_with_modified_scroll(cx: &mut TestAppContex
         after_edit.size, zoomed.size,
         "an edit above the diagram must keep its zoom"
     );
+
+    zoom_mermaid(&mut cx.cx, before.center());
+    settle_mermaid(&mut cx);
+    let larger = cx.cx.debug_bounds("mdlp-prose-block").expect("the diagram");
+    assert!(larger.size.height > zoomed.size.height);
 }
 
 #[gpui::test]

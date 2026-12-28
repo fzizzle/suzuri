@@ -61,7 +61,7 @@ impl Beside {
         let BlockId::Custom(widget) = block_cx.block_id else {
             return None;
         };
-        let room = TextRoom::of(editor, indent_columns, block_cx);
+        let room = TextRoom::of(indent_columns, block_cx);
         let entity = editor.upgrade()?;
         let note = entity.read(block_cx.app);
         let bounds = note.last_bounds().filter(|_| !is_reading(note))?;

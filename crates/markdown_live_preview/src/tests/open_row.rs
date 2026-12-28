@@ -2459,6 +2459,62 @@ async fn brackets_typed_in_full_stand_once_in_every_view(cx: &mut TestAppContext
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
+/// The row may animate away, but the next line must already have its final place.
+/// Check the natural height too, since rounding to rows can hide a difference.
+#[gpui::test]
+async fn closing_a_formula_gives_it_its_final_height_at_once(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    let sizes = |cx: &mut EditorTestContext| {
+        let below = cx.update_editor(|editor, _, _| {
+            let drawn = editor.drawn_text().expect("the note is drawn");
+            let map = &drawn.snapshot().display_snapshot;
+            let row = map.buffer_snapshot().max_point().row - 1;
+            let line = Point::new(row, 0).to_display_point(map).row();
+            drawn
+                .row_bounds(line)
+                .expect("line below the formula")
+                .top()
+        });
+        let measured = super::height_inputs::measure(&cx.editor, &mut cx.cx);
+        assert_eq!(measured.len(), 1);
+        let height = measured.values().next().expect("the formula")[0];
+        (height, below)
+    };
+    for (formula, sign, reading) in [
+        (DERIVATION, "k H", false),
+        ("a=b", "a=", false),
+        ("a=b", "a=", true),
+    ] {
+        cx.set_state(&note(formula));
+        settle(&mut cx);
+        go_behind(sign, 0, &mut cx);
+        settle(&mut cx);
+        assert!(now(&mut cx).is_some());
+        if reading {
+            act(crate::reading::ToggleReadingMode, &mut cx);
+        } else {
+            act(Cancel, &mut cx);
+        }
+        assert!(now(&mut cx).is_none());
+        assert_eq!(
+            cx.update_editor(|editor, _, _| crate::reading::is_reading(editor)),
+            reading
+        );
+        // Immediately, then one frame on either side of the 500 ms cleanup.
+        let positions = [0, 496, 16].map(|elapsed| {
+            cx.executor().advance_clock(Duration::from_millis(elapsed));
+            draw(&mut cx);
+            sizes(&mut cx)
+        });
+        settle(&mut cx);
+        assert_eq!(
+            positions,
+            [sizes(&mut cx); 3],
+            "{formula}, reading={reading}"
+        );
+    }
+}
+
 #[gpui::test]
 async fn an_offered_completion_waits_for_the_cursor(cx: &mut TestAppContext) {
     use editor::actions::{

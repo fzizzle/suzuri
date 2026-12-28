@@ -436,8 +436,9 @@ async fn test_a_row_goes_with_the_page_but_not_when_cut_by_the_edge(cx: &mut Tes
     click(&mut vault, "So $x");
     let whole = row(&mut vault, "So $x");
     for _ in 0..200 {
-        let is_cut =
-            seen(&mut vault, "So $x").is_none_or(|row| row.size.height < whole.size.height);
+        // Where the row stands can take a millionth of a pixel off its height.
+        let is_cut = seen(&mut vault, "So $x")
+            .is_none_or(|row| row.size.height < whole.size.height - px(1.));
         if is_cut {
             break;
         }

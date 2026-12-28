@@ -172,6 +172,7 @@ fn attach_live_preview(
     subscriptions.push(
         cx.subscribe_self(|editor, event: &EditorEvent, cx| match event {
             EditorEvent::Reparsed(_) => {
+                heights::reparsed(editor);
                 if !quiet_letter::can_wait(editor, cx) {
                     recompute(editor, cx);
                 }
@@ -653,8 +654,10 @@ fn attach_live_preview(
                     if images_moved {
                         note_files::refresh(editor, cx);
                     }
-                    // The widgets keep their blocks; they just need to redraw
-                    // so the evicted images are fetched again.
+                    heights::invalidate(editor, |block| {
+                        matches!(&block.image_file, Some(note_files::Lookup::Found(path))
+                            if changed_images.contains(path))
+                    });
                     cx.notify();
                 }
 
@@ -1054,6 +1057,12 @@ impl Addon for LivePreviewAddon {
         self.markers
             .is_some()
             .then_some(reading::first_text_on_screen as editor::FirstTextOnScreen)
+    }
+
+    fn before_layout(&self) -> Option<editor::BeforeLayout> {
+        self.markers
+            .as_ref()
+            .map(|_| heights::before_layout as editor::BeforeLayout)
     }
 
     fn after_layout(&self) -> Option<editor::AfterLayout> {

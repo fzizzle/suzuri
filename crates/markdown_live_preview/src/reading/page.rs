@@ -965,7 +965,7 @@ pub(crate) fn draw_block(
         return div().into_any_element();
     }
     let max_width = if column::current(editor, block_cx.app).is_some() {
-        let end_of_column = TextRoom::of(editor, 0, block_cx).right();
+        let end_of_column = TextRoom::of(0, block_cx).right();
         block_cx.max_width.min(end_of_column)
     } else {
         block_cx.max_width
