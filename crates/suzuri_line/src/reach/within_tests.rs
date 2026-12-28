@@ -1064,6 +1064,27 @@ async fn test_what_the_book_folds_stays_folded_beside_a_line(cx: &mut TestAppCon
     assert_eq!(drawn, [true, false], "the title, and what it folds");
 }
 
+#[gpui::test]
+async fn a_formula_in_a_folded_hint_is_not_offered_by_the_book(cx: &mut TestAppContext) {
+    let note = "# A wall\n\n$$q = k A (T_1 - T_2)$$\n\nFind the flux.\n\nSee [[Formula Book#Solution]].\n\n$$F = m a + m g$$\n";
+    let book = "# Formula Book\n\n## Flux\n\n> [!hint]- Try first\n> ### Solution\n> $$q = k A (T_1 - T_2)$$\n\n> [!hint]+ Open\n> $$F = m a + m g$$\n";
+    let study = r#"{"study":1,"beside":[{"at":"Find the flux.","book":"Formula Book#Flux","formula":"q = k A (T_1 - T_2)"}]}"#;
+    let files = [
+        ("Formula Book.md", book.into()),
+        ("Note.study", study.into()),
+    ];
+    let mut desk = Desk::new(note, &files, 1280., cx).await;
+    let mut offered = Vec::new();
+    // A matching formula, an explicit place in the study file, a link and an open hint.
+    for line in ["$$q = k", "Find the flux.", "See ", "$$F = m"] {
+        desk.rest_at(line);
+        desk.hold();
+        offered.push(desk.drawn().contains(&NAMES[1]));
+        desk.let_go();
+    }
+    assert_eq!(offered, [false, false, false, true]);
+}
+
 /// Its formula needs the sheet that the note links to, and nothing else.
 const SLUICE_NOTE: &str = "# Sluice\n\nThe sheet is [[Kilns.pdf#page=2|sheet 4]].\n\n\
                            The push on the gate:\n\n$$F = \\rho g h A$$\n";

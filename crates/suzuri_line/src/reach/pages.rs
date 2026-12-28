@@ -152,6 +152,10 @@ impl BookPage {
         } = place;
         let at = formula.unwrap_or(*heading);
         let block = blocks.all.get(at)?;
+        let folded = folded_in_source(&note.text);
+        if is_hidden(&folded, &block.range) {
+            return None;
+        }
         // The headings over it, without the title of the book.
         let mut over = blocks.headings_over(at).collect::<Vec<_>>();
         let is_title = |index: usize| {
@@ -178,7 +182,6 @@ impl BookPage {
             .then(|| only_picture(source))
             .flatten();
         let marked = marked(study, block, None);
-        let folded = folded_in_source(&note.text);
         let parts = marked.as_ref().map(Marked::parts).unwrap_or_default();
         // A place that is a heading goes on to the end of its section.
         let section = blocks.under(*heading);
