@@ -258,7 +258,7 @@ impl KeptVersions {
                 let mut before = (*store).clone();
                 before.names = Arc::new(parking_lot::Mutex::new(store.names.lock().clone()));
                 let read = cx.background_spawn(async move {
-                    let homes = before.on_open(fs.as_ref(), &name).await.ok()?;
+                    let homes = before.on_open(fs.as_ref(), &name, &store).await.ok()?;
                     homes.into_iter().next()
                 });
                 let id = page.entity_id().as_u64();
@@ -309,7 +309,7 @@ impl KeptVersions {
             }
             report.1.extend(page);
             leaving.insert(old.clone(), new.clone());
-            batch.push((old, new, inode, seen));
+            batch.push((old, new, inode.map(|id| (id, id.into())), seen));
         }
         if batch.is_empty() {
             return;

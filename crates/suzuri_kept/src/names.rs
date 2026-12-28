@@ -12,7 +12,10 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
 };
 use uuid::Uuid;
 
@@ -48,7 +51,8 @@ impl Home {
     }
 }
 
-type Report = (PathBuf, PathBuf, Option<u64>, Option<Page>);
+// The number reported and the one after saving can both be seen during the write.
+type Report = (PathBuf, PathBuf, Option<(u64, AtomicU64)>, Option<Page>);
 type Batch = (Uuid, Vec<Report>);
 #[derive(Default, Clone, Serialize, Deserialize)]
 struct Table {
@@ -98,6 +102,10 @@ impl Store {
 
     pub(crate) async fn all_homes(&self, fs: &dyn Fs) -> Result<Vec<Home>> {
         let table = self.view(fs, None).await?;
+        self.records(fs, &table).await
+    }
+
+    async fn records(&self, fs: &dyn Fs, table: &Table) -> Result<Vec<Home>> {
         let mut homes = table.homes.clone();
         for folder in names_in(fs, &self.folder).await? {
             // While the first record is being written the folder can contain only its temporary file.
@@ -182,6 +190,17 @@ impl Store {
 
     pub(crate) async fn identify(&self, fs: &dyn Fs, home: &Home, note: &Path) -> Result<()> {
         if let Some(file) = fs.metadata(note).await? {
+            if !self.names.lock().pending.is_empty() {
+                let old = self.inode(fs, home).await?;
+                if old != 0 && old != file.inode {
+                    // The writer can already have a reference to this batch.
+                    for batch in &self.names.lock().pending {
+                        for (_, id) in batch.1.iter().filter_map(|r| r.2.as_ref()) {
+                            let _ = id.compare_exchange(old, file.inode, Relaxed, Relaxed);
+                        }
+                    }
+                }
+            }
             fs.atomic_write(self.seen_path(home, "inode"), file.inode.to_string())
                 .await?;
         }
@@ -209,9 +228,17 @@ impl Store {
         Ok(false)
     }
 
-    pub(crate) async fn on_open(&self, fs: &dyn Fs, note: &Path) -> Result<Vec<Home>> {
+    pub(super) async fn on_open(&self, fs: &dyn Fs, note: &Path, now: &Self) -> Result<Vec<Home>> {
         let homes = self.homes(fs, note).await?;
-        if fs.is_file(note).await && self.moved_away(fs, &homes[0]).await? {
+        // The file may have moved while its page was still opening.
+        let moving = || {
+            let names = now.names.lock();
+            names
+                .pending
+                .iter()
+                .any(|b| b.1.iter().any(|r| r.0 == note))
+        };
+        if fs.is_file(note).await && self.moved_away(fs, &homes[0]).await? && !moving() {
             self.fresh(fs, note).await?;
             return self.homes(fs, note).await;
         }
@@ -288,6 +315,11 @@ impl Store {
             }
         }
         best.damaged = best.number == 0 && stamp.iter().any(Option::is_some);
+        if best.damaged {
+            // Reserve ambiguous histories as earlier notes. Other names still follow from the path.
+            best.homes = self.records(fs, &best).await?;
+            best.homes.retain(|h| h.displaced);
+        }
         // Preview c could have moved the folder and its marks while we were away.
         if self.names.lock().cache.is_none() {
             for home in std::mem::take(&mut best.homes) {
@@ -368,7 +400,6 @@ impl Store {
             .context("Names busy")?;
         let mut data = self.disk(fs).await?;
         let table = Arc::make_mut(&mut data);
-        anyhow::ensure!(!table.damaged, "Damaged names table");
         let left = Self::at(&table.homes, name).remove(0);
         if fs.is_file(name).await && !self.moved_away(fs, &left).await?
             || !self.known(fs, &left).await
@@ -387,13 +418,22 @@ impl Store {
         pairs: Vec<&Report>,
         writing: bool,
     ) -> Result<Vec<KeptEvent>> {
-        anyhow::ensure!(!table.damaged, "Damaged names table");
         let mut moves = Vec::new();
         let mut events = Vec::new();
         for (old, new, inode, page) in pairs {
-            let from = Self::at(&table.homes, old).remove(0);
+            let mut from = Self::at(&table.homes, old).remove(0);
             let to = Self::at(&table.homes, new).remove(0);
-            let known = self.known(fs, &from).await;
+            let mut known = self.known(fs, &from).await;
+            // The first lookup after damage may already be under the new name.
+            if table.damaged
+                && !known
+                && let Some(previous) = table.homes.iter().find(|h| h.displaced && h.name == *old)
+                && self.matches(fs, previous, new).await?
+            {
+                from = previous.clone();
+                from.displaced = false;
+                known = true;
+            }
             let target = self.known(fs, &to).await;
             let seen = futures::future::OptionFuture::from(page.clone())
                 .await
@@ -405,14 +445,19 @@ impl Store {
             {
                 continue;
             }
-            if let Some(inode) = *inode {
+            if let Some((original, number)) = inode {
                 let current = fs.metadata(new).await?.map_or(0, |m| m.inode);
-                let inode = if inode == 0 { current } else { inode };
-                // Saving through the pending move may have replaced the file already.
+                let target_id = self.inode(fs, &to).await?;
                 let id = self.inode(fs, &from).await?;
-                let here = id != 0 && (id == inode || id == current);
-                let there = inode != 0 && self.inode(fs, &to).await? == inode;
-                if there && (!here || !self.same_text(fs, &from, new).await?)
+                let inode = number.load(Relaxed);
+                let inode = if inode == 0 { current } else { inode };
+                let here = id != 0 && (id == *original || id == inode || id == current);
+                let there = inode != 0 && target_id == inode;
+                // Two homes can know the same number when a deleted file's number is reused.
+                if there
+                    && (!here
+                        || !self.same_text(fs, &from, new).await?
+                            && self.same_text(fs, &to, new).await?)
                     || !here && !there && (fs.is_file(old).await || !known && to.number > 0)
                 {
                     continue;

@@ -320,7 +320,12 @@ async fn rename_all(names: &[(&Path, &Path)], fs: &FakeFs, store: &Store) {
     let mut moves = Vec::new();
     for (old, new) in names {
         let inode = fs.metadata(new).await.unwrap().unwrap().inode;
-        moves.push((old.to_path_buf(), new.to_path_buf(), Some(inode), None));
+        moves.push((
+            old.to_path_buf(),
+            new.to_path_buf(),
+            Some((inode, inode.into())),
+            None,
+        ));
     }
     let batch = Arc::new((uuid::Uuid::new_v4(), moves));
     store.names.lock().pending.push_back(batch);
@@ -1154,15 +1159,18 @@ async fn the_history_follows_the_file(cx: &mut TestAppContext) {
         "back",
         "roundtrip",
         "swap",
+        "opening",
         "chain",
         "early",
         "sync",
         "capitals",
+        "recycled",
     ] {
         for windows in 0..=2 {
             let fs = disk(cx, OLD).await;
-            let one = Thing::new("kiln", a, &fs, &cx.executor()).await;
-            let linked = matches!(how, "swap" | "chain");
+            let mut one = Thing::new("kiln", a, &fs, &cx.executor()).await;
+            let swap = matches!(how, "swap" | "opening");
+            let linked = swap || how == "chain";
             let two = if linked {
                 Some(Thing::new("road", b, &fs, &cx.executor()).await)
             } else {
@@ -1173,7 +1181,9 @@ async fn the_history_follows_the_file(cx: &mut TestAppContext) {
                 let pages = (0..windows)
                     .map(|_| {
                         let p = cx.new(|_| ());
-                        KeptVersions::observe(&p, a.into(), cx);
+                        if how != "opening" {
+                            KeptVersions::observe(&p, a.into(), cx);
+                        }
                         p
                     })
                     .collect::<Vec<_>>();
@@ -1189,12 +1199,24 @@ async fn the_history_follows_the_file(cx: &mut TestAppContext) {
             }
             let to = if how == "capitals" { cap } else { b };
             let inode = fs.metadata(a).await.unwrap().unwrap().inode;
+            if how == "recycled" {
+                // Model a disk that gave the deleted road's number to the kiln.
+                Thing::new("road", b, &fs, &cx.executor()).await;
+                fs.remove_file(b, Default::default()).await.unwrap();
+                let store = Store::new(STORE.into());
+                fs.atomic_write(store.seen_path(&Home::first(b), "inode"), inode.to_string())
+                    .await
+                    .unwrap();
+                one.text = one.text.replace("End.", "A change while closed.\n\nEnd.");
+                one.texts[0] = one.text.clone();
+                fs.write(a, one.text.as_bytes()).await.unwrap();
+            }
             if linked {
                 fs.rename(b, c, Default::default()).await.unwrap();
             }
             fs.rename(a, to, Default::default()).await.unwrap();
-            let other = if how == "swap" { a } else { c };
-            if how == "swap" {
+            let other = if swap { a } else { c };
+            if swap {
                 fs.rename(c, a, Default::default()).await.unwrap();
             }
             if how == "early" {
@@ -1219,12 +1241,24 @@ async fn the_history_follows_the_file(cx: &mut TestAppContext) {
                 "back" | "roundtrip" => a,
                 _ => to,
             };
+            let writer = keeper.read_with(cx, |v, _| v.store.naming.clone());
+            let held = (how == "opening").then(|| writer.try_lock().unwrap());
             cx.update(|cx| {
+                if held.is_some() {
+                    // The page read A just before the swap, but is still looking up its history.
+                    for page in &pages {
+                        KeptVersions::observe(page, a.into(), cx);
+                    }
+                }
                 for n in 0..windows.max(1) {
                     reports[0].0 = pages.get(n).map(|p| p.entity_id());
                     KeptVersions::moved(reports.clone(), cx);
                 }
             });
+            if let Some(lock) = held {
+                cx.run_until_parked();
+                drop(lock);
+            }
             if again {
                 fs.rename(b, end, Default::default()).await.unwrap();
                 cx.update(|cx| {
@@ -1279,7 +1313,14 @@ async fn both_copies_of_the_names(cx: &mut TestAppContext) {
     let last = Path::new("/kept/.names0");
     let previous = Path::new("/kept/.names1");
     for how in [
-        "whole", "short", "byte", "older", "both", "newer", "preview",
+        "whole",
+        "short",
+        "byte",
+        "older",
+        "both",
+        "both cold",
+        "newer",
+        "preview",
     ] {
         let fs = disk(cx, OLD).await;
         let one = Thing::new("kiln", a, &fs, &cx.executor()).await;
@@ -1289,12 +1330,14 @@ async fn both_copies_of_the_names(cx: &mut TestAppContext) {
             fs.rename(old, new, Default::default()).await.unwrap();
             rename(&fs, &store, old, new).await;
         }
+        let still = Path::new("/notes/still.md");
+        let road = Thing::new("road", still, &fs, &cx.executor()).await;
         let mut bytes = fs.load_bytes(last).await.unwrap();
         match how {
             "short" => bytes.truncate(bytes.len() / 2),
             "byte" => bytes[3] ^= 1,
             "older" => bytes = fs.load_bytes(previous).await.unwrap(),
-            "both" => {
+            "both" | "both cold" => {
                 bytes.clear();
                 fs.write(previous, b"torn").await.unwrap();
             }
@@ -1304,7 +1347,7 @@ async fn both_copies_of_the_names(cx: &mut TestAppContext) {
         fs.write(last, &bytes).await.unwrap();
         let restart = Store::new(STORE.into());
         match how {
-            "both" => {
+            "both" | "both cold" => {
                 fs.insert_file(a, THEIRS.as_bytes().to_vec()).await;
                 assert!(open_at(&fs, NOTE).await.is_empty());
                 let kept = restart.versions(fs.as_ref(), a).await.unwrap();
@@ -1315,6 +1358,26 @@ async fn both_copies_of_the_names(cx: &mut TestAppContext) {
                         .iter()
                         .any(|k| k.is_left && text_of(&fs, &k.path) == one.untold)
                 );
+                let keeper = cx.update(|cx| {
+                    KeptVersions::init(STORE.into(), fs.clone(), cx);
+                    KeptVersions::global(cx).unwrap()
+                });
+                let ready = |cx: &mut TestAppContext, name: &Path| {
+                    keeper.update(cx, |v, cx| v.for_save(7, name.into(), false, cx))
+                };
+                if how == "both" {
+                    assert!(ready(cx, still).await.unwrap().1);
+                }
+                fs.rename(still, b, Default::default()).await.unwrap();
+                let inode = fs.metadata(b).await.unwrap().unwrap().inode;
+                cx.update(|cx| {
+                    KeptVersions::moved([(None, still.into(), b.into(), Some(inode))], cx)
+                });
+                cx.run_until_parked();
+                assert!(ready(cx, b).await.unwrap().1);
+                assert!(ready(cx, c).await.unwrap().1);
+                assert_eq!(road.faults(b, &fs).await, Vec::<String>::new());
+                assert!(open_at(&fs, NOTE).await.is_empty());
             }
             "newer" => {
                 assert!(report(&restart, fs.as_ref(), &first, b).await.is_err());
@@ -1388,8 +1451,9 @@ async fn a_full_store_leaves_the_batch_for_the_next_rename(cx: &mut TestAppConte
         (keeper, watch)
     });
     fs.rename(a, b, Default::default()).await.unwrap();
+    let first = fs.metadata(b).await.unwrap().unwrap().inode;
     fs.set_full(true);
-    cx.update(|cx| KeptVersions::moved([(None, a.into(), b.into(), Some(0))], cx));
+    cx.update(|cx| KeptVersions::moved([(None, a.into(), b.into(), Some(first))], cx));
     cx.run_until_parked();
     fs.set_full(false);
     assert_eq!(warnings.get(), 1);
@@ -1409,9 +1473,13 @@ async fn a_full_store_leaves_the_batch_for_the_next_rename(cx: &mut TestAppConte
     saved.mtime.unwrap();
     assert_eq!(fs.load(b).await.unwrap(), typed);
     fs.rename(b, c, Default::default()).await.unwrap();
-    cx.update(|cx| KeptVersions::moved([(None, b.into(), c.into(), Some(0))], cx));
+    let next = fs.metadata(c).await.unwrap().unwrap().inode;
+    assert_ne!(first, next);
+    fs.insert_file(a, OURS.as_bytes().to_vec()).await;
+    cx.update(|cx| KeptVersions::moved([(None, b.into(), c.into(), Some(next))], cx));
     cx.run_until_parked();
     assert_eq!(warnings.get(), 1);
     assert_eq!(open_at(&fs, ASIDE).await, [road.asked]);
     assert_eq!(fs.load(c).await.unwrap(), typed);
+    assert!(open_at(&fs, NOTE).await.is_empty());
 }
