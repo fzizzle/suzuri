@@ -60,7 +60,7 @@ pub use ask_again::{AskMeLater, LineMark};
 #[cfg(any(test, feature = "test-support"))]
 pub use awaited::awaited;
 pub use book_picture::only_picture;
-pub use callout_block::{PageExcerpt, folded_on_page};
+pub use callout_block::{Excerpt, PageExcerpt, folded_on_page};
 pub use callout_text::{answers_in_source, folded_in_source};
 pub use cells::leave_note_field;
 pub use citations::{Bibliography, CitationCompletionProvider, CitationSemanticsProvider};
@@ -789,6 +789,7 @@ fn attach_live_preview(
         math_keys: HashSet::default(),
         math_line_styles: BTreeMap::new(),
         reveal_requires_focus: !is_whole_note,
+        excerpt: None,
         version_of: None,
         focused: false,
         focus_awaits_mouse_up: false,
@@ -819,6 +820,7 @@ fn attach_live_preview(
 }
 
 struct LivePreviewAddon {
+    excerpt: Option<Excerpt>,
     embed_keys: HashSet<EmbedKey>,
     /// Per-editor override set by the toggle action; falls back to the setting.
     enabled_override: Option<bool>,

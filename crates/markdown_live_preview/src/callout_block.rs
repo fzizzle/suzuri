@@ -649,6 +649,21 @@ impl CalloutBodyEditor {
     }
 }
 
+/// A box around the moving line has two open ends, with the title only above it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Excerpt {
+    Lit,
+    Dimmed,
+    BoxAbove,
+    BoxBelow,
+}
+
+impl Excerpt {
+    pub fn opacity(self) -> f32 {
+        if self == Self::Lit { 1. } else { 0.42 }
+    }
+}
+
 /// A stretch of a page with its own layout, independent of the window's reading mode.
 pub struct PageExcerpt {
     pub(crate) editor: Entity<Editor>,
@@ -661,6 +676,7 @@ impl PageExcerpt {
         note: &Entity<Editor>,
         path: &std::path::Path,
         source: SharedString,
+        excerpt: Excerpt,
         width: Pixels,
         window: &mut Window,
         cx: &mut App,
@@ -670,8 +686,10 @@ impl PageExcerpt {
         let registry = buffer.read(cx).language_registry();
         let editor = body_editor(source, Some(language), registry, None, None, window, cx);
         editor.update(cx, |editor, cx| {
-            crate::show_version_of(editor, path.to_owned(), cx)
-        });
+            editor.addon_mut::<LivePreviewAddon>()?.excerpt = Some(excerpt);
+            crate::show_version_of(editor, path.to_owned(), cx);
+            Some(())
+        })?;
         let size = Arc::new(parking_lot::Mutex::new(None));
         let known = size.clone();
         cx.observe(&editor, move |_, _| *known.lock() = None)

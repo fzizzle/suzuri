@@ -21,6 +21,9 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
     else {
         return;
     };
+    if addon.excerpt.is_some() {
+        return editor.set_page_column(Some(PageColumn::FULL), cx);
+    }
     // A cell of a notebook is as tall as its text.
     let is_note = reading::is_note(addon)
         && matches!(

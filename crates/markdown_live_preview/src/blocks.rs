@@ -333,7 +333,7 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             book,
             sheet.as_ref(),
             &off_page,
-            is_body,
+            editor,
             joins_lines,
             &snapshot,
             cx,

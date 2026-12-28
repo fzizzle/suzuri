@@ -52,7 +52,7 @@ pub(crate) use behaviour::{
     body_selected, go_back_by, has_selected_text, is_selecting, leave_widget, press_widget,
     put_cursor, register as register_keys, selected_for_search,
 };
-pub use callout::{CalloutLook, callout_look};
+pub use callout::callout_fill;
 pub use chosen_row::{
     MeantBy, RowMeant, choose_row, chosen_row, default_study_row, let_go_of_row, row_for_study,
     row_meant, was_pressed_when_chosen,

@@ -570,12 +570,16 @@ impl Plan {
         book: &Book,
         sheet: Option<&Sheet>,
         off_page: &OffPage,
-        is_body: bool,
+        editor: &Editor,
         joins_lines: bool,
         snapshot: &MultiBufferSnapshot,
         cx: &App,
     ) -> Self {
         let measures = Measures::new(cx);
+        let addon = editor.addon::<LivePreviewAddon>();
+        let excerpt = addon.and_then(|addon| addon.excerpt);
+        let is_body = addon.is_some_and(|addon| addon.callout.is_some())
+            || excerpt == Some(crate::Excerpt::BoxBelow);
         let step_rooms = book.rooms(snapshot);
         let rows_of = |range: &Range<Anchor>| {
             range.start.to_point(snapshot).row..range.end.to_point(snapshot).row
@@ -708,7 +712,9 @@ impl Plan {
             } else {
                 let room = step_room.and_then(|room| room.apart).unwrap_or_else(|| {
                     room_between(
-                        above.map(|(part, _)| part),
+                        above
+                            .map(|(part, _)| part)
+                            .or(excerpt.map(|_| Part::Paragraph)),
                         part,
                         !blank_rows.is_empty(),
                         &measures,

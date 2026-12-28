@@ -18,7 +18,7 @@ use gpui::{
     div, point, px, size,
 };
 use markdown_live_preview::{
-    FormulaText, PageExcerpt, PieceInk, TextColumn, picture_source, text_column,
+    Excerpt, FormulaText, PageExcerpt, PieceInk, TextColumn, picture_source, text_column,
 };
 use theme::ActiveTheme as _;
 use ui::prelude::FluentBuilder as _;
@@ -236,7 +236,8 @@ pub fn draw(
     let path = crate::reader::path_of(&editor, cx)?;
     let mut prepare = |piece: &Piece, path: &std::path::Path, width| {
         piece.body.get_or_init(|| {
-            PageExcerpt::prepare(&editor, path, piece.source.clone(), width, window, cx)
+            let source = piece.source.clone();
+            PageExcerpt::prepare(&editor, path, source, piece.excerpt, width, window, cx)
         });
     };
     if needs_shelf {
@@ -253,7 +254,7 @@ pub fn draw(
         for piece in book
             .above
             .iter()
-            .filter(|piece| !scene.measures.is_narrow || piece.is_lit)
+            .filter(|piece| !scene.measures.is_narrow || piece.excerpt == Excerpt::Lit)
             .chain(&book.below)
         {
             prepare(piece, &book.path, scene.measures.page_width);
@@ -397,7 +398,7 @@ impl Scene {
     ) -> Pose {
         let measures = self.measures;
         let aside = self.shares.aside;
-        let inset = self.inset(note.callout.as_ref().filter(|_| !measures.is_narrow), cx);
+        let inset = self.inset(note.callout.as_deref().filter(|_| !measures.is_narrow), cx);
         let width = measures.note_width - inset * 2.;
         let side_left = measures.note_left() + inset;
         let top_of = |own_middle: Pixels, height: Pixels, first_row: Pixels| {
@@ -598,12 +599,11 @@ impl Scene {
         let measures = self.measures;
         let side = pose.side;
         let column = self.in_width(measures.note_width);
-        let gap = column.text_size(cx);
-        let of_line = note.callout.as_ref();
+        let of_line = note.callout.as_deref();
         let is_shown = |piece: &&Piece| !is_hidden(hidden, &piece.range);
         let above = note.above.iter().filter(is_shown).collect::<Vec<_>>();
         let below = note.below.iter().filter(is_shown).collect::<Vec<_>>();
-        let (band, under) = self.band(of_line, &below, side.height, cx);
+        let (gap, band, under) = self.band(of_line, &below, side.height, !pose.rows.is_empty(), cx);
         div()
             .absolute()
             .left_0()

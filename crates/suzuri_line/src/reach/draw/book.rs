@@ -45,7 +45,7 @@ impl Scene {
     ) -> (AnyElement, Scrolled) {
         let measures = self.measures;
         let column = self.in_width(measures.page_width);
-        let of_place = book.callout.as_ref();
+        let of_place = book.callout.as_deref();
         let inset = self.inset(of_place, cx);
         let place_width = column.width - inset * 2.;
         let (place, over) = match (picture, &book.place) {
@@ -67,10 +67,17 @@ impl Scene {
         };
         // With little room the page begins with the name of the place.
         let above = book.above.iter();
-        let above = above.filter(|piece| piece.is_lit || !measures.is_narrow);
+        let above =
+            above.filter(|piece| piece.excerpt == super::Excerpt::Lit || !measures.is_narrow);
         let above = above.collect::<Vec<_>>();
         let below = book.below.iter().collect::<Vec<_>>();
-        let gap = column.text_size(cx) * if over > px(0.) { 0.5 } else { 0.8 };
+        let (gap, band, under) = self.band(
+            of_place,
+            &below,
+            place.height,
+            matches!(book.place, Line::Formula(_)),
+            cx,
+        );
         let mut height = |pieces: &[&Piece]| {
             pieces
                 .iter()
@@ -80,7 +87,6 @@ impl Scene {
         };
         let above_height = height(&above) + gap;
         let below_height = height(&below);
-        let (band, under) = self.band(of_place, &below, place.height, cx);
 
         let page = area.size.height;
         let top = if measures.is_narrow {

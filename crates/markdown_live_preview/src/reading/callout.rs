@@ -44,6 +44,15 @@ pub(crate) fn render(
 ) -> AnyElement {
     let measures = Measures::new(block_cx.app);
     let color = color(kind, block_cx.app);
+    let excerpt = editor.upgrade().and_then(|e| {
+        e.read(block_cx.app)
+            .addon::<crate::LivePreviewAddon>()?
+            .excerpt
+    });
+    let top = excerpt != Some(crate::Excerpt::BoxBelow);
+    let bottom = excerpt != Some(crate::Excerpt::BoxAbove);
+    // Keep the ground at its page colour when only the words should fade.
+    let ground = color.opacity(CALLOUT_FILL / excerpt.map_or(1., crate::Excerpt::opacity));
     let line_height = measures.text_size() * measures.tight_line_height();
     let icon_size = measures.callout_icon();
     let title_width = width - left - measures.callout_inset() * 2.;
@@ -127,9 +136,15 @@ pub(crate) fn render(
                     move || format!("mdlp-callout-{title}")
                 })
                 .px(measures.callout_inset())
-                .py(measures.callout_edge())
-                .rounded(measures.callout_corner())
-                .bg(fill(kind, block_cx.app))
+                .when(top, |this| {
+                    this.pt(measures.callout_edge())
+                        .rounded_t(measures.callout_corner())
+                })
+                .when(bottom, |this| {
+                    this.pb(measures.callout_edge())
+                        .rounded_b(measures.callout_corner())
+                })
+                .bg(ground)
                 .relative()
                 .children(tinted_box(
                     editor,
@@ -137,7 +152,7 @@ pub(crate) fn render(
                     measures.callout_corner(),
                     block_cx.app,
                 ))
-                .child(title_row)
+                .when(top, |this| this.child(title_row))
                 .children(body.map(|body| {
                     div()
                         .py(measures.between_paragraphs())
@@ -148,26 +163,9 @@ pub(crate) fn render(
         .into_any_element()
 }
 
-/// How a callout of a kind looks, for one that is drawn on another page than its note's.
-pub struct CalloutLook {
-    /// Laid over the page behind the whole callout.
-    pub fill: Hsla,
-    /// Of its title and its icon.
-    pub color: Hsla,
-    pub icon: Svg,
-    /// For one that has no title of its own.
-    pub title: &'static str,
-}
-
-/// `name` is the kind as the note has it, such as `abstract` in `[!abstract]`.
-pub fn callout_look(name: &str, cx: &App) -> CalloutLook {
-    let kind = CalloutKind::from_name(name);
-    CalloutLook {
-        fill: fill(kind, cx),
-        color: color(kind, cx),
-        icon: icon(kind),
-        title: kind.default_title(),
-    }
+/// The same ground behind a moving line as in the two halves of its box.
+pub fn callout_fill(name: &str, cx: &App) -> Hsla {
+    fill(CalloutKind::from_name(name), cx)
 }
 
 pub(crate) fn fill(kind: CalloutKind, cx: &App) -> Hsla {

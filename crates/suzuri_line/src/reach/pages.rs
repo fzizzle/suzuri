@@ -10,7 +10,7 @@ use std::{
 
 use gpui::SharedString;
 use markdown_live_preview::{
-    FormulaOnPage, FormulaText, FoundPiece, Lights, PageExcerpt, TextPart, only_picture,
+    Excerpt, FormulaOnPage, FormulaText, FoundPiece, Lights, PageExcerpt, TextPart, only_picture,
 };
 use suzuri_study::Study;
 
@@ -32,18 +32,7 @@ pub struct Piece {
     pub body: OnceCell<Option<PageExcerpt>>,
     /// Where it is written.
     pub range: Range<usize>,
-    /// Whether it belongs to the place that is shown, and is not only around it.
-    pub is_lit: bool,
-    pub callout: Option<Callout>,
-}
-
-/// The callout that a piece stands in.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Callout {
-    /// Another number for each of a page.
-    title: usize,
-    /// Such as `abstract`.
-    pub kind: SharedString,
+    pub excerpt: Excerpt,
 }
 
 /// A line that is lit: a formula that can be broken, or anything else as it stands in its note.
@@ -57,7 +46,7 @@ pub struct NotePage {
     pub above: Vec<Piece>,
     pub line: Line,
     /// The callout that the line stands in.
-    pub callout: Option<Callout>,
+    pub callout: Option<SharedString>,
     pub below: Vec<Piece>,
 }
 
@@ -74,7 +63,7 @@ pub struct BookPage {
     pub picture: Option<String>,
     /// The file of that picture, once it has been found.
     pub drawing: Option<PathBuf>,
-    pub callout: Option<Callout>,
+    pub callout: Option<SharedString>,
     /// What the parts of the formula are called.
     pub parts: Vec<FormulaText>,
     /// The same, to have the formulas in them typeset.
@@ -234,8 +223,7 @@ fn above(
         pieces.push(Piece::new(
             note[range.clone()].to_owned(),
             range,
-            false,
-            None,
+            Excerpt::Dimmed,
         ));
     }
     pieces.extend(runs(note, blocks, hidden, &near, line, is_lit));
@@ -337,35 +325,36 @@ fn runs(
                 source.push_str("\n>\n> …");
             }
         }
-        Some(Piece::new(
-            source,
-            range,
-            is_lit(start),
-            callout(blocks, &all[start]),
-        ))
+        let excerpt = if joined(start) && end + 1 == line {
+            Excerpt::BoxAbove
+        } else if joined(start) && start == line + 1 {
+            let kind = callout(blocks, &all[start])?;
+            source.insert_str(0, &format!("> [!{kind}]\n"));
+            Excerpt::BoxBelow
+        } else if is_lit(start) {
+            Excerpt::Lit
+        } else {
+            Excerpt::Dimmed
+        };
+        Some(Piece::new(source, range, excerpt))
     })
     .collect()
 }
 
 impl Piece {
-    fn new(source: String, range: Range<usize>, is_lit: bool, callout: Option<Callout>) -> Self {
+    fn new(source: String, range: Range<usize>, excerpt: Excerpt) -> Self {
         Self {
             body: OnceCell::new(),
             source: source.into(),
             range,
-            is_lit,
-            callout,
+            excerpt,
         }
     }
 }
 
-fn callout(blocks: &Blocks, block: &Block) -> Option<Callout> {
-    let title = block.callout?;
-    let (kind, _) = blocks.all.get(title)?.title()?;
-    Some(Callout {
-        title,
-        kind: kind.to_string().into(),
-    })
+fn callout(blocks: &Blocks, block: &Block) -> Option<SharedString> {
+    let (kind, _) = blocks.all.get(block.callout?)?.title()?;
+    Some(kind.to_owned().into())
 }
 
 /// None for what cannot be drawn outside of its note, such as a picture.
@@ -463,9 +452,12 @@ mod tests {
         let note = "---\nauthor: Ada\n---\n\n# 1. Heat\n\nLine";
         let blocks = Blocks::read(note);
         let seen = above(note, &blocks, &[], 0, 1, |_| true);
-        let words = seen
-            .iter()
-            .map(|piece| (note[piece.range.clone()].trim(), piece.is_lit));
+        let words = seen.iter().map(|piece| {
+            (
+                note[piece.range.clone()].trim(),
+                piece.excerpt == Excerpt::Lit,
+            )
+        });
         assert_eq!(
             words.collect::<Vec<_>>(),
             [("---\nauthor: Ada\n---", false), ("# 1. Heat", true)]
@@ -486,6 +478,29 @@ mod tests {
         let closed = below(&note, &blocks, &folded, 0, |_| false);
         assert_eq!(closed.len(), 1);
         assert_eq!(&*closed[0].source, "> [!hint]- Try");
+    }
+
+    #[test]
+    fn only_a_box_that_surrounds_the_line_has_open_ends() {
+        let whole = "> [!note] Whole\n> One.";
+        for after in ["After.", "> [!note] Inner\n> > Inside."] {
+            let note =
+                format!("{whole}\n\n> [!tip] Outer\n> Before.\n>\n> $$x$$\n>\n> {after}\n\nEnd.");
+            let blocks = Blocks::read(&note);
+            let line = blocks.at(note.find("$$x").unwrap()).unwrap();
+            let over = above(&note, &blocks, &[], 0, line, |_| false);
+            let under = below(&note, &blocks, &[], line, |_| false);
+            assert_eq!(over.len(), 2);
+            assert_eq!(under.len(), 2);
+            assert_eq!(over[0].excerpt, Excerpt::Dimmed);
+            assert_eq!(&*over[0].source, whole);
+            assert_eq!(over[1].excerpt, Excerpt::BoxAbove);
+            assert_eq!(&*over[1].source, "> [!tip] Outer\n> Before.");
+            assert_eq!(under[0].excerpt, Excerpt::BoxBelow);
+            assert_eq!(&*under[0].source, format!("> [!tip]\n> {after}"));
+            assert_eq!(under[1].excerpt, Excerpt::Dimmed);
+            assert_eq!(&*under[1].source, "End.");
+        }
     }
 
     #[test]

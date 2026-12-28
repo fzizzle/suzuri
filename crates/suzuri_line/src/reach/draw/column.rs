@@ -7,14 +7,14 @@ use gpui::{
     svg,
 };
 use markdown_live_preview::{
-    TextColumn,
-    reading::{callout_look, measures},
+    Excerpt, TextColumn,
+    reading::{callout_fill, measures},
 };
 use ui::prelude::FluentBuilder as _;
 
-use super::{DIMMED, FADE, Scene};
+use super::{FADE, Scene};
 use crate::reach::{
-    pages::{Callout, Piece},
+    pages::Piece,
     typeset::{Row, Typeset},
 };
 
@@ -44,7 +44,7 @@ impl Scene {
     }
 
     /// From the edge of a callout to what is in it.
-    pub(super) fn inset(&self, callout: Option<&Callout>, cx: &App) -> Pixels {
+    pub(super) fn inset(&self, callout: Option<&str>, cx: &App) -> Pixels {
         callout.map_or(px(0.), |_| self.measures_of_text(cx).callout_inset())
     }
 
@@ -67,30 +67,37 @@ impl Scene {
         fades.filter_map(|(fade, is_cut)| is_cut.then_some(fade))
     }
 
-    /// What is behind a line of a callout, and where under the top of the line the blocks after it
-    /// begin.
+    /// Room before the moving line, its ground, and where the next excerpt starts.
     pub(super) fn band(
         &self,
-        callout: Option<&Callout>,
+        callout: Option<&str>,
         below: &[&Piece],
         height: Pixels,
+        formula: bool,
         cx: &App,
-    ) -> (Option<Div>, Pixels) {
-        let Some(callout) = callout else {
-            return (None, height);
-        };
+    ) -> (Pixels, Option<Div>, Pixels) {
         let measures = self.measures_of_text(cx);
-        let goes_on = below.first().and_then(|piece| piece.callout.as_ref()) == Some(callout);
-        let height = if goes_on {
+        let Some(callout) = callout else {
+            let (above, under) = if formula {
+                measures.beside_formula()
+            } else {
+                Default::default()
+            };
+            return (measures.between_paragraphs() + above, None, height + under);
+        };
+        let goes_on = below
+            .first()
+            .is_some_and(|piece| piece.excerpt == Excerpt::BoxBelow);
+        let end = if goes_on {
             height
         } else {
-            height + under_callout(&measures)
+            height + measures.between_paragraphs() + measures.callout_edge()
         };
         let band = div()
-            .h(height)
-            .bg(callout_look(&callout.kind, cx).fill)
+            .h(end)
+            .bg(callout_fill(callout, cx))
             .when(!goes_on, |this| this.rounded_b(measures.callout_corner()));
-        (Some(band), height)
+        (px(0.), Some(band), end)
     }
 
     pub(super) fn excerpts(
@@ -112,7 +119,7 @@ impl Scene {
                     body.draw(column.width, window, cx)
                         .debug_selector(move || format!("within-reach-piece-{start}"))
                         .flex_none()
-                        .when(!piece.is_lit, |this| this.opacity(DIMMED)),
+                        .opacity(piece.excerpt.opacity()),
                 )
             }))
     }
@@ -193,9 +200,4 @@ impl Scene {
                     .text_color(self.colors.text.blend(color))
             }))
     }
-}
-
-/// From the last line of a callout to its edge.
-fn under_callout(measures: &measures::Measures) -> Pixels {
-    measures.between_paragraphs() + measures.callout_edge()
 }
