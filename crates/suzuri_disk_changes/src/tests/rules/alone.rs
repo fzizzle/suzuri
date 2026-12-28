@@ -2,10 +2,7 @@
 //! name is by now. If the file is gone it says so, the words stay, and closing asks. All that as in
 //! a window with the folder.
 
-use super::super::{
-    ways_to_lose::pass_time,
-    *,
-};
+use super::super::{ways_to_lose::pass_time, *};
 use super::program::{App, Change, Start};
 use anyhow::ensure;
 

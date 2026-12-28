@@ -477,7 +477,12 @@ mod tests {
             });
             while cx.dispatcher.tick(true) {}
         }
-        let row = format!("{looks} looks, {later:?} later, {:?}", saved.await);
+        let saved = saved.await;
+        let row = format!("{looks} looks, {later:?} later, {saved:?}");
+        assert!(saved.is_ok(), "{row}");
+        let file = fs.read_file_sync(path!("/notes/week 2/A.md")).unwrap();
+        assert_eq!(file, b"After.", "{row}");
+        assert_eq!(page.read_with(cx, |page, _| page.text()), "After.", "{row}");
         fs.unpause_events_and_flush();
         assert_it_went_along(note, &row, cx).await;
         true
