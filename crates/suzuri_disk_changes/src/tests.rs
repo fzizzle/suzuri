@@ -79,6 +79,16 @@ async fn notes(cx: &mut TestAppContext, text: &str) -> Arc<FakeFs> {
     fs
 }
 
+/// What is kept of real files is to be on a real disk too. As in the app, that is outside the folder
+/// with the notes: what the store writes is not to be news about them. It is deleted with the result.
+#[must_use]
+fn keep_elsewhere(cx: &mut TestAppContext) -> TempTree {
+    let kept = TempTree::new(json!({}));
+    let fs = RealFs::new(None, cx.executor());
+    cx.update(|cx| KeptVersions::init(kept.path().into(), fs, cx));
+    kept
+}
+
 async fn open_window(
     fs: Arc<dyn project::Fs>,
     folder: &Path,
@@ -86,12 +96,8 @@ async fn open_window(
     cx: &mut TestAppContext,
 ) -> (Entity<Workspace>, Entity<Editor>, VisualTestContext) {
     if cx.update(|cx| KeptVersions::global(cx).is_none()) {
-        let kept = if fs.is_fake() {
-            path!("/kept").into()
-        } else {
-            folder.join(".kept")
-        };
-        cx.update(|cx| KeptVersions::init(kept, fs.clone(), cx));
+        assert!(fs.is_fake(), "real files need `keep_elsewhere` first");
+        cx.update(|cx| KeptVersions::init(path!("/kept").into(), fs.clone(), cx));
     }
     let project = Project::test(fs, [folder], cx).await;
     let worktree_id = project.read_with(cx, |project, cx| {
@@ -1018,6 +1024,7 @@ async fn a_note_that_cannot_be_saved_is_told(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let folder = TempTree::new(json!({ "note.md": NOTE }));
     let path = folder.path().join("note.md");
+    let _kept = keep_elsewhere(cx);
     let real_fs = RealFs::new(None, cx.executor());
     let (workspace, editor, mut cx) = open_window(real_fs, folder.path(), "note.md", cx).await;
     let cx = &mut cx;
@@ -1381,6 +1388,7 @@ async fn a_note_that_cannot_be_saved_is_told_after_a_restart(cx: &mut TestAppCon
     cx.executor().allow_parking();
     let folder = TempTree::new(json!({ "note.md": NOTE }));
     let path = folder.path().join("note.md");
+    let _kept = keep_elsewhere(cx);
     let real_fs = RealFs::new(None, cx.executor());
     let (workspace, editor, mut cx) =
         open_window(real_fs.clone(), folder.path(), "note.md", cx).await;

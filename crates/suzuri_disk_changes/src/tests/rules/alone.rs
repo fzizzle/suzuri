@@ -3,7 +3,7 @@
 //! a window with the folder.
 
 use super::super::{
-    ways_to_lose::{keep_in, pass_time},
+    ways_to_lose::pass_time,
     *,
 };
 use super::program::{App, Change, Start};
@@ -420,7 +420,7 @@ async fn real_files_are_followed_too(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let folder = TempTree::new(json!({ ".Trash-1000": { "files": {} } }));
     let trash = folder.path().join(".Trash-1000/files/note.md");
-    keep_in(&folder, cx);
+    let _kept = keep_elsewhere(cx);
     let real_fs = RealFs::new(None, cx.executor());
     let mut faults = Vec::new();
     for saves in 0..=2 {
