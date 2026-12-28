@@ -32,6 +32,12 @@ const KNOWN: &[(&str, &str, &str)] = &[
         "With nothing restored at the start, words left by a crash show only once the note is \
          opened by itself.",
     ),
+    (
+        "a note opened on its own, deleted elsewhere, Tab",
+        r#"no question with "deleted somewhere else", but None"#,
+        "A file in no folder of its window is never seen to be deleted: its worktree goes, and the \
+         page stays as if the file were there.",
+    ),
 ];
 
 /// Keys of the program's keymap. `secondary` is Ctrl, and Cmd on a Mac.
@@ -857,6 +863,7 @@ fn deleted(table: &mut Table) {
         app.disk_full(true);
         app.answer("Keep it");
         asked(&mut app, "could not be saved")?;
+        asked(&mut app, "note.md")?;
         app.answer("Cancel");
         has_tabs(&mut app, &["other.md", "note.md"])?;
         has_page(&mut app, "note.md", NOTE)?;
@@ -905,6 +912,58 @@ fn deleted(table: &mut Table) {
         });
     }
 
+    // Closed before a copy has been put aside: what is not asked about is still there.
+    for (way, drafts) in [(Way::Window, true), (Way::Window, false), (Way::Quit, true)] {
+        let name = if drafts { "" } else { " without drafts" };
+        table.row(format!("deleted elsewhere, at once, {way:?}{name}"), |cx| {
+            let mut app = if drafts {
+                two_notes(after_a_delay(), cx)
+            } else {
+                two_notes_without_drafts(cx)
+            };
+            app.other_program(Change::Delete("note.md"));
+            way.go(&mut app);
+            has_gone(&mut app)?;
+            restart(&mut app)?;
+            has_page(&mut app, "note.md", NOTE)?;
+            stays_gone(&mut app)?;
+            // It is still the only copy.
+            app.open("note.md");
+            app.press(keys::TAB);
+            asked(&mut app, "deleted somewhere else")
+        });
+    }
+
+    // A window that closes keeps a note as a draft. Where that cannot be written it asks, also
+    // about a note without a change in it, and once about one that is open twice.
+    for way in [Way::Window, Way::Quit] {
+        let row = format!("deleted elsewhere, open twice, no draft can be written, {way:?}");
+        table.row(row, |cx| {
+            let mut app = two_notes(after_a_delay(), cx);
+            app.press(keys::SPLIT);
+            app.other_program(Change::Delete("note.md"));
+            app.disk_full(true);
+            way.go(&mut app);
+            asked(&mut app, "deleted somewhere else")?;
+            app.answer("Cancel");
+            has_tabs(&mut app, &["other.md", "note.md", "note.md"])?;
+            way.go(&mut app);
+            asked(&mut app, "deleted somewhere else")?;
+            app.answer("Close");
+            has_gone(&mut app)
+        });
+    }
+
+    // See KNOWN.
+    table.row("a note opened on its own, deleted elsewhere, Tab", |cx| {
+        let mut app = two_notes(AutosaveSetting::Off, cx);
+        app.open_apart("third.md");
+        app.other_program(Change::Delete("third.md"));
+        app.wait(SETTLED);
+        Way::Tab.go(&mut app);
+        asked(&mut app, "deleted somewhere else")
+    });
+
     // Nothing of these two can be lost: one is no note, and on the other there is nothing.
     for way in WAYS {
         for (what, name, text) in [
@@ -924,6 +983,9 @@ fn deleted(table: &mut Table) {
                 way.go(&mut app);
                 way.has_closed(&mut app)?;
                 ensure!(!app.has_file(name), "the file was made again");
+                if text.is_empty() {
+                    nothing_kept(&mut app)?;
+                }
                 Ok(())
             });
         }
@@ -1150,9 +1212,8 @@ fn open_twice(table: &mut Table) {
                 has_page(&mut app, "note.md", &theirs)?;
                 files_as_before(&app)?;
                 nothing_kept(&mut app)?;
-                // A note that has a window by itself is not named in its question.
                 app.press(keys::TAB);
-                asked(&mut app, "unsaved edits")
+                asked(&mut app, "note.md")
             },
         );
     }
@@ -1253,6 +1314,19 @@ fn one_note_closed(table: &mut Table) {
             has_windows(&app, 2)?;
             ensure!(app.is_asked(), "nothing was asked");
             has_text(&app, "note.md", THEIRS)
+        },
+    );
+    table.row(
+        "a note alone beside the folder, deleted elsewhere, Window",
+        |cx| {
+            let mut app = folder(AutosaveSetting::Off, cx);
+            app.start(Start::Folder);
+            app.open_in_new_window("note.md");
+            app.other_program(Change::Delete("note.md"));
+            app.wait(SETTLED);
+            app.press(keys::WINDOW);
+            has_windows(&app, 2)?;
+            asked(&mut app, "deleted somewhere else")
         },
     );
     table.row("typed, a note alone, the folder in its place", |cx| {

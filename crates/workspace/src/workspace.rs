@@ -4236,24 +4236,28 @@ impl Workspace {
         if self.project.read(cx).is_disconnected(cx) {
             return Task::ready(Ok(true));
         }
-        let dirty_items = self
-            .panes
-            .iter()
-            .flat_map(|pane| {
-                pane.read(cx).items().filter_map(|item| {
-                    if item.is_dirty(cx) {
-                        item.tab_content_text(0, cx);
-                        Some((pane.clone(), item.boxed_clone()))
-                    } else {
-                        None
-                    }
-                })
-            })
-            .collect::<Vec<_>>();
+        // SUZURI: begin. Closing also has to see to notes that were deleted elsewhere, each once.
+        let is_closing = save_intent == SaveIntent::Close;
+        let mut seen = HashSet::default();
+        let mut dirty_items = Vec::new();
+        for pane in &self.panes {
+            for item in pane.read(cx).items() {
+                let is_only_copy = is_closing
+                    && !item.is_dirty(cx)
+                    && pane.read(cx).would_be_lost(item.as_ref(), cx)
+                    && item
+                        .read_only_toggle_buffer(cx)
+                        .is_some_and(|buffer| seen.insert(buffer.entity_id()));
+                if item.is_dirty(cx) || is_only_copy {
+                    item.tab_content_text(0, cx);
+                    dirty_items.push((pane.clone(), item.boxed_clone()));
+                }
+            }
+        }
+        // SUZURI: end
 
         let project = self.project.clone();
         // SUZURI: begin. A second tab can become dirty while the first one is being saved.
-        let is_closing = save_intent == SaveIntent::Close;
         let mut closing = if is_closing {
             TextsThen::of(dirty_items.iter().map(|(_, item)| item.as_ref()), cx)
         } else {
@@ -4277,15 +4281,16 @@ impl Workspace {
                             {
                                 serialize_tasks.push((pane, item, task));
                             // SUZURI: It may just have been saved.
-                            } else if item.is_dirty(cx) {
+                            } else if pane.read(cx).would_be_lost(item.as_ref(), cx) {
                                 remaining_dirty_items.push((pane, item));
                             }
                         }
                     })?;
 
                     for (pane, item, task) in serialize_tasks {
-                        if task.await.log_err().is_none() && cx.update(|_, cx| item.is_dirty(cx))?
-                        // SUZURI
+                        if task.await.log_err().is_none()
+                            // SUZURI
+                            && cx.update(|_, cx| pane.read(cx).would_be_lost(item.as_ref(), cx))?
                         {
                             remaining_dirty_items.push((pane, item));
                         }
@@ -4293,7 +4298,7 @@ impl Workspace {
                 } else {
                     // SUZURI: It may just have been saved.
                     for (pane, item) in dirty_items {
-                        if cx.update(|_, cx| item.is_dirty(cx))? {
+                        if cx.update(|_, cx| pane.read(cx).would_be_lost(item.as_ref(), cx))? {
                             remaining_dirty_items.push((pane, item));
                         }
                     }
@@ -4303,18 +4308,21 @@ impl Workspace {
                     workspace.update(cx, |_, cx| cx.emit(Event::Activate))?;
                 }
 
-                if remaining_dirty_items.len() > 1 {
+                // SUZURI: A deleted note without changes has its own question, as at its tab.
+                let changed = cx.update(|_, cx| {
+                    let changed = remaining_dirty_items
+                        .iter()
+                        .filter(|(_, item)| item.is_dirty(cx));
+                    changed
+                        .map(|(_, item)| item.boxed_clone())
+                        .collect::<Vec<_>>()
+                })?;
+                if changed.len() > 1 {
                     // SUZURI: begin. Autosave and serialization may have changed the list.
                     let (answer, asked) = workspace.update_in(cx, |_, window, cx| {
                         cx.emit(Event::Activate);
-                        let asked = TextsThen::of(
-                            remaining_dirty_items.iter().map(|(_, item)| item.as_ref()),
-                            cx,
-                        );
-                        let detail = Pane::file_names_for_prompt(
-                            &mut remaining_dirty_items.iter().map(|(_, handle)| handle),
-                            cx,
-                        );
+                        let asked = TextsThen::of(changed.iter().map(Box::as_ref), cx);
+                        let detail = Pane::file_names_for_prompt(&mut changed.iter(), cx);
                         let answer = window.prompt(
                             PromptLevel::Warning,
                             "Do you want to save all changes in the following files?",
@@ -4355,9 +4363,10 @@ impl Workspace {
                 let mut item_intent = save_intent;
                 if is_closing {
                     cx.update(|_, cx| {
-                        if given_up
-                            .as_ref()
-                            .is_some_and(|texts| !texts.has(item.as_ref(), cx))
+                        if !item.is_dirty(cx)
+                            || given_up
+                                .as_ref()
+                                .is_some_and(|texts| !texts.has(item.as_ref(), cx))
                         {
                             item_intent = SaveIntent::Close;
                         }
@@ -4383,9 +4392,13 @@ impl Workspace {
             }
             if is_closing {
                 return workspace.update(cx, |workspace, cx| {
-                    workspace
-                        .items(cx)
-                        .all(|item| !item.is_dirty(cx) || closing.has(item.as_ref(), cx))
+                    workspace.items(cx).all(|item| {
+                        let item = item.as_ref();
+                        let is_at_risk = workspace
+                            .pane_for(item)
+                            .is_some_and(|pane| pane.read(cx).would_be_lost(item, cx));
+                        !is_at_risk || closing.has(item, cx)
+                    })
                 });
             }
             // SUZURI: end
