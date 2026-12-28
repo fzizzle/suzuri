@@ -37,6 +37,9 @@ const KINDS: &[(&str, &str)] = &[
     (FOLDED, "Yttrium is a metal. ^place"),
 ];
 
+/// The line finds the words that a page has as text.
+const NOT_SEARCHED: &[&str] = &["a picture", "a formula", "an embedded note"];
+
 const WAYS: &[&str] = &[
     "the line, a word",
     "the line, a heading",
@@ -224,6 +227,9 @@ async fn one_letter_after_an_arrival_takes_nothing_away(cx: &mut TestAppContext)
             .iter()
             .flat_map(|way| entries.iter().map(move |key| (way, key)))
         {
+            if *way == "the line, a word" && NOT_SEARCHED.contains(kind) {
+                continue;
+            }
             let mut desk = open_note(&note, cx, Desk::settle).await;
             for (name, text) in [("rose.svg", DRAWING), ("other.md", "What is said of it.\n")] {
                 let path = Path::new(path!("/notes")).join(name);
@@ -249,13 +255,16 @@ async fn one_letter_after_an_arrival_takes_nothing_away(cx: &mut TestAppContext)
                     .collect::<String>()
             };
             let count = |text: &str| text.chars().count();
+            // A cursor at the heading has no reason to open what is under it.
+            let is_in_step = marked[0].start >= note.find(WORD).unwrap();
+            let here = if is_in_step { "metal" } else { "Step 2" };
             let (is_whole, is_done, seen) = match *key {
                 "enter" => (
                     words(&written) == words(&note),
                     written.lines().count() > note.lines().count(),
-                    "metal",
+                    here,
                 ),
-                "backspace" => (true, count(&written) + 1 == count(&note), "metal"),
+                "backspace" => (true, count(&written) + 1 == count(&note), here),
                 _ => (
                     words(&written) == words(&note),
                     written.contains(LETTER),
