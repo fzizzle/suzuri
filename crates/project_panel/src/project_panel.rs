@@ -177,7 +177,7 @@ struct UpdateVisibleEntriesTask {
     _visible_entries_task: Task<()>,
     focus_filename_editor: bool,
     autoscroll: bool,
-    new_selected_entry: Option<(WorktreeId, ProjectEntryId)>, // SUZURI
+    new_selected_entry: Option<((WorktreeId, ProjectEntryId), Option<SelectedEntry>)>, // SUZURI
 }
 
 #[derive(Debug)]
@@ -5183,9 +5183,14 @@ impl ProjectPanel {
                 .await;
             this.update_in(cx, |this, window, cx| {
                 this.state = new_state;
-                // SUZURI
-                if let Some((worktree_id, entry_id)) =
+                // SUZURI: A wish gives way to a newer choice, and to its entry being gone. An entry
+                // need not have a row (folded away, or in a closed folder); a new one has only that.
+                if let Some(((worktree_id, entry_id), selection)) =
                     this.update_visible_entries_task.new_selected_entry.take()
+                    && this.selection == selection
+                    && (this.project.read(cx).path_for_entry(entry_id, cx).is_some()
+                        || entry_id == NEW_ENTRY_ID
+                            && this.index_for_entry(entry_id, worktree_id).is_some())
                 {
                     this.selection = Some(SelectedEntry {
                         worktree_id,
@@ -5228,6 +5233,7 @@ impl ProjectPanel {
             autoscroll: autoscroll || self.update_visible_entries_task.autoscroll,
             // SUZURI: A later update takes this one's place, perhaps before it has chosen.
             new_selected_entry: new_selected_entry
+                .map(|wish| (wish, self.selection))
                 .or(self.update_visible_entries_task.new_selected_entry),
         };
     }

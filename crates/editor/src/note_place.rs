@@ -969,10 +969,7 @@ impl Editor {
         workspace_id: WorkspaceId,
         cx: &mut Context<Self>,
     ) -> Option<impl Future<Output = Result<()>> + use<>> {
-        if !self.keeps_place(cx)
-            || WorkspaceSettings::get(None, cx).restore_on_startup
-                == RestoreOnStartupBehavior::EmptyTab
-        {
+        if !self.keeps_place(cx) {
             return None;
         }
         // It is saved again, with what only the window knows, when it is time for that. This can be
@@ -990,12 +987,17 @@ impl Editor {
                 .and_then(|path| store::flush_place_of_note(path, cx))
         };
         let place = self.place.known.as_ref()?;
-        let write_tab = store::write_place_of_tab(item_id, workspace_id, place, cx);
+        // A start with an empty tab brings no tab back. The note keeps its place all the same.
+        let write_tab = (WorkspaceSettings::get(None, cx).restore_on_startup
+            != RestoreOnStartupBehavior::EmptyTab)
+            .then(|| store::write_place_of_tab(item_id, workspace_id, place, cx));
         Some(async move {
             if let Some(write_note) = write_note {
                 write_note.await;
             }
-            write_tab.await
+            futures::future::OptionFuture::from(write_tab)
+                .await
+                .unwrap_or(Ok(()))
         })
     }
 
