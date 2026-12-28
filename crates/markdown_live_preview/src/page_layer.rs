@@ -1109,7 +1109,7 @@ pub(crate) fn draw(
     cx: &mut App,
 ) -> Option<AnyElement> {
     let mut over_page = Vec::new();
-    over_page.extend(crate::ask_again::kept(editor, cx));
+    over_page.extend(crate::ask_again::kept(editor, window, cx));
     over_page.extend(draw_sheet(editor, page, window, cx));
     over_page.extend(reading::draw_edge(editor, page, window, cx));
     let layers = layers(editor.read(cx));

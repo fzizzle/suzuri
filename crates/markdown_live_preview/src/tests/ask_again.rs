@@ -664,6 +664,52 @@ async fn test_a_row_of_a_table_can_be_asked_about(cx: &mut TestAppContext) {
     assert_eq!(question(&mut vault), None);
 }
 
+/// The text above the table takes fewer lines in a wider window.
+#[gpui::test]
+async fn the_box_stays_beside_its_row_of_a_table(cx: &mut TestAppContext) {
+    for sentences in [0, 4, 8] {
+        let mut cx = cx.new_app();
+        let plates = "Three plates are here. ".repeat(sentences);
+        let note = TABLE_NOTE.replace("Three plates.", &format!("Three plates. {plates}"));
+        let mut vault = open(&note, "", &mut cx).await;
+        vault.editor.update(vault.cx, |editor, cx| {
+            editor.set_soft_wrap_mode(language::language_settings::SoftWrap::EditorWidth, cx)
+        });
+        vault
+            .cx
+            .simulate_resize(gpui::size(gpui::px(450.), gpui::px(720.)));
+        draw(vault.cx);
+        let cell = vault.cx.debug_bounds("mdlp-cell-1-0").expect("the table");
+        vault
+            .cx
+            .simulate_click(cell.center(), gpui::Modifiers::none());
+        draw(vault.cx);
+        press(AskMeLater, &mut vault);
+        for shown in [BOX, KEPT] {
+            for width in [450., 780., 450.] {
+                vault
+                    .cx
+                    .simulate_resize(gpui::size(gpui::px(width), gpui::px(720.)));
+                draw(vault.cx);
+                let cell = vault.cx.debug_bounds("mdlp-cell-1-0").expect("the table");
+                let field = vault
+                    .cx
+                    .debug_bounds(shown)
+                    .expect("the question or its reply");
+                let gap = cell.top() - field.bottom();
+                assert!(
+                    gap >= gpui::px(0.) && gap < cell.size.height,
+                    "{shown} at {field:?} and the cell at {cell:?}, {sentences} {width}"
+                );
+            }
+            if shown == BOX {
+                vault.cx.simulate_input("why so little?");
+                press(menu::Confirm, &mut vault);
+            }
+        }
+    }
+}
+
 /// Right where it was clicked, and not at the first line of the table.
 #[gpui::test]
 async fn test_the_menu_asks_about_the_row_that_was_clicked(cx: &mut TestAppContext) {

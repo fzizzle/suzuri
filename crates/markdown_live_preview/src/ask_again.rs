@@ -686,6 +686,8 @@ pub(crate) fn ask_about(
 struct BoxPlace {
     /// `None` where nothing can open: the next row of a table is not to be parted from its own.
     line: Option<Thing>,
+    /// The start of the line that is asked about.
+    asked: Anchor,
     /// Open until both the question and its reply have gone.
     room: LentRoom,
     /// Where the line was drawn last.
@@ -698,9 +700,12 @@ impl BoxPlace {
     const GAP: Pixels = px(8.);
 
     /// Call it when the note has been laid out.
-    fn here(&self, note: &Entity<Editor>, cx: &App) -> gpui::Anchored {
-        let line = self.line.as_ref();
-        if let Some(bounds) = line.and_then(|line| bounds_with_step(note, line, cx)) {
+    fn here(&self, note: &Entity<Editor>, window: &Window, cx: &mut App) -> gpui::Anchored {
+        let bounds = match &self.line {
+            Some(line) => bounds_with_step(note, line, cx),
+            None => Some(row_as_drawn(note, self.asked, self.row.get(), window, cx)),
+        };
+        if let Some(bounds) = bounds {
             self.row.set(bounds);
         }
         let (row, field) = if self.above {
@@ -728,6 +733,20 @@ impl BoxPlace {
                 .hold::<QuestionBox>(note, line, move || room.is_open(), window, cx);
         });
     }
+}
+
+/// All of the row of a table that has the text at `asked`, as high as it is now.
+fn row_as_drawn(
+    note: &Entity<Editor>,
+    asked: Anchor,
+    row: Bounds<Pixels>,
+    window: &Window,
+    cx: &mut App,
+) -> Bounds<Pixels> {
+    let y = note.update(cx, |note, cx| reading::screen_y(note, asked, window, cx));
+    y.map_or(row, |y| {
+        Bounds::from_corners(point(row.left(), y.start), point(row.right(), y.end))
+    })
 }
 
 /// All of a formula, also when one row of it was chosen, and all of the step it is in.
@@ -768,12 +787,12 @@ fn kept_words(due_at: i64) -> SharedString {
     format!("Kept. It comes back on {}.", day.format("%A, %-d %B")).into()
 }
 
-pub(crate) fn kept(note: &Entity<Editor>, cx: &App) -> Option<AnyElement> {
+pub(crate) fn kept(note: &Entity<Editor>, window: &Window, cx: &mut App) -> Option<AnyElement> {
     let state = &note.read(cx).addon::<LivePreviewAddon>()?.ask_again;
-    let kept = state.kept.as_ref()?;
+    let (place, words) = (state.kept.as_ref()?.place.clone(), state.kept_words()?);
     Some(
-        kept.place
-            .here(note, cx)
+        place
+            .here(note, window, cx)
             .child(
                 div()
                     .debug_selector(|| "mdlp-question-kept".into())
@@ -782,7 +801,7 @@ pub(crate) fn kept(note: &Entity<Editor>, cx: &App) -> Option<AnyElement> {
                     .bg(cx.theme().colors().editor_background)
                     .text_sm()
                     .text_color(cx.theme().colors().text_muted)
-                    .child(state.kept_words()?),
+                    .child(words),
             )
             .into_any_element(),
     )
@@ -876,9 +895,15 @@ impl QuestionBox {
         let top = editor.read(cx).last_bounds().map_or(px(0.), Bounds::top);
         workspace.update(cx, |workspace, cx| {
             workspace.toggle_modal(window, cx, |window, cx| {
-                let above = thing.is_none() && row.top() - top >= row.size.height * 2.;
+                let row = match &thing {
+                    Some(_) => row,
+                    None => row_as_drawn(&editor, line, row, window, cx),
+                };
+                let least = editor.update(cx, |note, cx| reading::line_height(note, window, cx));
+                let above = thing.is_none() && row.top() - top >= least * 2.;
                 let place = BoxPlace {
                     line: thing,
+                    asked: line,
                     room: LentRoom::default(),
                     row: Rc::new(Cell::new(row)),
                     above,
@@ -1224,7 +1249,10 @@ impl Render for QuestionBox {
         // The note is laid out by then, and the line may have moved.
         canvas(
             move |_, window, cx| {
-                let mut field = place.here(&note, cx).child(field).into_any_element();
+                let mut field = place
+                    .here(&note, window, cx)
+                    .child(field)
+                    .into_any_element();
                 let room = window.viewport_size().into();
                 field.prepaint_as_root(gpui::Point::default(), room, window, cx);
                 field
