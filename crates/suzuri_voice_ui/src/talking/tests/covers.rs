@@ -48,7 +48,7 @@ async fn in_linked_folder(cx: &mut TestAppContext, ways: &[(&str, &str, &str)]) 
             path!("/shared")
         };
         for state in ["covered", "unsaved", "itself", "covered before"] {
-            if state == "covered before" && way != "moved in" {
+            if state == "covered before" && !matches!(way, "moved in" | "target moved outside") {
                 continue;
             }
             if !first {
@@ -103,15 +103,15 @@ async fn in_linked_folder(cx: &mut TestAppContext, ways: &[(&str, &str, &str)]) 
                         .rename(&real(from), &real(to), Default::default())
                         .await
                         .unwrap(),
-                    "target moved" | "became a link" => {
-                        let old = if way == "target moved" {
+                    "target moved" | "target moved outside" | "became a link" => {
+                        let old = if way.starts_with("target moved") {
                             Path::new(folder)
                         } else {
                             Path::new(path!("/notes/plain"))
                         };
                         let new = Path::new(path!("/away/new"));
                         fs.rename(old, new, Default::default()).await.unwrap();
-                        if way == "target moved" {
+                        if way.starts_with("target moved") {
                             fs.remove_file(link, Default::default()).await.unwrap();
                             fs.insert_symlink(link, new.into()).await;
                         } else {
@@ -212,6 +212,7 @@ async fn linked_folder_changes(cx: &mut TestAppContext) {
         &[
             ("became a link", "plain/Beam.md", "plain/Beam.md"),
             ("target moved", "linked/Beam.md", "linked/Beam.md"),
+            ("target moved outside", "linked/Beam.md", "linked/Beam.md"),
         ],
     )
     .await;

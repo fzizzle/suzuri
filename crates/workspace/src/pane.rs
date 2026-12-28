@@ -2547,45 +2547,54 @@ impl Pane {
             }) {
                 return Ok(false);
             }
-            // SUZURI: Name the file even when it has gone.
+            // SUZURI: begin. Name the file even when it has gone.
             let name = pane.read_with(cx, |pane, cx| {
                 Self::file_names_for_prompt(&mut pane.items.get(item_ix).into_iter(), cx)
             });
+            let missing = (has_deleted_file || missing_note) && is_singleton;
             let (keeps_both, link_changed) = pane.read_with(cx, |pane, cx| {
                 let keeper = pane.keeps_both.clone();
                 let changed = keeper.as_ref().is_some_and(|k| k.link_changed(item, cx));
-                let both = keeper.filter(|k| !changed && k.can_keep_both(item, cx));
+                let both = keeper.filter(|k| !missing && !changed && k.can_keep_both(item, cx));
                 (both, changed)
             });
-            if (has_deleted_file || missing_note) && is_singleton {
-                let (message, keep) = if link_changed {
-                    (
-                        "Suzuri cannot find the linked file. Save this page under another name?",
-                        "Save As",
-                    )
-                } else {
-                    (DELETED_MESSAGE, "Keep it")
-                };
-                let answer = pane.update_in(cx, |pane, window, cx| {
-                    pane.activate_item(item_ix, true, true, window, cx);
-                    window.prompt(
-                        PromptLevel::Warning,
-                        message,
-                        Some(&name),
-                        &[keep, "Close", "Cancel"],
-                        cx,
-                    )
-                })?;
-                // SUZURI: Release the question for this tab before acting on the answer.
-                let answer = answer.await;
-                pane.update(cx, |pane, _| {
-                    pane.save_modals_spawned.remove(&item.item_id())
-                });
+            let (message, keep, other) = match (missing, link_changed) {
+                (true, true) => (
+                    "Suzuri cannot find the linked file. Save this page under another name?",
+                    "Save As",
+                    "Close",
+                ),
+                (true, false) => (DELETED_MESSAGE, "Keep it", "Close"),
+                (false, true) => (CONFLICT_MESSAGE, "Save As", "Take the other one"),
+                (false, false) => (CONFLICT_MESSAGE, "Keep this one", "Take the other one"),
+            };
+            let mut answers = vec![keep, other, "Cancel"];
+            if keeps_both.is_some() {
+                answers.insert(0, "Keep both");
+            }
+            let answer = pane.update_in(cx, |pane, window, cx| {
+                pane.activate_item(item_ix, true, true, window, cx);
+                window.prompt(PromptLevel::Warning, message, Some(&name), &answers, cx)
+            })?;
+            let answer = answer.await;
+            pane.update(cx, |pane, _| {
+                pane.save_modals_spawned.remove(&item.item_id())
+            });
+            let answer = match (answer, keeps_both) {
+                (Ok(0), _) if link_changed => {
+                    let save = Self::save_item(project, pane, item, SaveIntent::SaveAs, cx);
+                    return Box::pin(save).await;
+                }
+                (Ok(0), Some(keeps_both)) => {
+                    return cx
+                        .update(|window, cx| keeps_both.keep_both(item.boxed_clone(), window, cx))?
+                        .await;
+                }
+                (Ok(answer), Some(_)) => Ok(answer - 1),
+                (answer, _) => answer,
+            };
+            if missing {
                 match answer {
-                    Ok(0) if link_changed => {
-                        let save = Self::save_item(project, pane, item, SaveIntent::SaveAs, cx);
-                        return Box::pin(save).await;
-                    }
                     Ok(0) => {
                         if missing_note {
                             cx.update(|_, cx| item.look_at_files(None, cx))?.await;
@@ -2621,46 +2630,6 @@ impl Pane {
                 }
                 return Ok(true);
             } else {
-                // SUZURI: begin. Enter gives the first answer, and with both in the note nothing
-                // is lost.
-                let keep = if link_changed {
-                    "Save As"
-                } else {
-                    "Keep this one"
-                };
-                let mut answers = vec![keep, "Take the other one", "Cancel"];
-                if keeps_both.is_some() {
-                    answers.insert(0, "Keep both");
-                }
-                let answer = pane.update_in(cx, |pane, window, cx| {
-                    pane.activate_item(item_ix, true, true, window, cx);
-                    window.prompt(
-                        PromptLevel::Warning,
-                        CONFLICT_MESSAGE,
-                        Some(&name),
-                        &answers,
-                        cx,
-                    )
-                })?;
-                let answer = answer.await;
-                pane.update(cx, |pane, _| {
-                    pane.save_modals_spawned.remove(&item.item_id())
-                });
-                let answer = match (answer, keeps_both) {
-                    (Ok(0), _) if link_changed => {
-                        let save = Self::save_item(project, pane, item, SaveIntent::SaveAs, cx);
-                        return Box::pin(save).await;
-                    }
-                    (Ok(0), Some(keeps_both)) => {
-                        return cx
-                            .update(|window, cx| {
-                                keeps_both.keep_both(item.boxed_clone(), window, cx)
-                            })?
-                            .await;
-                    }
-                    (Ok(answer), Some(_)) => Ok(answer - 1),
-                    (answer, _) => answer,
-                };
                 // SUZURI: end
                 match answer {
                     Ok(0) => {

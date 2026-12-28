@@ -1690,6 +1690,7 @@ mod review53 {
             ("alone", "Why is it so?"),
             ("draft", "Half a word\nWhy is it so?"),
             ("typed", "What is it?\nWhy is it so?"),
+            ("typed again", "W\nWhat is it?"),
             ("twice", "Why is it so? And then what?"),
         ] {
             if case != "alone" {
@@ -1711,9 +1712,12 @@ mod review53 {
                 note.buffer().read(cx).as_singleton().unwrap()
             });
             let reload = buffer.update(desk.cx, |buffer, cx| buffer.reload(cx));
-            if case == "typed" {
+            if case.starts_with("typed") {
                 desk.desk.view.update(desk.cx, |view, cx| {
-                    view.write(&page, "What is it?".into(), cx)
+                    view.write(&page, "What is it?".into(), cx);
+                    if case == "typed again" {
+                        view.keep_draft(&first, "W".into(), cx);
+                    }
                 });
             }
             let hear = |desk: &mut Desk, words: &str| {
@@ -1729,7 +1733,9 @@ mod review53 {
                     );
                 });
             };
-            hear(&mut desk, "Why is it so?");
+            if case != "typed again" {
+                hear(&mut desk, "Why is it so?");
+            }
             if case == "twice" {
                 hear(&mut desk, "And then what?");
             }

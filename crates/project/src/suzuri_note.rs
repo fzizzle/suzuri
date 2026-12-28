@@ -44,9 +44,24 @@ pub(crate) async fn move_study_file(fs: &dyn fs::Fs, old: &Path, new: &Path) -> 
 
 /// What the worktree knows about a new name, including links in its parents.
 pub fn file_behind(tree: &worktree::Snapshot, path: &RelPath) -> PathBuf {
+    file_before(tree, path, tree)
+}
+
+pub(crate) fn file_before(
+    tree: &worktree::Snapshot,
+    path: &RelPath,
+    now: &worktree::Snapshot,
+) -> PathBuf {
     path.ancestors()
         .find_map(|parent| {
-            let target = tree.entry_for_path(parent)?.canonical_path.as_ref()?;
+            let entry = tree.entry_for_path(parent)?;
+            // The first scan to resolve the root can be the rename itself.
+            let target = if parent.is_empty() && entry.canonical_path.is_none() {
+                now.root_entry().filter(|root| root.inode == entry.inode)?
+            } else {
+                entry
+            };
+            let target = target.canonical_path.as_ref()?;
             let rest = path.strip_prefix(parent).ok()?.as_std_path().components();
             Some(target.components().chain(rest).collect())
         })
@@ -200,6 +215,99 @@ mod tests {
     use settings::SettingsStore;
     use std::path::Path;
     use util::path;
+
+    #[gpui::test]
+    async fn two_notes_move_into_an_unread_folder(cx: &mut gpui::TestAppContext) {
+        use suzuri_kept::Why;
+        use util::rel_path::rel_path;
+
+        for (linked, pause) in [(true, false), (true, true), (false, false), (false, true)] {
+            let fs = FakeFs::new(cx.executor());
+            let root = Path::new(path!("/notes"));
+            let mut notes = serde_json::json!({"A.md": "First.", "B.md": "Second."});
+            let away = if linked {
+                Path::new(path!("/elsewhere"))
+            } else {
+                notes[".git"] = serde_json::json!({});
+                notes[".gitignore"] = "away\n".into();
+                Path::new(path!("/notes/away"))
+            };
+            fs.insert_tree(root, notes).await;
+            fs.insert_tree(away, serde_json::json!({"C.md": "Third."}))
+                .await;
+            if linked {
+                fs.insert_symlink(root.join("away"), away.into()).await;
+            }
+            let store = cx.update(|cx| {
+                let settings = SettingsStore::test(cx);
+                cx.set_global(settings);
+                KeptVersions::init(path!("/kept").into(), fs.clone(), cx);
+                KeptVersions::store(cx).unwrap().0
+            });
+            let project = crate::Project::test(fs.clone(), [root], cx).await;
+            let mut pages = Vec::new();
+            for name in ["A.md", "B.md"] {
+                let old = root.join(name);
+                let text = format!("An older {name}.");
+                store
+                    .keep(fs.as_ref(), &old, text.as_bytes(), None, Why::GaveWay)
+                    .await
+                    .unwrap();
+                let page = project
+                    .update(cx, |p, cx| p.open_local_buffer(old, cx))
+                    .await
+                    .unwrap();
+                page.update(cx, |p, cx| p.set_text(format!("New in {name}."), cx));
+                pages.push((name, page, text));
+            }
+            cx.run_until_parked();
+            let tree = project.read_with(cx, |p, cx| p.worktrees(cx).next().unwrap().clone());
+            assert!(tree.read_with(cx, |tree, _| {
+                tree.entry_for_path(rel_path("away"))
+                    .unwrap()
+                    .kind
+                    .is_unloaded()
+            }));
+            let rename = |name: &str, cx: &mut gpui::TestAppContext| {
+                project.update(cx, |p, cx| {
+                    let tree = tree.read(cx);
+                    let entry = tree.entry_for_path(rel_path(name)).unwrap().id;
+                    let path = rel_path(&format!("away/{name}")).into();
+                    p.rename_entry(
+                        entry,
+                        crate::ProjectPath {
+                            worktree_id: tree.id(),
+                            path,
+                        },
+                        cx,
+                    )
+                })
+            };
+            let one = rename("A.md", cx);
+            if pause {
+                cx.executor().simulate_random_delay().await;
+            }
+            let two = rename("B.md", cx);
+            futures::future::try_join(one, two).await.unwrap();
+            cx.run_until_parked();
+            for (name, page, text) in pages {
+                project
+                    .update(cx, |p, cx| p.save_buffer(page, cx))
+                    .await
+                    .unwrap();
+                cx.run_until_parked();
+                let new = away.join(name);
+                assert_eq!(fs.load(&new).await.unwrap(), format!("New in {name}."));
+                assert!(!fs.is_file(&root.join(name)).await);
+                let versions = store.versions(fs.as_ref(), &new).await.unwrap();
+                let kept = versions
+                    .iter()
+                    .find(|v| !v.is_left && v.why() == Some(Why::GaveWay))
+                    .unwrap();
+                assert_eq!(fs.load(&kept.path).await.unwrap(), text);
+            }
+        }
+    }
 
     #[gpui::test]
     async fn save_after_a_move_through_a_link(cx: &mut gpui::TestAppContext) {

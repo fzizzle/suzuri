@@ -61,6 +61,18 @@ impl Domain for UnsavedDb {
                 OLD.language
             );
         END;",
+        "DROP TRIGGER suzuri_unsaved_outlives_its_tab;
+        CREATE TRIGGER suzuri_unsaved_outlives_its_tab AFTER DELETE ON editors
+        WHEN OLD.contents IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM editors WHERE contents = OLD.contents
+                AND CAST(COALESCE(file_read, buffer_path, path) AS TEXT)
+                    IS CAST(COALESCE(OLD.file_read, OLD.buffer_path, OLD.path) AS TEXT)
+        )
+        BEGIN
+            INSERT INTO suzuri_unsaved(path, contents, language)
+            VALUES (CAST(COALESCE(OLD.file_read, OLD.buffer_path, OLD.path) AS TEXT),
+                OLD.contents, OLD.language);
+        END;",
     ];
 }
 
@@ -82,14 +94,14 @@ impl UnsavedDb {
     query! {
         fn tabs_with(contents: String, path: Option<String>) -> Result<Option<i64>> {
             SELECT COUNT(*) FROM editors
-            WHERE contents = ?1 AND COALESCE(buffer_path, CAST(path AS TEXT)) IS ?2
+            WHERE contents = ?1 AND CAST(COALESCE(file_read, buffer_path, path) AS TEXT) IS ?2
         }
     }
 
     query! {
         async fn copy_aside(item_id: ItemId, workspace_id: WorkspaceId) -> Result<()> {
             INSERT INTO suzuri_unsaved(path, contents, language)
-            SELECT COALESCE(buffer_path, CAST(path AS TEXT)), contents, language FROM editors
+            SELECT CAST(COALESCE(file_read, buffer_path, path) AS TEXT), contents, language FROM editors
             WHERE item_id = ?1 AND workspace_id = ?2 AND contents IS NOT NULL
         }
     }
@@ -380,9 +392,7 @@ fn is_on_a_page(path: Option<&Path>, contents: &str, cx: &App) -> bool {
                     return false;
                 };
                 let buffer = buffer.read(cx);
-                let file = project::File::from_dyn(buffer.file());
-                let of = file.map(|file| file.worktree.read(cx).absolutize(&file.path));
-                of.as_deref() == path && buffer.text() == contents
+                buffer.file_read(cx).as_deref() == path && buffer.text() == contents
             })
         })
     })

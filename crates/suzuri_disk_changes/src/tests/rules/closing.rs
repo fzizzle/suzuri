@@ -703,6 +703,33 @@ fn typed_while_written(table: &mut Table) {
 
 fn changed_link(table: &mut Table) {
     let mine = format!("{MINE}{NOTE}");
+    table.row(
+        "an unopened draft belongs to the file the page read",
+        |cx| {
+            let mut app = folder(AutosaveSetting::Off, cx);
+            app.other_program(Change::Link("link.md", "note.md"));
+            app.start(Start::Folder);
+            app.open("link.md");
+            type_mine(&mut app)?;
+            app.wait(SETTLED);
+            app.crash();
+            app.keep_no_drafts();
+            app.start(Start::Folder);
+            app.wait(SETTLED);
+            app.open("link.md");
+            app.wait(Duration::from_secs(25));
+            let kept = app.put_aside("note.md");
+            ensure!(
+                kept.iter().any(|(left, _, text)| !left && *text == mine),
+                "{kept:?}"
+            );
+            ensure!(app.put_aside("link.md").is_empty());
+            app.press(super::steps::keys::LAST);
+            app.wait(SETTLED);
+            ensure!(app.page() == mine, "last version not found");
+            has_text(&app, "note.md", NOTE)
+        },
+    );
     for (before, other) in [(false, NOTE), (false, OTHER), (true, NOTE), (true, OTHER)] {
         table.row(
             format!("link changes over restart, asked {before}, other {other}"),
