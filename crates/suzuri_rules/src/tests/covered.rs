@@ -64,7 +64,7 @@ const NOTHING: &[&str] = &[];
 const SHUT: &str = "DOES NOT OPEN";
 
 #[rustfmt::skip]
-#[derive(Clone, Copy, Debug, PartialEq, EnumIter)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Cover { None, Sheet, Exam, Paper, GoodNight }
 
 #[rustfmt::skip]
@@ -100,8 +100,8 @@ fn may_show(cover: Cover, place: Place) -> &'static [&'static str] {
         (C::Sheet, P::Card) => &["walnut", "mango"],
         (C::None, P::Contents | P::Outline) => &["almond", "quince"],
         (C::Sheet | C::Exam | C::Paper, P::Contents | P::Outline) => &["almond"],
-        // Only a sheet lies inside a formula.
-        (C::Sheet, P::CopyLatex) => &["walnut"],
+        // Only a sheet lies inside a formula. Its menu offers nothing of what shows in part.
+        (C::Sheet, P::CopyLatex) => &[SHUT],
         (_, P::CopyLatex) => &["walnut", "quasar"],
         (_, P::CellCopy) => &["mango"],
         (C::None, P::RowLaid) => &["quasar"],
@@ -171,8 +171,6 @@ const RED: &[(&[Cover], &[Place], &str)] = &[
     (&[Cover::Paper], &[Place::Copied, Place::MenuAfter], "almond mango quasar quince walnut"),
     // So does a selection dragged across the edge of its cover.
     (&[Cover::Paper], &[Place::Dragged], "mango quasar quince walnut"),
-    // "Copy LaTeX" takes the whole formula, the rows under the sheet too.
-    (&[Cover::Sheet], &[Place::CopyLatex], "quasar walnut"),
     // The outline panel names every heading.
     (&[Cover::Sheet, Cover::Exam, Cover::Paper], &[Place::Outline], "almond quince"),
 ];
@@ -188,8 +186,34 @@ fn words_in(shown: &str) -> Vec<&'static str> {
     words.chain(said.map(|(_, says)| says)).collect()
 }
 
+// One test for each cover, so that they run side by side.
+
 #[gpui::test]
-async fn what_is_covered_shows_nowhere(cx: &mut TestAppContext) {
+async fn what_is_covered_shows_nowhere_but_all_shows_without_a_cover(cx: &mut TestAppContext) {
+    what_is_covered_shows_nowhere(Cover::None, cx).await;
+}
+
+#[gpui::test]
+async fn what_is_covered_shows_nowhere_under_a_sheet(cx: &mut TestAppContext) {
+    what_is_covered_shows_nowhere(Cover::Sheet, cx).await;
+}
+
+#[gpui::test]
+async fn what_is_covered_shows_nowhere_in_an_exam(cx: &mut TestAppContext) {
+    what_is_covered_shows_nowhere(Cover::Exam, cx).await;
+}
+
+#[gpui::test]
+async fn what_is_covered_shows_nowhere_on_paper(cx: &mut TestAppContext) {
+    what_is_covered_shows_nowhere(Cover::Paper, cx).await;
+}
+
+#[gpui::test]
+async fn what_is_covered_shows_nowhere_after_good_night(cx: &mut TestAppContext) {
+    what_is_covered_shows_nowhere(Cover::GoodNight, cx).await;
+}
+
+async fn what_is_covered_shows_nowhere(cover: Cover, cx: &mut TestAppContext) {
     every_key::init(false, cx);
     cx.update(|cx| {
         cx.set_reduce_motion(true);
@@ -197,8 +221,7 @@ async fn what_is_covered_shows_nowhere(cx: &mut TestAppContext) {
         outline_panel::init(cx);
     });
     let mut wrong = Vec::new();
-    let cells = Cover::iter().flat_map(|cover| Place::iter().map(move |place| (cover, place)));
-    for (number, (cover, place)) in cells.enumerate() {
+    for (number, place) in Place::iter().enumerate() {
         if !has_cell(cover, place) {
             continue;
         }
