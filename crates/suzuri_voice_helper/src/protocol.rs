@@ -1,8 +1,8 @@
 //! What the app and the speech program say to each other.
 //!
 //! The app relies on two promises. Every `SpeechStarted` gets exactly one
-//! `Heard`, with empty text for a cough or an error, unless `StopHearing` came
-//! between. Every `Say` gets exactly one `Spoken`, also when the voice failed,
+//! `Heard`, with empty text for a cough or an error, even across a pause.
+//! Every `Say` gets exactly one `Spoken`, also when the voice failed,
 //! unless it was hushed.
 
 use std::path::PathBuf;
@@ -114,9 +114,6 @@ pub enum Request {
     GoesOn {
         utterance: UtteranceId,
     },
-    /// Forgets the clip in progress, all that wait, and what a clip could go
-    /// on from.
-    StopHearing,
     /// Ends the current clip, keeping its answer.
     FinishHearing,
     Quit,
@@ -152,8 +149,6 @@ pub enum Reply {
         /// The text holds the clip before it too, and what that one went on from.
         goes_on: bool,
     },
-    /// The answer to `StopHearing`.
-    HearingStopped,
     /// All speech starts before the pause have been reported.
     HearingFinished,
     /// All sound of this piece has been sent.
@@ -365,7 +360,6 @@ mod tests {
                 language: Language::French,
             },
             Request::GoesOn { utterance: 2 },
-            Request::StopHearing,
             Request::FinishHearing,
             Request::Quit,
         ]
@@ -401,7 +395,6 @@ mod tests {
                 recognise_ms: 95,
                 goes_on: true,
             },
-            Reply::HearingStopped,
             Reply::HearingFinished,
             Reply::Spoken {
                 piece: 3,

@@ -359,40 +359,33 @@ impl Talking {
         event: HelperEvent,
         cx: &mut Context<Self>,
     ) -> bool {
-        let round_now = |this: &Self| {
-            let speech = this.running.as_ref().map(|running| &running.speech);
-            let program = speech.and_then(|speech| speech.program.as_ref());
-            program
-                .filter(|program| program.number == number)
-                .map(|program| program.round)
-        };
-        let Some(round_now_is) = round_now(self) else {
+        let Some(running) = &mut self.running else {
             return false;
         };
+        let program = &mut running.speech.program;
+        let Some(program) = program.as_mut().filter(|program| program.number == number) else {
+            return false;
+        };
+        let current = round == program.round;
         match event {
-            HelperEvent::SpeechStarted if round == round_now_is => {
+            HelperEvent::SpeechStarted if current => {
                 self.handle(Input::SpeechStarted, cx);
             }
-            HelperEvent::Heard { text, goes_on, .. } if round != round_now_is => {
+            HelperEvent::Heard { text, goes_on, .. } if !current => {
                 self.handle(Input::InterruptedWords { text, goes_on }, cx);
             }
-            HelperEvent::HearingFinished if round == round_now_is => {
-                if let Some(program) = self
-                    .running
-                    .as_mut()
-                    .and_then(|running| running.speech.program.as_mut())
-                {
+            HelperEvent::HearingFinished => {
+                if current {
                     program.finishing = None;
                 }
+                self.handle(Input::HearingFinished, cx);
             }
             HelperEvent::Heard {
                 text,
                 language,
                 goes_on,
             } => {
-                if !text.is_empty()
-                    && let Some(running) = &mut self.running
-                {
+                if !text.is_empty() {
                     // Another program would begin in the language of before.
                     running.speech.language = language;
                 }
@@ -412,28 +405,22 @@ impl Talking {
                     // sentence shown, but not for as long as it takes to read. One
                     // sentence can be the fault of its words.
                     Component::Voice => {
-                        if let Some(running) = &mut self.running {
-                            running.speech.failures_of_voice += 1;
-                            if running.speech.failures_of_voice > 1 {
-                                self.handle(Input::Trouble(Trouble::NoVoice), cx);
-                            }
+                        running.speech.failures_of_voice += 1;
+                        if running.speech.failures_of_voice > 1 {
+                            self.handle(Input::Trouble(Trouble::NoVoice), cx);
                         }
                     }
                     Component::LanguageGuess => {}
                 }
             }
-            HelperEvent::Voice { .. } => {
-                if let Some(running) = &mut self.running {
-                    running.speech.failures_of_voice = 0;
-                }
-            }
+            HelperEvent::Voice { .. } => running.speech.failures_of_voice = 0,
             HelperEvent::Gone { before_ready } => self.speech_program_ended(before_ready, cx),
-            HelperEvent::Ready
-            | HelperEvent::SpeechStarted
-            | HelperEvent::HearingFinished
-            | HelperEvent::Spoken { .. } => {}
+            HelperEvent::Ready | HelperEvent::SpeechStarted | HelperEvent::Spoken { .. } => {}
         }
-        round_now(self).is_some()
+        let speech = self.running.as_ref().map(|running| &running.speech);
+        speech
+            .and_then(|speech| speech.program.as_ref())
+            .is_some_and(|program| program.number == number)
     }
 
     fn speech_program_ended(&mut self, before_ready: bool, cx: &mut Context<Self>) {
@@ -626,8 +613,8 @@ async fn hand_over(
             }
         }
         let through = clips.front().copied().unwrap_or(round);
-        if through > finished {
-            finished = through;
+        while through > finished {
+            finished += 1;
             hand_over_one(HelperEvent::HearingFinished, &player, finished);
         }
     }

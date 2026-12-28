@@ -1663,6 +1663,38 @@ async fn only_the_sound_before_the_tool_opens_can_become_words(cx: &mut TestAppC
 }
 
 #[gpui::test]
+async fn ending_before_recognition_says_what_could_not_be_heard(cx: &mut TestAppContext) {
+    for (spoke, back) in [(true, false), (true, true), (false, true)] {
+        let mut desk = Desk::aloud(cx).await;
+        desk.outside.borrow_mut().speech.program = ProgramKind::NeverAnswers;
+        desk.start_aloud();
+        if spoke {
+            desk.driver().update(desk.cx, |talk, cx| {
+                talk.handle(suzuri_voice::talk::Input::SpeechStarted, cx)
+            });
+        }
+        super::place::stand(&mut desk, true);
+        if back {
+            super::place::stand(&mut desk, false);
+        }
+        desk.ask_for(UserRequest::End);
+        if !back {
+            super::place::stand(&mut desk, false);
+        }
+        desk.wait_a_moment();
+        let notice = desk.notice().expect("a closing notice");
+        assert_eq!(
+            notice.contains("The last sentence was not understood."),
+            spoke,
+            "{notice}"
+        );
+        assert_eq!(desk.questions(), 0);
+        desk.everything_ends();
+        desk.cx.update(|window, _| window.remove_window());
+    }
+}
+
+#[gpui::test]
 async fn a_helper_that_never_answers_a_pause_does_not_hold_the_talk(cx: &mut TestAppContext) {
     for still_away in [false, true] {
         let mut desk = Desk::aloud(cx).await;
@@ -1950,7 +1982,6 @@ async fn unsent_fits_in_a_narrow_column(cx: &mut TestAppContext) {
 async fn what_remains_of_an_interrupted_question(cx: &mut TestAppContext) {
     use super::place::stand;
     use Between::*;
-    use suzuri_voice::talk::Input;
 
     #[derive(Debug, Clone, Copy, PartialEq)]
     enum Between {
@@ -2031,8 +2062,8 @@ async fn what_remains_of_an_interrupted_question(cx: &mut TestAppContext) {
         }
         let question = "Why is this?";
         if case == Late {
-            desk.driver()
-                .update(desk.cx, |talk, cx| talk.handle(Input::SpeechStarted, cx));
+            lock(&desk.outside.borrow().speech.understanding).text = Some(question);
+            desk.speak_a_sentence();
         } else {
             desk.half(if case == Command {
                 "Stop listening."
@@ -2047,15 +2078,8 @@ async fn what_remains_of_an_interrupted_question(cx: &mut TestAppContext) {
             stand(&mut desk, true);
             assert!(desk.cx.debug_bounds("unsent-text").is_none());
             match case {
-                Late => desk.driver().update(desk.cx, |talk, cx| {
-                    talk.handle(
-                        Input::Heard {
-                            text: question.into(),
-                            language: Language::English,
-                            goes_on: false,
-                        },
-                        cx,
-                    );
+                Late => desk.until("the last clip is understood", |desk| {
+                    desk.detail().is_some()
                 }),
                 EndAway => desk.ask_for(UserRequest::End),
                 Timeout => desk.wait(601),

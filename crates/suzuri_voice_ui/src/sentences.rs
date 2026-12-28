@@ -152,14 +152,18 @@ pub fn notice(condition: &Condition, model: &ModelChoice) -> StripNotice {
         Condition::Talk(notice) => talk_notice(notice, model),
         Condition::Started(summary) => StripNotice::new(started(summary)).leave_after(START_STAYS),
         Condition::Ended(ending) => {
-            let notice = match ending.reason {
+            let mut notice = match ending.reason {
                 EndReason::ClaudeStopped => StripNotice::new(stopped(model)),
                 EndReason::ClaudeUnusable => unusable(),
                 EndReason::Asked | EndReason::Silence | EndReason::Away => {
                     StripNotice::new(ended(ending))
                 }
             };
-            if ending.reason == EndReason::ClaudeUnusable {
+            if ending.still_recognising {
+                notice.sentence =
+                    format!("{} The last sentence was not understood.", notice.sentence).into();
+                notice
+            } else if ending.reason == EndReason::ClaudeUnusable {
                 notice
             } else {
                 notice.leave_after(ENDING_STAYS)
@@ -483,6 +487,7 @@ mod tests {
             questions,
             lasted: Duration::from_secs(seconds),
             not_sent: Vec::new(),
+            still_recognising: false,
         })
     }
 
@@ -787,6 +792,7 @@ mod tests {
             questions: 1,
             lasted: Duration::from_secs(60),
             not_sent: Vec::new(),
+            still_recognising: false,
         };
         for (condition, sentence) in [
             (
@@ -870,6 +876,7 @@ mod tests {
             questions: 6,
             lasted: Duration::from_secs(300),
             not_sent: Vec::new(),
+            still_recognising: false,
         };
         let stopped = notice(&Condition::Ended(ending), &CLAUDE);
         assert_eq!(
@@ -889,6 +896,7 @@ mod tests {
             questions: 0,
             lasted: Duration::from_secs(2),
             not_sent: Vec::new(),
+            still_recognising: false,
         };
         let ended = notice(&Condition::Ended(ending), &CLAUDE);
         let during_the_talk = notice(&Condition::Talk(Notice::ClaudeUnusable), &CLAUDE);

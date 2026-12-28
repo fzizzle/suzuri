@@ -64,6 +64,7 @@ pub enum State {
 pub enum Input {
     SpeechStarted,
     PutAwayUnsent,
+    HearingFinished,
     InterruptedWords {
         text: String,
         goes_on: bool,
@@ -225,6 +226,7 @@ pub struct Ending {
     pub lasted: Duration,
     /// Words the student has yet to ask or put away.
     pub not_sent: Vec<String>,
+    pub still_recognising: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -234,6 +236,13 @@ pub enum EndReason {
     Away,
     ClaudeStopped,
     ClaudeUnusable,
+}
+
+#[derive(Debug)]
+struct Interrupted {
+    over: Option<Vec<String>>,
+    before: String,
+    pending: usize,
 }
 
 #[derive(Debug)]
@@ -254,6 +263,8 @@ pub struct Talk {
     /// Words the microphone could have picked up when this utterance began.
     /// None in silence, some but empty between two sentences.
     over: Option<Vec<String>>,
+    /// The voice and the unfinished sentence at each microphone closure.
+    interrupted: VecDeque<Interrupted>,
     /// What was heard since the last question went out.
     unsent: Vec<Said>,
     /// These are for the student alone. They never go into the next question.
@@ -497,6 +508,7 @@ impl Talk {
             language: options.language,
             clips: VecDeque::new(),
             over: None,
+            interrupted: VecDeque::new(),
             unsent: Vec::new(),
             not_sent: Vec::new(),
             last_text: String::new(),
@@ -554,6 +566,9 @@ impl Talk {
 
     fn take(&mut self, input: Input, now: Instant, outputs: &mut Vec<Output>) {
         match input {
+            Input::HearingFinished => {
+                self.interrupted.pop_front();
+            }
             Input::InterruptedWords { text, goes_on } => self.keep_late(&text, goes_on),
             Input::PutAwayUnsent => self.not_sent.clear(),
             Input::SpeechStarted => self.speech_started(now, outputs),
@@ -600,6 +615,7 @@ impl Talk {
             Input::SpeechProgramRestarted => {
                 if self.speech {
                     self.clips.clear();
+                    self.interrupted.clear();
                     self.stop_sound(outputs);
                     outputs.push(Output::Listen(self.language));
                     self.decide(now, outputs);
@@ -772,6 +788,8 @@ impl Talk {
             questions: self.turns.len() - self.earlier_turns,
             lasted: now.duration_since(self.started),
             not_sent: mem::take(&mut self.not_sent),
+            still_recognising: self.is_hearing()
+                || self.interrupted.iter().any(|pause| pause.pending > 0),
         }));
     }
 
@@ -819,12 +837,29 @@ impl Talk {
     }
 
     fn keep_late(&mut self, text: &str, goes_on: bool) {
-        let sent = self.unanswered().and_then(Answer::last_spoken);
-        let before = self.not_sent.last().map(String::as_str).or(sent);
-        let more = before
-            .filter(|_| goes_on)
-            .map_or(text, |before| after_sent(text, before));
-        self.keep_words(more);
+        let Some(pause) = self.interrupted.front_mut() else {
+            return;
+        };
+        pause.pending = pause.pending.saturating_sub(1);
+        let before = &mut pause.before;
+        if is_echo(text, &pause.over) || !holds_words(text) {
+            return;
+        }
+        let more = if goes_on {
+            after_sent(text, before)
+        } else {
+            text
+        };
+        let together = format!("{before} {more}");
+        let left = ending(&together, true);
+        let shown = self.not_sent.last() == Some(before);
+        *before = more.to_owned();
+        if shown && (left.is_some() || Command::read(&together).is_some()) {
+            self.not_sent.pop();
+            self.keep_words(&together);
+        } else if left != Some("") {
+            self.keep_words(more);
+        }
     }
 
     fn keep_unsent(&mut self) {
@@ -843,6 +878,9 @@ impl Talk {
     }
 
     fn leave(&mut self, now: Instant, outputs: &mut Vec<Output>) {
+        if self.over.is_none() {
+            self.over = self.answer.as_ref().map(Answer::words_in_the_air);
+        }
         self.stop_sound(outputs);
         self.away_since = Some(now);
         self.set_microphone(outputs);
@@ -874,14 +912,16 @@ impl Talk {
         let microphone = self.speech && self.away_since.is_none() && self.stuck.is_none();
         if microphone != self.microphone {
             self.microphone = microphone;
-            if self.away_since.is_some() {
-                // A late answer may still come, but the talk never waits for it.
-                for clip in &mut self.clips {
-                    clip.holds = false;
-                }
-            } else {
-                self.clips.clear();
+            if !microphone && self.speech {
+                let sent = self.unanswered().and_then(Answer::last_spoken);
+                let before = last_spoken(&self.unsent).or(sent).unwrap_or_default();
+                self.interrupted.push_back(Interrupted {
+                    over: self.over.clone(),
+                    before: before.to_owned(),
+                    pending: self.clips.len(),
+                });
             }
+            self.clips.clear();
             // The loudspeaker closes with it. Both are opened anew, and tell anew
             // what is wrong.
             self.deaf = None;
@@ -892,6 +932,7 @@ impl Talk {
 
     fn trouble(&mut self, trouble: Trouble, now: Instant, outputs: &mut Vec<Output>) {
         if trouble == Trouble::SpeechProgramStopped {
+            self.interrupted.clear();
             if !mem::take(&mut self.speech) {
                 return;
             }
@@ -985,13 +1026,12 @@ impl Talk {
         now: Instant,
         outputs: &mut Vec<Output>,
     ) {
+        if self.away_since.is_some() {
+            return self.keep_late(text, goes_on);
+        }
         let Some(clip) = self.clips.pop_front() else {
             return;
         };
-        if self.away_since.is_some() {
-            self.keep_late(text, goes_on);
-            return;
-        }
         let text = text.trim();
         let part = last_spoken(&self.unsent).or_else(|| self.unanswered()?.last_spoken());
         let is_same =

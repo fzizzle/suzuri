@@ -49,8 +49,7 @@ pub enum HelperEvent {
     Ready,
     SpeechStarted,
     HearingFinished,
-    /// Exactly one for every `SpeechStarted`, unless `stop_hearing` came
-    /// between. The text is empty for a cough or an error.
+    /// Exactly one for every `SpeechStarted`, empty for a cough or an error.
     Heard {
         text: String,
         language: Language,
@@ -154,7 +153,6 @@ impl Helper {
             is_over: false,
             last_said: None,
             hushed_through: None,
-            stops_on_their_way: 0,
             last_started: None,
         }));
         let write = executor.spawn(write(writer, woken, state.clone()));
@@ -220,15 +218,6 @@ impl Helper {
         state.wake();
     }
 
-    /// Forgets all that was said to the microphone so far.
-    pub fn stop_hearing(&self) {
-        let mut state = self.state.lock();
-        state.sounds.clear();
-        state.last_started = None;
-        state.stops_on_their_way += 1;
-        state.request(Request::StopHearing);
-    }
-
     /// The last clip that started goes on from the one before it. When that is
     /// too late, or the clip cannot be joined, its `Heard` says so.
     pub fn goes_on(&self) {
@@ -262,8 +251,6 @@ struct State {
     is_over: bool,
     last_said: Option<PieceId>,
     hushed_through: Option<PieceId>,
-    /// `StopHearing` without its answer. What is heard until then is forgotten.
-    stops_on_their_way: usize,
     last_started: Option<UtteranceId>,
 }
 
@@ -318,7 +305,6 @@ impl State {
     /// What the app should know of a message.
     fn event(&mut self, message: FromHelper) -> Result<Option<HelperEvent>> {
         let is_hushed = |piece| Some(piece) <= self.hushed_through;
-        let is_forgotten = self.stops_on_their_way > 0;
         let event = match message {
             FromHelper::Voice { piece, .. } | FromHelper::Reply(Reply::Spoken { piece, .. })
                 if is_hushed(piece) =>
@@ -349,13 +335,6 @@ impl State {
                     HelperEvent::Ready
                 }
                 Reply::HearingFinished => HelperEvent::HearingFinished,
-                Reply::HearingStopped => {
-                    self.stops_on_their_way = self.stops_on_their_way.saturating_sub(1);
-                    return Ok(None);
-                }
-                Reply::SpeechStarted { .. } | Reply::Heard { .. } if is_forgotten => {
-                    return Ok(None);
-                }
                 Reply::SpeechStarted { utterance } => {
                     self.last_started = Some(utterance);
                     HelperEvent::SpeechStarted
@@ -883,38 +862,22 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_nothing_of_a_forgotten_clip_arrives(cx: &mut TestAppContext) {
+    async fn a_finished_clip_still_gets_its_text(cx: &mut TestAppContext) {
         let (helper, mut events) = helper(
             |input, output| {
                 let mut script = Script::ready(input, output);
                 script.reply(Reply::SpeechStarted { utterance: 1 });
-                script.expect(Request::StopHearing);
+                script.expect(Request::FinishHearing);
+                script.reply(Reply::HearingFinished);
                 script.reply(reply_heard(1));
-                script.reply(Reply::SpeechStarted { utterance: 2 });
-                script.reply(reply_heard(2));
-                script.reply(Reply::HearingStopped);
-                script.expect(say(1));
-                script.speak(1);
-                script.reply(Reply::SpeechStarted { utterance: 3 });
-                script.expect(Request::GoesOn { utterance: 3 });
-                script.reply(reply_heard(3));
                 script.wait_for_the_end();
             },
             cx,
         );
-        // No clip has started, so nothing is sent.
-        helper.goes_on();
         assert_eq!(events.next().await, Some(HelperEvent::Ready));
         assert_eq!(events.next().await, Some(HelperEvent::SpeechStarted));
-        speech(&mut helper.microphone_sink(), 10);
-        helper.stop_hearing();
-        // Neither the sound nor the clip from before counts any more.
-        helper.goes_on();
-        helper.say(1, "text".into(), Language::English);
-        assert!(is_voice_of(&mut events, 1).await);
-        assert_eq!(events.next().await, Some(HelperEvent::Spoken { piece: 1 }));
-        assert_eq!(events.next().await, Some(HelperEvent::SpeechStarted));
-        helper.goes_on();
+        helper.finish_hearing();
+        assert_eq!(events.next().await, Some(HelperEvent::HearingFinished));
         assert_eq!(events.next().await, heard("Why?", false));
     }
 

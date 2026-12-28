@@ -1986,6 +1986,7 @@ mod tests {
             questions: 6,
             lasted: Duration::from_secs(300),
             not_sent: Vec::new(),
+            still_recognising: false,
         };
         tell(Condition::Ended(ending), &desk, cx);
         assert_eq!(

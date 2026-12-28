@@ -905,6 +905,7 @@ async fn test_every_output_is_carried_out(cx: &mut TestAppContext) {
             questions: 1,
             lasted: Duration::from_secs(60),
             not_sent: Vec::new(),
+            still_recognising: false,
         }),
     ];
     for output in outputs {

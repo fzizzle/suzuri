@@ -292,7 +292,7 @@ fn test_a_question_goes_on_over_its_pipes() {
 fn test_stray_prints_do_not_reach_the_app() {
     let mut program = Program::start("");
     program.question();
-    program.send(ToHelper::Request(Request::StopHearing));
+    program.send(ToHelper::Request(Request::FinishHearing));
     program.question();
     assert_eq!(
         program.error_lines.recv_timeout(PATIENCE).unwrap(),
