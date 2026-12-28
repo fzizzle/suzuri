@@ -456,14 +456,13 @@ pub(crate) fn type_beside_widget(
     text: Option<&str>,
     window: &mut Window,
     cx: &mut Context<Editor>,
-) -> bool {
+) {
     if text != Some("")
         && (!text.is_some_and(goes_on) || crate::keys::at_end(editor))
         && let Some(room) = room_at_cursor(editor, cx)
     {
         room.make(editor, window, cx);
     }
-    false
 }
 
 pub(crate) fn goes_on(text: &str) -> bool {
@@ -473,7 +472,7 @@ pub(crate) fn goes_on(text: &str) -> bool {
 /// `None` where the cursor is not at an end of a drawn table or of the properties.
 pub(crate) fn room_at_cursor(editor: &Editor, cx: &App) -> Option<Room> {
     let addon = editor.addon::<LivePreviewAddon>()?;
-    if editor.selections.count() != 1 || editor.read_only(cx) {
+    if addon.applied_blocks.is_empty() || editor.selections.count() != 1 || editor.read_only(cx) {
         return None;
     }
     let snapshot = editor.buffer().read(cx).snapshot(cx);
@@ -486,7 +485,7 @@ pub(crate) fn room_at_cursor(editor: &Editor, cx: &App) -> Option<Room> {
     addon
         .applied_blocks
         .iter()
-        .filter(|applied| !applied.below)
+        .filter(|applied| !applied.below && has_ends_of_its_own(&applied.kind))
         .find_map(|applied| room_at(applied, cursor, from_field, &snapshot))
 }
 

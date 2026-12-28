@@ -747,6 +747,10 @@ async fn enter_parts_a_row_only_where_it_may(cx: &mut TestAppContext) {
         ] {
             let mut cx = show("ˇ", super::markdown_editor(cx).await);
             turn(drawn, &mut cx);
+            // Fast typing on both sides of Enter. Tests normally never group edits.
+            cx.update_multibuffer(|buffer, cx| {
+                buffer.set_group_interval(Duration::from_secs(60), cx)
+            });
             write_lines(&format!("$$\n{keys}"), &mut cx);
             let before = text(&mut cx);
             assert_eq!(before, format!("$$\n{closed}"));
@@ -754,6 +758,11 @@ async fn enter_parts_a_row_only_where_it_may(cx: &mut TestAppContext) {
             act(Newline, &mut cx);
             if text(&mut cx) != format!("{before}\n") {
                 faults.push(format!("drawn={drawn} {keys}: the closer left the formula"));
+            }
+            write("x", &mut cx);
+            act(Undo, &mut cx);
+            if text(&mut cx) != format!("{before}\n") {
+                faults.push(format!("drawn={drawn} {keys}: undo of x took Enter too"));
             }
             act(Undo, &mut cx);
             if text(&mut cx) != before || head(&mut cx) != before.len() - 1 {
@@ -2207,8 +2216,7 @@ async fn what_is_typed_in_full_stands_as_typed_a_derivation_in_one_formula(
 async fn what_is_typed_in_full_stands_as_typed_and_the_help_still_helps(cx: &mut TestAppContext) {
     let mut cx = open_as_the_app_does("ˇ", cx).await;
     let mut faults = Vec::new();
-    // What the row says, and `ˇ` for the cursor in it; `""` is an empty row. In the keys, `→` and
-    // `←` are the arrow keys, `⌫` is Backspace and `ˆ` is the dead key for `^`.
+    // What the row says, with `ˇ` at the cursor. An empty string stands for an empty row.
     for (start, keys, expected) in [
         ("", r"\frac{1→2", r"\frac{1}{2}"),
         ("", r"\dfrac{1→2", r"\dfrac{1}{2}"),
@@ -2225,7 +2233,6 @@ async fn what_is_typed_in_full_stands_as_typed_and_the_help_still_helps(cx: &mut
         ),
         // The arrows keep what the editor closed itself.
         ("", r"f(x←→)", r"f(x)"),
-        // After a dead key the editor no longer knows what it closed.
         ("", r"\sqrt{xˆ{2}+1}", r"\sqrt{x^{2}+1}"),
         // Nothing is missing, so the closing sign that stands there is the one that is typed.
         (r"\sqrt{2ˇ}", "}", r"\sqrt{2}"),
@@ -2247,8 +2254,9 @@ async fn what_is_typed_in_full_stands_as_typed_and_the_help_still_helps(cx: &mut
             r"\right\}",
             r"\left\langle x \right\}\right\rangle",
         ),
-        // Only the bracket behind `\left` is deleted and typed again.
+        // Backspace takes away only a closer the row supplied.
         ("", r"\left(⌫(x\right)", r"\left(x\right)"),
+        (r"\left(ˇ\right)", "⌫", r"\left\right)"),
         // A closing sign is deleted and typed again.
         (r"\frac{x^{2}ˇ}{3}", "⌫}", r"\frac{x^{2}}{3}"),
         // A dead key behind what the row has just edited replaces its own mark.
@@ -2272,27 +2280,171 @@ async fn what_is_typed_in_full_stands_as_typed_and_the_help_still_helps(cx: &mut
             act(Backspace, &mut cx);
         }
         assert!(now(&mut cx).is_some(), "the row is open before {keys}");
-        for character in keys.chars() {
-            match character {
-                '→' => act(MoveRight, &mut cx),
-                '←' => act(MoveLeft, &mut cx),
-                '⌫' => act(Backspace, &mut cx),
-                'ˆ' => {
-                    cx.update_editor(|editor, window, cx| {
-                        editor.replace_and_mark_text_in_range(None, "^", None, window, cx)
-                    });
-                    draw(&mut cx);
-                    cx.update_editor(|editor, window, cx| {
-                        editor.replace_text_in_range(None, "^", window, cx)
-                    });
-                    draw(&mut cx);
-                }
-                _ => write(&character.to_string(), &mut cx),
-            }
-        }
+        type_keys(keys, &mut cx);
         let written = text(&mut cx);
         if written != format!("top\n\n$$\n{expected}\n$$\n\nbelow\n") {
             faults.push(format!("{start} {keys}: {written:?}"));
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// Arrows move the cursor, `⌫` is Backspace and `ˆ` is the dead key for `^`.
+fn type_keys(keys: &str, cx: &mut EditorTestContext) {
+    for character in keys.chars() {
+        match character {
+            '→' => act(MoveRight, cx),
+            '←' => act(MoveLeft, cx),
+            '⌫' => act(Backspace, cx),
+            'ˆ' => {
+                cx.update_editor(|editor, window, cx| {
+                    editor.replace_and_mark_text_in_range(None, "^", None, window, cx)
+                });
+                draw(cx);
+                cx.update_editor(|editor, window, cx| {
+                    editor.replace_text_in_range(None, "^", window, cx)
+                });
+                draw(cx);
+            }
+            _ => write(&character.to_string(), cx),
+        }
+    }
+}
+
+#[gpui::test]
+async fn brackets_typed_in_full_stand_once_in_every_view(cx: &mut TestAppContext) {
+    let mut cx = open_as_the_app_does("ˇ", cx).await;
+    let mut faults = Vec::new();
+    for (view, preview, row) in [
+        ("open row", true, true),
+        ("drawn page", true, false),
+        ("plain source", false, false),
+    ] {
+        cx.update(|_, cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    let settings = settings.markdown_live_preview.get_or_insert_default();
+                    settings.enabled = Some(preview);
+                    settings.open_row = Some(row);
+                });
+            });
+        });
+        for keys in [
+            "f(xˆ2)",
+            r"\left[ xˆ2 \right]",
+            r"\{ xˆ2 \}",
+            "[0, 1)",
+            "]0, 1[",
+            "[0, 1[",
+            "(0, 1]",
+            r"\left[ 0, 1 \right)",
+            r"\left( 0, 1 \right]",
+            "f([xˆ2, g(1, 2)))",
+            "[a, b]",
+            "f(g(xˆ2))",
+            r"\left] 0, 1 \right[",
+            "[α, β)",
+            r"f(xˆ{2ˆ3})",
+            r"f([x, y], [a, b])",
+            r"f(]0, 1[)",
+            r"x \in ]0, 1[",
+            r"[0, \frac{3}{2})",
+        ] {
+            open_at("top\n\n$$\nqˇ\n$$\n\nbelow\n", &mut cx);
+            act(Backspace, &mut cx);
+            assert_eq!(now(&mut cx).is_some(), row, "{view} before {keys}");
+            type_keys(keys, &mut cx);
+            let formula = keys.replace('ˆ', "^");
+            let written = text(&mut cx);
+            let at = head(&mut cx);
+            if written != format!("top\n\n$$\n{formula}\n$$\n\nbelow\n")
+                || at != "top\n\n$$\n".len() + formula.len()
+            {
+                faults.push(format!("{view} {keys}: {written:?} at {at}"));
+            }
+        }
+
+        cx.update_multibuffer(|buffer, cx| {
+            buffer.set_group_interval(Duration::from_secs(60), cx);
+        });
+        for (keys, formula) in [
+            ("f((⌫x)", "f(x)"),
+            ("a + [⌫b", "a + b"),
+            (r"\left(⌫[x]", r"\left[x]"),
+            ("[0, 1)⌫]", "[0, 1]"),
+            ("]0, 1[⌫]", "]0, 1]"),
+            ("0 < x < L", "0 < x < L"),
+            (r"For $x \in [0, 1)$", r"For $x \in [0, 1)$"),
+            (r"For $x \in ]0, 1[$", r"For $x \in ]0, 1[$"),
+        ] {
+            for pause in [false, true] {
+                let expected = if keys.contains('$') {
+                    cx.set_state("ˇ");
+                    format!("{formula}ˇ")
+                } else {
+                    open_at("top\n\n$$\nqˇ\n$$\n\nbelow\n", &mut cx);
+                    act(Backspace, &mut cx);
+                    assert_eq!(now(&mut cx).is_some(), row, "{view} before {keys}");
+                    format!("top\n\n$$\n{formula}ˇ\n$$\n\nbelow\n")
+                };
+                cx.update_editor(|editor, _, cx| editor.finalize_last_transaction(cx));
+                let mut undo = vec![text(&mut cx)];
+                let halfway = keys.chars().count() / 2;
+                let mut keys = keys.chars();
+                if pause {
+                    let first = keys.by_ref().take(halfway).collect::<String>();
+                    type_keys(&first, &mut cx);
+                    cx.update_editor(|editor, _, cx| editor.finalize_last_transaction(cx));
+                    undo.push(text(&mut cx));
+                }
+                type_keys(keys.as_str(), &mut cx);
+                let mut written = text(&mut cx);
+                written.insert(head(&mut cx), 'ˇ');
+                if written != expected {
+                    faults.push(format!("{view} {formula}, pause {pause}: {written:?}"));
+                }
+                for before in undo.into_iter().rev() {
+                    act(Undo, &mut cx);
+                    let after = text(&mut cx);
+                    if after != before {
+                        faults.push(format!(
+                            "{view} {formula}, pause {pause}, undo: {after:?}, wanted {before:?}"
+                        ));
+                        break;
+                    }
+                }
+            }
+        }
+        cx.set_state("«x + yˇ»");
+        type_keys("<", &mut cx);
+        if text(&mut cx) != "<x + y>" {
+            faults.push(format!("{view}: < did not surround a selection"));
+        }
+    }
+    // Neither an author's closing sign nor one for a pair around a comma is an interval end.
+    for (before, keys, expected) in [
+        ("$$\n[0, 1ˇ]\n$$", ")", "$$\n[0, 1)ˇ]\n$$"),
+        ("$$\nˇ\n$$", "[f(1, 2))", "$$\n[f(1, 2))ˇ]\n$$"),
+        ("$$\nˇ\n$$", "[a, b, c)", "$$\n[a, b, c)ˇ]\n$$"),
+        ("$$\nˇ\n$$", "[a, [", "$$\n[a, [ˇ]]\n$$"),
+        ("A $x=ˇ + 1$.", "[0, 1)", "A $x=[0, 1)ˇ + 1$."),
+        ("A $x=ˇ + 1$.", "]0, 1[", "A $x=]0, 1[ˇ + 1$."),
+        ("A $x$ and ˇ", "[0, 1)", "A $x$ and [0, 1)ˇ]"),
+        (r"A \$x=ˇ", "[0, 1)", r"A \$x=[0, 1)ˇ]"),
+        ("A `$x=ˇ + 1$`.", "[0, 1)", "A `$x=[0, 1)ˇ] + 1$`."),
+        ("ˇ", "[label](url) [", "[label](url) [ˇ]"),
+        ("ˇ", "f(xˆ2) + (", "f(x^2) + (ˇ)"),
+        ("ˇ\nˇ", "f(xˆ2)", "f(x^2)ˇ\nf(x^2)ˇ"),
+        ("ˇ", "[0, 1)", "[0, 1)ˇ]"),
+        ("ˇ", "]0, 1[", "]0, 1[ˇ]"),
+        ("ˇ", "(0, 1]", "(0, 1]ˇ)"),
+        ("ˇ", "[0, 1[", "[0, 1[ˇ]]"),
+    ] {
+        cx.set_state(before);
+        type_keys(keys, &mut cx);
+        let written = cx.editor_state();
+        if written != expected {
+            faults.push(format!("{before} {keys}: {written:?}, wanted {expected:?}"));
         }
     }
     assert!(faults.is_empty(), "{}", faults.join("\n"));

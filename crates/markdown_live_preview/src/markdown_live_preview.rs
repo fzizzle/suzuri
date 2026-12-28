@@ -1009,12 +1009,12 @@ impl Addon for LivePreviewAddon {
             return Some(type_over_selected_cells);
         }
         if self.open_row.is_open() {
-            return Some(open_row::type_in_row);
+            return Some(open_row::type_in_formula);
         }
-        self.applied_blocks
-            .iter()
-            .any(|block| beside::has_ends_of_its_own(&block.kind))
-            .then_some(beside::type_beside_widget as editor::TypedText)
+        Some(|editor, text, window, cx| {
+            beside::type_beside_widget(editor, text, window, cx);
+            open_row::type_in_formula(editor, text, window, cx)
+        })
     }
 
     fn blocks_to_reveal_before(

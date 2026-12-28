@@ -1059,37 +1059,37 @@ impl<'snap, 'a> MutableSelectionsCollection<'snap, 'a> {
         I: IntoIterator<Item = Range<T>>,
         T: ToOffset,
     {
-        let ranges = ranges
-            .into_iter()
-            .map(|range| range.start.to_offset(self.snapshot)..range.end.to_offset(self.snapshot));
-        self.select_offset_ranges(ranges);
+        self.select_ranges_with_ids(ranges, std::iter::empty());
     }
 
-    fn select_offset_ranges<I>(&mut self, ranges: I)
-    where
-        I: IntoIterator<Item = Range<MultiBufferOffset>>,
-    {
+    // SUZURI: Composing and committing text moves the same cursors. A new
+    // selection id would lose the brackets the editor closed for each of them.
+    pub(crate) fn select_input_ranges<T: ToOffset>(&mut self, ranges: Vec<Range<T>>) {
+        let cursors = self.disjoint_anchors_arc();
+        if self.pending_anchor().is_some() || cursors.len() != ranges.len() {
+            return self.select_ranges(ranges);
+        }
+        self.select_ranges_with_ids(ranges, cursors.iter().map(|cursor| cursor.id));
+    }
+
+    fn select_ranges_with_ids<T: ToOffset>(
+        &mut self,
+        ranges: impl IntoIterator<Item = Range<T>>,
+        mut ids: impl Iterator<Item = usize>,
+    ) {
+        // SUZURI: select already normalizes reversed ranges.
         let selections = ranges
             .into_iter()
-            .map(|range| {
-                let mut start = range.start;
-                let mut end = range.end;
-                let reversed = if start > end {
-                    mem::swap(&mut start, &mut end);
-                    true
-                } else {
-                    false
-                };
-                Selection {
-                    id: self.collection.allocate_selection_id(),
-                    start,
-                    end,
-                    reversed,
-                    goal: SelectionGoal::None,
-                }
+            .map(|range| Selection {
+                id: ids
+                    .next()
+                    .unwrap_or_else(|| self.collection.allocate_selection_id()),
+                start: range.start.to_offset(self.snapshot),
+                end: range.end.to_offset(self.snapshot),
+                reversed: false,
+                goal: SelectionGoal::None,
             })
-            .collect::<Vec<_>>();
-
+            .collect();
         self.select(selections)
     }
 
