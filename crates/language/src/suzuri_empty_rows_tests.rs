@@ -55,6 +55,19 @@ fn the_outline_goes_on_below_a_table_with_an_empty_row(cx: &mut TestAppContext) 
     assert_eq!(buffer.read_with(cx, |buffer, _| buffer.text()), NOTE);
 }
 
+#[gpui::test]
+fn windows_line_ends_and_a_table_of_one_empty_row(cx: &mut TestAppContext) {
+    for table in ["|   |   |\n", "| 1 | 2 |\n|   |   |\n"] {
+        let note = format!("| A | B |\n| --- | --- |\n{table}\n## Below\n");
+        for note in [note.replace('\n', "\r\n"), note] {
+            let buffer = read(note.clone(), cx);
+            let headings =
+                buffer.read_with(cx, |buffer, _| buffer.snapshot().outline(None).items.len());
+            assert_eq!(headings, 1, "{note:?}");
+        }
+    }
+}
+
 /// The old tree is read again only where the text changed, but typing into one cell of an empty row
 /// changes what the parser is told about another.
 #[gpui::test(iterations = 30)]

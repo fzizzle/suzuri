@@ -1015,6 +1015,8 @@ mod tests {
             "| 3 |   |\n",
             "| 3 | 4\n",
             "> | a | b |\n> | - | - |\n> |   |   |\n",
+            // A table whose only row is empty.
+            "\n| C | D |\n| - | - |\n|   |   |\n",
         ];
         let typed = [
             "> [!hint]- What falls?\nfirst\n- The answer is 7\nmore\n$$\nx",
