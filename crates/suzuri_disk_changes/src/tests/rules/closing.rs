@@ -703,6 +703,7 @@ fn changed_elsewhere(table: &mut Table) {
                 app.wait(SETTLED);
                 app.press(keys::TAB);
                 asked(&mut app, "also changed somewhere else")?;
+                asked(&mut app, "note.md")?;
                 app.answer(answer);
                 app.wait(SETTLED);
                 match answer {
@@ -1316,6 +1317,26 @@ fn quitting(table: &mut Table) {
             stays_gone(&mut app)
         });
     }
+
+    table.row("the file went after Don't Save in the first window", |cx| {
+        let mut app = two_notes(AutosaveSetting::Off, cx);
+        type_mine(&mut app)?;
+        app.open_in_new_window("third.md");
+        type_on(&mut app, MINE, &written)?;
+        app.window(0);
+        app.disk_full(true);
+        app.quit();
+        asked(&mut app, "note.md")?;
+        app.answer("Don't Save");
+        asked(&mut app, "third.md")?;
+        app.other_program(Change::Delete("note.md"));
+        app.answer("Don't Save");
+        asked(&mut app, "note.md")?;
+        app.answer("Cancel");
+        app.window(0);
+        has_page(&mut app, "note.md", &format!("{MINE}{NOTE}"))?;
+        stays_gone(&mut app)
+    });
 
     table.row("typed after answering in the first window", |cx| {
         let mut app = two_notes_without_drafts(cx);
