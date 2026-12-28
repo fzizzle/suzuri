@@ -83,27 +83,14 @@ fn summary(value: &serde_yaml::Value) -> String {
     }
 }
 
-pub(super) fn scalar_text(raw: &str) -> String {
-    let raw = raw.trim();
-    if raw.starts_with(['"', '\''])
-        && let Ok(text) = serde_yaml::from_str::<String>(raw)
-    {
-        return text;
-    }
-    raw.to_owned()
-}
-
 fn read_value(raw: &str, toml: bool) -> FrontmatterValue {
     use FrontmatterValue::*;
     use serde_yaml::Value;
     let text = raw.trim();
-    if text.is_empty() && !toml {
-        return Scalar(String::new());
-    }
-    if toml {
-        return Source(scalar_text(text));
-    }
     match serde_yaml::from_str::<Value>(raw) {
+        Ok(Value::String(words)) if toml && !words.contains(['\n', '\r']) => Source(words),
+        _ if toml => Source(text.into()),
+        _ if text.is_empty() => Scalar(String::new()),
         Ok(Value::Sequence(items)) => List(items.iter().map(summary).collect()),
         Ok(Value::Mapping(entries)) => Mapping(
             entries
@@ -113,12 +100,18 @@ fn read_value(raw: &str, toml: bool) -> FrontmatterValue {
         ),
         _ if raw.contains('\n') || text.starts_with(['|', '>']) => Source("Multiline value".into()),
         _ if matches!(text, "true" | "false") => Flag(text == "true"),
+        Ok(Value::String(words)) if words == text => Scalar(words),
+        // A field may hide the quotes themselves, but no other YAML syntax.
         Ok(Value::String(words))
-            if !words.contains(['\n', '\r']) && (words == text || text.ends_with(['"', '\''])) =>
+            if text.starts_with(['"', '\''])
+                && !words.contains(['\n', '\r'])
+                && text.matches('#').count() == words.matches('#').count() =>
         {
             Scalar(words)
         }
-        Ok(Value::Number(_) | Value::Null | Value::Bool(_)) if !text.contains('#') => {
+        Ok(Value::Number(_) | Value::Null | Value::Bool(_))
+            if !text.contains(char::is_whitespace) && !text.starts_with(['&', '!']) =>
+        {
             Scalar(text.into())
         }
         _ => Source(text.into()),
@@ -286,7 +279,7 @@ fn written_value(original: &str, text: &str) -> String {
     let old = original.trim();
     let quoted = old.starts_with(['"', '\'']);
     let text = if quoted { text } else { text.trim() };
-    if text == scalar_text(original) {
+    if matches!(read_value(original, false), FrontmatterValue::Scalar(words) if text == words) {
         return original.to_owned();
     }
     if !quoted && text.is_empty() {
@@ -504,14 +497,13 @@ pub(super) fn write_active_value(
     let text = field.trim();
     let replacement = match &active.target {
         PropertyEditTarget::Value { key } => {
-            if field == scalar_text(&active.source.text) {
-                return Ok(field_source::Written::Already);
-            }
-            if !active
-                .value(&snapshot, key)
-                .is_some_and(|(current, _)| current == span)
-            {
-                blocked = Some(field_source::Refusal::Changed);
+            match active.value(&snapshot, key) {
+                Some((current, words)) if current == span => {
+                    if field == words {
+                        return Ok(field_source::Written::Already);
+                    }
+                }
+                _ => blocked = Some(field_source::Refusal::Changed),
             }
             written_value(&active.source.original, &field)
         }
