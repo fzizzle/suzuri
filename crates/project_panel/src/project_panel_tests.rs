@@ -12944,6 +12944,7 @@ async fn run_create_file_in_folded_path_case(
 #[gpui::test]
 async fn test_focus_follows_mouse_into_blank_area(cx: &mut gpui::TestAppContext) {
     init_test_with_editor(cx);
+    cx.update(settings::zed_defaults::panel_sides); // SUZURI: Zed's default
     cx.update(|cx| {
         cx.update_global::<SettingsStore, _>(|store, cx| {
             store.update_user_settings(cx, |settings| {

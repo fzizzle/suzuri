@@ -3245,6 +3245,7 @@ mod tests {
     #[gpui::test]
     async fn test_open_paths_action(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
+        cx.update(settings::zed_defaults::panel_sides); // SUZURI: Zed's default
         app_state
             .fs
             .as_fake()
@@ -3531,6 +3532,7 @@ mod tests {
     async fn test_window_edit_state_restoring_disabled(cx: &mut TestAppContext) {
         let executor = cx.executor();
         let app_state = init_test(cx);
+        cx.update(settings::zed_defaults::autosave_off); // SUZURI: Zed's default
 
         cx.update(|cx| {
             SettingsStore::update_global(cx, |store, cx| {
@@ -5121,6 +5123,7 @@ mod tests {
     #[gpui::test]
     async fn test_pane_actions(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
+        cx.update(settings::zed_defaults::autosave_off); // SUZURI: Zed's default
         app_state
             .fs
             .as_fake()
@@ -7355,6 +7358,7 @@ mod tests {
     #[gpui::test]
     async fn test_quit_checks_all_workspaces_for_dirty_items(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
+        cx.update(settings::zed_defaults::autosave_off); // SUZURI: Zed's default
         cx.update(init);
 
         app_state
@@ -7638,15 +7642,16 @@ mod tests {
         cx.simulate_prompt_answer("Cancel");
         cx.run_until_parked();
 
+        // SUZURI: Cancel in one window keeps them all.
         assert_eq!(
             cx.windows().len(),
-            1,
-            "Case 3: The clean window should close when quit is cancelled in another window"
+            2,
+            "Case 3: Both windows should stay when quit is cancelled in one"
         );
         assert_eq!(
             window1.update(cx, |_, _, _| ()).is_ok(),
-            false,
-            "Case 3: The clean window should have been closed"
+            true,
+            "Case 3: The clean window should stay open"
         );
         assert_eq!(
             window2.update(cx, |_, _, _| ()).is_ok(),
@@ -7658,6 +7663,7 @@ mod tests {
     #[gpui::test]
     async fn test_reload_checks_all_workspaces_for_dirty_items(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
+        cx.update(settings::zed_defaults::autosave_off); // SUZURI: Zed's default
         cx.update(init);
 
         app_state
