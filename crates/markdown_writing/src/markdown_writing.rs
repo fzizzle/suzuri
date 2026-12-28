@@ -1001,6 +1001,53 @@ mod tests {
         }
     }
 
+    /// What is typed below a table goes on as it does without one, however the table ends.
+    #[gpui::test]
+    async fn typing_below_any_table_goes_on_as_it_should(cx: &mut gpui::TestAppContext) {
+        let mut cx = markdown_editor(cx).await;
+        let head = "| A | B |\n| --- | --- |\n| 1 | 2 |\n";
+        let endings = [
+            "",
+            "|   |   |\n",
+            "|   |   |\n|   |   |\n",
+            "| | |\n",
+            "|   |   |\n| 3 | 4 |\n",
+            "| 3 |   |\n",
+            "| 3 | 4\n",
+            "> | a | b |\n> | - | - |\n> |   |   |\n",
+        ];
+        let typed = [
+            "> [!hint]- What falls?\nfirst\n- The answer is 7\nmore\n$$\nx",
+            "> a quote\ngoes on\n\nout again",
+            "- one\ntwo\n→three\n\n\nafter",
+            "- one\n\n  > [!note] In a list\nfirst\nsecond",
+        ];
+        let mut wrong = Vec::new();
+        for note in typed {
+            let mut below = |table: &str| {
+                cx.set_state(&format!("{table}\nˇ"));
+                write(note, &mut cx);
+                cx.buffer_text()[table.len()..].to_string()
+            };
+            let expected = below(&format!("{head}\nText.\n"));
+            for ending in endings {
+                // Also with the table right above what is typed.
+                for between in ["\nText.\n", ""] {
+                    let got = below(&format!("{head}{ending}{between}"));
+                    if got != expected {
+                        wrong.push(format!("{ending:?} {between:?}: {got:?}, not {expected:?}"));
+                    }
+                }
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "{} rows:\n{}",
+            wrong.len(),
+            wrong.join("\n")
+        );
+    }
+
     /// The Format menu greys an item out when `is_action_available` finds no
     /// listener, and a buffer's language can arrive after its editor exists.
     #[gpui::test]
