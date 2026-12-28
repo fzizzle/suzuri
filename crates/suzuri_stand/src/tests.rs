@@ -2103,3 +2103,57 @@ async fn both_parts_open_with_what_they_need(cx: &mut TestAppContext) {
     key("escape", cx);
     assert_eq!(note.read_with(cx, |note, cx| note.text(cx)), text);
 }
+
+#[gpui::test]
+async fn escape_in_the_stand_closes_the_tool_above_it_first(cx: &mut TestAppContext) {
+    use markdown_live_preview::{LayerElements, LayerOwner, PageLayer, set_page_layer};
+
+    struct Offer(gpui::WeakEntity<Editor>);
+    impl PageLayer for Offer {
+        fn draw(
+            &self,
+            _: &editor::TextOverlayContext,
+            _: &Entity<Editor>,
+            _: &mut Window,
+            _: &mut App,
+        ) -> LayerElements {
+            LayerElements {
+                foot: Some(
+                    div()
+                        .w_full()
+                        .h(px(60.))
+                        .debug_selector(|| "offer".into())
+                        .into_any_element(),
+                ),
+                over_page: None,
+            }
+        }
+
+        fn dismiss(&self, _: &mut Window, cx: &mut App) -> bool {
+            self.0
+                .update(cx, |editor, cx| {
+                    set_page_layer(editor, LayerOwner::Voice, None, cx)
+                })
+                .is_ok()
+        }
+    }
+
+    let (desk, cx) = Desk::new(cx).await;
+    let note = desk.read("Rod.md", cx).await;
+    open_stand(cx);
+    note.update(cx, |editor, cx| {
+        set_page_layer(
+            editor,
+            LayerOwner::Voice,
+            Some(Rc::new(Offer(note.downgrade()))),
+            cx,
+        );
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("offer").is_some());
+    key("escape", cx);
+    assert!(cx.debug_bounds("offer").is_none());
+    assert!(is_open(cx));
+    key("escape", cx);
+    assert!(!is_open(cx));
+}

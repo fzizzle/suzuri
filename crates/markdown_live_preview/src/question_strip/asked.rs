@@ -1197,8 +1197,8 @@ fn ask_of(text: &str, masked: &str, is_named: bool) -> Ask {
     let has_topic = masked.split_once([':', '—']).is_some_and(|(topic, rest)| {
         let text = text.get(masked.len() - rest.len()..).unwrap_or_default();
         let is_title = lowercase_words(&fold(rest))
-            .first()
-            .is_some_and(|word| QUESTION_WORDS.contains(word));
+            .next()
+            .is_some_and(|word| QUESTION_WORDS.contains(&word));
         topic.split_whitespace().count() <= 6
             && !is_title
             && ask_of(text, rest, is_named) == Ask::Clear
@@ -1207,7 +1207,7 @@ fn ask_of(text: &str, masked: &str, is_named: bool) -> Ask {
         return Ask::Clear;
     }
 
-    let words = lowercase_words(&folded);
+    let words = lowercase_words(&folded).collect::<Vec<_>>();
     let filler_count = words
         .iter()
         .take_while(|word| {
@@ -1239,12 +1239,12 @@ fn ask_of(text: &str, masked: &str, is_named: bool) -> Ask {
     }
     let asks_after_a_pause = folded.match_indices([',', ';', ':']).any(|(pause, mark)| {
         let after = folded.get(pause + mark.len()..).unwrap_or_default();
-        let words = lowercase_words(after);
-        let words = words.strip_prefix(&["then"]).unwrap_or(&words);
-        let words = words.strip_prefix(&["and"]).unwrap_or(words);
-        words.first().is_some_and(|word| {
+        let mut words = lowercase_words(after).peekable();
+        words.next_if_eq(&"then");
+        words.next_if_eq(&"and");
+        words.next().is_some_and(|word| {
             let after = after.split_once(word).map_or("", |(_, after)| after);
-            ASKING.contains(word) && !is_noun(word, after)
+            ASKING.contains(&word) && !is_noun(word, after)
         })
     });
     let is_opened = match words.as_slice() {
@@ -1276,7 +1276,7 @@ fn ask_of(text: &str, masked: &str, is_named: bool) -> Ask {
 /// Whether one of [`ASKING`] is a noun here, going by what comes `after` it.
 fn is_noun(word: &str, after: &str) -> bool {
     let after = after.trim_start();
-    let next = lowercase_words(after).first().copied().unwrap_or_default();
+    let next = lowercase_words(after).next().unwrap_or_default();
     ALSO_NOUNS.contains(&word)
         && (matches!(next, "of" | "answer" | "is" | "are" | "was")
             || after.starts_with(':')
@@ -1303,13 +1303,12 @@ pub(super) fn fold(text: &str) -> String {
         .collect()
 }
 
-fn lowercase_words(folded: &str) -> Vec<&str> {
+fn lowercase_words(folded: &str) -> impl Iterator<Item = &str> {
     let is_mark = |character: char| matches!(character, '\'' | '’' | '-');
     folded
-        .split(|character: char| !character.is_alphabetic() && !is_mark(character))
-        .map(|word| word.trim_matches(is_mark))
+        .split(move |character: char| !character.is_alphabetic() && !is_mark(character))
+        .map(move |word| word.trim_matches(is_mark))
         .filter(|word| !word.is_empty())
-        .collect()
 }
 
 // --- Emphasis ---
