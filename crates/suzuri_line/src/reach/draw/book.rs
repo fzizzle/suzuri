@@ -45,8 +45,8 @@ impl Scene {
     ) -> (AnyElement, Scrolled) {
         let measures = self.measures;
         let column = self.in_width(measures.page_width);
-        let inset = self.inset(&book.callouts, cx);
-        let place_width = column.width - inset * 2.;
+        let (left_inset, right_inset) = self.insets(&book.around, window, cx);
+        let place_width = column.width - left_inset - right_inset;
         let (place, over) = match (picture, &book.place) {
             (Some(picture), _) => (self.picture(picture, place_width, window, cx), px(0.)),
             (None, Line::Formula(typeset)) => {
@@ -70,10 +70,11 @@ impl Scene {
         let above = above.collect::<Vec<_>>();
         let below = book.below.iter().collect::<Vec<_>>();
         let (gap, band, under) = self.band(
-            &book.callouts,
+            &book.around,
             &below,
             place.height,
             matches!(book.place, Line::Formula(_)),
+            window,
             cx,
         );
         let mut height = |pieces: &[&Piece]| {
@@ -129,7 +130,7 @@ impl Scene {
             .child(
                 div()
                     .absolute()
-                    .left(left + inset)
+                    .left(left + left_inset)
                     .top(top)
                     .w(place_width)
                     .child(place.element),

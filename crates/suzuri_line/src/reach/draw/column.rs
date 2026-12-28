@@ -3,18 +3,18 @@
 
 use gpui::{
     AnyElement, App, Div, Hsla, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    Pixels, SharedString, Styled as _, Transformation, Window, div, linear_color_stop,
-    linear_gradient, px, size, svg,
+    Pixels, Styled as _, Transformation, Window, div, linear_color_stop, linear_gradient, px, size,
+    svg,
 };
 use markdown_live_preview::{
-    TextColumn,
+    TextColumn, quote_inset,
     reading::{callout_fill, measures},
 };
 use ui::prelude::FluentBuilder as _;
 
 use super::{FADE, Scene};
 use crate::reach::{
-    pages::Piece,
+    pages::{Around, Piece},
     typeset::{Row, Typeset},
 };
 
@@ -43,9 +43,16 @@ impl Scene {
         measures::Measures::at_size(self.column.text_size(cx), cx)
     }
 
-    /// From the edge of the outer callout to what is in the inner one.
-    pub(super) fn inset(&self, callouts: &[SharedString], cx: &App) -> Pixels {
-        self.measures_of_text(cx).callout_inset() * callouts.len() as f32
+    /// From the left and right edge of the column to the text inside `around`.
+    pub(super) fn insets(&self, around: &[Around], window: &Window, cx: &App) -> (Pixels, Pixels) {
+        let callout = self.measures_of_text(cx).callout_inset();
+        let quote = quote_inset(window, cx);
+        around
+            .iter()
+            .fold((px(0.), px(0.)), |(left, right), item| match item {
+                Around::Callout(_) => (left + callout, right + callout),
+                Around::Quote => (left + quote, right),
+            })
     }
 
     /// Lines of a page that are cut by its edge look like a mistake. Where nothing is cut there is
@@ -70,13 +77,28 @@ impl Scene {
     /// Room before the moving line, the grounds of its boxes, and where the next excerpt starts.
     pub(super) fn band(
         &self,
-        callouts: &[SharedString],
+        around: &[Around],
         below: &[&Piece],
         height: Pixels,
         formula: bool,
+        window: &Window,
         cx: &App,
     ) -> (Pixels, Option<Div>, Pixels) {
         let measures = self.measures_of_text(cx);
+        let callout_inset = measures.callout_inset();
+        let quote = quote_inset(window, cx);
+        let (mut left, mut right) = (px(0.), px(0.));
+        let mut callouts = Vec::new();
+        for item in around {
+            match item {
+                Around::Callout(kind) => {
+                    callouts.push((callouts.len(), kind, left, right));
+                    left += callout_inset;
+                    right += callout_inset;
+                }
+                Around::Quote => left += quote,
+            }
+        }
         if callouts.is_empty() {
             let (above, under) = if formula {
                 measures.beside_formula()
@@ -87,10 +109,9 @@ impl Scene {
         };
         // Each box holds the line, or what it holds of the inner one, over its own edge.
         let goes_on = below.first().map_or(0, |piece| piece.excerpt.open_top);
-        let inset = measures.callout_inset();
         let mut end = height + measures.between_paragraphs();
         let mut grounds = Vec::new();
-        for (level, callout) in callouts.iter().enumerate().rev() {
+        for (level, callout, left, right) in callouts.into_iter().rev() {
             let is_closed = level >= goes_on;
             if is_closed {
                 end += measures.callout_edge();
@@ -99,8 +120,8 @@ impl Scene {
                 .debug_selector(move || format!("within-reach-box-{level}"))
                 .absolute()
                 .top_0()
-                .left(inset * level as f32)
-                .right(inset * level as f32)
+                .left(left)
+                .right(right)
                 .h(end)
                 .bg(callout_fill(callout, cx))
                 .when(is_closed, |this| this.rounded_b(measures.callout_corner()));

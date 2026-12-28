@@ -41,12 +41,19 @@ pub enum Line {
     Piece(FoundPiece),
 }
 
+/// One quote level around a line, outer to inner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Around {
+    Callout(SharedString),
+    Quote,
+}
+
 /// The line of the note, and what is around it.
 pub struct NotePage {
     pub above: Vec<Piece>,
     pub line: Line,
-    /// The callouts that the line stands in, the outer one first.
-    pub callouts: Vec<SharedString>,
+    /// The callouts and plain quotes that the line stands in, the outer one first.
+    pub around: Vec<Around>,
     pub below: Vec<Piece>,
 }
 
@@ -63,7 +70,7 @@ pub struct BookPage {
     pub picture: Option<String>,
     /// The file of that picture, once it has been found.
     pub drawing: Option<PathBuf>,
-    pub callouts: Vec<SharedString>,
+    pub around: Vec<Around>,
     /// What the parts of the formula are called.
     pub parts: Vec<FormulaText>,
     /// The same, to have the formulas in them typeset.
@@ -105,7 +112,7 @@ impl NotePage {
         Some(Self {
             above: above(note, blocks, hidden, 0, line, |_| false),
             line: Line::new(note, block, marked.as_ref(), &[]),
-            callouts: callouts(blocks, block),
+            around: around(blocks, block),
             below: below(note, blocks, hidden, line, |_| false),
         })
     }
@@ -174,7 +181,7 @@ impl BookPage {
             },
             picture,
             drawing: None,
-            callouts: callouts(blocks, block),
+            around: around(blocks, block),
             line: own.and_then(|own| own.typeset(&parts)),
             parts: parts.iter().map(|part| text(&part.means)).collect(),
             names: parts.iter().map(|part| words(&part.means)).collect(),
@@ -384,10 +391,18 @@ impl Piece {
     }
 }
 
-fn callouts(blocks: &Blocks, block: &Block) -> Vec<SharedString> {
-    let titles = block.callouts.iter();
-    let kinds = titles.filter_map(|&title| blocks.all.get(title)?.title());
-    kinds.map(|(kind, _)| kind.to_owned().into()).collect()
+fn around(blocks: &Blocks, block: &Block) -> Vec<Around> {
+    let mut titles = block.callouts.iter().peekable();
+    (1..=block.depth)
+        .map(|depth| {
+            let callout =
+                titles.next_if(|&&title| blocks.all.get(title).is_some_and(|t| t.depth == depth));
+            match callout.and_then(|&title| blocks.all[title].title()) {
+                Some((kind, _)) => Around::Callout(kind.to_owned().into()),
+                None => Around::Quote,
+            }
+        })
+        .collect()
 }
 
 /// None for what cannot be drawn outside of its note, such as a picture.

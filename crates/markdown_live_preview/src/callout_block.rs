@@ -300,26 +300,37 @@ pub(super) fn render_callout_block(
     })
 }
 
+fn quote_insets(window: &Window, cx: &App) -> (Pixels, Pixels) {
+    let settings = MarkdownLivePreviewSettings::get_global(cx);
+    (
+        settings.block_quote_border_width.map_or(px(4.), px),
+        settings
+            .block_quote_gap
+            .map_or_else(|| window.rem_size(), px),
+    )
+}
+
+/// How far a plain quote pushes its text in from the left edge in a columned page.
+/// (`EditorMargins::for_width` sets `gutter.margin = 0` when a `PageColumn` is active.)
+pub fn quote_inset(window: &Window, cx: &App) -> Pixels {
+    let (border, gap) = quote_insets(window, cx);
+    border + gap
+}
+
 pub(super) fn render_quote_block(
     body: Option<CalloutBodyEditor>,
     editor: WeakEntity<Editor>,
     indent_columns: u32,
 ) -> RenderBlock {
     Arc::new(move |block_cx| {
-        let quote_settings = MarkdownLivePreviewSettings::get_global(block_cx.app);
-        let border_width = quote_settings.block_quote_border_width.map(gpui::px);
-        let gap = quote_settings.block_quote_gap.map(gpui::px);
+        let (border, gap) = quote_insets(block_cx.window, block_cx.app);
         let border_color = block_quote_border_color(block_cx.app);
         let gutter_width =
             block_cx.margins.gutter.full_width() + block_cx.em_width * indent_columns as f32;
         let max_width = crate::column::prose_width(block_cx);
         let body_element = body.as_ref().map(|body| {
-            let insets = [
-                gutter_width,
-                border_width.unwrap_or(gpui::px(4.)),
-                gap.unwrap_or(block_cx.window.rem_size()),
-            ];
-            let width = column::body_width(max_width, &insets, block_cx.window);
+            let width =
+                column::body_width(max_width, &[gutter_width, border, gap], block_cx.window);
             body.render(width, block_cx.window, block_cx.app)
         });
 
@@ -331,10 +342,8 @@ pub(super) fn render_quote_block(
             .child(
                 v_flex()
                     .debug_selector(|| "markdown-quote".into())
-                    .pl_4()
-                    .border_l_4()
-                    .when_some(border_width, |block, width| block.border_l(width))
-                    .when_some(gap, |block, gap| block.pl(gap))
+                    .border_l(border)
+                    .pl(gap)
                     .border_color(border_color)
                     .map(|quote| match body_element {
                         Some(element) => quote.child(element),

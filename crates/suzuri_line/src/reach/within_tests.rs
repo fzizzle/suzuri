@@ -1256,6 +1256,127 @@ async fn a_box_in_a_plain_quote_stays_one_box_around_the_line(cx: &mut TestAppCo
     );
 }
 
+async fn check_quote_line_alignment(
+    label: &str,
+    body: &str,
+    callouts: &[&'static str],
+    cx: &mut TestAppContext,
+) {
+    let note =
+        format!("# Exercise 3\n\nThe sheet is [[Kilns.pdf#page=2|sheet 4]].\n\n{body}\n\nHere.\n");
+    let mut desk = Desk::new(note.leak(), &all_files(), 1280., cx).await;
+    desk.rest_at("The line itself");
+    let line = desk.line();
+    let mut names = vec!["markdown-quote"];
+    names.extend_from_slice(callouts);
+    let on_page = names
+        .iter()
+        .map(|name| (*name, desk.cx.debug_bounds(name)))
+        .collect::<Vec<_>>();
+    assert!(desk.hold_for_the_sheet(), "{label}: sheet did not open");
+    let copy_left = desk.bounds("within-reach-mark").left() + px(20.);
+    let mut wrong = Vec::new();
+    for (name, page_b) in on_page {
+        let beside_b = desk.cx.debug_bounds(name);
+        if let (Some(a), Some(b)) = (page_b, beside_b) {
+            let page_dx = line.left() - a.left();
+            let beside_dx = copy_left - b.left();
+            let delta = beside_dx - page_dx;
+            if delta.abs() >= px(1.) {
+                wrong.push(format!(
+                    "{label}: {name} delta {:.1}px (page={:.1}, beside={:.1})",
+                    f32::from(delta),
+                    f32::from(page_dx),
+                    f32::from(beside_dx),
+                ));
+            }
+        } else {
+            wrong.push(format!(
+                "{label}: {name} missing (page={}, beside={})",
+                page_b.is_some(),
+                beside_b.is_some()
+            ));
+        }
+    }
+    if label.starts_with('C') {
+        let ground = desk.bounds("within-reach-box-0");
+        let inner = desk.bounds("mdlp-callout-Inner");
+        let dx = ground.left() - inner.left();
+        let dw = ground.size.width - inner.size.width;
+        if dx.abs() >= px(1.) || dw.abs() >= px(1.) {
+            wrong.push(format!(
+                "{label}: within-reach-box-0 vs mdlp-callout-Inner dx={:.1}px dw={:.1}px",
+                f32::from(dx),
+                f32::from(dw),
+            ));
+        }
+    }
+    desk.let_go();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[gpui::test]
+async fn a_line_in_a_plain_quote_case_a_bare(cx: &mut TestAppContext) {
+    check_quote_line_alignment(
+        "A bare plain quote",
+        "> Before.\n>\n> The line itself.\n>\n> After.",
+        &[],
+        cx,
+    )
+    .await;
+}
+
+#[gpui::test]
+async fn a_line_in_a_plain_quote_case_b_in_callout(cx: &mut TestAppContext) {
+    check_quote_line_alignment(
+        "B quote in callout",
+        "> [!tip] Rule\n> Over it.\n>\n> > Quoted.\n> >\n> > The line itself.\n> >\n> > After.",
+        &["mdlp-callout-Rule", "mdlp-callout-title-Rule"],
+        cx,
+    )
+    .await;
+}
+
+#[gpui::test]
+async fn a_line_in_a_plain_quote_case_c_callout_in_quote(cx: &mut TestAppContext) {
+    check_quote_line_alignment(
+        "C callout in quote",
+        "> Quoted.\n>\n> > [!note] Inner\n> > Before.\n> >\n> > The line itself.\n> >\n> > After.\n>\n> Quoted too.",
+        &["mdlp-callout-Inner", "mdlp-callout-title-Inner"],
+        cx,
+    )
+    .await;
+}
+
+#[gpui::test]
+async fn a_line_in_a_plain_quote_case_d_book(cx: &mut TestAppContext) {
+    let start = BOOK.find("$$\\rho").expect("the balance");
+    let end = start + BOOK[start..].find("\n\n").expect("its end");
+    let formula = &BOOK[start..end];
+    let book = format!(
+        "{}> Quoted.\n>\n> > [!note] Inner\n> > Before.\n> >\n> > {formula}\n> >\n> > After.\n>\n> Quoted too.{}",
+        &BOOK[..start],
+        &BOOK[end..]
+    );
+    let mut files = all_files();
+    files[1].1 = book.into_bytes();
+    let mut desk = Desk::new(NOTE, &files, 1280., cx).await;
+    desk.rest_at(BALANCE);
+    desk.hold();
+    desk.turn_to(Thing::Book);
+    let ground = desk.bounds("within-reach-box-0");
+    let inner = desk.bounds("mdlp-callout-Inner");
+    let dx = ground.left() - inner.left();
+    let dw = ground.size.width - inner.size.width;
+    assert!(
+        dx.abs() < px(1.) && dw.abs() < px(1.),
+        "book within-reach-box-0 vs mdlp-callout-Inner dx={:.1}px dw={:.1}px",
+        f32::from(dx),
+        f32::from(dw),
+    );
+    desk.let_go();
+}
+
 #[gpui::test]
 async fn the_title_keeps_its_gap_above_the_first_line(cx: &mut TestAppContext) {
     beside_a_folded_hint("> The line itself.\n>\n> After it.", cx).await;
