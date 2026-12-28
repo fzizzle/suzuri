@@ -465,7 +465,8 @@ async fn a_diagram_that_just_fits_comes_to_rest(cx: &mut TestAppContext) {
     for count in 2..=nodes.len() {
         let chain = nodes[..count].join(" --> ");
         let note = format!("Loads.\n\n```mermaid\nflowchart LR\n  {chain}\n```\n\nBelow.\n");
-        let mut vault = read(&mut cx.clone(), &[("Diagram.md", &note)], "Diagram.md").await;
+        let mut cx = cx.clone();
+        let mut vault = read(&mut cx, &[("Diagram.md", &note)], "Diagram.md").await;
         vault.cx.simulate_scale_factor_change(1.);
         let mut heights = BTreeMap::<_, Vec<_>>::new();
         for width in (300..=1100).step_by(100) {
