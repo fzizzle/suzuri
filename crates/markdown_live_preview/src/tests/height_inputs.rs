@@ -161,8 +161,9 @@ lines
 ```
 
 ```mermaid
-graph TD
-A --> B
+flowchart LR
+  Load --> Stress
+  Stress --> Strain
 ```
 
 > Quoted words.
@@ -296,6 +297,13 @@ async fn check_page(cx: &mut TestAppContext, container: &str) {
     // Keep every kind on screen, including the labelled steps beside their reasons.
     vault.cx.simulate_resize(size(px(800.), px(9000.)));
     at_rest(&mut vault, "opening");
+    // The diagram just fits at some widths. Check it before any zoom gesture.
+    vault.cx.simulate_scale_factor_change(1.);
+    vault.cx.simulate_resize(size(px(560.), px(9000.)));
+    at_rest(&mut vault, "a 560 px window");
+    vault.cx.simulate_scale_factor_change(2.);
+    vault.cx.simulate_resize(size(px(800.), px(9000.)));
+    at_rest(&mut vault, "widening again");
     let (editor, at) = vault.cx.update(|_, cx| {
         let snapshot = vault.editor.read(cx).buffer().read(cx).snapshot(cx);
         let at = snapshot.text().find("Compare [").unwrap();
@@ -339,10 +347,15 @@ async fn check_page(cx: &mut TestAppContext, container: &str) {
         editor.update(vault.cx, |editor, cx| editor.set_opening(gap, cx));
         at_rest(&mut vault, after);
     }
-    let before = super::book::place_of(&mut vault, "A --> B");
+    let before = super::book::place_of(&mut vault, "Load --> Stress");
     zoom_mermaid(vault.cx, before.center());
     at_rest(&mut vault, "zooming");
-    assert!(super::book::place_of(&mut vault, "A --> B").size.height > before.size.height);
+    assert!(
+        super::book::place_of(&mut vault, "Load --> Stress")
+            .size
+            .height
+            > before.size.height
+    );
 
     vault.editor.update_in(vault.cx, |editor, window, cx| {
         let p = Point::new(5, 2);
@@ -394,6 +407,14 @@ async fn check_page(cx: &mut TestAppContext, container: &str) {
     });
     at_rest(&mut vault, "a new text size");
     assert_ne!(before, text_size(&mut vault));
+    for (scale, after) in [(1.25, "125% scale"), (1.5, "150% scale")] {
+        vault.cx.simulate_scale_factor_change(scale);
+        at_rest(&mut vault, after);
+        switch(&mut vault);
+        at_rest(&mut vault, "reading at a fractional scale");
+        switch(&mut vault);
+        at_rest(&mut vault, "writing at a fractional scale");
+    }
 }
 
 #[gpui::test]
