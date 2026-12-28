@@ -1073,11 +1073,7 @@ pub(super) fn render_table_block(
                 .border_b_1()
                 .when(column == 0, |this| this.border_l_1())
                 .when(is_header, |this| this.border_t_1())
-                .border_color(if look.is_reading() {
-                    reading::page::line_color(&editor, block_cx.app)
-                } else {
-                    colors.border_variant
-                })
+                .border_color(reading::page::line_color(&editor, block_cx.app))
                 .flex()
                 .items_center()
                 .map(|this| match alignment {

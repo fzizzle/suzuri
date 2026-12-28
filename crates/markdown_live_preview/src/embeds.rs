@@ -342,7 +342,7 @@ pub(super) fn render_embed_block(
 ) -> RenderBlock {
     Arc::new(move |block_cx| {
         let colors = block_cx.app.theme().colors();
-        let border_color = reading::page::line_color(&editor, block_cx.app);
+        let border_color = reading::page::embed_line_color(&editor, block_cx.app);
         let muted_color = colors.text_muted;
         let accent_color = colors.text_accent;
         let gutter_width =
