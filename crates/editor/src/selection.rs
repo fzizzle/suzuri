@@ -1583,6 +1583,10 @@ impl Editor {
         } else {
             None
         };
+        if self.selections.covered() != ranges.as_slice() {
+            // The search bar and the outline panel show less now, or more.
+            cx.emit(workspace::searchable::SearchEvent::MatchesInvalidated);
+        }
         self.selections.set_covered(ranges, &buffer);
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         if let Some(previous) = previous {

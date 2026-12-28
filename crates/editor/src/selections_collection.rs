@@ -40,6 +40,17 @@ pub struct SelectionsCollection {
     is_extending: bool,
 }
 
+/// Whether something of `range` lies in one of the `covered` ones.
+pub(crate) fn is_covered(
+    range: &Range<Anchor>,
+    covered: &[Range<Anchor>],
+    buffer: &MultiBufferSnapshot,
+) -> bool {
+    covered.iter().any(|hidden| {
+        range.start.cmp(&hidden.end, buffer).is_lt() && hidden.start.cmp(&range.end, buffer).is_lt()
+    })
+}
+
 impl SelectionsCollection {
     pub fn new() -> Self {
         Self {
@@ -68,6 +79,10 @@ impl SelectionsCollection {
     pub(crate) fn set_covered(&mut self, ranges: Vec<Range<Anchor>>, buffer: &MultiBufferSnapshot) {
         self.covered = ranges;
         self.keep_visible(buffer);
+    }
+
+    pub fn covered(&self) -> &[Range<Anchor>] {
+        &self.covered
     }
 
     pub fn has_covered(&self) -> bool {

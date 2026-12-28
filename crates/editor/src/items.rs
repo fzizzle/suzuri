@@ -6,6 +6,7 @@ use crate::{
     editor_settings::SeedQuerySetting,
     persistence::{EditorDb, SerializedEditor},
     scroll::{ScrollAnchor, ScrollOffset},
+    selections_collection::is_covered,
 };
 use anyhow::{Context as _, Result, anyhow};
 use collections::{HashMap, HashSet};
@@ -2157,6 +2158,9 @@ impl SearchableItem for Editor {
     ) {
         let snapshot = self.buffer.read(cx).snapshot(cx);
         let mut edits = vec![];
+        // SUZURI: The matches can be from before a cover was laid.
+        let covered = self.selections.covered();
+        let matches = matches.filter(|found| !is_covered(found, covered, &snapshot));
 
         // A regex might have replacement variables so we cannot apply
         // the same replacement to all matches
@@ -2245,6 +2249,8 @@ impl SearchableItem for Editor {
         cx: &mut Context<Self>,
     ) -> Task<Vec<Range<Anchor>>> {
         let buffer = self.buffer().read(cx).snapshot(cx);
+        // SUZURI: That a covered word is in the note is not told either.
+        let covered = self.selections.covered().to_vec();
         let search_within_ranges = self
             .background_highlights
             .get(&HighlightKey::SearchWithinRange)
@@ -2327,6 +2333,7 @@ impl SearchableItem for Editor {
                     }
                 }
             }
+            ranges.retain(|found| !is_covered(found, &covered, &buffer));
 
             ranges
         })

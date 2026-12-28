@@ -3492,6 +3492,12 @@ impl OutlinePanel {
              window: &mut Window,
              cx: &mut Context<Self>| {
                 if matches!(e, SearchEvent::MatchesInvalidated) {
+                    // SUZURI: A cover that is laid or lifted changes which headings show.
+                    let editor = outline_panel.active_editor();
+                    let text = editor.and_then(|it| it.read(cx).buffer().read(cx).as_singleton());
+                    if let Some(text) = text {
+                        outline_panel.invalidate_outlines(&[text.read(cx).remote_id()]);
+                    }
                     outline_panel.update_contents(Some(UPDATE_DEBOUNCE), window, cx);
                 }
             },

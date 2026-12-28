@@ -250,6 +250,12 @@ What the exam asks live preview: to keep a part of a note off the page, also ins
 
 Files: `crates/markdown_live_preview/src/covered.rs` (`lay_cover`), `page_layer.rs` (`OffPage`), `markdown_live_preview.rs` (`question_text`), `blocks.rs` (`apply_decorations`) and `highlights.rs` (`apply_heading_line_styles`), which both ask `OffPage`, `reading/page.rs` (`Plan::new`), `sheet.rs` (`show_and_cover_below`), `ask_again.rs` (`LineMark`), `reading.rs` (`read`)
 
+## Zed's own search and outline keep to what shows
+
+While something is covered in a view, its search finds and replaces only what shows, and says so: "Only what shows is searched." The outline panel names no covered heading. Both look again when a cover is laid or lifted. `what_is_covered_shows_nowhere` (suzuri_rules) fails if a merge drops it
+
+Files: `crates/editor/src/items.rs` (`find_matches`, `replace_all`), `document_symbols.rs` (`buffer_outline_items`), `selection.rs` (`set_covered`), `selections_collection.rs` (`is_covered`), `crates/search/src/buffer_search.rs` (`covered_line`), `crates/outline_panel/src/outline_panel.rs` (the tagged lines at `MatchesInvalidated`)
+
 ## Text from elsewhere uncovers nothing
 
 Text from elsewhere uncovers nothing: when a file is read again, or another version is joined into the page, the reader's sheet stays at the same line (also one that is aside or remembered), and the covers of a paper and of an exam stay; where the text around a boundary was rewritten more is covered, not less. What the reader changes lifts the sheet as before. A text that is empty leaves the sheet as it was laid and remembered, all covered until text is there again (`test_a_note_emptied_for_a_moment_keeps_the_sheet`). The cursor is put back before the edit is heard of, and is no jump of the reader's until the sheet has been carried over (`is_behind`, `test_a_sheet_stays_when_the_note_is_emptied_and_written_again`). A reload is told by the buffer being as saved, a joining has to say so (`came_from_elsewhere`), which new code that writes other text into an open note does too. An exam finds its question again by what it asks itself, without its number and without what is given above it, and keeps all of the note covered while the questions cannot be told apart (`test_a_list_keeps_the_question_that_is_asked`, suzuri_clock). The stand is put away by any change. `test_text_from_elsewhere_leaves_the_sheet` and `a_sheet_stays_over_what_it_covers` fail if a merge drops it

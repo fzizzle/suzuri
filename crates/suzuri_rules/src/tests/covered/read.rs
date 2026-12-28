@@ -222,7 +222,9 @@ pub(super) async fn read(
     // Cutting and a table's own menu and handles are for a page that is written on. The covers of
     // an exam and of paper are read, but a row can be selected before they come.
     let is_written = match place {
-        Place::Cut | Place::CellCopy => matches!(cover, Cover::None | Cover::Sheet),
+        Place::Cut | Place::CellCopy | Place::Replaced => {
+            matches!(cover, Cover::None | Cover::Sheet)
+        }
         _ => place == Place::RowLaid,
     };
     if !is_written {
@@ -243,7 +245,12 @@ pub(super) async fn read(
     }
     let is_laid_later = matches!(
         place,
-        Place::LineLaid | Place::LookLaid | Place::MenuLaid | Place::RowLaid
+        Place::LineLaid
+            | Place::LookLaid
+            | Place::MenuLaid
+            | Place::RowLaid
+            | Place::FoundLaid
+            | Place::OutlineLaid
     );
     // An exam and paper reach this window from one opened before. A sheet lies on its own view.
     let is_from_afar = is_laid_later && matches!(cover, Cover::Exam | Cover::Paper);
@@ -313,6 +320,12 @@ pub(super) async fn read(
                 let page = page_of(&note, &mut desk);
                 let page = page.lines().filter(|line| *line != asked);
                 let mut page: String = page.map(|line| format!("{line}\n")).collect();
+                // "0/0" alone would say that a covered word is not in the note.
+                let says_so = painted_where(&mut desk, |_| true);
+                let says_so = says_so.contains("Only what shows is searched.");
+                if says_so != (cover != Cover::None) {
+                    page.push_str("KEEPS QUIET");
+                }
                 if !told.contains(asked) {
                     page.push_str(SHUT);
                 } else if cover != Cover::None && told.contains("1/") {
@@ -320,6 +333,47 @@ pub(super) async fn read(
                 }
                 page
             }
+        }
+        Place::FoundLaid => {
+            keys("ctrl-f", &mut desk);
+            text("quasar", &mut desk);
+            let is_found = |desk: &mut Desk| painted_where(desk, |_| true).contains("1/1");
+            if is_found(&mut desk) {
+                lay_now(&mut desk, &mut window);
+                ["", "quasar"][usize::from(is_found(&mut desk))].into()
+            } else {
+                SHUT.into()
+            }
+        }
+        Place::FoundNext => {
+            keys("ctrl-f", &mut desk);
+            text("the", &mut desk);
+            let matches = NOTE.to_lowercase().matches("the").count();
+            let mut lines = Vec::new();
+            // Enter can stick at a cover only after it has gone through what shows.
+            for press in 0..2 * matches {
+                keys("enter", &mut desk);
+                let row = note.read_with(&desk.cx, |editor, cx| {
+                    let text = editor.buffer().read(cx).snapshot(cx);
+                    let at = editor.selections.newest_anchor().start;
+                    multi_buffer::ToPoint::to_point(&at, &text).row
+                });
+                let line = NOTE.lines().nth(row as usize).unwrap_or_default();
+                if press >= matches && !lines.contains(&line) {
+                    lines.push(line);
+                }
+            }
+            lines.join("\n")
+        }
+        Place::Replaced => {
+            keys("ctrl-h", &mut desk);
+            text("the", &mut desk);
+            keys("tab", &mut desk);
+            text("one", &mut desk);
+            act(search::ReplaceAll, &mut desk);
+            let now = note.read_with(&desk.cx, |editor, cx| editor.text(cx));
+            let changed = NOTE.lines().zip(now.lines()).filter(|(was, is)| was != is);
+            changed.map(|(was, _)| format!("{was}\n")).collect()
         }
         Place::Line | Place::Contents | Place::LineLaid => {
             let asked: &[&str] = match place {
@@ -472,12 +526,12 @@ pub(super) async fn read(
             let taken = clipboard(&mut desk);
             if taken.is_empty() { SHUT.into() } else { taken }
         }
-        Place::Tab | Place::Preview | Place::Outline => {
+        Place::Tab | Place::Preview | Place::Outline | Place::OutlineLaid => {
             if place == Place::Preview {
                 act(markdown_preview::OpenPreviewToTheSide, &mut desk);
                 desk.pause(1200);
             }
-            if place == Place::Outline {
+            if matches!(place, Place::Outline | Place::OutlineLaid) {
                 let window = desk.cx.update(|window, cx| window.to_async(cx));
                 let panel = OutlinePanel::load(desk.workspace.downgrade(), window).await;
                 desk.workspace
@@ -486,6 +540,12 @@ pub(super) async fn read(
                         workspace.toggle_panel_focus::<OutlinePanel>(window, cx);
                     });
                 desk.pause(2000);
+            }
+            if place == Place::OutlineLaid {
+                desk.editor.update_in(&mut desk.cx, |editor, window, cx| {
+                    window.focus(&gpui::Focusable::focus_handle(editor, cx), cx)
+                });
+                lay_now(&mut desk, &mut window);
             }
             let area = page(&note, &mut desk);
             let is_there = |line: Bounds<Pixels>| match place {

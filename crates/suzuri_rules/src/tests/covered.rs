@@ -72,9 +72,10 @@ enum Cover { None, Sheet, Exam, Paper, GoodNight }
 enum Place {
     Page, Copied, Cut, Found, FoundEverywhere, FoundThroughLink, Line, Contents, Stand, Card, Look,
     Tab, Preview, Embed, Older, ColumnBefore, ColumnAfter, WindowBefore, WindowAfter, Linked,
-    Renamed, PrintOffered, MenuAfter, CopyLatex, CellCopy, Dragged, Outline,
+    Renamed, PrintOffered, MenuAfter, CopyLatex, CellCopy, Dragged, Outline, Replaced,
+    FoundNext,
     // These are open, or selected, when the cover is laid.
-    LineLaid, LookLaid, MenuLaid, RowLaid,
+    LineLaid, LookLaid, MenuLaid, RowLaid, FoundLaid, OutlineLaid,
 }
 
 /// The words that show. All others show nowhere. Two covers paint words and lay ink over them, which
@@ -98,8 +99,8 @@ fn may_show(cover: Cover, place: Place) -> &'static [&'static str] {
         (C::Sheet, P::Look) => &["mango"],
         (C::None, P::Card) => &["walnut", "mango", "quasar"],
         (C::Sheet, P::Card) => &["walnut", "mango"],
-        (C::None, P::Contents | P::Outline) => &["almond", "quince"],
-        (C::Sheet | C::Exam | C::Paper, P::Contents | P::Outline) => &["almond"],
+        (C::None, P::Contents | P::Outline | P::OutlineLaid) => &["almond", "quince"],
+        (C::Sheet | C::Exam | C::Paper, P::Contents | P::Outline | P::OutlineLaid) => &["almond"],
         // Only a sheet lies inside a formula. Its menu offers nothing of what shows in part.
         (C::Sheet, P::CopyLatex) => &[SHUT],
         (_, P::CopyLatex) => &["walnut", "quasar"],
@@ -109,17 +110,18 @@ fn may_show(cover: Cover, place: Place) -> &'static [&'static str] {
         (C::None, P::Dragged) => &["walnut", "mango", "quasar", "quince"],
         (_, P::Dragged) => &["walnut", "mango"],
         (C::None, P::Line) => &["walnut", "quasar", "almond"],
-        (C::None, P::LineLaid) => &["quasar"],
+        (C::None, P::LineLaid | P::FoundLaid) => &["quasar"],
         (C::Sheet | C::Exam | C::Paper, P::Preview) => NOTHING,
         // The sheet takes the menu's selection with it.
         (C::Sheet, P::MenuLaid) => NOTHING,
         // A covered note answers nothing in the line, and a page that is not whole has no stand,
         // card or look.
-        (_, P::Stand | P::Look | P::LookLaid | P::Card | P::Line | P::LineLaid) => NOTHING,
+        #[rustfmt::skip]
+        (_, P::Stand | P::Look | P::LookLaid | P::Card | P::Line | P::LineLaid | P::FoundLaid) => NOTHING,
         (C::Exam, P::PrintOffered) => NOTHING,
         (_, P::Tab | P::PrintOffered) if cover != C::GoodNight => &["walnut"],
         // Nothing is given from a page that is only read.
-        (C::Exam | C::Paper, P::Cut) => NOTHING,
+        (C::Exam | C::Paper, P::Cut | P::Replaced) => NOTHING,
         // A sheet lies on one view only, and a view opened under it gets one of its own.
         (C::Sheet, P::Older | P::ColumnBefore | P::WindowBefore | P::Linked) => ALL,
         // Good Night is dark over the whole of its window. Another window shows the note, and so
@@ -149,7 +151,7 @@ fn has_cell(cover: Cover, place: Place) -> bool {
             P::Copied | P::Cut | P::Found | P::FoundEverywhere | P::FoundThroughLink | P::Line
                 | P::Contents | P::Stand | P::Card | P::Look | P::MenuAfter | P::CopyLatex
                 | P::CellCopy | P::Dragged | P::Outline | P::LineLaid | P::LookLaid | P::MenuLaid
-                | P::RowLaid),
+                | P::RowLaid | P::FoundLaid | P::OutlineLaid | P::Replaced | P::FoundNext),
         _ => true,
     }
 }
@@ -158,17 +160,11 @@ fn has_cell(cover: Cover, place: Place) -> bool {
 /// (run 52268675249). A mend takes its cells out of this list, or the test fails.
 #[rustfmt::skip]
 const RED: &[(&[Cover], &[Place], &str)] = &[
-    // A search on the page lifts the sheet, and the whole note shows.
-    (&[Cover::Sheet], &[Place::Found], "almond mango quasar quasar quince walnut"),
-    // The search bar counts a covered word, though the page stays covered.
-    (&[Cover::Exam, Cover::Paper], &[Place::Found], "almond mango quasar walnut"),
     // Search in all notes shows every line of a covered note.
     (&[Cover::Sheet, Cover::Exam, Cover::Paper], &[Place::FoundEverywhere, Place::FoundThroughLink],
         "almond mango papaya quasar quince walnut"),
     // An older version opens beside, without the cover.
     (&[Cover::Exam, Cover::Paper], &[Place::Older], "almond mango quasar quince walnut"),
-    // The outline panel names every heading.
-    (&[Cover::Sheet, Cover::Exam, Cover::Paper], &[Place::Outline], "almond quince"),
 ];
 
 /// The words of the note in `shown`, as often as they are there, and what else a cell can say.
@@ -177,7 +173,12 @@ fn words_in(shown: &str) -> Vec<&'static str> {
     let words = WORDS
         .iter()
         .flat_map(|word| shown.matches(word).map(|_| *word));
-    let said = [("lost", "LOST"), ("does not open", SHUT)].into_iter();
+    let said = [
+        ("lost", "LOST"),
+        ("does not open", SHUT),
+        ("keeps quiet", "KEEPS QUIET"),
+    ]
+    .into_iter();
     let said = said.filter(|(said, _)| shown.contains(said));
     words.chain(said.map(|(_, says)| says)).collect()
 }
