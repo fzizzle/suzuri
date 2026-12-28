@@ -1,8 +1,10 @@
 //! The session with the model: the note is read for it, questions go to it, and
 //! what it says goes to the talk.
 
+use editor::Editor;
 use futures::StreamExt as _;
-use gpui::{AppContext as _, Context, Task};
+use gpui::{AppContext as _, Context, Entity, Task};
+use markdown_live_preview::NoteKey;
 use multi_buffer::ToPoint as _;
 use suzuri_voice::{
     context::TalkContext,
@@ -81,6 +83,21 @@ impl Talking {
         }
     }
 
+    // The talk may move to another view while gathering. A reload in either
+    // view can change the file without changing a single word.
+    fn can_send(&mut self, from: Option<Entity<Editor>>, cx: &mut Context<Self>) -> bool {
+        let Some(running) = &self.running else {
+            return false;
+        };
+        let key = &running.followed.following.read(cx).key;
+        let changed = |note: Entity<Editor>| !key.is_same(&NoteKey::of(note.read(cx), cx), cx);
+        if running.note.upgrade().is_none_or(changed) || from.is_some_and(changed) {
+            self.handle(Input::End, cx);
+            return false;
+        }
+        !self.ends_without_help(cx)
+    }
+
     fn read_for_talk(&mut self, turn: TurnId, question: Question, cx: &mut Context<Self>) {
         let Some(running) = &mut self.running else {
             return;
@@ -101,15 +118,13 @@ impl Talking {
             let open = async move { TalkContext::open(source, earlier.as_deref()) };
             let (context, opening) = cx.background_spawn(open).await;
             this.update(cx, |this, cx| {
-                if this.ends_without_help(cx) {
+                let active = this.running.as_ref().map(|talk| talk.session.number);
+                if active != Some(number) || !this.can_send(note.upgrade(), cx) {
                     return;
                 }
                 let Some(running) = &mut this.running else {
                     return;
                 };
-                if running.session.number != number {
-                    return;
-                }
                 let Some((turn, question)) = running.session.waiting.take() else {
                     return;
                 };
@@ -159,7 +174,7 @@ impl Talking {
     }
 
     pub(super) fn ask(&mut self, turn: TurnId, question: Question, cx: &mut Context<Self>) {
-        if self.ends_without_help(cx) {
+        if !self.can_send(None, cx) {
             return;
         }
         let Some(running) = &mut self.running else {

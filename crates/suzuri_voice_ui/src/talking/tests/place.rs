@@ -1627,7 +1627,13 @@ mod review53 {
         let first = desk.note.clone();
         desk.open_link().await;
         let question = "Why does it cool?";
-        if !agreed {
+        if agreed {
+            // The reload finishes while the links are still being looked up.
+            desk.change(
+                "The air is still.",
+                "See [[Note]], [[Lab]] and [[Results]].",
+            );
+        } else {
             desk.write(question);
             assert!(desk.notice().is_some());
         }

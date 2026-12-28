@@ -15,7 +15,7 @@ use collections::HashSet;
 use db::{AppDatabase, kvp::KeyValueStore};
 use editor::Editor;
 use gpui::{App, AppContext as _, Context, Entity, SharedString, Subscription, Task, WeakEntity};
-use markdown_live_preview::{NoteKey, is_same_note, thing_containing};
+use markdown_live_preview::{NoteKey, thing_containing};
 use multi_buffer::MultiBufferRow;
 use settings::Settings as _;
 use suzuri_voice::{
@@ -151,6 +151,7 @@ pub(crate) struct Talking {
 
 struct WantedTalk {
     note: WeakEntity<Editor>,
+    key: NoteKey,
     by: StartedBy,
     model: ModelChoice,
     /// None of them is sent before the talk begins.
@@ -159,6 +160,14 @@ struct WantedTalk {
     is_told_what_is_sent: bool,
     /// Looks at the speech files on the disk, or whether a call is over.
     looks: Option<Task<()>>,
+}
+
+impl WantedTalk {
+    fn note(&self, cx: &App) -> Option<Entity<Editor>> {
+        self.note
+            .upgrade()
+            .filter(|note| self.key.is_same(&NoteKey::of(note.read(cx), cx), cx))
+    }
 }
 
 /// All of a talk that is on. When it is dropped, nothing of it goes on.
@@ -263,10 +272,7 @@ impl Talking {
         let questions = self
             .wanted
             .take()
-            .filter(|wanted| {
-                let own = wanted.note.upgrade().filter(|_| still_asks);
-                own.is_some_and(|own| is_same_note(own.read(cx), note.read(cx), cx))
-            })
+            .filter(|wanted| still_asks && wanted.key.is_same(&NoteKey::of(note.read(cx), cx), cx))
             .map_or_else(Vec::new, |wanted| wanted.questions);
 
         self.handle(Input::End, cx);
@@ -321,6 +327,7 @@ impl Talking {
     ) {
         self.wanted = Some(WantedTalk {
             note: note.downgrade(),
+            key: NoteKey::of(note.read(cx), cx),
             by,
             model: ModelChoice::parse(&VoiceSettings::get_global(cx).model),
             questions,
@@ -340,6 +347,10 @@ impl Talking {
         let Some(wanted) = wanted.filter(|wanted| wanted.is_told_what_is_sent) else {
             return;
         };
+        if wanted.note(cx).is_none() {
+            self.give_up_wanted(cx);
+            return;
+        }
         let recipient = recipient(&wanted.model);
         self.agreed.insert(recipient.clone());
         if let Some(store) = key_value_store(cx) {
@@ -413,7 +424,7 @@ impl Talking {
             return;
         };
         let wants_speech = wanted.by == StartedBy::Voice;
-        let note = wanted.note.upgrade().and_then(|note| match wanted.by {
+        let note = wanted.note(cx).and_then(|note| match wanted.by {
             StartedBy::Writing => Some(note),
             // It can take long until the files are there, and the student goes on
             // working meanwhile.
