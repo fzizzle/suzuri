@@ -643,7 +643,6 @@ impl LocalBufferStore {
                 .entry_for_path(path)
                 .is_some_and(|e| e.is_file() && !moved.contains_key(&e.id))
         };
-        let worktree_id = snapshot.id();
         let moves = changes.iter().filter_map(|(path, id, how)| {
             let entry = snapshot.entry_for_id(*id)?;
             if !entry.is_file() || entry.canonical_path.is_some() {
@@ -652,7 +651,7 @@ impl LocalBufferStore {
             match how {
                 PathChange::Removed if moved.contains_key(id) && !replacement(path) => {}
                 // The folder itself can become a link. Follow the same file only.
-                PathChange::Updated
+                PathChange::Updated | PathChange::Added | PathChange::AddedOrUpdated
                     if previous.entry_for_path(path).is_some_and(|old| {
                         old.inode == entry.inode && old.canonical_path.is_none()
                     }) => {}
@@ -663,29 +662,22 @@ impl LocalBufferStore {
             if from == to {
                 return None;
             }
-            let page = this.get_by_path(&ProjectPath {
-                worktree_id,
-                path: path.clone(),
-            });
-            Some((page.map(|p| p.entity_id()), from, to))
+            Some((from, (None, to)))
         });
-        // Both the page that moved and pages reached by other names follow the file.
-        let moves: Vec<_> = moves.collect();
+        // A linked folder and its target can both report the same move.
+        let mut moves: HashMap<_, _> = moves.collect();
+        let mut following = Vec::new();
         if !moves.is_empty() {
             for page in this.buffers() {
-                let buffer = page.read(cx);
-                if let Some(source) = buffer.file_read(cx)
-                    && let Some((_, _, to)) = moves.iter().find(|(_, from, _)| *from == source)
-                    && let Some(file) = File::from_dyn(buffer.file())
+                if let Some(source) = page.read(cx).file_read(cx)
+                    && let Some((seen, to)) = moves.get_mut(&source)
                 {
-                    let tree = file.worktree.read(cx);
-                    let entry = file.entry_id.and_then(|id| tree.entry_for_id(id));
-                    let name = tree.absolutize(entry.map_or(&file.path, |entry| &entry.path));
-                    let target = (to != &name).then(|| to.clone());
-                    page.update(cx, |page, _| page.read_link_target = target);
+                    seen.get_or_insert(page.entity_id());
+                    following.push((page, to.clone()));
                 }
             }
         }
+        let moves = moves.into_iter().map(|(from, (seen, to))| (seen, from, to));
         KeptVersions::moved(moves, cx);
         for (path, entry_id, _) in changes {
             Self::local_worktree_entry_changed(
@@ -697,6 +689,14 @@ impl LocalBufferStore {
                 &replacement,
                 cx,
             );
+        }
+        // Use the name the page actually kept. An alias can have taken the old entry id.
+        for (page, to) in following {
+            page.update(cx, |page, cx| {
+                if let Some(file) = page.file().and_then(|f| f.as_local()) {
+                    page.read_link_target = (file.abs_path(cx) != to).then_some(to);
+                }
+            });
         }
         for page in this.buffers() {
             if page.read(cx).link_changed
