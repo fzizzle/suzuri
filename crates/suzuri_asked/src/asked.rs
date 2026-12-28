@@ -1330,10 +1330,8 @@ impl NoteAsked {
 
     /// Where the note is on the disk, or nothing.
     pub(crate) fn path_of_note(&self, cx: &App) -> String {
-        let path = self.editor.upgrade().and_then(|editor| {
-            let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
-            Some(buffer.read(cx).file()?.as_local()?.abs_path(cx))
-        });
+        let editor = self.editor.upgrade();
+        let path = editor.and_then(|editor| path_of(editor.read(cx), cx));
         path.map(|path| path.to_string_lossy().into_owned())
             .unwrap_or_default()
     }

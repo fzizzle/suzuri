@@ -308,7 +308,8 @@ async fn no_list_is_made_beside_a_file_that_is_no_note(cx: &mut TestAppContext) 
         .remove_file(second_file(), Default::default())
         .await
         .expect("it goes");
-    desk.ask_the_unsaid();
+    // Without the list's names it is another question.
+    desk.have_answered(&claude);
     desk.keys("enter");
     assert!(desk.is_shown("asked-notice"));
     assert_eq!(desk.second_file().await, None);
