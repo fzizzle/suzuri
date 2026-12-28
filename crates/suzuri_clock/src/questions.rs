@@ -556,7 +556,7 @@ impl Note<'_> {
             let between = shown.last().map(|last| last.end..part.start);
             match (shown.last_mut(), between) {
                 (Some(last), Some(between)) if self.trimmed(between.clone()).is_none() => {
-                    last.end = part.end;
+                    last.end = last.end.max(part.end);
                 }
                 (Some(last), Some(between)) => {
                     // The blank stays between two sentences on one line.
@@ -1599,6 +1599,33 @@ pub(crate) fn fold(text: &str) -> String {
         .to_ascii_lowercase()
 }
 
+/// The lists of what is given that hold any of `shown`. With the answer they show whole.
+pub(crate) fn given_lists(text: &str, shown: &[Range<usize>]) -> Vec<Range<usize>> {
+    let lines = lines(text);
+    let lists = lines
+        .chunk_by(|_, next| next.heading().is_none())
+        .filter_map(|section| {
+            let heading = section.first()?.heading();
+            heading.filter(|(_, title)| heads_givens(title))?;
+            // A paragraph after the items ends the list: what follows may be the work.
+            let is_of_list = |block: &Block| {
+                let is_drawn = matches!(block.kind, BlockKind::Formula | BlockKind::Picture);
+                block.is_item || block.indent > 0 || is_drawn
+            };
+            let items = blocks(section).into_iter();
+            let items = items.skip_while(|block| !block.is_item);
+            let mut items = items.take_while(is_of_list);
+            let first = items.next()?.range;
+            Some(first.start..items.last().map_or(first.end, |block| block.range.end))
+        });
+    let is_showing = |list: &Range<usize>| {
+        shown
+            .iter()
+            .any(|part| part.start < list.end && list.start < part.end)
+    };
+    lists.filter(is_showing).collect()
+}
+
 /// Everything of `text` but `shown`. What is hidden between two parts that show
 /// ends with its line break, so that each part starts a line, and the blank lines before it stay,
 /// for the room between them.
@@ -1608,7 +1635,7 @@ pub(crate) fn all_but(text: &str, shown: &[Range<usize>]) -> Vec<Range<usize>> {
     let mut hidden = Vec::new();
     let mut from = 0;
     for part in shown {
-        let mut start = from;
+        let (mut start, mut end) = (from, part.start);
         if from > 0 {
             let between = text.get(from..part.start).unwrap_or_default();
             start += between
@@ -1620,9 +1647,14 @@ pub(crate) fn all_but(text: &str, shown: &[Range<usize>]) -> Vec<Range<usize>> {
                         .and_then(|blank| blank.rfind('\n'))
                         .map_or(0, |line_break| line_break + 1)
                 });
+            // The line break in front of the part stays, so that it does not join the one above.
+            let line_break = between
+                .rfind('\n')
+                .filter(|at| *at >= between.trim_end().len());
+            end = line_break.map_or(end, |at| from + at);
         }
-        if start < part.start {
-            hidden.push(start..part.start);
+        if start < end {
+            hidden.push(start..end);
         }
         from = from.max(part.end);
     }

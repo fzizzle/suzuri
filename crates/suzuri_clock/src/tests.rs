@@ -2759,6 +2759,117 @@ fn what_stands_under_a_heading_for_data_shows() {
 }
 
 #[test]
+fn every_assumption_shows_by_its_name_on_a_line_of_its_own() {
+    const NAMES: [&str; 5] = [
+        "Open to the air",
+        "Wide barrel",
+        "No friction",
+        "Steady jet",
+        "No leaks",
+    ];
+    let with_formula = "The surface hardly moves, so $v_1 \\approx 0$.";
+    let in_words = "The water loses nothing on its way.";
+    let mut wrong = Vec::new();
+    for (count, explained, title) in [1, 3, 5]
+        .into_iter()
+        .flat_map(|count| [(count, with_formula), (count, in_words)])
+        .flat_map(|(count, explained)| {
+            [
+                (count, explained, "Assumptions"),
+                (count, explained, "Given"),
+            ]
+        })
+    {
+        let items: Vec<String> = (1..=count)
+            .zip(NAMES)
+            .map(|(at, name)| format!("{at}. **{name}.**"))
+            .collect();
+        let list: Vec<String> = items
+            .iter()
+            .map(|item| format!("{item} {explained}"))
+            .collect();
+        let note = format!(
+            "## Problem statement\n\nWater runs.\n\n- **(a)** Find the speed.\n\
+             - **(b)** Find the time.\n\n## {title}\n\n{}\n\n## (a) The speed\n\n\
+             It is 3.\n\n## (b) The time\n\nIt is 4.\n",
+            list.join("\n")
+        );
+        for question in find(&note) {
+            let part = question.part.as_deref().unwrap_or_default();
+            let lists = crate::questions::given_lists(&note, &question.shown);
+            let answered = [&question.shown[..], &question.answer[..], &lists[..]].concat();
+            for (when, shown, listed) in [
+                ("asked", &question.shown, &items),
+                ("answered", &answered, &list),
+            ] {
+                let mut page = note.clone();
+                for hidden in crate::questions::all_but(&note, shown).into_iter().rev() {
+                    page.replace_range(hidden, "");
+                }
+                let heading = (when == "answered").then(|| format!("## ({part}) "));
+                let lost: Vec<&str> = listed
+                    .iter()
+                    .chain(&heading)
+                    .filter(|start| !page.lines().any(|line| line.starts_with(start.as_str())))
+                    .map(String::as_str)
+                    .collect();
+                if when == "asked" && page.contains(with_formula) {
+                    wrong.push(format!("{title} {count} {part}: the explanation shows"));
+                }
+                if !lost.is_empty() {
+                    wrong.push(format!(
+                        "{title} {count} {explained:.9} {part} {when}: {lost:?}"
+                    ));
+                }
+            }
+        }
+    }
+    // What stands under the question, a name in it, and whether that shows while it is asked.
+    let boxed = "\n\n> [!info] Assumptions\n> 1. **Open to the air.** Both ends.\n\
+                 > 2. **No friction.** Nothing is lost.\n";
+    let listed = "Find the speed.\n\n### Assumptions\n\n1. **Open to the air.** Both ends.\n\n";
+    let solved = "1. **Speed is 4 m/s.** By the balance.\n";
+    for (under, name, shows) in [
+        (
+            format!("Find the speed.\n\nBy the balance it is 3 m/s.{boxed}"),
+            "No friction",
+            true,
+        ),
+        (
+            format!("Find the speed with these assumptions.{boxed}"),
+            "No friction",
+            true,
+        ),
+        (
+            format!("State the assumptions.{boxed}"),
+            "No friction",
+            false,
+        ),
+        (
+            format!("{listed}### Solution\n\n{solved}"),
+            "Speed is",
+            false,
+        ),
+        (
+            format!("{listed}We put in the balance.\n\n{solved}"),
+            "Speed is",
+            false,
+        ),
+        (
+            format!("{listed}$$\nh = 1\n$$\n\n2. **No friction.** Nothing is lost.\n"),
+            "No friction",
+            true,
+        ),
+    ] {
+        let note = format!("## Question 1\n\n{under}");
+        if asked(&note)[0].shown.contains(name) != shows {
+            wrong.push(format!("{under:?}: {name} shows is not {shows}"));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[test]
 fn a_drawing_that_was_asked_for_is_covered() {
     for (question, is_given) in [
         ("Sketch the bending moment diagram.", false),

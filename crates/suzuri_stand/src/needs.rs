@@ -155,6 +155,15 @@ pub(crate) fn needs_for(
                 }
             };
             add(here.works_on, &mut taken);
+            let range = &exercise.steps[step].range;
+            let lines = study.leans.iter();
+            let lines =
+                lines.filter(|lean| range.contains(&lean.line.range(&study.formulas).start));
+            let leaned = lines
+                .filter_map(|lean| facts.assumption(&lean.from.range(&study.formulas)))
+                .cloned()
+                .collect();
+            add(leaned, &mut taken);
             let given = given(
                 note,
                 &exercise.steps[step],
@@ -189,7 +198,11 @@ pub(crate) fn needs_for(
             let mut keys = HashSet::new();
             let mut contents = Vec::new();
             needs.retain(|need| {
-                let is_new = keys.insert(need.key.clone()) && !contents.contains(&need.content);
+                // Two assumptions can be told in the same words, each under its own name.
+                let is_assumed = |at| facts.assumption(&(at..at + 1)).is_some();
+                let is_named = matches!(need.key, NeedKey::Taken(at) if is_assumed(at));
+                let is_new = keys.insert(need.key.clone())
+                    && (is_named || !contents.contains(&need.content));
                 contents.push(need.content.clone());
                 is_new
             });

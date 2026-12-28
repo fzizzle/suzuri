@@ -124,9 +124,12 @@ pub(crate) struct Facts<'a> {
     /// What each of the steps says the value of.
     finds: Vec<Vec<Left>>,
     parts: Parts,
+    /// What opens with its name in bold where it is said what is assumed or given.
+    assumed: Vec<Needed>,
 }
 
 /// One thing that a step needs, and where it stands.
+#[derive(Clone)]
 pub(crate) struct Needed {
     pub need: Need,
     pub range: Range<usize>,
@@ -165,6 +168,7 @@ impl<'a> Facts<'a> {
             steps,
             finds: steps.iter().map(|step| finds(&step.worked)).collect(),
             parts: Parts::new(note),
+            assumed: Vec::new(),
         };
         let mut boxes: HashMap<usize, (String, String)> = HashMap::new();
         for block in blocks {
@@ -183,6 +187,30 @@ impl<'a> Facts<'a> {
                 || around().any(|(kind, _)| NOT_GIVEN.contains(&kind.as_str()))
             {
                 continue;
+            }
+            let path = facts.parts.path(range.start);
+            let titles = path.iter().map(|part| &facts.parts[*part].title);
+            let is_assumed = titles
+                .chain(around().map(|(_, title)| title))
+                .map(|title| title.to_lowercase())
+                .any(|title| {
+                    ["assum", "hypoth", "given"]
+                        .iter()
+                        .any(|word| title.contains(word))
+                });
+            let named = block
+                .text()
+                .and_then(|text| text.strip_prefix("**")?.split_once("**"));
+            if let Some((name, words)) = named.filter(|_| is_assumed) {
+                let name = name.trim_end_matches(['.', ':']).to_string();
+                let need = Need {
+                    key: NeedKey::Taken(range.start),
+                    content: NeedContent::Lines(vec![words.trim().to_string()]),
+                    caption: name.clone(),
+                    with_result: false,
+                };
+                let range = range.clone();
+                facts.assumed.push(Needed { need, range, name });
             }
             let title = around().next_back().map(|(_, title)| title.clone());
             let is_stated = facts.is_stated(range.start, exercises);
@@ -625,10 +653,15 @@ impl<'a> Facts<'a> {
         let (given, found): (Vec<_>, Vec<_>) = chosen
             .into_iter()
             .partition(|fact| self.is_given_line(&self.facts[*fact]));
-        let given = given.into_iter().map(|fact| Given {
+        // An assumption goes by its own name, never by that of a sign in it.
+        let by_name = |fact: &usize| self.assumption(&self.facts[*fact].range).cloned();
+        let assumed = given.iter().filter_map(by_name).collect::<Vec<_>>();
+        let given = given.into_iter().filter(|fact| by_name(fact).is_none());
+        let given = given.map(|fact| Given {
             left: self.facts[fact].left.clone(),
             line: self.facts[fact].line(),
         });
+        let given = given.collect::<Vec<_>>();
         // What was found last is what the step is most about, if there is no room for all.
         let found = found.into_iter().rev().collect::<Vec<_>>();
         let mut found = self.shown(&found, step, &exercise);
@@ -641,18 +674,27 @@ impl<'a> Facts<'a> {
         };
         if works_on.is_empty()
             && found.is_empty()
-            && given.len() == 0
+            && assumed.is_empty()
+            && given.is_empty()
             && !own.iter().any(has_letters)
             && words_of(this).any(says_to_work_on)
         {
             works_on.extend(self.last_of_step_before(step, exercise.start));
         }
+        let mut works_on = self.shown(&works_on, step, &exercise);
+        works_on.extend(assumed);
         NeededHere {
-            works_on: self.shown(&works_on, step, &exercise),
+            works_on,
             found,
-            given: given.collect(),
+            given,
             signs,
         }
+    }
+
+    /// The named item of what is assumed that stands at `place`.
+    pub fn assumption(&self, place: &Range<usize>) -> Option<&Needed> {
+        let meets = |range: &Range<usize>| range.start < place.end && place.start < range.end;
+        self.assumed.iter().find(|item| meets(&item.range))
     }
 
     fn is_given_line(&self, fact: &Fact) -> bool {
