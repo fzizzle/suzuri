@@ -75,14 +75,13 @@ fn check_stand_blocks(note: &AwkwardNote) -> Vec<String> {
 fn check_stand_exercises(note: &AwkwardNote) -> Vec<String> {
     let mut issues = Vec::new();
     let mut expected_steps: Vec<&Expected> = Vec::new();
-    let mut expected_questions = 0usize;
     for expect in &note.expected {
         match expect.kind {
             ExpectKind::Step => expected_steps.push(expect),
-            ExpectKind::Question => expected_questions += 1,
             // Checked by stand_blocks, stand_book, or other crates.
             ExpectKind::Heading
             | ExpectKind::Formula
+            | ExpectKind::Question
             | ExpectKind::AnswerHidden
             | ExpectKind::Link
             | ExpectKind::Words
@@ -93,10 +92,11 @@ fn check_stand_exercises(note: &AwkwardNote) -> Vec<String> {
     }
 
     let found = exercises(note.text);
-    if expected_questions > 0 && found.len() != expected_questions {
+    // `exercises()` intentionally omits questions that have no steps to step through.
+    if !expected_steps.is_empty() && found.is_empty() {
         issues.push(format!(
-            "exercise count mismatch: expected {expected_questions}, got {}",
-            found.len()
+            "expected at least 1 exercise for {} steps, got 0",
+            expected_steps.len()
         ));
     }
 

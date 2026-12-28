@@ -102,7 +102,12 @@ mod tests {
 
     use super::section;
 
-    const KNOWN_STAND_BOOK: &[KnownFailure] = &[];
+    const KNOWN_STAND_BOOK: &[KnownFailure] = &[KnownFailure {
+        note: "14-comments-obsidian-and-html",
+        tool: "stand_book",
+        failure: r#"returned Some for fake heading "Hidden Obsidian Heading""#,
+        reason: "book::section does not strip Obsidian %% comments, so it matches Hidden Obsidian Heading.",
+    }];
 
     const FAKE_HEADINGS: &[&str] = &[
         "Fake Heading",

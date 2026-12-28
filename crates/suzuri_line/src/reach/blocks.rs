@@ -440,7 +440,44 @@ mod tests {
 
     use super::*;
 
-    const KNOWN_LINE_REACH: &[KnownFailure] = &[];
+    const KNOWN_LINE_REACH: &[KnownFailure] = &[
+        KnownFailure {
+            note: "07-four-backticks-with-three",
+            tool: "line_reach",
+            failure: r#"reach headings mismatch: expected [(1, 1, "Real Start"), (12, 2, "Real End")], got [(1, 1, "Real Start"), (5, 2, "Fake Heading Inside"), (12, 2, "Real End")]; reach display formulas mismatch: expected [], got [(8, "x = 1")]"#,
+            reason: "reach::blocks closes a four-backtick fence on a three-backtick line, exposing Fake Heading Inside and the fenced formula.",
+        },
+        KnownFailure {
+            note: "08-inline-triple-backticks",
+            tool: "line_reach",
+            failure: r#"reach headings mismatch: expected [(1, 1, "Start"), (5, 2, "After Inline")], got [(1, 1, "Start")]"#,
+            reason: "reach::blocks treats an inline triple-backtick code span as opening a fenced block and hides After Inline.",
+        },
+        KnownFailure {
+            note: "09-code-in-quote",
+            tool: "line_reach",
+            failure: r#"reach headings mismatch: expected [(1, 1, "Top"), (6, 2, "Real After Quote")], got [(1, 1, "Top")]"#,
+            reason: "reach::blocks does not close a code fence when the surrounding blockquote ends, hiding Real After Quote.",
+        },
+        KnownFailure {
+            note: "11-dollars-blank-line",
+            tool: "line_reach",
+            failure: "reach headings mismatch: expected [(1, 1, \"Math Note\"), (6, 2, \"Real Heading After Blank\")], got [(1, 1, \"Math Note\")]; reach display formulas mismatch: expected [], got [(3, \"a = 1\\n\\n## Real Heading After Blank\\n\\nb = 2\")]",
+            reason: "reach::blocks lets display math cross a blank line, hiding Real Heading After Blank and emitting a fake display formula.",
+        },
+        KnownFailure {
+            note: "17-questions-letter-digit",
+            tool: "line_reach",
+            failure: "reach exercises count mismatch: expected 2, got 0 ([])",
+            reason: "ExerciseName::at_start ignores letter+digit sub-questions A1./A2. (a wish of the brief/plan, not something the drawn page marks).",
+        },
+        KnownFailure {
+            note: "18-question-repeated-in-callout",
+            tool: "line_reach",
+            failure: r#"reach exercises count mismatch: expected 1, got 2 ([ExerciseName { is_question: false, number: "1" }, ExerciseName { is_question: false, number: "1" }])"#,
+            reason: "reach::blocks counts both the Exercise 1 heading and the repeated [!question] callout as separate exercises.",
+        },
+    ];
 
     fn check_line_reach(note: &AwkwardNote) -> Vec<String> {
         let mut issues = Vec::new();

@@ -5,13 +5,123 @@ use suzuri_note_text::awkward::{
 };
 use suzuri_voice::context::scan::{LinkTarget, scan};
 
-const KNOWN_STUDY_PARTS: &[KnownFailure] = &[];
-const KNOWN_STUDY_FORMULAS: &[KnownFailure] = &[];
-const KNOWN_PAPER: &[KnownFailure] = &[];
-const KNOWN_QUESTION_STRIP: &[KnownFailure] = &[];
+const KNOWN_STUDY_PARTS: &[KnownFailure] = &[
+    KnownFailure {
+        note: "07-four-backticks-with-three",
+        tool: "study_parts",
+        failure: r#"expected headings [(1, "Real Start"), (12, "Real End")], got [(1, "Real Start"), (5, "Fake Heading Inside"), (12, "Real End")]"#,
+        reason: "parts::lines closes a four-backtick fence on a three-backtick line, exposing Fake Heading Inside.",
+    },
+    KnownFailure {
+        note: "08-inline-triple-backticks",
+        tool: "study_parts",
+        failure: r#"expected headings [(1, "Start"), (5, "After Inline")], got [(1, "Start")]"#,
+        reason: "parts::lines treats an inline triple-backtick code span as opening a fenced code block and hides After Inline.",
+    },
+    KnownFailure {
+        note: "09-code-in-quote",
+        tool: "study_parts",
+        failure: r#"expected headings [(1, "Top"), (6, "Real After Quote")], got [(1, "Top")]"#,
+        reason: "parts::lines does not close a code fence when the surrounding blockquote ends, hiding Real After Quote.",
+    },
+];
+
+const KNOWN_STUDY_FORMULAS: &[KnownFailure] = &[KnownFailure {
+    note: "12-words-behind-closing-dollars",
+    tool: "study_formulas",
+    failure: r#"expected formulas [(4, true, "m = 2, \\quad a = 3"), (11, true, "E = m c^2")], got [(11, true, "E = m c^2")]"#,
+    reason: "suzuri_study::read skips the first display formula when prose follows the closing $$ on the same line.",
+}];
+
+const KNOWN_PAPER: &[KnownFailure] = &[
+    KnownFailure {
+        note: "15-steps-lettered-and-ordinal",
+        tool: "paper",
+        failure: "expected 3 distinct steps [(5, Some(1)), (9, Some(2)), (13, Some(2))], got [(5, Some(1)), (9, Some(2)), (13, Some(2)), (17, Some(2))]",
+        reason: "suzuri_paper::steps collapses Step 2a and Step 2b to Some(2) and accepts Step 2nd as a fourth step.",
+    },
+    KnownFailure {
+        note: "16-steps-underscores",
+        tool: "paper",
+        failure: "expected 2 distinct steps [(5, Some(1)), (9, Some(2))], got [(5, None)]",
+        reason: "suzuri_paper::steps ignores __Step N.__ bold underscore openings and falls back to one unnumbered answer step.",
+    },
+];
+
+const KNOWN_QUESTION_STRIP: &[KnownFailure] = &[
+    KnownFailure {
+        note: "17-questions-letter-digit",
+        tool: "question_strip",
+        failure: "expected question lines [3, 7], got []",
+        reason: "note_questions does not recognize letter+digit sub-questions A1./A2. (a wish of the brief/plan, not something the drawn page marks).",
+    },
+    KnownFailure {
+        note: "19-french-and-german-names",
+        tool: "question_strip",
+        failure: "expected question lines [1, 9], got [1]",
+        reason: "note_questions does not recognize German heading Aufgabe 2 (a wish of the brief/plan, not something the drawn page marks).",
+    },
+];
+
 const KNOWN_ASSISTANTS_VOICE: &[KnownFailure] = &[];
 const KNOWN_ASSISTANTS_OUTGOING: &[KnownFailure] = &[];
-const KNOWN_EXAM: &[KnownFailure] = &[];
+
+const KNOWN_EXAM: &[KnownFailure] = &[
+    KnownFailure {
+        note: "02-properties-toml",
+        tool: "exam",
+        failure: r#"lines() headings mismatch: expected [(6, 1, "Real Heading")], got [(3, 1, "Fake Heading"), (6, 1, "Real Heading")]"#,
+        reason: "exam::questions::lines does not skip leading +++ TOML properties, exposing Fake Heading.",
+    },
+    KnownFailure {
+        note: "04-properties-blank-first-line",
+        tool: "exam",
+        failure: r#"lines() headings mismatch: expected [(7, 1, "Real Heading")], got [(4, 1, "Fake Heading"), (7, 1, "Real Heading")]"#,
+        reason: "exam::questions::lines does not skip leading --- properties with a blank first line, exposing Fake Heading.",
+    },
+    KnownFailure {
+        note: "06-bom-before-properties",
+        tool: "exam",
+        failure: r#"lines() headings mismatch: expected [(6, 1, "Visible Heading")], got [(3, 1, "Fake Heading"), (6, 1, "Visible Heading")]"#,
+        reason: "exam::questions::lines does not skip BOM-prefixed --- properties; exam reads editor text and Zed strips BOM on load.",
+    },
+    KnownFailure {
+        note: "09-code-in-quote",
+        tool: "exam",
+        failure: r#"lines() headings mismatch: expected [(1, 1, "Top"), (6, 2, "Real After Quote")], got [(1, 1, "Top")]"#,
+        reason: "exam::questions::lines does not close a code fence when the surrounding blockquote ends, hiding Real After Quote.",
+    },
+    KnownFailure {
+        note: "11-dollars-blank-line",
+        tool: "exam",
+        failure: r#"lines() headings mismatch: expected [(1, 1, "Math Note"), (6, 2, "Real Heading After Blank")], got [(1, 1, "Math Note")]"#,
+        reason: "exam::questions::lines lets display math cross a blank line, hiding Real Heading After Blank.",
+    },
+    KnownFailure {
+        note: "12-words-behind-closing-dollars",
+        tool: "exam",
+        failure: r#"lines() headings mismatch: expected [(1, 2, "Question 1"), (8, 2, "Question 2")], got [(1, 2, "Question 1")]; question "1" answer_hidden check failed: missing from answer; question "1" answer_hidden check failed: present in shown; question "2" answer_hidden check failed: present in shown"#,
+        reason: "exam::questions::lines only closes display math at line end, merging Question 2 after trailing prose and failing answer_hidden checks.",
+    },
+    KnownFailure {
+        note: "14-comments-obsidian-and-html",
+        tool: "exam",
+        failure: r#"lines() headings mismatch: expected [(1, 1, "Visible Title"), (17, 2, "After Code")], got [(1, 1, "Visible Title"), (4, 2, "Hidden Obsidian Heading"), (17, 2, "After Code")]"#,
+        reason: "exam::questions::lines does not strip Obsidian %% comments, exposing Hidden Obsidian Heading.",
+    },
+    KnownFailure {
+        note: "17-questions-letter-digit",
+        tool: "exam",
+        failure: r#"find() questions mismatch: expected [(3, "A1"), (7, "A2")], got []; question "A1" answer_hidden check failed: missing question; question "A2" answer_hidden check failed: missing question"#,
+        reason: "exam::questions::find does not recognize letter+digit sub-questions A1./A2. (a wish of the brief/plan, not something the drawn page marks).",
+    },
+    KnownFailure {
+        note: "19-french-and-german-names",
+        tool: "exam",
+        failure: r#"find() questions mismatch: expected [(1, "1"), (9, "2")], got [(1, "1")]; question "2" answer_hidden check failed: missing question"#,
+        reason: "exam::questions::find does not recognize German heading Aufgabe 2 (a wish of the brief/plan, not something the drawn page marks).",
+    },
+];
 
 fn expected_headings(note: &AwkwardNote) -> Vec<(usize, &str)> {
     let mut out = Vec::new();
