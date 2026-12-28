@@ -1423,6 +1423,22 @@ fn one_note_left(table: &mut Table) {
             asked(&mut app, "note.md")
         });
     }
+    table.row("two windows of one folder opened at once, Quit", |cx| {
+        let mut app = folder(AutosaveSetting::Off, cx);
+        app.start(Start::Folder);
+        app.open("note.md");
+        app.open_in_new_window("");
+        app.open("other.md");
+        has_windows(&app, 2)?;
+        app.window(0);
+        type_mine(&mut app)?;
+        app.window(1);
+        type_on(&mut app, LATER, &format!("{LATER}{OTHER}"))?;
+        app.quit();
+        asked(&mut app, "other.md")?;
+        app.answer("Cancel");
+        words_are_on_a_page(&mut app)
+    });
     table.row("typed, two notes alone in one window, Quit", |cx| {
         let mut app = type_in_only_window(folder(AutosaveSetting::Off, cx))?;
         app.open_here("other.md");
