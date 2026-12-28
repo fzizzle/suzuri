@@ -928,40 +928,130 @@ async fn test_covered_rows_stay_covered_when_the_note_is_written_again(cx: &mut 
     }
 }
 
+fn follow(vault: &mut Vault, target: &str) {
+    let note = active(vault).downgrade();
+    vault
+        .cx
+        .update(|window, cx| open_wikilink(&note, target, window, cx));
+    settle(vault);
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Jump {
+    /// As search, the outline and a definition make one.
+    Selection,
+    ToTheVeryEnd,
+    LinkToAHeading,
+    Back,
+    AfterARewrite,
+    LinkIntoAClosedNote,
+    ToARowStillToCome,
+}
+
 #[gpui::test]
-async fn test_a_jump_lifts_the_sheet_after_a_rewrite(cx: &mut TestAppContext) {
-    let note = note_with_secrets();
-    let mut vault = open(cx, &[("Note.md", &note)]).await;
-    for change in ["emptied", "longer", "there and back"] {
-        put_cursor_at(&mut vault, "para028");
-        lay_after(&mut vault, "para030");
-        match change {
-            "there and back" => {
-                let buffer = active(&mut vault).read_with(vault.cx, |note, cx| {
-                    note.buffer().read(cx).as_singleton().expect("one file")
-                });
-                buffer.update(vault.cx, |buffer, cx| {
-                    let end = buffer.len();
-                    buffer.edit([(end..end, "secret")], None, cx);
-                    buffer.edit([(end..end + 6, "")], None, cx);
-                    buffer.did_reload(buffer.version(), buffer.line_ending(), None, cx);
-                });
-                frames(&mut vault);
+async fn a_jump_under_the_sheet_stops_at_its_edge(cx: &mut TestAppContext) {
+    let long = format!("{}\n## Goal\n\nThe secret goal.\n", note_with_secrets());
+    let rows = format!("Words.\n\nBefore\n\n$$\n{ROWS}\n$$\n\nThe secret end.\n");
+    let files = [
+        ("Note.md", long.as_str()),
+        ("Other.md", "Words.\n"),
+        ("Rows.md", rows.as_str()),
+    ];
+    let jumps = [
+        Jump::Selection,
+        Jump::ToTheVeryEnd,
+        Jump::LinkToAHeading,
+        Jump::Back,
+        Jump::AfterARewrite,
+        Jump::LinkIntoAClosedNote,
+        Jump::ToARowStillToCome,
+    ];
+    // One window for all, as each one that is opened sets up live preview once more.
+    let mut vault = open(cx, &files).await;
+    let mut failed = Vec::new();
+    for reading in [false, true] {
+        for jump in jumps {
+            // What is read, where the sheet is laid, and what is jumped to.
+            let (read, below, target) = match jump {
+                Jump::ToARowStillToCome => ("Words", "a &= b", "secret_2"),
+                _ => ("para028", "para030", "secret040"),
+            };
+            let file = match jump {
+                Jump::ToARowStillToCome => "Rows.md",
+                _ => "Note.md",
+            };
+            open_file(&mut vault, file).await;
+            if active(&mut vault).read_with(vault.cx, |note, _| crate::reading::is_reading(note))
+                != reading
+            {
+                switch(&mut vault);
             }
-            _ => {
-                written(&mut vault, "", assert_no_secret).await;
-                let more = if change == "longer" {
-                    "one more\n\n"
-                } else {
-                    ""
-                };
-                written(&mut vault, &format!("{more}{note}"), assert_no_secret).await;
+            // Where "back" goes.
+            put_cursor_at(&mut vault, target);
+            put_cursor_at(&mut vault, read);
+            lay_after(&mut vault, below);
+            let covered = first_covered(&mut vault);
+            match jump {
+                Jump::Selection | Jump::ToARowStillToCome => put_cursor_at(&mut vault, target),
+                Jump::ToTheVeryEnd => {
+                    active(&mut vault).update_in(vault.cx, |note, window, cx| {
+                        let end = note.buffer().read(cx).snapshot(cx).len();
+                        note.change_selections(Default::default(), window, cx, |selections| {
+                            selections.select_ranges([end..end])
+                        });
+                    });
+                }
+                Jump::LinkToAHeading => follow(&mut vault, "Note#Goal"),
+                Jump::Back => {
+                    vault
+                        .workspace
+                        .update_in(vault.cx, |workspace, window, cx| {
+                            let pane = workspace.active_pane().downgrade();
+                            workspace.go_back(pane, window, cx).detach_and_log_err(cx);
+                        });
+                }
+                Jump::AfterARewrite => {
+                    written(&mut vault, "", assert_no_secret).await;
+                    written(&mut vault, &long, assert_no_secret).await;
+                    put_cursor_at(&mut vault, target);
+                }
+                Jump::LinkIntoAClosedNote => {
+                    close(&mut vault).await;
+                    open_file(&mut vault, "Other.md").await;
+                    follow(&mut vault, "Note#Goal");
+                }
             }
+            settle(&mut vault);
+            let window = vault.cx.update(|window, _| window.viewport_size());
+            let said = vault.cx.debug_bounds("sheet-stopped");
+            let is_said =
+                said.is_some_and(|words| words.top() >= px(0.) && words.bottom() <= window.height);
+            let now = first_covered(&mut vault);
+            let page = active(&mut vault).update(vault.cx, |note, cx| note.display_text(cx));
+            let row = cursor_row(&mut vault);
+            let edge = active(&mut vault).update(vault.cx, |note, cx| {
+                crate::sheet::covered_from(note, cx).map(|point| point.row)
+            });
+            if now != covered
+                || page.contains("secret")
+                || edge.is_none_or(|edge| row >= edge)
+                // The end of the note is where End and a click go too, so nothing is said.
+                || is_said == matches!(jump, Jump::ToTheVeryEnd)
+            {
+                failed.push((reading, jump, now, row, edge, is_said));
+            }
+            // The words are about that jump, and not about a place in sight.
+            put_cursor_at(&mut vault, read);
+            if vault.cx.debug_bounds("sheet-stopped").is_some() {
+                failed.push((reading, jump, first_covered(&mut vault), row, edge, true));
+            }
+            active(&mut vault).update_in(vault.cx, |note, window, cx| {
+                crate::sheet::lift_sheet(note, window, cx);
+            });
+            close(&mut vault).await;
         }
-        assert!(first_covered(&mut vault).is_some(), "{change}");
-        put_cursor_at(&mut vault, "secret040");
-        assert_eq!(first_covered(&mut vault), None, "{change}");
     }
+    assert!(failed.is_empty(), "{failed:#?}");
 }
 
 #[gpui::test]

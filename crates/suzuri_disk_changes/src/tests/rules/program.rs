@@ -12,7 +12,7 @@
 //! the rules keep to the stricter way. Not as in the program: a window does not get its old size
 //! back, which window was in front is noted on quitting only and not every half second, no folder
 //! is taken for a git repository, of the fork's other crates only the live preview is there, and
-//! there are no panels: what the project panel deletes is asked of the project as it asks.
+//! there are no panels: renaming and deleting go through the project as in its panel.
 
 use super::super::*;
 use db::{kvp::KeyValueStore, sqlez::thread_safe_connection::ThreadSafeConnection};
@@ -271,6 +271,28 @@ impl App {
         self.front()
             .update(|window, cx| window.dispatch_action(action, cx));
         self.settle();
+    }
+
+    pub(super) fn rename_here(&mut self, from: &str, to: &str) -> Result<()> {
+        let renamed = self.front().update(|window, cx| {
+            let project = workspace_of(window, cx).read(cx).project().clone();
+            project.update(cx, |project, cx| {
+                let old = project
+                    .find_project_path(Path::new(NOTES).join(from), cx)
+                    .unwrap();
+                let entry = project.entry_for_path(&old, cx).unwrap().id;
+                project.rename_entry(entry, (old.worktree_id, rel_path(to)).into(), cx)
+            })
+        });
+        self.settle();
+        renamed
+            .now_or_never()
+            .expect("the project answers")
+            .map(|_| ())
+    }
+
+    pub(super) fn send_one_change(&self) {
+        self.fs.flush_events(1);
     }
 
     /// Deletes a file as the project panel does, past its question.
@@ -1103,15 +1125,22 @@ impl App {
         })
     }
 
+    pub(super) fn file_number(&self, name: &str) -> u64 {
+        self.metadata(name).inode
+    }
+
+    fn metadata(&self, name: &str) -> fs::Metadata {
+        let path = Path::new(NOTES).join(name);
+        self.disk
+            .foreground_executor
+            .block_test(self.fs.metadata(&path))
+            .expect("can be asked")
+            .expect("the file is there")
+    }
+
     /// What another program writes next has the very time that this file has now.
     pub(super) fn same_time_as(&self, name: &str) {
-        let path = Path::new(NOTES).join(name);
-        let metadata = self
-            .disk
-            .foreground_executor
-            .block_test(self.fs.metadata(&path));
-        let metadata = metadata.expect("can be asked").expect("the file is there");
-        let time = metadata.mtime.timestamp_for_user();
+        let time = self.metadata(name).mtime.timestamp_for_user();
         self.fs.set_next_mtime(time - Duration::from_nanos(100));
     }
 

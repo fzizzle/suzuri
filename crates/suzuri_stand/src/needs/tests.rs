@@ -851,3 +851,57 @@ fn the_stand_does_not_restore_a_rejected_name_and_value() {
     let found = needs(note, &file.to_string(), &exercise, &Default::default());
     assert!(!found[0].iter().any(|need|need.caption.contains("load") || matches!(&need.content,NeedContent::Lines(lines) if lines.iter().any(|line|line.contains("93")))), "{found:?}");
 }
+
+#[test]
+fn every_assumption_a_step_leans_on_stands_there_by_its_name() {
+    const ASSUMED: [(&str, &str); 5] = [
+        ("Open to the air", "p_1 = p_2"),
+        ("Wide barrel", "v_1 = 0"),
+        ("No friction", "w = 0"),
+        ("Steady jet", "a = 0"),
+        ("No leaks", "q = 0"),
+    ];
+    let names = [
+        "p_1  pressure on the surface",
+        "p_2  pressure on the jet",
+        "v_1  speed of the surface",
+        "v  speed of the jet",
+    ];
+    let mut wrong = Vec::new();
+    for (count, has_formula) in [1, 3, 5]
+        .into_iter()
+        .flat_map(|count| [(count, true), (count, false)])
+    {
+        let assumed = &ASSUMED[..count];
+        let list: Vec<String> = (1..)
+            .zip(assumed)
+            .map(|(at, (name, formula))| match has_formula {
+                true => format!("{at}. **{name}.** Here ${formula}$ holds."),
+                false => format!("{at}. **{name}.** The water loses nothing."),
+            })
+            .collect();
+        let note = format!(
+            "## Problem statement\n\nWater runs.\n\n- **(a)** Find the speed.\n\n\
+             ## Assumptions\n\n{}\n\n## (a) The speed\n\n### Step 1: Follow the water\n\n\
+             Follow the water to the hole.\n\n$$\np_1 + v_1 + w + a + q = p_2 + v\n$$\n",
+            list.join("\n"),
+        );
+        let uses: Vec<_> = assumed
+            .iter()
+            .map(|(name, _)| json!({ "from": format!("**{name}.**"), "at": [{ "at": "Follow the water to" }] }))
+            .collect();
+        let exercise = exercises(&note).remove(0);
+        let file = json!({ "study": 1, "list": names, "uses": uses }).to_string();
+        let captions: Vec<String> = needs(&note, &file, &exercise, &Default::default())[0]
+            .iter()
+            .map(|need| need.caption.clone())
+            .collect();
+        let is_told = |name: &str| captions.iter().any(|caption| caption.contains(name));
+        // Nor is an assumed equation called after a sign in it.
+        let is_sign_named = is_told("pressure on") || is_told("speed of");
+        if is_sign_named || !assumed.iter().all(|(name, _)| is_told(name)) {
+            wrong.push(format!("{count} formulas {has_formula}: {captions:?}"));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}

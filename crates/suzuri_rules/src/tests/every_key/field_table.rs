@@ -959,11 +959,7 @@ async fn check_draft(cx: &mut TestAppContext, place: Place) {
         assert_eq!(file(&desk.fs).await, note);
         desk.cx.update(|window, _| window.remove_window());
     }
-    // W8. Ask me later stores an unfinished question only in the open editor.
-    // Once it survives a close, remove these rows from KNOWN.
-    const KNOWN: &[Way] = &[CloseWindow, Quit, CloseTab];
-    let known = if place == Question { KNOWN } else { &[] };
-    assert_eq!(missing, known, "{place:?} lost {missing:?}");
+    assert!(missing.is_empty(), "{place:?} lost {missing:?}");
 }
 
 async fn close_window(desk: &mut Desk, way: Way) {

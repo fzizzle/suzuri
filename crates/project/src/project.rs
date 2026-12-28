@@ -2780,6 +2780,27 @@ impl Project {
         let Some(new_abs_path) = destination else {
             return Task::ready(Err(anyhow!("Cannot find the destination folder.")));
         };
+        let (renamed, wait) = async_channel::bounded(1);
+        let mut open_files = Vec::new();
+        let mut writing = Vec::new();
+        if self.is_local() && worktree_id == new_path.worktree_id {
+            self.buffer_store.update(cx, |store, cx| {
+                store.renaming.retain(|_, wait| !wait.is_closed());
+                for page in store.buffers().collect::<Vec<_>>() {
+                    let buffer = page.read(cx);
+                    if let Some(file) = File::from_dyn(buffer.file())
+                        && file.worktree == worktree
+                        && let Ok(rest) = file.path.strip_prefix(&old_path)
+                    {
+                        if is_dir && !is_root_entry {
+                            open_files.push(new_path.path.join(rest).into());
+                        }
+                        store.renaming.insert(buffer.remote_id(), wait.clone());
+                        writing.extend(page.update(cx, |page, _| page.save_ended()));
+                    }
+                }
+            });
+        }
         let fs = (!is_dir && self.is_local()).then(|| self.fs.clone());
         let lsp_store = self.lsp_store().downgrade();
         cx.spawn(async move |project, cx| {
@@ -2793,11 +2814,16 @@ impl Project {
             )
             .await;
 
+            for save in writing {
+                save.await.ok();
+            }
             let entry = worktree_store
                 .update(cx, |worktree_store, cx| {
-                    worktree_store.rename_entry(entry_id, new_path.clone(), cx)
+                    worktree_store.rename_entry(entry_id, new_path.clone(), open_files, cx)
                 })
                 .await?;
+
+            drop(renamed);
 
             let warning = if let Some(fs) = fs {
                 suzuri_note::move_study_file(fs.as_ref(), &old_abs_path, &new_abs_path).await

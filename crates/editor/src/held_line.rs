@@ -76,9 +76,11 @@ enum Goal {
     Measured(TypeId, Measure),
     /// Text is coming in from elsewhere. Keep the line relative to the page.
     Incoming(ScrollOffset),
-    /// At this height in the window, as the bars above a note can come and go. `None` is the very
-    /// top of the note.
-    Window(Option<Pixels>),
+    /// At this height in the window, but not above the page.
+    Window(Pixels),
+    /// The page as it was, by the height of a line in the window, as the bars above a note can come
+    /// and go. The line can begin above the page. `None` is the very top of the note.
+    Restored(Option<Pixels>),
     /// So many lines under the top of the page, and the row that was at the top then.
     Page(ScrollOffset, ScrollOffset),
     /// The row of the text so many lines under the top.
@@ -167,7 +169,7 @@ impl Editor {
 
     /// Keeps the text at `y` in the window, clear of the bars above the editor.
     pub fn scroll_text_to_window_y(&mut self, text: Anchor, y: Pixels, cx: &mut Context<Self>) {
-        self.hold(text, Goal::Window(Some(y)), cx);
+        self.hold(text, Goal::Window(y), cx);
     }
 
     pub fn show_heading(&mut self, text: Anchor, cx: &mut Context<Self>) {
@@ -195,7 +197,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         let (text, y) = place.map_or((Anchor::Min, None), |(text, y)| (text, Some(y)));
-        self.hold(text, Goal::Window(y), cx);
+        self.hold(text, Goal::Restored(y), cx);
         if show_cursor {
             let cursor = self.selections.newest_anchor().head();
             self.also_show::<Self>(cursor, cx, move |editor, page, cx| {
@@ -458,7 +460,7 @@ impl Editor {
         };
         let y = match hold.goal {
             Goal::Inside { ref rows, .. } if *rows == map.rows_id() => position.y,
-            Goal::Window(None) => 0.,
+            Goal::Restored(None) => 0.,
             Goal::Measured(_, ref measure) => {
                 let to = measure(self, &page_at(position.y), cx)?;
                 map.row_for_visual_y(to.max(0.))
@@ -493,7 +495,7 @@ impl Editor {
                         .start
                 };
                 let below = match *goal {
-                    Goal::Measured(..) | Goal::Window(None) => unreachable!(),
+                    Goal::Measured(..) | Goal::Restored(None) => unreachable!(),
                     Goal::Incoming(lines)
                     | Goal::Page(lines, _)
                     | Goal::Row(lines)
@@ -505,7 +507,8 @@ impl Editor {
                             (Self::heading_y(y, bounds, line_height) - bounds.top()) / line_height,
                         )
                     }
-                    Goal::Window(Some(y)) | Goal::Inside { y, .. } => {
+                    Goal::Window(y) => f64::from((y - bounds.top()) / line_height).max(0.),
+                    Goal::Restored(Some(y)) | Goal::Inside { y, .. } => {
                         f64::from((y - bounds.top()) / line_height)
                     }
                 };
@@ -680,5 +683,21 @@ mod tests {
         cx.update_editor(|editor, _, cx| insert_above("line 119", "new\n", editor, cx));
         frame(&mut cx);
         assert_eq!(y_of("line 120", &mut cx), y);
+
+        // Restoring a page may leave the first line partly cut. Asking to
+        // read that line puts it clear of the bars above the editor.
+        let (top, line) = cx.update_editor(|editor, _, _| {
+            (
+                editor.last_bounds().unwrap().top(),
+                editor.selections.newest_anchor().head(),
+            )
+        });
+        let cut = top - gpui::px(5.);
+        cx.update_editor(|editor, _, cx| editor.hold_page_at(Some((line, cut)), false, cx));
+        frame(&mut cx);
+        assert!((y_of("line 120", &mut cx) - cut).abs() <= gpui::px(1.));
+        cx.update_editor(|editor, _, cx| editor.scroll_text_to_window_y(line, cut, cx));
+        frame(&mut cx);
+        assert_eq!(y_of("line 120", &mut cx), top);
     }
 }
