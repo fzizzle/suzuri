@@ -227,8 +227,10 @@ pub(super) fn render_callout_block(
         let toggle_editor = editor.clone();
         let toggle_range = range.clone();
 
-        // The rows of the block can be higher than what is drawn in them.
-        column::with_even_room()
+        // Leave the spare part of a row below the body. An opening far down the
+        // box must not move its title or any of the lines before the opening.
+        v_flex()
+            .h_full()
             .relative()
             .child(drawn_title.kept_by(&editor, block_cx.block_id))
             .pl(gutter_width)
@@ -318,13 +320,8 @@ pub(super) fn render_quote_block(
             body.render(width, block_cx.window, block_cx.app)
         });
 
-        div()
+        v_flex()
             .debug_selector(|| "mdlp-prose-block".into())
-            // The editor rounds block heights up to whole rows. Share that
-            // unused space above and below a quote instead of leaving it below.
-            .flex()
-            .flex_col()
-            .justify_center()
             .h_full()
             .pl(gutter_width)
             .w(max_width)

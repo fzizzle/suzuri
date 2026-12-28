@@ -310,14 +310,14 @@ fn compared(vault: &mut Vault) -> (Entity<Editor>, Anchor) {
 }
 
 /// What opens below a line, as for a question about it, leaves the line where it is.
-fn open_a_gap(vault: &mut Vault, may_move: Pixels) {
+fn open_a_gap(vault: &mut Vault) {
     let (editor, at) = compared(vault);
     for (after, gap) in [("opening a gap", Some((at, 2.5))), ("closing a gap", None)] {
         let before = super::book::place_of(vault, "Compare [").top();
         editor.update(vault.cx, |editor, cx| editor.set_opening(gap, cx));
         at_rest_with(vault, after, 1);
         let moved = super::book::place_of(vault, "Compare [").top() - before;
-        assert!(moved.abs() <= may_move, "{after} moved the line {moved:?}");
+        assert!(moved == px(0.), "{after} moved the line {moved:?}");
     }
 }
 
@@ -361,23 +361,13 @@ async fn check_page(cx: &mut TestAppContext, container: &str) {
                 .any(|block| name(block) == "callout" && block.collapsed == folded)
         }));
     }
-    // A box is a whole number of rows while it is written, and shares what is over above and below.
-    let line_height = vault.editor.update_in(vault.cx, |editor, window, cx| {
-        let text = &editor.style(cx).text;
-        text.line_height_in_pixels(window.rem_size())
-    });
-    let may_move = if container == "note" {
-        px(0.)
-    } else {
-        line_height / 2.
-    };
-    open_a_gap(&mut vault, may_move);
+    open_a_gap(&mut vault);
     let before = super::book::place_of(&mut vault, "Load --> Stress");
     zoom_mermaid(vault.cx, before.center());
     at_rest_with(&mut vault, "zooming", 1);
     let zoomed = super::book::place_of(&mut vault, "Load --> Stress");
     assert!(zoomed.size.height > before.size.height);
-    assert!((zoomed.top() - before.top()).abs() <= may_move);
+    assert_eq!(zoomed.top(), before.top());
 
     vault.editor.update_in(vault.cx, |editor, window, cx| {
         let p = Point::new(5, 2);
@@ -410,7 +400,7 @@ async fn check_page(cx: &mut TestAppContext, container: &str) {
         .editor
         .read_with(vault.cx, crate::reading::book::testing::steps);
     assert!(steps.iter().any(|step| step.form == "beside"), "{steps:?}");
-    open_a_gap(&mut vault, px(0.));
+    open_a_gap(&mut vault);
     vault.cx.simulate_resize(size(px(665.), px(9000.)));
     at_rest(&mut vault, "a new width");
     switch(&mut vault);
