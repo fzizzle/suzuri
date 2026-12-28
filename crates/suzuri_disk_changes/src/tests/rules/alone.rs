@@ -102,16 +102,102 @@ fn renamed(start: Start, saves: usize, by_hand: bool, cx: &TestAppContext) -> Re
     Ok(())
 }
 
+const BOOK_NOTE: &str = "Book/Part/note.md";
+const CLOSED: &str = "Book/Part/closed.md";
+
+fn book(saves: AutosaveSetting, cx: &TestAppContext) -> App {
+    let notes = json!({
+        "Book": {"Part": {"note.md": NOTE, "closed.md": "Closed."}},
+        "Other": {}
+    });
+    let mut app = App::new(notes, saves, cx);
+    app.keep_older(BOOK_NOTE, "Before.");
+    app.keep_older(CLOSED, "Earlier.");
+    app.start(Start::Folder);
+    app.open(BOOK_NOTE);
+    app.wait(SETTLED);
+    app
+}
+
 #[gpui::test]
 fn a_new_name_elsewhere_is_followed(cx: &mut TestAppContext) {
-    check([false, true].into_iter().flat_map(|by_hand| {
-        let cx = &*cx;
-        WINDOWS.map(|(window, start, saves)| {
+    let mut rows = Vec::new();
+    for by_hand in [false, true] {
+        for (window, start, saves) in WINDOWS {
             let how = if by_hand { "by hand" } else { "by itself" };
-            let row = renamed(start, saves, by_hand, cx);
-            (format!("{window} {how}"), row)
-        })
-    }));
+            rows.push((
+                format!("{window} {how}"),
+                renamed(start, saves, by_hand, cx),
+            ));
+        }
+    }
+    for (from, to) in [
+        ("Book", "Tome"),
+        (BOOK_NOTE, "new.md"),
+        (CLOSED, "other.md"),
+    ] {
+        for typed in [true, false] {
+            let row = || -> Result<()> {
+                let mut app = book(after_a_delay(), cx);
+                if typed {
+                    app.type_text(MINE);
+                }
+                app.hold_news(true);
+                app.other_program(Change::Rename(from, to));
+                app.send_one_change();
+                app.wait(Duration::from_millis(180));
+                app.hold_news(false);
+                app.wait(SEEN);
+                if !typed {
+                    app.type_text(MINE);
+                    app.wait(SETTLED);
+                }
+                let new = BOOK_NOTE.replacen(from, to, 1);
+                ensure!(app.file(&new) == format!("{MINE}{NOTE}"), "autosave failed");
+                for (old, words) in [(BOOK_NOTE, "Before."), (CLOSED, "Earlier.")] {
+                    let name = old.replacen(from, to, 1);
+                    let versions = app.put_aside(&name);
+                    ensure!(
+                        versions
+                            .iter()
+                            .any(|(left, _, text)| !left && text == words),
+                        "{name} has {versions:?}"
+                    );
+                    if name != old {
+                        ensure!(app.kept(old).is_empty(), "versions left at {old}");
+                    }
+                }
+                let text = type_and_save(&mut app, LATER, true)?;
+                ensure!(app.file(&new) == text, "save by hand failed");
+                Ok(())
+            };
+            rows.push((
+                format!("{from} to {to} in two reports, typed before: {typed}"),
+                row(),
+            ));
+        }
+    }
+    let reused = || -> Result<()> {
+        let mut app = book(after_a_delay(), cx);
+        let number = app.file_number(CLOSED);
+        app.hold_news(true);
+        app.other_program(Change::Rename(CLOSED, "other.md"));
+        app.send_one_change();
+        app.wait(SETTLED);
+        // Model a recycled file number: the second report has new text and a new date.
+        app.other_program(Change::Write("other.md", "Another note."));
+        ensure!(app.file_number("other.md") == number, "file number changed");
+        app.hold_news(false);
+        app.wait(SEEN);
+        ensure!(
+            app.kept("other.md").is_empty(),
+            "another note took the history"
+        );
+        ensure!(app.kept(CLOSED) == ["Earlier."], "history lost");
+        Ok(())
+    };
+    rows.push(("file number used again".into(), reused()));
+    check(rows);
 }
 
 /// The project refreshes the names itself. The disk can report the same move later,
@@ -119,21 +205,7 @@ fn a_new_name_elsewhere_is_followed(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_new_name_here_is_followed(cx: &mut TestAppContext) {
     let mut rows = Vec::new();
-    let old = "Book/Part/note.md";
-    let closed = "Book/Part/closed.md";
-    let start = |saves| {
-        let notes = json!({
-            "Book": {"Part": {"note.md": NOTE, "closed.md": "Closed."}},
-            "Other": {}
-        });
-        let mut app = App::new(notes, saves, cx);
-        app.keep_older(old, "Before.");
-        app.keep_older(closed, "Earlier.");
-        app.start(Start::Folder);
-        app.open(old);
-        app.wait(SETTLED);
-        app
-    };
+    let (old, closed) = (BOOK_NOTE, CLOSED);
     for (from, to, new) in [
         (old, "Book/Part/new.md", "Book/Part/new.md"),
         (old, "Book/Part/Note.md", "Book/Part/Note.md"),
@@ -150,7 +222,7 @@ fn a_new_name_here_is_followed(cx: &mut TestAppContext) {
                 } else {
                     after_a_delay()
                 };
-                let mut app = start(saves);
+                let mut app = book(saves, cx);
                 app.type_text(MINE);
                 // Autosave falls halfway between the two reports of the move.
                 if news == "apart" {
@@ -197,7 +269,7 @@ fn a_new_name_here_is_followed(cx: &mut TestAppContext) {
         }
     }
     let undo = || -> Result<()> {
-        let mut app = start(after_a_delay());
+        let mut app = book(after_a_delay(), cx);
         app.rename_here("Book", "Tome")?;
         app.wait(Duration::from_secs(1));
         app.rename_here("Tome", "Book")?;

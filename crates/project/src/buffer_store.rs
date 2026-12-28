@@ -86,6 +86,9 @@ struct LocalBufferStore {
     _subscription: Subscription,
 }
 
+// SUZURI: The two names of a move can arrive in consecutive reports.
+type RemovedNotes = HashMap<ProjectEntryId, (Arc<RelPath>, std::path::PathBuf, u64)>;
+
 enum OpenBuffer {
     Complete { buffer: WeakEntity<Buffer> },
     Operations(Vec<Operation>),
@@ -591,6 +594,7 @@ impl LocalBufferStore {
     ) {
         // The old folder can already be gone when we hear of a rename through a link.
         let mut previous = worktree.read(cx).snapshot();
+        let mut gone = RemovedNotes::default();
         cx.subscribe(worktree, move |this, worktree, event, cx| {
             let changes = match event {
                 worktree::Event::UpdatedEntries(changes) if worktree.read(cx).is_local() => {
@@ -599,7 +603,9 @@ impl LocalBufferStore {
                 worktree::Event::UpdatedRootAbsPath { .. } => &[],
                 _ => return,
             };
-            Self::local_worktree_entries_changed(this, &worktree, &previous, changes, cx);
+            Self::local_worktree_entries_changed(
+                this, &worktree, &previous, changes, &mut gone, cx,
+            );
             previous = worktree.read(cx).snapshot();
         })
         .detach();
@@ -610,6 +616,7 @@ impl LocalBufferStore {
         worktree_handle: &Entity<Worktree>,
         previous: &worktree::Snapshot,
         changes: &[(Arc<RelPath>, ProjectEntryId, PathChange)],
+        gone: &mut RemovedNotes,
         cx: &mut Context<BufferStore>,
     ) {
         let snapshot = worktree_handle.read(cx).snapshot();
@@ -625,21 +632,43 @@ impl LocalBufferStore {
                 .entry_for_path(path)
                 .is_some_and(|e| e.is_file() && !moved.contains_key(&e.id))
         };
+        let last = std::mem::take(gone);
         let moves = changes.iter().filter_map(|(path, id, how)| {
-            let entry = snapshot.entry_for_id(*id)?;
+            let removed =
+                *how == PathChange::Removed && moved.contains_key(id) && !replacement(path);
+            let before = || suzuri_note::file_before(previous, path, &snapshot);
+            let Some(entry) = snapshot.entry_for_id(*id) else {
+                if removed
+                    && let Some(old) = previous.entry_for_id(*id)
+                    && old.is_file()
+                    && old.canonical_path.is_none()
+                {
+                    gone.insert(*id, (path.clone(), before(), old.inode));
+                }
+                return None;
+            };
             if !entry.is_file() || entry.canonical_path.is_some() {
                 return None;
             }
-            match how {
-                PathChange::Removed if moved.contains_key(id) && !replacement(path) => {}
+            let from = match how {
+                PathChange::Removed if removed => before(),
                 // The folder itself can become a link. Follow the same file only.
                 PathChange::Updated | PathChange::Added | PathChange::AddedOrUpdated
                     if previous.entry_for_path(path).is_some_and(|old| {
                         old.inode == entry.inode && old.canonical_path.is_none()
-                    }) => {}
+                    }) =>
+                {
+                    before()
+                }
+                PathChange::Added | PathChange::AddedOrUpdated | PathChange::Loaded => {
+                    let (old, file, inode) = last.get(id)?;
+                    if *inode != entry.inode || snapshot.entry_for_path(old).is_some() {
+                        return None;
+                    }
+                    file.clone()
+                }
                 _ => return None,
-            }
-            let from = suzuri_note::file_before(previous, path, &snapshot);
+            };
             let to = suzuri_note::file_behind(&snapshot, &entry.path);
             if from == to {
                 return None;
