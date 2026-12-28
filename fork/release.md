@@ -6,6 +6,8 @@ For a note opened through a link, versions kept before this app are no longer in
 
 In Preview d, "Replace in all notes" also changes words that lie under the sheet or are covered by an exam. It says nothing about it, and the sheet is gone afterwards. Lift the sheet or end the exam first.
 
+Below a table that has a row without a word, Enter does not go on with a quote or a box, and the outline shows no headings. Take the empty row away first.
+
 ## Cutting a release
 
 This is how the original Suzuri (harrywang/suzuri) publishes. The apps of this fork are built on
