@@ -326,42 +326,42 @@ impl Saving<'_> {
     ) -> Result<MTime> {
         let (fs, name) = (self.fs, beside.file_name().unwrap_or_default().to_owned());
         let place_now = || Some(folder.as_ref()?.current_path(fs).ok()?.join(&name));
-        let (old, unseen) = loop {
-            let read = self.fs.read_with_mtime(&beside).await;
-            if matches!(&read, Err(error) if error.kind() == io::ErrorKind::NotFound)
-                && let Some(moved) = place_now()
-                && moved != beside
+        let (mut known, mut is_done) = (None, false);
+        // Another program can have it open and write on in it, here where nobody looks for it. So it
+        // is removed only as it was read last, and where it was read.
+        loop {
+            let moved = place_now().filter(|moved| *moved != beside);
+            if let Some(moved) = moved
+                && fs.is_file(&moved).await
             {
                 // The program can end before it is done here.
                 let folder = moved.parent().unwrap_or(&moved);
-                *self.recorded &= self.store.note_folder(self.fs, folder).await.is_ok();
-                beside = moved;
-                continue;
+                *self.recorded &= self.store.note_folder(fs, folder).await.is_ok();
+                (beside, is_done) = (moved, false);
+            } else if is_done {
+                return Ok(mtime);
             }
+            let read = fs.read_with_mtime(&beside).await;
             let (old, written_at) = read.map_err(|error| fs::HalfWritten {
                 at: Some(mtime),
                 error: error.into(),
             })?;
             let unseen = self.unseen_in(&old);
-            // Another program that had it open writes on in it, here where nobody looks for it.
+            let is_known = matches!(unseen, Unseen::AsExpected) || known.as_ref() == Some(&old);
             let age = SystemTime::now().duration_since(written_at.timestamp_for_user());
             let is_being_written = age.is_ok_and(|age| age < AT_REST);
-            if matches!(unseen, Unseen::AsExpected) || !is_being_written {
-                break (old, unseen);
+            if !is_known && is_being_written {
+                self.executor.timer(AT_REST).await;
+            } else if is_known || unseen.is_nothing() {
+                self.finish_with(&beside).await;
+                is_done = true;
+            } else if let Err(error) = self.keep(&old, &unseen, kept).await {
+                self.put_back(&beside, mtime).await?;
+                return Err(error);
+            } else {
+                known = Some(old);
             }
-            self.executor.timer(AT_REST).await;
-        };
-        if !unseen.is_nothing()
-            && let Err(error) = self.keep(&old, &unseen, kept).await
-        {
-            self.put_back(&beside, mtime).await?;
-            return Err(error);
         }
-        self.finish_with(&beside).await;
-        if let Some(moved) = place_now().filter(|moved| *moved != beside) {
-            self.finish_with(&moved).await;
-        }
-        Ok(mtime)
     }
 
     async fn keep(&mut self, old: &[u8], unseen: &Unseen, all: &mut Vec<Kept>) -> Result<()> {

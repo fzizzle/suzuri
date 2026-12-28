@@ -1002,38 +1002,61 @@ mod on_disk {
         std::fs::read_to_string(path).unwrap()
     }
 
-    /// The folder gets another name, or goes, as soon as the new text is in it.
+    /// The folder gets another name, or goes, as soon as the new text is in it. A copy of it can be at
+    /// the old name then, as a sync makes one.
     #[gpui::test]
     async fn what_the_note_had_is_kept_though_its_folder_moves(cx: &mut TestAppContext) {
-        use std::{fs, io::Write as _};
+        use std::{fs, io::Write as _, thread, time::Duration};
 
         const LONG_AGO: SystemTime = SystemTime::UNIX_EPOCH;
-        for is_open in [false, true] {
-            for then in ["stays", "moves", "goes"] {
-                let row = format!("written while it is saved: {is_open}, the folder {then}");
+        for written in ["before", "as it is saved", "while it is kept"] {
+            for then in ["stays", "moves", "moves and is copied back", "goes"] {
+                let row = format!("written {written}, the folder {then}");
                 let mut disk = Disk::new(cx);
                 let note = disk.note();
                 let folder = note.parent().unwrap().to_owned();
                 let moved = folder.with_file_name("moved");
-                let after = if then == "moves" { &moved } else { &folder }.clone();
+                let after = if then == "stays" { &folder } else { &moved }.clone();
                 let mut file = fs::File::options().append(true).open(&note).unwrap();
-                let mut write = move || {
-                    file.write_all(b"\nTheirs.\n").unwrap();
+                let mut write = move |words: &str| {
+                    file.write_all(words.as_bytes()).unwrap();
                     file.set_modified(LONG_AGO).unwrap();
                 };
-                if !is_open {
-                    write();
+                if written != "as it is saved" {
+                    write("\nTheirs.\n");
                 }
-                let write = parking_lot::Mutex::new(write);
-                disk.store.placed = Some(Arc::new(move |_, _| {
-                    if is_open {
-                        write.lock()();
-                    }
+                let act = move || {
                     match then {
-                        "moves" => fs::rename(&folder, &moved).unwrap(),
+                        "stays" => {}
                         "goes" => fs::remove_dir_all(&folder).unwrap(),
-                        _ => {}
+                        _ => fs::rename(&folder, &moved).unwrap(),
                     }
+                    if then == "moves and is copied back" {
+                        fs::create_dir(&folder).unwrap();
+                        for file in fs::read_dir(&moved).unwrap().flatten() {
+                            fs::copy(file.path(), folder.join(file.file_name())).unwrap();
+                        }
+                    }
+                    match written {
+                        "before" => {}
+                        "as it is saved" => write("\nTheirs.\n"),
+                        _ => write("\nTheir last words.\n"),
+                    }
+                };
+                let act = parking_lot::Mutex::new(Some(act));
+                let changes = disk.store.changes.clone();
+                disk.store.placed = Some(Arc::new(move |_, _| {
+                    let mut act = act.lock().take().unwrap();
+                    if written != "while it is kept" {
+                        return act();
+                    }
+                    // The version waits for this. By then the old text has been read.
+                    let lock = changes.clone().try_lock_owned().unwrap();
+                    thread::spawn(move || {
+                        thread::sleep(Duration::from_millis(150));
+                        act();
+                        drop(lock);
+                    });
                 }));
                 let new = new_text(OURS, Some(OLD));
                 let saved = save(disk.fs.as_ref(), &disk.executor, &disk.store, &note, new).await;
@@ -1043,8 +1066,12 @@ mod on_disk {
                 }
                 saved.mtime.unwrap();
                 let kept = saved.kept.iter().map(|kept| read(&kept.path));
-                let kept = kept.collect::<Vec<_>>();
-                assert_eq!(kept, [THEIRS], "{row}");
+                let last = format!("{THEIRS}\nTheir last words.\n");
+                let theirs = match written {
+                    "while it is kept" => vec![THEIRS, &*last],
+                    _ => vec![THEIRS],
+                };
+                assert_eq!(kept.collect::<Vec<_>>(), theirs, "{row}");
                 assert_eq!(read(after.join("note.md")), OURS, "{row}");
                 assert_eq!(fs::read_dir(after).unwrap().count(), 1, "{row}");
             }
