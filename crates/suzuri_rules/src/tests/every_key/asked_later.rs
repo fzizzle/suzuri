@@ -17,7 +17,7 @@ const HALF: &str = "Why is";
 const BOX: &str = "mdlp-question-box";
 const LOST: &str = "mdlp-question-lost";
 
-fn questions(desk: &mut Desk) -> ThreadSafeConnection {
+fn questions<F>(desk: &mut Desk<F>) -> ThreadSafeConnection {
     desk.cx.update(|_, cx| AppDatabase::global(cx).clone())
 }
 
@@ -570,4 +570,110 @@ async fn nobody_gets_a_question_of_another_note_when_the_names_come_back(cx: &mu
         assert_eq!(desk.ask_at(AFTER), question, "{name}");
         desk.closes();
     }
+}
+
+/// A folder that gets another name, or another place, takes the questions of its notes along. Also
+/// those of a note that is opened for the first time afterwards. With real files.
+#[gpui::test]
+async fn the_questions_of_a_folder_go_with_it(cx: &mut TestAppContext) {
+    use std::fs;
+    use util::rel_path::rel_path;
+    async fn time_passes(desk: &mut Desk<RealFs>) {
+        for _ in 0..70 {
+            desk.pause(100);
+            let real_time = async { std::thread::sleep(Duration::from_millis(5)) };
+            desk.cx.background_executor.spawn(real_time).await;
+        }
+    }
+    async fn is_asked_later(desk: &mut Desk<RealFs>, question: &str) {
+        desk.cx.update(|window, _| window.activate_window());
+        desk.select(&[FIRST..FIRST]);
+        desk.one_key("shift-f7");
+        desk.pause(350);
+        desk.cx.simulate_input(question);
+        desk.pause(500);
+        desk.one_key("enter");
+        time_passes(desk).await;
+        let kept = read(&questions(desk), "question");
+        assert!(kept.contains(&question.to_string()), "{kept:?}");
+    }
+    fn closes(mut desk: Desk<RealFs>) {
+        desk.cx.update(|window, _| window.remove_window());
+        desk.cx.run_until_parked();
+    }
+
+    save_after_delay(cx);
+    cx.executor().allow_parking();
+    let disk = RealFs::new(None, cx.executor());
+    let mut faults = Vec::new();
+    for to in ["Tome", "Shelf/Book"] {
+        for by_app in [true, false] {
+            for is_older in [false, true] {
+                let row = format!("to {to}, by the app: {by_app}, by an older version: {is_older}");
+                let notes = json!({ "Book": {"open.md": NOTE, "second.md": NOTE}, "Shelf": {} });
+                let folder = TempTree::new(json!({ "notes": notes }));
+                let root = fs::canonicalize(folder.path()).unwrap().join("notes");
+                let root_name = root.to_str().unwrap();
+                // On an earlier day.
+                let mut desk = Desk::undrawn(disk.clone(), root_name, "Book/second.md", cx).await;
+                is_asked_later(&mut desk, "Why second?").await;
+                closes(desk);
+                let mut desk = Desk::reopen(disk.clone(), root_name, "Book/open.md", cx).await;
+                desk.pause(400);
+                is_asked_later(&mut desk, "Why open?").await;
+                let database = questions(&mut desk);
+                if is_older {
+                    change(&database, "UPDATE suzuri_asked_lines SET home = NULL").await;
+                }
+                now_due(&database, None).await;
+
+                let project = desk
+                    .workspace
+                    .read_with(&desk.cx, |workspace, _| workspace.project().clone());
+                let tree = project.read_with(&desk.cx, |project, cx| {
+                    project.worktrees(cx).next().unwrap().read(cx).id()
+                });
+                if by_app {
+                    let renamed = project.update(&mut desk.cx, |project, cx| {
+                        let old = (tree, rel_path("Book")).into();
+                        let entry = project.entry_for_path(&old, cx).unwrap().id;
+                        project.rename_entry(entry, (tree, rel_path(to)).into(), cx)
+                    });
+                    if let Err(error) = renamed.await {
+                        faults.push(format!("{row}: {error:#}"));
+                    }
+                } else {
+                    fs::rename(root.join("Book"), root.join(to)).unwrap();
+                }
+                time_passes(&mut desk).await;
+                let second = format!("{to}/second.md");
+                let opened = desk
+                    .workspace
+                    .update_in(&mut desk.cx, |workspace, window, cx| {
+                        let path = (tree, rel_path(&second));
+                        workspace.open_path(path, None, true, window, cx)
+                    });
+                opened.await.unwrap();
+                time_passes(&mut desk).await;
+                let strip = desk.cx.debug_bounds("mdlp-question-strip");
+                let found = (asked(&database), strip.is_some());
+                if found != (vec!["Why second?".to_string()], true) {
+                    faults.push(format!("{row}: second.md is asked {found:?}"));
+                }
+                closes(desk);
+
+                now_due(&database, None).await;
+                let open = format!("{to}/open.md");
+                let mut desk = Desk::reopen(disk.clone(), root_name, &open, cx).await;
+                time_passes(&mut desk).await;
+                let strip = desk.cx.debug_bounds("mdlp-question-strip");
+                let found = (asked(&database), strip.is_some());
+                if found != (vec!["Why open?".to_string()], true) {
+                    faults.push(format!("{row}: open.md, opened again, is asked {found:?}"));
+                }
+                closes(desk);
+            }
+        }
+    }
+    assert!(faults.is_empty(), "\n{}\n", faults.join("\n"));
 }
