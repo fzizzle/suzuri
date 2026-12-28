@@ -658,7 +658,7 @@ impl LocalBufferStore {
                     }) => {}
                 _ => return None,
             }
-            let from = suzuri_note::file_behind(previous, path);
+            let from = suzuri_note::file_before(previous, path, &snapshot);
             let to = suzuri_note::file_behind(&snapshot, &entry.path);
             if from == to {
                 return None;

@@ -44,9 +44,24 @@ pub(crate) async fn move_study_file(fs: &dyn fs::Fs, old: &Path, new: &Path) -> 
 
 /// What the worktree knows about a new name, including links in its parents.
 pub fn file_behind(tree: &worktree::Snapshot, path: &RelPath) -> PathBuf {
+    file_before(tree, path, tree)
+}
+
+pub(crate) fn file_before(
+    tree: &worktree::Snapshot,
+    path: &RelPath,
+    now: &worktree::Snapshot,
+) -> PathBuf {
     path.ancestors()
         .find_map(|parent| {
-            let target = tree.entry_for_path(parent)?.canonical_path.as_ref()?;
+            let entry = tree.entry_for_path(parent)?;
+            // The first scan to resolve the root can be the rename itself.
+            let target = if parent.is_empty() && entry.canonical_path.is_none() {
+                now.root_entry().filter(|root| root.inode == entry.inode)?
+            } else {
+                entry
+            };
+            let target = target.canonical_path.as_ref()?;
             let rest = path.strip_prefix(parent).ok()?.as_std_path().components();
             Some(target.components().chain(rest).collect())
         })
