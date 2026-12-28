@@ -57,6 +57,7 @@ impl Start {
 /// What another program does in the folder of notes.
 pub(super) enum Change<'a> {
     Write(&'a str, &'a str),
+    Link(&'a str, &'a str),
     Delete(&'a str),
     Rename(&'a str, &'a str),
 }
@@ -572,6 +573,12 @@ impl App {
         let folder = Path::new(NOTES);
         let done = self.disk.foreground_executor.block_test(async {
             match change {
+                Change::Link(name, target) => {
+                    self.fs
+                        .insert_symlink(folder.join(name), folder.join(target))
+                        .await;
+                    Ok(())
+                }
                 Change::Write(name, text) => {
                     self.fs.write(&folder.join(name), text.as_bytes()).await
                 }

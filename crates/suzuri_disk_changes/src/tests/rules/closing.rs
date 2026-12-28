@@ -151,6 +151,11 @@ mod nothing_is_closed_unasked_and_nothing_asked_twice {
     }
 
     #[gpui::test]
+    fn when_a_link_changes(cx: &mut TestAppContext) {
+        check(cx, &[changed_link]);
+    }
+
+    #[gpui::test]
     fn of_a_note_changed_or_deleted(cx: &mut TestAppContext) {
         check(cx, &[changed_elsewhere, deleted]);
     }
@@ -692,6 +697,40 @@ fn typed_while_written(table: &mut Table) {
             has_page(&mut app, "note.md", &latest)?;
             has_text(&app, "note.md", &mine)?;
             nothing_kept(&mut app)
+        });
+    }
+}
+
+fn changed_link(table: &mut Table) {
+    let mine = format!("{MINE}{NOTE}");
+    for way in ["Save", "Save All", "Tab", "Quit"] {
+        table.row(format!("a link changes before {way}"), |cx| {
+            let mut app = folder(AutosaveSetting::Off, cx);
+            app.keep_no_drafts();
+            app.other_program(Change::Link("link.md", "note.md"));
+            app.start(Start::Folder);
+            app.open("link.md");
+            type_mine(&mut app)?;
+            app.hold_news(true);
+            app.other_program(Change::Link("link.md", "other.md"));
+            match way {
+                "Save" => app.press(keys::SAVE),
+                "Save All" => app.command(Box::new(workspace::SaveAll { save_intent: None })),
+                "Tab" => app.press(keys::TAB),
+                _ => app.quit(),
+            }
+            app.wait(SETTLED);
+            has_text(&app, "other.md", OTHER)?;
+            asked(&mut app, "also changed somewhere else")?;
+            app.answer("Cancel");
+            has_page(&mut app, "link.md", &mine)?;
+            app.save_as("mine.md");
+            app.type_text("x");
+            app.press(keys::SAVE);
+            app.wait(SETTLED);
+            has_text(&app, "mine.md", &mine.replacen(MINE, "Mine. x", 1))?;
+            has_text(&app, "note.md", NOTE)?;
+            has_text(&app, "other.md", OTHER)
         });
     }
 }

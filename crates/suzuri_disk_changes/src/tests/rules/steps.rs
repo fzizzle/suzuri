@@ -109,6 +109,7 @@ pub(super) enum Step {
     /// Another program writes over `old` with `new` in a file.
     Elsewhere(&'static str, &'static str, &'static str),
     Writes(&'static str, &'static str),
+    Links(&'static str, &'static str),
     Deletes(&'static str),
     Renames(&'static str, &'static str),
     /// The person deletes the note in the program.
@@ -415,6 +416,7 @@ pub(super) fn take(app: &mut App, look: &mut Look, step: Step) -> Result<()> {
             look.whole.insert(lines(text));
             app.other_program(Change::Write(name, text));
         }
+        Links(name, target) => app.other_program(Change::Link(name, target)),
         Deletes(name) => {
             look.deleted.insert(name);
             app.other_program(Change::Delete(name));
