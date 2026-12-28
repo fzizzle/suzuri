@@ -67,8 +67,7 @@ impl Scene {
         };
         // With little room the page begins with the name of the place.
         let above = book.above.iter();
-        let above =
-            above.filter(|piece| piece.excerpt == super::Excerpt::Lit || !measures.is_narrow);
+        let above = above.filter(|piece| piece.excerpt.lit || !measures.is_narrow);
         let above = above.collect::<Vec<_>>();
         let below = book.below.iter().collect::<Vec<_>>();
         let (gap, band, under) = self.band(

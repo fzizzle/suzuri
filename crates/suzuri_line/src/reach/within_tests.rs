@@ -1136,6 +1136,58 @@ async fn test_the_covered_rows_of_the_line_stay_covered(cx: &mut TestAppContext)
     assert_eq!(drawn, first.whole.drawings);
 }
 
+async fn beside_a_folded_hint(body: &str, cx: &mut TestAppContext) {
+    let note = format!(
+        "# Exercise 3\n\nThe sheet is [[Kilns.pdf#page=2|sheet 4]].\n\n> [!tip] Rule\n{body}\n\nHere.\n"
+    );
+    let mut desk = Desk::new(note.leak(), &all_files(), 1280., cx).await;
+    desk.rest_at("The line itself");
+    let title = "mdlp-callout-title-Rule";
+    let gap = desk.line().center().y - desk.bounds(title).center().y;
+    assert!(desk.hold_for_the_sheet());
+    assert!(
+        desk.cx.debug_bounds("markdown-quote").is_none(),
+        "a continuation of Rule became a quote"
+    );
+    let beside = desk.bounds("within-reach-mark").center().y - desk.bounds(title).center().y;
+    assert!(
+        (beside - gap).abs() < px(1.),
+        "title to line {gap} on the page, {beside} beside the sheet"
+    );
+}
+
+#[gpui::test]
+async fn the_title_keeps_its_gap_above_the_first_line(cx: &mut TestAppContext) {
+    beside_a_folded_hint("> The line itself.\n>\n> After it.", cx).await;
+}
+
+#[gpui::test]
+async fn a_folded_hint_above_the_line_keeps_its_box(cx: &mut TestAppContext) {
+    beside_a_folded_hint(
+        "> First.\n>\n> > [!hint]- Try\n> > Kept.\n>\n> Before it.\n>\n> The line itself.",
+        cx,
+    )
+    .await;
+}
+
+#[gpui::test]
+async fn a_folded_hint_below_the_line_keeps_its_box(cx: &mut TestAppContext) {
+    beside_a_folded_hint(
+        "> Before it.\n>\n> The line itself.\n>\n> > [!hint]- Try\n> > Kept.\n>\n> After it.",
+        cx,
+    )
+    .await;
+}
+
+#[gpui::test]
+async fn a_folded_hint_away_from_the_line_keeps_its_box(cx: &mut TestAppContext) {
+    beside_a_folded_hint(
+        "> First.\n>\n> > [!hint]- Try\n> > Kept.\n>\n> After it.\n\nThe line itself.",
+        cx,
+    )
+    .await;
+}
+
 #[gpui::test]
 async fn the_book_keeps_numbers_under_their_heading_on_both_visits(cx: &mut TestAppContext) {
     let book = BOOK.replace(

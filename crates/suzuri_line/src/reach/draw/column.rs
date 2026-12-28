@@ -7,7 +7,7 @@ use gpui::{
     svg,
 };
 use markdown_live_preview::{
-    Excerpt, TextColumn,
+    TextColumn,
     reading::{callout_fill, measures},
 };
 use ui::prelude::FluentBuilder as _;
@@ -85,13 +85,12 @@ impl Scene {
             };
             return (measures.between_paragraphs() + above, None, height + under);
         };
-        let goes_on = below
-            .first()
-            .is_some_and(|piece| piece.excerpt == Excerpt::BoxBelow);
+        let goes_on = below.first().is_some_and(|piece| piece.excerpt.open_top);
+        let height = height + measures.between_paragraphs();
         let end = if goes_on {
             height
         } else {
-            height + measures.between_paragraphs() + measures.callout_edge()
+            height + measures.callout_edge()
         };
         let band = div()
             .h(end)

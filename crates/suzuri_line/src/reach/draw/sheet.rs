@@ -7,7 +7,7 @@ use gpui::{
     img, px,
 };
 
-use super::{Area, DIMMED, EDGE, FADE, Scene, width_of};
+use super::{Area, EDGE, FADE, Scene, width_of};
 use crate::reach::within::{Scrolled, Sheet};
 
 impl Scene {
@@ -106,7 +106,7 @@ impl Scene {
                     .top(top + exercise)
                     .w_full()
                     .h((height - exercise).max(px(0.)))
-                    .bg(paper.opacity(1. - DIMMED)),
+                    .bg(paper.opacity(1. - markdown_live_preview::Excerpt::DIMMED)),
             )
             .child(
                 div()

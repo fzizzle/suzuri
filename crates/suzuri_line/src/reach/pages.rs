@@ -223,7 +223,7 @@ fn above(
         pieces.push(Piece::new(
             note[range.clone()].to_owned(),
             range,
-            Excerpt::Dimmed,
+            Excerpt::default(),
         ));
     }
     pieces.extend(runs(note, blocks, hidden, &near, line, is_lit));
@@ -266,79 +266,90 @@ fn runs(
             && all[a].is_beside(&all[b])
             && note[between(a, b)].matches('\n').count() == 1
     };
-    let joined = |i: usize| all[i].callout.is_some() && all[i].callout == all[line].callout;
-    near.chunk_by(|&a, &b| {
+    let together = |a: usize, b: usize| {
         b == a + 1
-            && joined(a) == joined(b)
             && is_lit(a) == is_lit(b)
             && !is_hidden(hidden, &between(a, b))
             && note[between(a, b)]
                 .trim_matches([' ', '\n', '\t', '\r', '>'])
                 .is_empty()
-    })
-    .filter_map(|mut group| {
-        while let Some(&first) = group.first()
-            && first > 0
-            && same_table(first - 1, first)
-        {
-            group = &group[1..];
-        }
-        while let Some(&last) = group.last()
-            && same_table(last, last + 1)
-        {
-            group = &group[..group.len() - 1];
-        }
-        let (&start, &end) = (group.first()?, group.last()?);
-        let range = all[start].range.start..all[end].range.end;
-        let mut source = note[range.clone()].to_string();
-        // A rule at the start of an excerpt cannot open a properties card.
-        if source
-            .lines()
-            .next()
-            .is_some_and(|first| first.trim_end() == "---")
-        {
-            source.replace_range(..3, "***");
-        }
-        // The marks in the file give only the initial state of a box.
-        for &i in group.iter().filter(|&&i| all[i].kind == Kind::Title) {
-            let at = all[i].range.start - range.start;
-            if let Some((header, rest)) = source[at..].split_once(']')
-                && rest.starts_with(['+', '-'])
+    };
+    // Only a box in pieces needs a run of its own.
+    let cut = |i: usize| {
+        all[i].callout.filter(|&title| {
+            Some(title) == all[line].callout
+                || !near.contains(&title)
+                || near.len() == MOST_BLOCKS
+                    && near.last().is_some_and(|&j| all[j].callout == Some(title))
+                || near
+                    .windows(2)
+                    .any(|p| all[p[0]].callout == Some(title) && !together(p[0], p[1]))
+        })
+    };
+    near.chunk_by(|&a, &b| together(a, b) && cut(a) == cut(b))
+        .filter_map(|mut group| {
+            while let Some(&first) = group.first()
+                && first > 0
+                && same_table(first - 1, first)
             {
-                let mark = at + header.len() + 1;
-                let closed = all
-                    .get(i + 1)
-                    .is_some_and(|next| is_hidden(hidden, &next.range));
-                source.replace_range(mark..mark + 1, if closed { "-" } else { "+" });
+                group = &group[1..];
             }
-        }
-        let joins = |a: usize, b: usize| {
-            all[a].callout.is_some()
-                && all.get(b).is_some_and(|other| {
-                    other.callout == all[a].callout && !is_hidden(hidden, &other.range)
-                })
-        };
-        if near.len() == MOST_BLOCKS {
-            if end < line && near.first() == Some(&start) && start > 0 && joins(start, start - 1) {
-                source.insert_str(0, "> …\n>\n");
-            } else if start > line && near.last() == Some(&end) && joins(end, end + 1) {
-                source.push_str("\n>\n> …");
+            while let Some(&last) = group.last()
+                && same_table(last, last + 1)
+            {
+                group = &group[..group.len() - 1];
             }
-        }
-        let excerpt = if joined(start) && end + 1 == line {
-            Excerpt::BoxAbove
-        } else if joined(start) && start == line + 1 {
-            let kind = callout(blocks, &all[start])?;
-            source.insert_str(0, &format!("> [!{kind}]\n"));
-            Excerpt::BoxBelow
-        } else if is_lit(start) {
-            Excerpt::Lit
-        } else {
-            Excerpt::Dimmed
-        };
-        Some(Piece::new(source, range, excerpt))
-    })
-    .collect()
+            let (&start, &end) = (group.first()?, group.last()?);
+            let range = all[start].range.start..all[end].range.end;
+            let mut source = note[range.clone()].to_string();
+            // A rule at the start of an excerpt cannot open a properties card.
+            if source.lines().next().map(str::trim_end) == Some("---") {
+                source.replace_range(..3, "***");
+            }
+            // The marks in the file give only the initial state of a box.
+            for &i in group.iter().filter(|&&i| all[i].kind == Kind::Title) {
+                let at = all[i].range.start - range.start;
+                if let Some((header, rest)) = source[at..].split_once(']')
+                    && rest.starts_with(['+', '-'])
+                {
+                    let mark = at + header.len() + 1;
+                    let closed = all
+                        .get(i + 1)
+                        .is_some_and(|next| is_hidden(hidden, &next.range));
+                    source.replace_range(mark..mark + 1, if closed { "-" } else { "+" });
+                }
+            }
+            let joins = |a: usize, b: usize| {
+                all[a].callout.is_some()
+                    && all.get(b).is_some_and(|other| {
+                        other.callout == all[a].callout && !is_hidden(hidden, &other.range)
+                    })
+            };
+            let next = near
+                .iter()
+                .copied()
+                .find(|&i| i > end)
+                .or((end < line).then_some(line));
+            let mut excerpt = Excerpt {
+                lit: is_lit(start),
+                open_top: all[start].callout.is_some_and(|title| title < start),
+                open_bottom: next.is_some_and(|i| joins(end, i)),
+            };
+            if near.len() == MOST_BLOCKS {
+                if end < line && near.first() == Some(&start) && excerpt.open_top {
+                    source.insert_str(0, "> …\n>\n");
+                } else if start > line && near.last() == Some(&end) && joins(end, end + 1) {
+                    source.push_str("\n>\n> …");
+                    excerpt.open_bottom = true;
+                }
+            }
+            if excerpt.open_top {
+                let kind = callout(blocks, &all[start])?;
+                source.insert_str(0, &format!("> [!{kind}]\n"));
+            }
+            Some(Piece::new(source, range, excerpt))
+        })
+        .collect()
 }
 
 impl Piece {
@@ -452,12 +463,9 @@ mod tests {
         let note = "---\nauthor: Ada\n---\n\n# 1. Heat\n\nLine";
         let blocks = Blocks::read(note);
         let seen = above(note, &blocks, &[], 0, 1, |_| true);
-        let words = seen.iter().map(|piece| {
-            (
-                note[piece.range.clone()].trim(),
-                piece.excerpt == Excerpt::Lit,
-            )
-        });
+        let words = seen
+            .iter()
+            .map(|piece| (note[piece.range.clone()].trim(), piece.excerpt.lit));
         assert_eq!(
             words.collect::<Vec<_>>(),
             [("---\nauthor: Ada\n---", false), ("# 1. Heat", true)]
@@ -474,6 +482,7 @@ mod tests {
         let open = below(&note, &blocks, &[], 0, |_| false);
         assert!(open[0].source.starts_with("> [!hint]+ Try\n> Answer."));
         assert!(open.last().unwrap().source.ends_with("> …"));
+        assert!(open.last().unwrap().excerpt.open_bottom);
         let folded = markdown_live_preview::folded_in_source(&note);
         let closed = below(&note, &blocks, &folded, 0, |_| false);
         assert_eq!(closed.len(), 1);
@@ -492,13 +501,13 @@ mod tests {
             let under = below(&note, &blocks, &[], line, |_| false);
             assert_eq!(over.len(), 2);
             assert_eq!(under.len(), 2);
-            assert_eq!(over[0].excerpt, Excerpt::Dimmed);
+            assert_eq!(over[0].excerpt, Excerpt::default());
             assert_eq!(&*over[0].source, whole);
-            assert_eq!(over[1].excerpt, Excerpt::BoxAbove);
+            assert!(over[1].excerpt.open_bottom);
             assert_eq!(&*over[1].source, "> [!tip] Outer\n> Before.");
-            assert_eq!(under[0].excerpt, Excerpt::BoxBelow);
+            assert!(under[0].excerpt.open_top);
             assert_eq!(&*under[0].source, format!("> [!tip]\n> {after}"));
-            assert_eq!(under[1].excerpt, Excerpt::Dimmed);
+            assert_eq!(under[1].excerpt, Excerpt::default());
             assert_eq!(&*under[1].source, "End.");
         }
     }
@@ -535,7 +544,8 @@ mod tests {
         let note = format!("> [!tip] Tall\n{}> End.\n\nLine", "> More.\n>\n".repeat(18));
         let blocks = Blocks::read(&note);
         let before = above(&note, &blocks, &[], 0, blocks.all.len() - 1, |_| false);
-        assert!(before[0].source.starts_with("> …\n"));
+        assert!(before[0].excerpt.open_top);
+        assert!(before[0].source.starts_with("> [!tip]\n> …\n"));
         assert!(before.last().unwrap().source.ends_with("> End."));
     }
 

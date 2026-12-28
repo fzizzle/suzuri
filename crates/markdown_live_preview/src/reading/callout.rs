@@ -49,8 +49,8 @@ pub(crate) fn render(
             .addon::<crate::LivePreviewAddon>()?
             .excerpt
     });
-    let top = excerpt != Some(crate::Excerpt::BoxBelow);
-    let bottom = excerpt != Some(crate::Excerpt::BoxAbove);
+    let top = !excerpt.is_some_and(|part| part.open_top);
+    let bottom = !excerpt.is_some_and(|part| part.open_bottom);
     // Keep the ground at its page colour when only the words should fade.
     let ground = color.opacity(CALLOUT_FILL / excerpt.map_or(1., crate::Excerpt::opacity));
     let line_height = measures.text_size() * measures.tight_line_height();
@@ -144,6 +144,9 @@ pub(crate) fn render(
                     this.pb(measures.callout_edge())
                         .rounded_b(measures.callout_corner())
                 })
+                .when(!bottom && body.is_none(), |this| {
+                    this.pb(measures.between_paragraphs())
+                })
                 .bg(ground)
                 .relative()
                 .children(tinted_box(
@@ -155,7 +158,8 @@ pub(crate) fn render(
                 .when(top, |this| this.child(title_row))
                 .children(body.map(|body| {
                     div()
-                        .py(measures.between_paragraphs())
+                        .when(top, |this| this.pt(measures.between_paragraphs()))
+                        .pb(measures.between_paragraphs())
                         .line_height(relative(measures.relative_line_height()))
                         .child(body)
                 })),

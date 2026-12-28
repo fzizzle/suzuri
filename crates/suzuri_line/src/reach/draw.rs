@@ -18,7 +18,7 @@ use gpui::{
     div, point, px, size,
 };
 use markdown_live_preview::{
-    Excerpt, FormulaText, PageExcerpt, PieceInk, TextColumn, picture_source, text_column,
+    FormulaText, PageExcerpt, PieceInk, TextColumn, picture_source, text_column,
 };
 use theme::ActiveTheme as _;
 use ui::prelude::FluentBuilder as _;
@@ -33,8 +33,6 @@ use super::{
 };
 use crate::line::hidden_in_view;
 
-/// How much of the page is left of what is only around the line.
-const DIMMED: f32 = 0.42;
 /// Narrower windows have the page under the line, and not beside it.
 const NARROW: Pixels = px(900.);
 /// Of the window, for the note beside a page.
@@ -254,7 +252,7 @@ pub fn draw(
         for piece in book
             .above
             .iter()
-            .filter(|piece| !scene.measures.is_narrow || piece.excerpt == Excerpt::Lit)
+            .filter(|piece| !scene.measures.is_narrow || piece.excerpt.lit)
             .chain(&book.below)
         {
             prepare(piece, &book.path, scene.measures.page_width);

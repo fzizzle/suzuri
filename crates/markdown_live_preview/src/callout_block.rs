@@ -649,18 +649,19 @@ impl CalloutBodyEditor {
     }
 }
 
-/// A box around the moving line has two open ends, with the title only above it.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Excerpt {
-    Lit,
-    Dimmed,
-    BoxAbove,
-    BoxBelow,
+/// A break in a box keeps its ground and leaves the title with the first stretch.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Excerpt {
+    pub lit: bool,
+    pub open_top: bool,
+    pub open_bottom: bool,
 }
 
 impl Excerpt {
+    pub const DIMMED: f32 = 0.42;
+
     pub fn opacity(self) -> f32 {
-        if self == Self::Lit { 1. } else { 0.42 }
+        if self.lit { 1. } else { Self::DIMMED }
     }
 }
 

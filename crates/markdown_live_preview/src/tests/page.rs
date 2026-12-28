@@ -1418,7 +1418,10 @@ impl PageLayer for Beside {
                     note,
                     std::path::Path::new("course/walls.qmd"),
                     self.source.into(),
-                    crate::Excerpt::Lit,
+                    crate::Excerpt {
+                        lit: true,
+                        ..Default::default()
+                    },
                     width,
                     window,
                     cx,
