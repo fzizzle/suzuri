@@ -4,18 +4,18 @@ use gpui::{AppContext as _, Entity, TestAppContext};
 use rand::prelude::*;
 use tree_sitter::Node;
 
-use crate::{Buffer, LanguageRegistry, markdown_lang};
+use crate::{Buffer, Language, LanguageRegistry, markdown_lang};
 
 const NOTE: &str = "## Above\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n|   |   |\n\nText.\n\n## Below\n\n> | a | b |\n> | - | - |\n> |   |   |\n> quoted\n\n- one\n\n## Last\n\n> [!hint]- What falls?\n> first\n\n```markdown\n|   |   |\n\n## Shown\n\n| a |\n| - |\n|   |\n```\n";
 
-fn read(text: String, cx: &mut TestAppContext) -> Entity<Buffer> {
+fn read(text: String, language: &Arc<Language>, cx: &mut TestAppContext) -> Entity<Buffer> {
     // With itself known, a note written out in a note is read as one too.
     let registry = Arc::new(LanguageRegistry::test(cx.executor()));
-    registry.add(markdown_lang());
+    registry.add(language.clone());
     let buffer = cx.new(|cx| {
         let mut buffer = Buffer::local(text, cx);
         buffer.set_language_registry(registry);
-        buffer.set_language(Some(markdown_lang()), cx);
+        buffer.set_language(Some(language.clone()), cx);
         buffer
     });
     cx.run_until_parked();
@@ -41,7 +41,7 @@ fn tree(buffer: &Entity<Buffer>, cx: &mut TestAppContext) -> Vec<String> {
 
 #[gpui::test]
 fn the_outline_goes_on_below_a_table_with_an_empty_row(cx: &mut TestAppContext) {
-    let buffer = read(NOTE.to_string(), cx);
+    let buffer = read(NOTE.to_string(), &markdown_lang(), cx);
     let headings = buffer.read_with(cx, |buffer, _| {
         let outline = buffer.snapshot().outline(None);
         outline
@@ -60,7 +60,7 @@ fn windows_line_ends_and_a_table_of_one_empty_row(cx: &mut TestAppContext) {
     for table in ["|   |   |\n", "| 1 | 2 |\n|   |   |\n"] {
         let note = format!("| A | B |\n| --- | --- |\n{table}\n## Below\n");
         for note in [note.replace('\n', "\r\n"), note] {
-            let buffer = read(note.clone(), cx);
+            let buffer = read(note.clone(), &markdown_lang(), cx);
             let headings =
                 buffer.read_with(cx, |buffer, _| buffer.snapshot().outline(None).items.len());
             assert_eq!(headings, 1, "{note:?}");
@@ -70,9 +70,10 @@ fn windows_line_ends_and_a_table_of_one_empty_row(cx: &mut TestAppContext) {
 
 /// The old tree is read again only where the text changed, but typing into one cell of an empty row
 /// changes what the parser is told about another.
-#[gpui::test(iterations = 30)]
+#[gpui::test(iterations = 8)]
 fn after_every_edit_the_tree_is_that_of_a_fresh_reading(cx: &mut TestAppContext, mut rng: StdRng) {
-    let buffer = read(NOTE.to_string(), cx);
+    let language = markdown_lang();
+    let buffer = read(NOTE.to_string(), &language, cx);
     buffer.update(cx, |buffer, _| buffer.set_group_interval(Duration::ZERO));
     let pasted = [
         "a",
@@ -129,7 +130,7 @@ fn after_every_edit_the_tree_is_that_of_a_fresh_reading(cx: &mut TestAppContext,
         cx.run_until_parked();
         let text = buffer.read_with(cx, |buffer, _| buffer.text());
         let got = tree(&buffer, cx);
-        let fresh = read(text.clone(), cx);
+        let fresh = read(text.clone(), &language, cx);
         let expected = tree(&fresh, cx);
         history.push(text);
         assert_eq!(

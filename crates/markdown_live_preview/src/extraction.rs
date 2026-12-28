@@ -1109,7 +1109,6 @@ impl Extraction<'_> {
                     push_children(node, &mut stack);
                 }
                 "pipe_table" => {
-                    // Tree-sitter can end a table early at an all-empty row.
                     if let Some((range, table)) =
                         parse_table_at(self.snapshot, MultiBufferOffset(node.start_byte()))
                     {

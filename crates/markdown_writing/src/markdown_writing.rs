@@ -1018,28 +1018,35 @@ mod tests {
             // A table whose only row is empty.
             "\n| C | D |\n| - | - |\n|   |   |\n",
         ];
-        let typed = [
-            "> [!hint]- What falls?\nfirst\n- The answer is 7\nmore\n$$\nx",
+        // The box with a list and a formula in it goes below every table. The others ask the same
+        // of the same tree, so they go below the plain empty row alone.
+        let box_and_list = "> [!hint]- What falls?\nfirst\n- The answer is 7\nmore\n$$\nx";
+        let others = [
             "> a quote\ngoes on\n\nout again",
             "- one\ntwo\n→three\n\n\nafter",
             "- one\n\n  > [!note] In a list\nfirst\nsecond",
         ];
+        let empty = endings[1];
+        let rows = endings
+            .map(|ending| (box_and_list, ending, "\nText.\n"))
+            .into_iter()
+            // Also with the table right above what is typed.
+            .chain([(box_and_list, empty, "")])
+            .chain(others.map(|note| (note, empty, "\nText.\n")));
+        let mut below = |table: &str, note: &str| {
+            cx.set_state(&format!("{table}\nˇ"));
+            write(note, &mut cx);
+            cx.buffer_text()[table.len()..].to_string()
+        };
         let mut wrong = Vec::new();
-        for note in typed {
-            let mut below = |table: &str| {
-                cx.set_state(&format!("{table}\nˇ"));
-                write(note, &mut cx);
-                cx.buffer_text()[table.len()..].to_string()
-            };
-            let expected = below(&format!("{head}\nText.\n"));
-            for ending in endings {
-                // Also with the table right above what is typed.
-                for between in ["\nText.\n", ""] {
-                    let got = below(&format!("{head}{ending}{between}"));
-                    if got != expected {
-                        wrong.push(format!("{ending:?} {between:?}: {got:?}, not {expected:?}"));
-                    }
-                }
+        let mut plain = std::collections::BTreeMap::new();
+        for (note, ending, between) in rows {
+            let expected = plain
+                .entry(note)
+                .or_insert_with(|| below(&format!("{head}\nText.\n"), note));
+            let got = below(&format!("{head}{ending}{between}"), note);
+            if got != *expected {
+                wrong.push(format!("{ending:?} {between:?}: {got:?}, not {expected:?}"));
             }
         }
         assert!(

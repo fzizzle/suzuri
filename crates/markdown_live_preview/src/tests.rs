@@ -2928,8 +2928,7 @@ async fn test_add_row_extends_widget_over_empty_row(cx: &mut TestAppContext) {
         apply_table_structural_change(editor, &range, TableStructuralChange::AddRow, cx);
     });
     cx.executor().run_until_parked();
-    // tree-sitter-md errors on the all-empty row and ends its table node
-    // early; the widget must still span the full textual table.
+    // The new, empty row is part of the table.
     let tables: Vec<(u32, u32, usize)> = cx.update_editor(|editor, _, cx| {
         let snapshot = editor.buffer().read(cx).snapshot(cx);
         extract_markers(editor, cx)
