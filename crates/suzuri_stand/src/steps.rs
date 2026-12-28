@@ -871,14 +871,13 @@ const BULLET: &str = "•";
 
 /// The note as one row of pieces, each with its place.
 pub(crate) fn blocks(note: &str) -> Vec<Block> {
-    let note = &without_comments(note);
+    let note = &without_comments(&suzuri_note_text::blank_properties(note));
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_MATH
-        | Options::ENABLE_WIKILINKS
-        | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
+        | Options::ENABLE_WIKILINKS;
     let mut writer = Writer {
         note,
         blocks: Vec::new(),
@@ -970,9 +969,6 @@ pub(crate) fn blocks(note: &str) -> Vec<Block> {
                 if html.contains("<iframe") || html.contains("<img") {
                     writer.push_figure(range, None);
                 }
-            }
-            Event::Start(Tag::MetadataBlock(_)) => {
-                skip_to(&mut events, |end| matches!(end, TagEnd::MetadataBlock(_)));
             }
             Event::Start(Tag::Paragraph | Tag::FootnoteDefinition(_))
             | Event::End(TagEnd::Paragraph | TagEnd::Item | TagEnd::FootnoteDefinition)

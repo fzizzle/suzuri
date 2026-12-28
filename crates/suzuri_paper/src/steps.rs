@@ -81,18 +81,7 @@ pub fn exercise_at(text: &str, offset: usize) -> Exercise {
 }
 
 pub fn frontmatter_end(text: &str) -> usize {
-    let mut lines = text.split_inclusive('\n');
-    let Some(first) = lines.next().filter(|line| line.trim_end() == "---") else {
-        return 0;
-    };
-    let mut end = first.len();
-    for line in lines {
-        end += line.len();
-        if line.trim_end() == "---" {
-            return end;
-        }
-    }
-    0
+    suzuri_note_text::properties(text).map_or(0, |range| range.end)
 }
 
 struct Opening<'a> {

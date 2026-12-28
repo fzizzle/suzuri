@@ -11,10 +11,7 @@ use editor::{
     Addon, Editor, EditorEvent,
     actions::{Backspace, Backtab, Newline, Paste, Tab},
 };
-use gpui::{
-    App, Context, DispatchPhase, EntityInputHandler as _, Focusable as _, WeakEntity, Window,
-    actions,
-};
+use gpui::{App, Context, DispatchPhase, EntityInputHandler as _, Window, actions};
 use language::{BufferSnapshot, LanguageName, TransactionId};
 use multi_buffer::MultiBufferOffset;
 use util::ResultExt as _;
@@ -147,32 +144,19 @@ fn register_command<A: gpui::Action>(
                 if phase != DispatchPhase::Bubble {
                     return;
                 }
-                if is_written_in_a_field(&weak_editor, window, cx) {
-                    cx.propagate();
-                    return;
-                }
                 weak_editor
                     .update(cx, |editor, cx| {
-                        let command = action.downcast_ref::<A>().map(|action| action as _);
-                        editor.prepare_edit(command, window, cx);
+                        let command = action.downcast_ref::<A>().unwrap();
+                        if editor.refuses_command(command, window, cx) {
+                            return;
+                        }
+                        editor.prepare_edit(Some(command), window, cx);
                         run(editor, window, cx);
                     })
                     .log_err();
             });
         })
         .detach();
-}
-
-/// Whether a cell of a table or a property of the note is written in. What such a field has no
-/// use for comes on to the note, which would write at a cursor that nobody sees.
-fn is_written_in_a_field(editor: &WeakEntity<Editor>, window: &Window, cx: &App) -> bool {
-    let Some(editor) = editor.upgrade() else {
-        return false;
-    };
-    let focus_handle = editor.focus_handle(cx);
-    focus_handle.contains_focused(window, cx)
-        && !focus_handle.is_focused(window)
-        && !editor.read(cx).mouse_menu_is_focused(window, cx)
 }
 
 pub(crate) fn is_markdown(editor: &Editor, cx: &App) -> bool {
@@ -778,15 +762,17 @@ fn register_key<A: gpui::Action>(
                 return;
             }
             let weak_editor = cx.weak_entity();
-            window.on_action(TypeId::of::<A>(), move |_, phase, window, cx| {
+            window.on_action(TypeId::of::<A>(), move |action, phase, window, cx| {
                 if phase != DispatchPhase::Bubble {
                     return;
                 }
-                let handled = !is_written_in_a_field(&weak_editor, window, cx)
-                    && weak_editor
-                        .update(cx, |editor, cx| run(editor, window, cx))
-                        .log_err()
-                        .unwrap_or(false);
+                let handled = weak_editor
+                    .update(cx, |editor, cx| {
+                        let command = action.downcast_ref::<A>().unwrap();
+                        !editor.refuses_command(command, window, cx) && run(editor, window, cx)
+                    })
+                    .log_err()
+                    .unwrap_or(false);
                 if !handled {
                     cx.propagate();
                 }

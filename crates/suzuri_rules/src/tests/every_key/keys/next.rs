@@ -419,3 +419,75 @@ mod the_next_key_acts_where_the_keys_are {
         check(cx, &[Waiting]).await;
     }
 }
+
+/// An input method can finish by removing just the mark, without replacing
+/// the text. A save also has to see the last spelling, even before a blur.
+#[gpui::test]
+async fn the_last_marked_letter_agrees_with_the_file(cx: &mut TestAppContext) {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum End {
+        Unmark,
+        Save,
+        Escape,
+        ClickAway,
+    }
+    init(false, cx);
+    let mut faults = vec![];
+    let mut desk = open_note(NOTE, cx, Desk::settle).await;
+    for (selector, marked, expected) in [
+        ("mdlp-cell-0-0", "1é", NOTE.replace("| 1 |", "| 1é |")),
+        (
+            "mdlp-property-field-0",
+            "Rodsé",
+            NOTE.replace("Rods", "Rodsé"),
+        ),
+        (
+            "mdlp-add-property",
+            "é",
+            NOTE.replace("Rods\n", "Rods\né: \n"),
+        ),
+    ] {
+        for end in [End::Unmark, End::Save, End::Escape, End::ClickAway] {
+            desk.reset_field_note(NOTE);
+            let at = on_words("Here", &mut desk);
+            desk.press_field(selector);
+            let input = desk.focused_input().unwrap();
+            input.update_in(&mut desk.cx, |editor, window, cx| {
+                editor.replace_and_mark_text_in_range(None, "é", None, window, cx);
+            });
+            let composing = desk.see();
+            assert_eq!(composing.text, NOTE);
+            assert_eq!(composing.field.unwrap().0, marked);
+            match end {
+                End::Unmark => input.update_in(&mut desk.cx, |editor, window, cx| {
+                    editor.unmark_text(window, cx)
+                }),
+                End::Save => desk.one_key("ctrl-s"),
+                End::Escape => desk.one_key("escape"),
+                End::ClickAway => desk.cx.simulate_click(at, Default::default()),
+            };
+            let wanted = if end == End::Escape { NOTE } else { &expected };
+            let after = desk.see();
+            if after.text.replace(": \n", ":\n") != wanted.replace(": \n", ":\n")
+                || after
+                    .field
+                    .as_ref()
+                    .is_some_and(|(text, _)| text != marked || end == End::Escape)
+            {
+                faults.push(format!(
+                    "{selector} {end:?} field {:?}, note {:?}",
+                    after.field, after.text
+                ));
+            }
+            if end != End::Save {
+                desk.one_key("ctrl-s");
+            }
+            desk.settle(1800);
+            let saved = file(&desk.fs).await;
+            if saved != wanted.replace(": \n", ":\n") {
+                faults.push(format!("{selector} {end:?} file {saved:?}"));
+            }
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}

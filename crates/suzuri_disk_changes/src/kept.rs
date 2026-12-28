@@ -388,7 +388,10 @@ impl Keeper {
             return false;
         };
         let buffer = buffer.read(cx);
-        !note.is_deleted_here
+        // Nothing can be lost of a page with nothing on it, from which nothing was taken either.
+        let has_nothing = buffer.is_empty() && buffer.deleted_text().is_empty();
+        !has_nothing
+            && !note.is_deleted_here
             && note.path.as_deref().is_some_and(suzuri_kept::is_note)
             && buffer.file().is_some_and(|file| match file.disk_state() {
                 DiskState::Deleted => true,

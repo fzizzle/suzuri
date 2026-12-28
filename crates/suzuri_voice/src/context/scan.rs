@@ -153,24 +153,10 @@ pub fn nearest_first(mut links: Vec<NoteLink>, on_screen: Option<&Rows>) -> Vec<
 /// rest. The parser's own option for them is not used: it also takes what
 /// stands between two rules further down for properties.
 fn split_properties(text: &str) -> (&str, &str) {
-    let mut lines = text.split_inclusive('\n');
-    let fence = lines.next().unwrap_or_default();
-    let mut end = fence.len();
-    let fence = fence.trim_end();
-    if !matches!(fence, "---" | "+++") {
-        return ("", text);
+    match suzuri_note_text::properties(text) {
+        Some(range) => text.split_at(range.end),
+        None => ("", text),
     }
-    for (index, line) in lines.enumerate() {
-        end += line.len();
-        let line = line.trim_end();
-        if line == fence || line == "..." && fence == "---" {
-            return text.split_at(end);
-        }
-        if index == 0 && line.is_empty() {
-            break;
-        }
-    }
-    ("", text)
 }
 
 fn language_property(line: &str) -> Option<Language> {
@@ -339,7 +325,9 @@ mod tests {
             [(0, note("One")), (3, note("Two")), (6, note("Three"))]
         );
         assert_eq!(figures(text), [(3, "a.png".into())]);
-        assert_eq!(links("---\n\n[[One]]\n\n---\n"), [(2, note("One"))]);
+        // On the drawn page (`tree-sitter-md`), a leading `---` block with a
+        // blank first line still counts as properties, so `[[One]]` is inside it.
+        assert_eq!(links("---\n\n[[One]]\n\n---\n"), []);
         assert_eq!(links("---\nnever closed\n\n[[One]]\n"), [(3, note("One"))]);
     }
 

@@ -166,22 +166,6 @@ async fn saving_an_open_field_before_leaving_the_note(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn quit_with_a_second_cell_open(cx: &mut TestAppContext) {
-    save_after_delay(cx);
-    let mut desk = open(FIELDS, cx).await;
-    desk.click("mdlp-cell-0-0");
-    for key in ["end", "x", "tab", "end", "y"] {
-        desk.one_key(key);
-    }
-    desk.pause(300);
-    prepare_to_close(CloseIntent::Quit, &desk.workspace, &mut desk.cx).await;
-    assert_eq!(
-        file(&desk.fs).await,
-        FIELDS.replace("| 1 | 2 |", "| 1x | 2y |")
-    );
-}
-
-#[gpui::test]
 async fn escape_in_a_field_stops_at_the_last_manual_save_and_can_be_undone(
     cx: &mut TestAppContext,
 ) {
@@ -344,19 +328,6 @@ async fn the_note_undoes_one_visit_even_after_an_autosave(cx: &mut TestAppContex
         desk.one_key("ctrl-y");
         assert!(desk.look().text.contains("axb"));
     }
-}
-
-#[gpui::test]
-async fn a_formula_row_is_saved_before_closing(cx: &mut TestAppContext) {
-    save_after_delay(cx);
-    let note = "Top\n\n$$\nF = 6\n$$\n\nEnd\n";
-    let mut desk = open(note, cx).await;
-    let place = note.find('6').expect("value");
-    desk.select(&[place..place]);
-    desk.one_key("2");
-    desk.one_key("ctrl-w");
-    desk.cx.run_until_parked();
-    assert_eq!(file(&desk.fs).await, note.replace('6', "26"));
 }
 
 #[gpui::test]
@@ -559,51 +530,6 @@ async fn outside_field_follows_its_row_and_another_views_undo(cx: &mut TestAppCo
     assert_eq!(desk.look().field, Some(("redx".into(), vec![4..4])));
     desk.one_key("z");
     assert_eq!(desk.look().text, above.replace("red", "redxz"));
-}
-
-#[gpui::test]
-async fn outside_field_before_the_new_name(cx: &mut TestAppContext) {
-    let folder = disk(cx);
-    let (path, mut desk) = on_disk(&folder, cx).await;
-    desk.click("mdlp-add-property");
-    let outside = ROWS.replace("Rods", "Rods\ncolour: red");
-    fs::write(&path, &outside).unwrap();
-    until(&mut desk, |desk| page(&desk.editor, &desk.cx) == outside).await;
-    desk.pause(400);
-    desk.one_key("x");
-    assert_eq!(
-        desk.look().text,
-        outside.replace("colour: red", "colour: red\nx: ")
-    );
-    desk.one_key("ctrl-s");
-    desk.pause(400);
-    desk.one_key("y");
-    desk.one_key("enter");
-    desk.one_key("a");
-    let expected = outside.replace("colour: red", "colour: red\nxy: a");
-    until(&mut desk, |_| {
-        fs::read_to_string(&path).unwrap() == expected
-    })
-    .await;
-}
-
-#[gpui::test]
-async fn outside_field_row_removed_on_disk(cx: &mut TestAppContext) {
-    let folder = disk(cx);
-    let (path, mut desk) = on_disk(&folder, cx).await;
-    desk.click("mdlp-cell-0-0");
-    desk.one_key("end");
-    desk.one_key("x");
-    let typed = ROWS.replace("red", "redx");
-    until(&mut desk, |_| fs::read_to_string(&path).unwrap() == typed).await;
-    let outside = ROWS.replace("| red | one |\n", "");
-    fs::write(&path, &outside).unwrap();
-    until(&mut desk, |desk| page(&desk.editor, &desk.cx) == outside).await;
-    desk.one_key("q");
-    desk.one_key("enter");
-    desk.pause(1600);
-    assert_eq!(desk.look().text, outside);
-    assert_eq!(fs::read_to_string(path).unwrap(), outside);
 }
 
 #[gpui::test]

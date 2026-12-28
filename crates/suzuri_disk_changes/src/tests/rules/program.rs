@@ -11,13 +11,14 @@
 //! Closing the last window quits, as on Linux and Windows. On a Mac the program stays then, but
 //! the rules keep to the stricter way. Not as in the program: a window does not get its old size
 //! back, which window was in front is noted on quitting only and not every half second, no folder
-//! is taken for a git repository, and of the fork's other crates only the live preview is there.
+//! is taken for a git repository, of the fork's other crates only the live preview is there, and
+//! there are no panels: what the project panel deletes is asked of the project as it asks.
 
 use super::super::*;
 use db::{kvp::KeyValueStore, sqlez::thread_safe_connection::ThreadSafeConnection};
 use futures::FutureExt as _;
 use gpui::{
-    InputEvent as _, Keystroke, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput,
+    Action, InputEvent as _, Keystroke, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput,
     TestDispatcher,
 };
 use language::{Language, LanguageRegistry};
@@ -50,10 +51,10 @@ impl Start {
 }
 
 /// What another program does in the folder of notes.
-#[expect(dead_code, reason = "for the rows that are still to come")]
 pub(super) enum Change<'a> {
     Write(&'a str, &'a str),
     Delete(&'a str),
+    #[expect(dead_code, reason = "for the rows that are still to come")]
     Rename(&'a str, &'a str),
 }
 
@@ -63,6 +64,7 @@ pub(super) struct App {
     fs: Arc<FakeFs>,
     database: ThreadSafeConnection,
     autosave: AutosaveSetting,
+    keeps_drafts: bool,
     starts: usize,
     running: Option<Running>,
 }
@@ -83,7 +85,9 @@ impl App {
         cx: &TestAppContext,
     ) -> Self {
         let fs = FakeFs::new(cx.executor());
-        fs.set_next_mtime(SystemTime::now());
+        // The times of files are held against the computer's clock, which no test moves. A file
+        // of this very moment may still be being written, and saving over it waits.
+        fs.set_next_mtime(SystemTime::now() - Duration::from_secs(60 * 60));
         cx.foreground_executor
             .block_test(fs.insert_tree(NOTES, notes));
         Self {
@@ -91,9 +95,20 @@ impl App {
             fs,
             database: db::AppDatabase::test_new().0,
             autosave,
+            keeps_drafts: true,
             starts: 0,
             running: None,
         }
+    }
+
+    /// From the next start on the setting `restore_unsaved_buffers` is off: a window that closes
+    /// keeps no draft of what was not saved.
+    pub(super) fn keep_no_drafts(&mut self) {
+        self.keeps_drafts = false;
+    }
+
+    pub(super) fn is_running(&self) -> bool {
+        self.running.is_some()
     }
 
     pub(super) fn start(&mut self, start: Start) {
@@ -121,7 +136,8 @@ impl App {
             KeyValueStore::global(cx)
         });
         let session = Session::new(id.clone(), kvp).await;
-        let state = cx.update(|cx| boot(self.fs.clone(), session, self.autosave, cx));
+        let (autosave, keeps_drafts) = (self.autosave, self.keeps_drafts);
+        let state = cx.update(|cx| boot(self.fs.clone(), session, autosave, keeps_drafts, cx));
 
         let asked = start.paths();
         let last = cx.read(|cx| state.session.read(cx).last_session_id().map(String::from));
@@ -144,6 +160,61 @@ impl App {
         db.garbage_collect_workspaces(self.fs.as_ref(), &id, last.as_deref())
             .await
             .expect("old windows are cleared away");
+    }
+
+    /// Asks the running program to open a file or the folder itself, as a person does from a
+    /// terminal. What is open already is shown.
+    pub(super) fn open(&mut self, name: &str) {
+        self.ask_to_open(name, OpenOptions::default());
+    }
+
+    /// The same, in a window of its own.
+    pub(super) fn open_in_new_window(&mut self, name: &str) {
+        let options = OpenOptions {
+            workspace_matching: WorkspaceMatching::None,
+            add_dirs_to_sidebar: false,
+            ..Default::default()
+        };
+        self.ask_to_open(name, options);
+    }
+
+    fn ask_to_open(&mut self, name: &str, options: OpenOptions) {
+        let paths = [Path::new(NOTES).join(name)];
+        let running = self.running.as_ref().expect("the program is running");
+        let opened = running
+            .cx
+            .update(|cx| workspace::open_paths(&paths, AppState::global(cx), options, cx));
+        self.settle();
+        opened
+            .now_or_never()
+            .expect("it opens at once")
+            .expect("it opens");
+    }
+
+    /// An action, as a menu or the command line of Vim runs it.
+    pub(super) fn command(&mut self, action: Box<dyn Action>) {
+        self.front()
+            .update(|window, cx| window.dispatch_action(action, cx));
+        self.settle();
+    }
+
+    /// Deletes a file as the project panel does, past its question.
+    pub(super) fn delete_here(&mut self, name: &str) {
+        let path = Path::new(NOTES).join(name);
+        let deleted = self.front().update(|window, cx| {
+            let workspace = workspace_of(window, cx);
+            let project = workspace.read(cx).project().clone();
+            project.update(cx, |project, cx| {
+                let path = project.find_project_path(&path, cx).expect("in the folder");
+                let entry = project.entry_for_path(&path, cx).expect("there").id;
+                project.delete_entry(entry, cx).expect("it can be deleted")
+            })
+        });
+        self.settle();
+        deleted
+            .now_or_never()
+            .expect("it is deleted at once")
+            .expect("it is deleted");
     }
 
     /// As the Quit command does. It can stop at a question, and goes on once that is answered.
@@ -251,34 +322,72 @@ impl App {
     }
 
     /// Answers a question of the system, such as "Don't Save".
-    #[expect(dead_code, reason = "for the rows that are still to come")]
     pub(super) fn answer(&mut self, label: &str) {
         self.front().simulate_prompt_answer(label);
         self.settle();
     }
 
-    #[expect(dead_code, reason = "for the rows that are still to come")]
     pub(super) fn is_asked(&mut self) -> bool {
         self.front().cx.has_pending_prompt()
     }
 
+    /// The question of the system: what it says, and below that what it is about.
+    pub(super) fn question(&mut self) -> Option<String> {
+        let question = self.front().cx.pending_prompt();
+        question.map(|(said, about)| format!("{said}\n{about}"))
+    }
+
+    /// Chooses this file in the system's dialog that asks where to save.
+    pub(super) fn choose_path(&mut self, name: &str) {
+        let path = Path::new(NOTES).join(name);
+        self.front().cx.simulate_new_path_selection(|_| Some(path));
+        self.settle();
+    }
+
     /// Whether something with this selector is drawn, such as `suzuri-kept`.
-    #[expect(dead_code, reason = "for the rows that are still to come")]
     pub(super) fn shows(&mut self, selector: &'static str) -> bool {
         self.front().debug_bounds(selector).is_some()
     }
 
     /// What the windows say is kept.
-    #[expect(dead_code, reason = "for the rows that are still to come")]
     pub(super) fn kept_lines(&mut self) -> Vec<Kept> {
         kept_lines(&self.front())
+    }
+
+    /// The files of the tabs of the window in front, column by column.
+    pub(super) fn tabs(&mut self) -> Vec<String> {
+        self.front().update(|window, cx| {
+            let workspace = workspace_of(window, cx);
+            let items = workspace.read(cx).items(cx);
+            items.map(|item| file_name(item.as_ref(), cx)).collect()
+        })
+    }
+
+    /// How many columns of tabs the window in front has.
+    pub(super) fn columns(&mut self) -> usize {
+        self.front().update(|window, cx| {
+            let workspace = workspace_of(window, cx);
+            workspace.read(cx).panes().len()
+        })
+    }
+
+    /// The text on the page of this file, if the window in front has a tab of it.
+    pub(super) fn page_of(&mut self, name: &str) -> Option<String> {
+        self.front().update(|window, cx| {
+            let workspace = workspace_of(window, cx);
+            let workspace = workspace.read(cx);
+            let item = workspace
+                .items(cx)
+                .find(|item| file_name(item.as_ref(), cx) == name)?;
+            let editor = item.downcast::<Editor>().expect("a page");
+            Some(editor.read(cx).text(cx))
+        })
     }
 
     /// The text of the page in front.
     pub(super) fn page(&mut self) -> String {
         self.front().update(|window, cx| {
-            let window = window.root::<MultiWorkspace>().flatten();
-            let workspace = window.expect("a window").read(cx).workspace().clone();
+            let workspace = workspace_of(window, cx);
             let editor = workspace.read(cx).active_item_as::<Editor>(cx);
             editor.expect("a page is in front").read(cx).text(cx)
         })
@@ -291,6 +400,27 @@ impl App {
             .foreground_executor
             .block_test(self.fs.load(&path));
         loaded.expect("the file is there")
+    }
+
+    pub(super) fn has_file(&self, name: &str) -> bool {
+        let path = Path::new(NOTES).join(name);
+        let is_file = self.fs.is_file(&path);
+        self.disk.foreground_executor.block_test(is_file)
+    }
+
+    /// The texts of the kept versions of this file.
+    pub(super) fn kept(&mut self, name: &str) -> Vec<String> {
+        let store = self.front().update(|_, cx| KeptVersions::store(cx));
+        let (store, fs) = store.expect("a store of kept versions");
+        let path = Path::new(NOTES).join(name);
+        self.disk.foreground_executor.block_test(async {
+            let mut texts = Vec::new();
+            let versions = store.versions(fs.as_ref(), &path).await;
+            for kept in versions.expect("the kept versions can be read") {
+                texts.push(fs.load(&kept.path).await.expect("a kept version"));
+            }
+            texts
+        })
     }
 
     pub(super) fn other_program(&mut self, change: Change) {
@@ -314,9 +444,32 @@ impl App {
         self.settle();
     }
 
-    #[expect(dead_code, reason = "for the rows that are still to come")]
+    /// Neither a note nor a draft is taken any more, or both are taken again.
     pub(super) fn disk_full(&self, is_full: bool) {
         self.fs.set_full(is_full);
+        let rows = if is_full {
+            "CREATE TRIGGER disk_is_full BEFORE INSERT ON editors
+            BEGIN SELECT RAISE(FAIL, 'database or disk is full'); END"
+        } else {
+            "DROP TRIGGER IF EXISTS disk_is_full"
+        };
+        let done = self
+            .database
+            .write(move |connection| connection.exec(rows)?());
+        self.disk
+            .foreground_executor
+            .block_test(done)
+            .expect("the database takes it");
+    }
+
+    /// As on a drive where two files cannot change places, so that a file is written over.
+    pub(super) fn cannot_change_places(&self) {
+        self.fs.set_cannot_change_places(true);
+    }
+
+    /// From now on a write of a file takes this long.
+    pub(super) fn saving_takes(&self, time: Duration) {
+        self.fs.set_flushing_takes(time);
     }
 
     /// The next file that is written over gets a part of its new text, and then the disk is gone.
@@ -414,6 +567,21 @@ impl App {
     }
 }
 
+fn workspace_of(window: &Window, cx: &gpui::App) -> Entity<Workspace> {
+    let window = window.root::<MultiWorkspace>().flatten();
+    window.expect("a window").read(cx).workspace().clone()
+}
+
+/// As on the tab: a page without a file is "untitled".
+fn file_name(item: &dyn ItemHandle, cx: &gpui::App) -> String {
+    let buffer = item.read_only_toggle_buffer(cx);
+    let name = buffer.and_then(|buffer| {
+        let file = buffer.read(cx).file()?;
+        Some(file.file_name(cx).to_string())
+    });
+    name.unwrap_or_else(|| "untitled".into())
+}
+
 fn windows(cx: &gpui::App) -> Vec<gpui::WindowHandle<MultiWorkspace>> {
     let windows = cx.windows().into_iter();
     let mut windows = windows
@@ -428,13 +596,19 @@ fn boot(
     fs: Arc<FakeFs>,
     session: Session,
     autosave: AutosaveSetting,
+    keeps_drafts: bool,
     cx: &mut gpui::App,
 ) -> Arc<AppState> {
-    let settings = SettingsStore::test(cx);
+    // The app's own settings, not those of the tests, which format a note on saving.
+    let settings = SettingsStore::new(cx, &settings::default_settings());
     cx.set_global(settings);
     SettingsStore::update_global(cx, |store, cx| {
         store.update_user_settings(cx, |settings| {
             settings.workspace.autosave = Some(autosave);
+            settings
+                .session
+                .get_or_insert_default()
+                .restore_unsaved_buffers = Some(keeps_drafts);
             // Else a Mac takes the last window out of the session when it is closed.
             settings.workspace.on_last_window_closed = Some(settings::OnLastWindowClosed::QuitApp);
         });

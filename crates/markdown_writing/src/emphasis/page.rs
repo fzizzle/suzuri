@@ -10,8 +10,7 @@ const OPTIONS: Options = Options::ENABLE_MATH
     .union(Options::ENABLE_TABLES)
     .union(Options::ENABLE_FOOTNOTES)
     .union(Options::ENABLE_STRIKETHROUGH)
-    .union(Options::ENABLE_TASKLISTS)
-    .union(Options::ENABLE_YAML_STYLE_METADATA_BLOCKS);
+    .union(Options::ENABLE_TASKLISTS);
 
 /// Something in a paragraph that marks can stand around.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,19 +83,23 @@ enum ConstructKind {
 
 impl Page {
     pub(super) fn read(text: &str) -> Self {
-        let code: Vec<Range<usize>> = Parser::new_ext(text, OPTIONS)
+        let properties = suzuri_note_text::properties(text);
+        let blanked = suzuri_note_text::blank_properties(text);
+        let mut code: Vec<Range<usize>> = Parser::new_ext(&blanked, OPTIONS)
             .into_offset_iter()
             .filter(|(event, _)| {
                 matches!(
                     event,
-                    Event::Code(_)
-                        | Event::Start(Tag::CodeBlock(_) | Tag::MetadataBlock(_) | Tag::HtmlBlock)
+                    Event::Code(_) | Event::Start(Tag::CodeBlock(_) | Tag::HtmlBlock)
                 )
             })
             .map(|(_, range)| range)
             .collect();
-        let (constructs, callout_titles) = constructs(text, &code);
-        let mut source = text.to_string();
+        if let Some(range) = &properties {
+            code.insert(0, 0..range.end);
+        }
+        let (constructs, callout_titles) = constructs(&blanked, &code);
+        let mut source = blanked.into_owned();
         for construct in &constructs {
             mask(&mut source, &construct.range);
         }
@@ -118,29 +121,38 @@ impl Page {
                 source.replace_range(price..price + 1, ",");
             }
         }
-        Self::from_events(&source, &constructs, &callout_titles)
+        Self::from_events(&source, &constructs, &callout_titles, properties)
     }
 
-    fn from_events(source: &str, constructs: &[Construct], callout_titles: &[usize]) -> Self {
+    fn from_events(
+        source: &str,
+        constructs: &[Construct],
+        callout_titles: &[usize],
+        properties: Option<Range<usize>>,
+    ) -> Self {
+        let mut literal: Vec<Literal> = constructs
+            .iter()
+            .filter(|construct| construct.kind == ConstructKind::Alone)
+            .map(|construct| Literal {
+                range: construct.range.clone(),
+                is_open: true,
+            })
+            .collect();
+        if let Some(range) = properties {
+            literal.push(Literal {
+                range: 0..range.end,
+                is_open: false,
+            });
+        }
         let mut page = Page {
-            literal: constructs
-                .iter()
-                .filter(|construct| construct.kind == ConstructKind::Alone)
-                .map(|construct| Literal {
-                    range: construct.range.clone(),
-                    is_open: true,
-                })
-                .collect(),
+            literal,
             ..Page::default()
         };
         let mut in_literal_block = false;
         let mut skipped_until = 0;
         let mut links: Vec<usize> = Vec::new();
         for (event, range) in Parser::new_ext(source, OPTIONS).into_offset_iter() {
-            if matches!(
-                event,
-                Event::End(TagEnd::CodeBlock | TagEnd::MetadataBlock(_) | TagEnd::HtmlBlock)
-            ) {
+            if matches!(event, Event::End(TagEnd::CodeBlock | TagEnd::HtmlBlock)) {
                 in_literal_block = false;
                 continue;
             }
@@ -224,7 +236,7 @@ impl Page {
                                 range,
                             });
                         }
-                        Tag::MetadataBlock(_) | Tag::HtmlBlock => {
+                        Tag::HtmlBlock => {
                             in_literal_block = true;
                             page.literal.push(Literal {
                                 range,

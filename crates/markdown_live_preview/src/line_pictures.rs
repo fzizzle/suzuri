@@ -4,12 +4,10 @@
 use std::{ops::Range, path::Path};
 
 use collections::HashMap;
-use editor::display_map::BlockPlacement;
 use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferRow, MultiBufferSnapshot, ToPoint as _};
 use text::Point;
 
 use crate::{
-    blocks::AppliedBlock,
     extraction::Extraction,
     frames_page,
     markers::{BlockMarker, BlockRenderKind},
@@ -25,12 +23,9 @@ pub(crate) struct Place {
 }
 
 impl Place {
-    pub(crate) fn is_of(&self, applied: &AppliedBlock, snapshot: &MultiBufferSnapshot) -> bool {
-        let BlockPlacement::Below(under) = &applied.properties.placement else {
-            return false;
-        };
-        applied.properties.priority == self.order
-            && under.to_point(snapshot).row == self.under.to_point(snapshot).row
+    pub(crate) fn is_same(&self, other: &Self, snapshot: &MultiBufferSnapshot) -> bool {
+        self.order == other.order
+            && self.under.to_point(snapshot).row == other.under.to_point(snapshot).row
     }
 }
 

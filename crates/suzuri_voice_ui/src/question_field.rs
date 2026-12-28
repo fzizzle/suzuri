@@ -441,7 +441,7 @@ mod tests {
             press("escape", cx);
         }
 
-        // It stands below the words, which stay in view.
+        // The answer waits while the field is open.
         desk.start(&note, cx);
         let words = Words {
             stays: true,
@@ -453,8 +453,8 @@ mod tests {
             .advance_clock(std::time::Duration::from_secs(1));
         open_field(cx);
         let field = cx.debug_bounds(FIELD).expect("it is open");
-        let strip = cx.debug_bounds(STRIP).expect("the words are there");
-        assert!((strip.bottom() - field.top()).abs() < px(0.1));
+        assert_eq!(cx.debug_bounds(STRIP), None);
+        assert!(field.size.height > px(0.));
         cx.simulate_resize(size(px(900.), px(600.)));
         draw(cx);
         let field = cx.debug_bounds(FIELD).expect("it is open");
@@ -629,7 +629,7 @@ mod tests {
         cx.simulate_click(place.center(), Modifiers::none());
         draw(cx);
         assert!(cx.debug_bounds(FIELD).is_some());
-        assert!(cx.debug_bounds(NOTICE).is_some());
+        assert_eq!(cx.debug_bounds(NOTICE), None);
         assert_eq!(desk.requests(), []);
         press("escape", cx);
         let is_focused = cx.update(|window, cx| note.focus_handle(cx).is_focused(window));
