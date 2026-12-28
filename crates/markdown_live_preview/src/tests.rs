@@ -1037,7 +1037,6 @@ async fn test_frontmatter_mass_edit_keeps_plain_text(cx: &mut TestAppContext) {
     cx.executor().run_until_parked();
     let text = cx.update_editor(|editor, _, cx| editor.text(cx));
     assert_eq!(text, "---\nmass: 5 kg\n---\n\nbody text\n");
-
 }
 
 #[gpui::test]
