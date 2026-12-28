@@ -295,10 +295,14 @@ impl Editor {
                     Goal::Measured(..) => unreachable!(),
                     Goal::Incoming(lines) | Goal::Opened { lines, .. } => lines,
                     Goal::Window(y) | Goal::Page { y, .. } | Goal::Inside { y, .. } => {
-                        f64::from((y - bounds.top()) / line_height).max(0.)
+                        f64::from((y - bounds.top()) / line_height)
                     }
                 };
-                let mut start = (top - below).max(0.);
+                let mut start = if text == Anchor::Min && matches!(goal, Goal::Page { .. }) {
+                    0.
+                } else {
+                    (top - below).max(0.)
+                };
                 if let Goal::Page {
                     cursor: Some(cursor),
                     ..
