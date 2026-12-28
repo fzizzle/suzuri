@@ -9,10 +9,11 @@ use std::path::{Path, PathBuf};
 
 const QUARTO_EXTENSION: &str = "qmd";
 
+pub const NOTE_ENDINGS: [&str; 3] = ["md", QUARTO_EXTENSION, "markdown"];
+
 /// The part after the last dot of a note's name.
 pub fn is_note_ending(ending: &str) -> bool {
-    ["md", QUARTO_EXTENSION, "markdown"]
-        .iter()
+    NOTE_ENDINGS.iter()
         .any(|known| ending.eq_ignore_ascii_case(known))
 }
 
