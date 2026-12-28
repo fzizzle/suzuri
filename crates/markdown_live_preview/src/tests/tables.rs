@@ -1,7 +1,12 @@
 //! A table selection belongs to the text that was selected, even between drawings.
 
+use super::note_files::Vault;
 use super::*;
-use editor::actions::{Backspace, Copy, ExpandAllDiffHunks};
+use editor::{
+    actions::{Backspace, Copy, ExpandAllDiffHunks},
+    display_map::DisplayRow,
+};
+use gpui::Pixels;
 
 const NOTE: &str = "top\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n| 5 | 6 |\n\nend\n";
 const WITHOUT_SECOND: &str = "top\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n| 5 | 6 |\n\nend\n";
@@ -160,6 +165,76 @@ async fn without_marks_the_cursor_has_the_keys(cx: &mut TestAppContext) {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What the page drew: each row of the note's own text, and each cell of a table, which has no
+/// words of its own here.
+pub(super) struct Drawn {
+    pub words: String,
+    pub top: Pixels,
+    pub bottom: Pixels,
+    pub kind: DrawnKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum DrawnKind {
+    Line,
+    /// By row and column. The first row is the header.
+    Cell(usize, usize),
+}
+
+macro_rules! row {
+    ($row:literal) => {
+        row!($row 0 1 2 3 4 5 6 7)
+    };
+    ($row:literal $($column:literal)*) => {
+        [$(concat!("mdlp-cell-", $row, "-", $column)),*]
+    };
+}
+
+/// The selector of each cell, by row and column. The first row is the header.
+pub(super) const CELLS: [[&str; 8]; 10] = [
+    row!("h"),
+    row!("0"),
+    row!("1"),
+    row!("2"),
+    row!("3"),
+    row!("4"),
+    row!("5"),
+    row!("6"),
+    row!("7"),
+    row!("8"),
+];
+
+/// Of a table, the cells in `CELLS` are looked for.
+pub(super) fn drawn(vault: &mut Vault) -> Vec<Drawn> {
+    let mut drawn = vault.editor.read_with(vault.cx, |editor, _| {
+        let text = editor.drawn_text().expect("the note was drawn");
+        let rows = text.visible_rows();
+        let rows = (rows.start.0..rows.end.0).map(DisplayRow);
+        let rows = rows.filter(|row| !text.snapshot().is_block_line(*row));
+        rows.map(|row| {
+            let height = text.height_of_row(row);
+            Drawn {
+                words: text.snapshot().line(row),
+                top: height.start,
+                bottom: height.end,
+                kind: DrawnKind::Line,
+            }
+        })
+        .collect::<Vec<_>>()
+    });
+    for (row, selectors) in CELLS.iter().enumerate() {
+        for (column, selector) in selectors.iter().enumerate() {
+            drawn.extend(vault.cx.debug_bounds(selector).map(|bounds| Drawn {
+                words: String::new(),
+                top: bounds.top(),
+                bottom: bounds.bottom(),
+                kind: DrawnKind::Cell(row, column),
+            }));
+        }
+    }
+    drawn
 }
 
 mod undo;

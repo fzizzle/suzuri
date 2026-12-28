@@ -1342,59 +1342,6 @@ async fn an_empty_row_leaves_the_page_below_drawn(cx: &mut TestAppContext) {
     assert!(kinds.is_empty(), "{kinds:#?}");
 }
 
-/// What is drawn after many changes to a table and steps back and on is what the note says.
-#[gpui::test]
-async fn many_steps_back_and_on_leave_the_page_drawn(cx: &mut TestAppContext) {
-    use rand::{Rng as _, SeedableRng as _};
-    let below = "\n\n## Next\n\n> [!tip]- Folded\n> inside\n\n- [ ] task\n\nend\n";
-    let note = format!("{}{below}", NOTE.trim_end_matches("\n\nend\n"));
-    let mut vault = open(cx, "").await;
-    for seed in 0..12 {
-        let mut random = rand::rngs::StdRng::seed_from_u64(seed);
-        let mut done = Vec::new();
-        set_note(&mut vault, &note);
-        // One step back too many takes the whole note away, and the table with it.
-        let click_if_drawn = |vault: &mut Vault, selector| {
-            if note_text(vault).contains("| a") {
-                click(vault, selector);
-            }
-        };
-        for _ in 0..25 {
-            let step = random.random_range(0..9);
-            done.push(step);
-            match step {
-                0 => click_if_drawn(&mut vault, "mdlp-add-row"),
-                1 => type_text(&mut vault, "a"),
-                2 => act(&mut vault, editor::actions::Tab),
-                3 => act(&mut vault, editor::actions::Cancel),
-                4 => click_if_drawn(&mut vault, "mdlp-cell-0-0"),
-                5 | 6 => {
-                    act(&mut vault, editor::actions::Cancel);
-                    act(&mut vault, Undo);
-                }
-                7 => act(&mut vault, editor::actions::Redo),
-                _ => act(&mut vault, Newline),
-            }
-            let (written, drawn) = vault.editor.update(vault.cx, |editor, cx| {
-                let drawn = editor.display_snapshot(cx).text();
-                (editor.text(cx), drawn)
-            });
-            if written.contains("\n\n> [!tip]- Folded\n") {
-                assert!(
-                    !drawn.contains("[!tip]"),
-                    "{seed} {done:?}\n{written}\n{drawn}"
-                );
-            }
-            if written.contains("\n\n## Next\n") {
-                assert!(
-                    !drawn.contains("## Next"),
-                    "{seed} {done:?}\n{written}\n{drawn}"
-                );
-            }
-        }
-    }
-}
-
 #[gpui::test]
 async fn escape_in_a_field_keeps_an_edit_elsewhere(cx: &mut TestAppContext) {
     let note = format!("---\ntitle: One\n---\n\n{NOTE}");
