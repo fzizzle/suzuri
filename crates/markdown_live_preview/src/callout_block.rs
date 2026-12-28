@@ -57,9 +57,18 @@ pub(super) struct CalloutBodyCache {
 struct Measurement {
     body: std::sync::Weak<CalloutBody>,
     needed: bool,
+    at_target: bool,
 }
 
 impl CalloutBodyCache {
+    /// Keep the measured row map while a hold still points into this box.
+    /// If it were evicted we would create an editor on every frame.
+    pub(super) fn at_target(&mut self, id: gpui::EntityId) {
+        if let Some(measured) = self.measured.get_mut(&id) {
+            measured.at_target = true;
+        }
+    }
+
     /// A jump can leave all the boxes behind, so the last measured bodies
     /// need a sweep even when there is no new body to draw.
     pub(super) fn after_frame(
@@ -111,7 +120,7 @@ impl CalloutBodyCache {
             // Live sizes (for example a picture in a table) are measured on
             // every visit. Keep that editor only while it is being visited.
             let is_live = addon.is_some_and(|addon| addon.heights.has_live_inputs);
-            if needed && is_live {
+            if std::mem::take(&mut measurement.at_target) || needed && is_live {
                 return true;
             }
             if !Self::has_reader_state(editor, window, cx)
@@ -227,7 +236,6 @@ pub(super) fn render_callout_block(
         let toggle_editor = editor.clone();
         let toggle_range = range.clone();
 
-        // The rows of the block can be higher than what is drawn in them.
         column::with_even_room()
             .relative()
             .child(drawn_title.kept_by(&editor, block_cx.block_id))
@@ -263,8 +271,14 @@ pub(super) fn render_callout_block(
                             .gap(title_gap)
                             .items_center()
                             .when(collapsible, |this| {
-                                this.on_page_click(move |_, _, cx| {
-                                    toggle_callout(&toggle_editor, &toggle_range, collapsed, cx);
+                                this.on_page_click(move |_, window, cx| {
+                                    toggle_callout(
+                                        &toggle_editor,
+                                        &toggle_range,
+                                        collapsed,
+                                        window,
+                                        cx,
+                                    );
                                 })
                             })
                             .child(title_element)
@@ -309,14 +323,8 @@ pub(super) fn render_quote_block(
             body.render(width, block_cx.window, block_cx.app)
         });
 
-        div()
+        column::with_even_room()
             .debug_selector(|| "mdlp-prose-block".into())
-            // The editor rounds block heights up to whole rows. Share that
-            // unused space above and below a quote instead of leaving it below.
-            .flex()
-            .flex_col()
-            .justify_center()
-            .h_full()
             .pl(gutter_width)
             .w(max_width)
             .cursor(reading::widget_cursor(&editor, block_cx.app))
@@ -520,9 +528,14 @@ impl CalloutBodyEditor {
                 .is_some_and(|outer| outer.read(cx).is_measuring_ahead());
             let body = Arc::downgrade(&self.body);
             if is_only_measured {
-                cache
-                    .measured
-                    .insert(editor.entity_id(), Measurement { body, needed: true });
+                cache.measured.insert(
+                    editor.entity_id(),
+                    Measurement {
+                        body,
+                        needed: true,
+                        at_target: false,
+                    },
+                );
             } else {
                 cache.drawn.insert(editor.entity_id(), body);
             }
@@ -532,7 +545,16 @@ impl CalloutBodyEditor {
             ..look.text_style(cx)
         };
         let column = column::of_body(&outer_editor, cx);
+        // A plain quote is no box, and hands on what it hears.
+        let is_box = self.body.state.lock().parent.is_callout();
+        let excerpt = outer_editor
+            .upgrade()
+            .and_then(|outer| outer.read(cx).addon::<LivePreviewAddon>()?.excerpt)
+            .map(|excerpt| if is_box { excerpt.within() } else { excerpt });
         editor.update(cx, |editor, cx| {
+            if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+                addon.excerpt = excerpt;
+            }
             editor.set_text_style_refinement(text_style);
             editor.set_page_column(column, cx);
         });
@@ -639,8 +661,10 @@ impl CalloutBodyEditor {
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Excerpt {
     pub lit: bool,
-    pub open_top: bool,
-    pub open_bottom: bool,
+    /// How many boxes, counted from the outer one, began before the stretch.
+    pub open_top: usize,
+    /// How many go on after it.
+    pub open_bottom: usize,
 }
 
 impl Excerpt {
@@ -648,6 +672,15 @@ impl Excerpt {
 
     pub fn opacity(self) -> f32 {
         if self.lit { 1. } else { Self::DIMMED }
+    }
+
+    /// What it says of the boxes inside of a box.
+    fn within(self) -> Self {
+        Self {
+            open_top: self.open_top.saturating_sub(1),
+            open_bottom: self.open_bottom.saturating_sub(1),
+            ..self
+        }
     }
 }
 
@@ -799,11 +832,28 @@ impl gpui::Element for CalloutBodyElement {
         cx: &mut App,
     ) -> (gpui::LayoutId, Self::RequestLayoutState) {
         editor::BlockSpace::prepare_body(&self.editor, self.width, window, cx);
+        // Whole rows in writing share their spare pixels above and below
+        // the box. Complete a temporary opening to a whole row at the foot,
+        // so that it cannot change the space above any of the text.
+        if !reading::is_reading(self.editor.read(cx))
+            && let Some((_, rows)) = self.editor.read(cx).opening(cx)
+            && rows.fract() > 0.
+        {
+            let line = self.editor.update(cx, |body, cx| {
+                body.style(cx).text.line_height_in_pixels(window.rem_size())
+            });
+            self.child = div()
+                .pb(line * (rows.ceil() - rows))
+                .child(self.editor.clone())
+                .into_any_element();
+        }
         let layout = self.child.request_layout(window, cx);
         if let Some(outer) = self.outer.upgrade()
             && outer.read(cx).is_measuring_ahead()
         {
-            outer.update(cx, |outer, _| outer.measuring_body(self.editor.downgrade()));
+            outer.update(cx, |outer, _| {
+                outer.measuring_body(self.editor.downgrade(), layout)
+            });
         }
         (layout, ())
     }
@@ -923,17 +973,30 @@ pub(super) fn toggle_callout(
     editor: &WeakEntity<Editor>,
     range: &Range<Anchor>,
     collapsed: bool,
+    window: &Window,
     cx: &mut App,
 ) {
-    note_editor(editor, cx)
-        .update(cx, |editor, cx| leave_formula_cursor(editor, cx))
+    let (parent, title) = range_in_note(editor, range.start..range.start, cx);
+    let nested = editor.entity_id() != parent.entity_id();
+    parent
+        .update(cx, |note, cx| {
+            note.release_page();
+            // The scroll anchor counts rows of the whole box. A change to
+            // the part below the title must not change its place in them.
+            if nested {
+                note.remember_body_line(
+                    title.start,
+                    (editor.entity_id(), range.start),
+                    None,
+                    window,
+                    cx,
+                );
+            }
+            leave_formula_cursor(note, cx);
+        })
         .log_err();
     editor
         .update(cx, |editor, cx| {
-            if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-                // The title the reader clicked stays under the pointer.
-                addon.uncovered_piece = None;
-            }
             set_callout_collapsed(editor, range, !collapsed, cx);
         })
         .log_err();

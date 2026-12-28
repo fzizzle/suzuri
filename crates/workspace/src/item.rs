@@ -222,6 +222,11 @@ pub trait Item: Focusable + EventEmitter<Self::Event> + Render + Sized {
         None
     }
 
+    /// SUZURI: A name that the window says in place of the file's.
+    fn given_name(&self, _: &App) -> Option<SharedString> {
+        None
+    }
+
     /// Returns the tab tooltip content.
     ///
     /// By default this returns a Tooltip text from
@@ -535,6 +540,7 @@ pub trait ItemHandle: 'static + Send {
     fn suggested_filename(&self, cx: &App) -> SharedString;
     fn tab_icon(&self, window: &Window, cx: &App) -> Option<Icon>;
     fn tab_tooltip_text(&self, cx: &App) -> Option<SharedString>;
+    fn given_name(&self, cx: &App) -> Option<SharedString>; // SUZURI
     fn tab_tooltip_content(&self, cx: &App) -> Option<TabTooltipContent>;
     fn telemetry_event_text(&self, cx: &App) -> Option<&'static str>;
     fn dragged_tab_content(
@@ -734,6 +740,11 @@ impl<T: Item> ItemHandle for Entity<T> {
 
     fn tab_tooltip_text(&self, cx: &App) -> Option<SharedString> {
         self.read(cx).tab_tooltip_text(cx)
+    }
+
+    // SUZURI
+    fn given_name(&self, cx: &App) -> Option<SharedString> {
+        self.read(cx).given_name(cx)
     }
 
     fn dragged_tab_content(

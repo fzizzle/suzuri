@@ -78,7 +78,7 @@ the rule; "in part" names tests that try some of it.
 
 | No. | Rule | Home | Test |
 | --- | --- | --- | --- |
-| 13 | What is covered shows nowhere; what is allowed shows, once | `mlp/other_views.rs`, `mlp/page_layer.rs` | none yet; in part: the tests in `mlp/tests/sheet.rs`, `test_a_second_view_of_an_older_text_shows_nothing_covered` |
+| 13 | What is covered shows nowhere; what is allowed shows, once | `mlp/other_views.rs`, `mlp/page_layer.rs` | `what_is_covered_shows_nowhere`, but for the cells in its `RED` list |
 | 14 | Nothing leaves the computer unasked, nor what is covered | `crates/suzuri_study/src/read/outgoing.rs` | none yet; in part: the tests in `crates/suzuri_asked/src/tests/page/privacy.rs` and `crates/suzuri_asked/src/tests/page/guard.rs` |
 | 15 | One exam for a note, only I end it, only answers I saw clear a reminder | `crates/suzuri_clock` | none yet; in part: `test_no_other_key_leads_out_of_the_exam`, `a_second_restart_keeps_an_unseen_answer_covered` |
 | 16 | A late answer belongs to one question that is still valid; only an intended save writes | `crates/suzuri_asked/src/asked/later.rs` | none yet; in part: `an_answer_that_comes_late_is_dropped` |

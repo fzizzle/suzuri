@@ -125,6 +125,25 @@ fn card_block(source: &str) -> Option<suzuri_note_text::PropertyBlock> {
     suzuri_note_text::property_block(&format!("{source}\n"))
 }
 
+/// The colon after the name of a property, which can have others between its quotes.
+fn colon_after_name(line: &str) -> Option<usize> {
+    let quote = line.chars().next().filter(|first| "\"'".contains(*first));
+    let mut is_open = false;
+    let mut letters = line.char_indices().peekable();
+    while let Some((at, letter)) = letters.next() {
+        let next = letters.peek().map(|(_, next)| *next);
+        if is_open && letter == '\\' && quote == Some('"') {
+            letters.next();
+        } else if Some(letter) == quote {
+            // Two in a row stand for one between the quotes.
+            is_open = !is_open;
+        } else if letter == ':' && !is_open && next.is_none_or(char::is_whitespace) {
+            return Some(at);
+        }
+    }
+    None
+}
+
 pub(super) fn parse_frontmatter_properties(source: &str) -> Vec<FrontmatterProperty> {
     let Some(block) = card_block(source) else {
         return Vec::new();
@@ -147,16 +166,7 @@ pub(super) fn parse_frontmatter_properties(source: &str) -> Vec<FrontmatterPrope
             line.find('=')
         } else {
             // Keep a half-written name readable while its quote is open.
-            line.match_indices(':')
-                .map(|(at, _)| at)
-                .find(|&at| {
-                    let key = &line[..at];
-                    let rest = &line[at + 1..];
-                    (rest.is_empty() || rest.starts_with(char::is_whitespace))
-                        && (!key.starts_with(['"', '\''])
-                            || serde_yaml::from_str::<String>(key).is_ok())
-                })
-                .or_else(|| line.find(':'))
+            colon_after_name(line).or_else(|| line.find(':'))
         };
         let Some(separator) = separator else { continue };
         let key = line[..separator].trim();
@@ -437,7 +447,13 @@ pub(super) fn start_property_edit(
         editor
     });
     let mut subscriptions = main_editor.update(cx, |editor, cx| {
-        field_source::watch(editor, &property_editor, window, cx)
+        field_source::watch(
+            editor,
+            &property_editor,
+            frontmatter_range.start,
+            window,
+            cx,
+        )
     });
 
     property_editor.update(cx, |editor, _| {
@@ -610,6 +626,9 @@ pub(super) fn render_frontmatter_block(
                 .addon::<LivePreviewAddon>()
                 .and_then(LivePreviewAddon::open_property)
                 .filter(|active| {
+                    !field_source::leaving_new_key(active, block_cx.window, block_cx.app)
+                })
+                .filter(|active| {
                     active.frontmatter_range.start.to_offset(&snapshot)
                         == range.start.to_offset(&snapshot)
                 })
@@ -708,7 +727,7 @@ pub(super) fn render_frontmatter_block(
                 div()
                     .w_full()
                     .px_1()
-                    .child(words(active_editor.into_any_element()))
+                    .child(words(page::placed_field(&editor, active_editor, block_cx)))
                     .into_any_element()
             } else {
                 match &property.value {
@@ -845,7 +864,11 @@ pub(super) fn render_frontmatter_block(
                             .size(IconSize::XSmall)
                             .color(Color::Muted),
                     )
-                    .child(div().w_full().child(active_editor.clone()))
+                    .child(div().w_full().child(page::placed_field(
+                        &editor,
+                        active_editor.clone(),
+                        block_cx,
+                    )))
                     .into_any_element()
             } else {
                 let weak = editor.clone();

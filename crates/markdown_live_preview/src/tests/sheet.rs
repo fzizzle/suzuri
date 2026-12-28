@@ -525,41 +525,10 @@ async fn test_selections_stay_out_from_under_the_sheet(cx: &mut TestAppContext) 
     press(&mut cx, MoveToEnd);
     cx.assert_editor_state("oneˇ\n\ntwo\n\nthree");
     assert!(sheet(&mut cx).is_some());
-
-    // A jump asks to see where it goes.
-    cx.update_editor(|editor, window, cx| {
-        editor.change_selections(Default::default(), window, cx, |selections| {
-            selections.select_ranges([Point::new(2, 1)..Point::new(2, 1)]);
-        });
-    });
-    cx.executor().run_until_parked();
-    assert_eq!(sheet(&mut cx), None);
-    cx.assert_editor_state("one\n\ntˇwo\n\nthree");
-}
-
-/// The selection is read before the sheet lifts.
-#[gpui::test]
-async fn test_a_match_at_the_end_of_the_covered_text_lifts_the_sheet(cx: &mut TestAppContext) {
-    let mut cx = open("| a |\n| - |\n\noneˇ\n\nlast", cx).await;
-    press(&mut cx, ToggleSheet);
-    assert!(!cx.display_text().contains("last"));
-    assert_eq!(applied_block_count(&mut cx), 1);
-    let last_word = Point::new(5, 0)..Point::new(5, 4);
-    cx.update_editor(|editor, window, cx| {
-        editor.change_selections(Default::default(), window, cx, |selections| {
-            selections.select_ranges([last_word.clone()]);
-        });
-        let snapshot = editor.display_snapshot(cx);
-        let selected = editor.selections.newest::<Point>(&snapshot);
-        assert_eq!(selected.range(), last_word);
-    });
-    cx.executor().run_until_parked();
-    assert_eq!(sheet(&mut cx), None);
-    cx.assert_editor_state("| a |\n| - |\n\none\n\n«lastˇ»");
 }
 
 #[gpui::test]
-async fn test_a_jump_to_a_covered_row_lifts_the_sheet(cx: &mut TestAppContext) {
+async fn test_moving_about_on_a_half_shown_formula_is_no_jump(cx: &mut TestAppContext) {
     let mut cx = open(DERIVATION, cx).await;
     press(&mut cx, ToggleSheet);
     press(&mut cx, MoveDown);
@@ -576,16 +545,6 @@ async fn test_a_jump_to_a_covered_row_lifts_the_sheet(cx: &mut TestAppContext) {
     press(&mut cx, MoveToEnd);
     press(&mut cx, MoveLeft);
     assert_eq!(shown_rows(&mut cx), Some(2));
-
-    for (row, lifts) in [(5, false), (6, true)] {
-        cx.update_editor(|editor, window, cx| {
-            editor.change_selections(Default::default(), window, cx, |selections| {
-                selections.select_ranges([Point::new(row, 5)..Point::new(row, 6)]);
-            });
-        });
-        cx.executor().run_until_parked();
-        assert_eq!(sheet(&mut cx).is_none(), lifts, "to row {row}");
-    }
 }
 
 /// Uncovering what live preview hides whole would be a press that shows
@@ -1073,6 +1032,7 @@ async fn test_a_figure_that_loads_late_is_scrolled_into_view(cx: &mut TestAppCon
         }
     };
     uncover(cx);
+    editor::page_counts::take();
     let absent = height(cx);
     vault.write("figure.svg", figure).await;
     let cx = vault.cx;
@@ -1081,6 +1041,9 @@ async fn test_a_figure_that_loads_late_is_scrolled_into_view(cx: &mut TestAppCon
     cx.run_until_parked();
     assert!(height(cx) > absent + 5, "the figure was there already");
     assert!(below_the_page(cx) < 0.1, "{} rows", below_the_page(cx));
+    let counts = editor::page_counts::take();
+    let note = counts[&editor.entity_id()];
+    assert_eq!(note.late_moves, 0, "{note:?}");
 }
 
 /// Only the piece itself growing is a reason to scroll.

@@ -1,13 +1,12 @@
 //! The note under the line: the room that opens in it, and how it was before.
 
-use std::{cell::Cell, ops::Range};
+use std::{cell::Cell, ops::Range, rc::Rc};
 
 use editor::{DisplayPoint, Editor, SelectionEffects, display_map::ToDisplayPoint as _};
 use gpui::{App, Bounds, Entity, Focusable as _, Pixels, Window, px};
 use markdown_live_preview::{
     MeantBy, TextColumn, bounds_of, choose_row, chosen_row, drawn_column, drawn_line,
-    reading::{arrive, is_reading},
-    row_meant, thing_nearest, thing_of_attention,
+    reading::is_reading, row_meant, thing_nearest, thing_of_attention,
 };
 use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _};
 use text::Bias;
@@ -39,8 +38,8 @@ pub struct OpenPage {
     /// Whether a wish that is kept laid the text out anew, so that the scroll position from before
     /// is another place now.
     pub is_laid_out_anew: bool,
-    /// Where the row was when it was last asked to go to its place. That can be out of reach.
-    asked_at: Cell<Option<Pixels>>,
+    /// The animation changes only this coordinate, not the scroll request.
+    at: Rc<Cell<Pixels>>,
 }
 
 impl OpenPage {
@@ -77,7 +76,7 @@ impl OpenPage {
             y_before: line.top(),
             y_open,
             is_laid_out_anew: false,
-            asked_at: Cell::new(None),
+            at: Self::track(note, anchor, line.top(), cx),
             note: note.clone(),
         })
     }
@@ -110,48 +109,44 @@ impl OpenPage {
     /// Opens the page by `height`, with the row at `y`.
     pub fn open(&self, height: Pixels, y: Pixels, window: &Window, cx: &mut App) {
         let anchor = self.anchor;
+        // The editor style can still be that of the previous look.
+        let Some(column) = self.column(window, cx) else {
+            return;
+        };
+        let row = column.line_height(cx);
         self.note.update(cx, |note, cx| {
             if self.lent.get().is_none() {
                 self.lent.set(Some(note.opening(cx)));
             }
-            let row = note.style(cx).text.line_height_in_pixels(window.rem_size());
             note.set_opening(Some((anchor, (height / row).max(LEAST_ROOM))), cx);
-            note.scroll_text_to_window_y(anchor, y, cx);
+            self.at.set(y);
         });
     }
 
-    /// Has `act` run in each layout of the note while its text takes another form, in place of
-    /// whatever else holds the page.
-    pub fn follow(
-        &mut self,
-        window: &Window,
+    /// A frame of the animation can change the goal but cannot bring the
+    /// line back if another action has taken over the page.
+    pub fn track(
+        note: &Entity<Editor>,
+        anchor: Anchor,
+        y: Pixels,
         cx: &mut App,
-        act: impl Fn(&mut Window, &mut App) + 'static,
-    ) {
-        self.is_laid_out_anew = true;
-        self.asked_at.set(None);
-        self.note.update(cx, |note, cx| {
-            arrive(note, window, cx, move |_, window, cx| act(window, cx));
+    ) -> Rc<Cell<Pixels>> {
+        let at = Rc::new(Cell::new(y));
+        let goal = at.clone();
+        note.update(cx, |note, cx| {
+            note.hold_measured::<OpenPage>(anchor, cx, move |editor, page, cx| {
+                let top = editor
+                    .text_span(anchor, None, page.map, page.line_height, page.window, cx)
+                    .start;
+                Some(top - page.lines(goal.get() - page.bounds.top()).max(0.))
+            });
         });
+        at
     }
 
-    /// The same as `open`, but does nothing to a page that is as it should be.
-    pub fn keep_open(&self, height: Pixels, y: Pixels, window: &Window, cx: &mut App) {
-        let Some(line) = drawn_line(&self.note, self.anchor, window, cx) else {
-            return;
-        };
-        let is_open = self.note.update(cx, |note, cx| {
-            let row = note.style(cx).text.line_height_in_pixels(window.rem_size());
-            note.opening(cx).is_some_and(|(anchor, rows)| {
-                anchor == self.anchor && (row * rows - height).abs() < px(0.5)
-            })
-        });
-        let is_there = (line.top() - y).abs() <= px(1.);
-        if is_open && (is_there || self.asked_at.get() == Some(line.top())) {
-            return;
-        }
-        self.asked_at.set(Some(line.top()));
-        self.open(height, y, window, cx);
+    pub fn follow(&mut self, cx: &mut App) {
+        self.is_laid_out_anew = true;
+        self.at = Self::track(&self.note, self.anchor, self.at.get(), cx);
     }
 
     pub fn close(&self, cx: &mut App) {
@@ -168,7 +163,7 @@ impl OpenPage {
                 note.set_opening(lent.filter(|_| is_same_text), cx);
             }
             if self.is_laid_out_anew {
-                note.scroll_text_to_window_y(self.anchor, self.y_before, cx);
+                note.hold_page_at(Some((self.anchor, self.y_before)), false, cx);
             } else {
                 note.set_scroll_position(self.scrolled, window, cx);
             }
@@ -236,6 +231,13 @@ fn row_with_room(
         .filter(|above| is_in_view(*above, cx))
         .or(below)
         .unwrap_or(end)
+}
+
+/// The place so far before the words that were found, for the heading over them.
+pub fn before(note: &Entity<Editor>, words: Anchor, back: usize, cx: &App) -> Anchor {
+    let snapshot = note.read(cx).buffer().read(cx).snapshot(cx);
+    let at = MultiBufferOffset(words.to_offset(&snapshot).0.saturating_sub(back));
+    snapshot.anchor_after(snapshot.clip_offset(at, Bias::Left))
 }
 
 /// Finds in the note, as it is now, what was found in its file, and puts the cursor there. Gives

@@ -24,7 +24,7 @@ impl Autoscroll {
         Self::Strategy(AutoscrollStrategy::Fit, None)
     }
 
-    /// SUZURI: Scrolls only if the cursor is not to be seen at all, and leaves no margin around it.
+    /// SUZURI: Scrolls just enough to see the entire cursor line, without adding a margin.
     /// For a click on something drawn: nobody has to be shown what they have just clicked, and the
     /// next click would hit another line.
     pub fn in_sight() -> Self {
@@ -107,9 +107,6 @@ pub enum AutoscrollStrategy {
     Top,
     Bottom,
     TopRelative(ScrollOffset),
-    /// SUZURI: The text of the target starts so many pixels from the top of the window, and
-    /// not above the editor.
-    WindowY(ScrollOffset),
     /// SUZURI: See [`Autoscroll::in_sight`].
     InSight,
 }
@@ -141,15 +138,16 @@ impl Editor {
         let viewport_height = bounds.size.height;
         let visible_lines = ScrollOffset::from(viewport_height / line_height);
         let display_map = self.display_map.update(cx, |map, cx| map.snapshot(cx));
-        // SUZURI: See the function.
-        let was_held = self.keep_held_line(&display_map, max_scroll_top, window, cx);
-        // SUZURI: See the function.
-        if autoscroll_request.is_none()
-            && self.expect_bounds_change.is_none()
-            && self.scroll_manager.opened_at.is_some()
-        {
-            let was_scrolled = self.hold_opened_place(&display_map, max_scroll_top, window, cx);
-            return (NeedsHorizontalAutoscroll(false), was_scrolled);
+        // SUZURI: The heights and the limit are now those of this frame.
+        if let Some(moved) = self.apply_hold(
+            &display_map,
+            bounds,
+            line_height,
+            max_scroll_top,
+            window,
+            cx,
+        ) {
+            return (NeedsHorizontalAutoscroll(false), moved);
         }
         let mut scroll_position = self.scroll_manager.scroll_position(&display_map, cx);
         let original_y = scroll_position.y;
@@ -169,7 +167,7 @@ impl Editor {
         let editor_was_scrolled = if original_y != scroll_position.y {
             self.set_scroll_position(scroll_position, window, cx)
         } else {
-            was_held // SUZURI
+            WasScrolled(false)
         };
 
         let Some((autoscroll, local)) = autoscroll_request else {
@@ -317,10 +315,10 @@ impl Editor {
             AutoscrollStrategy::InSight => {
                 let start_row = display_map.visual_y_for_row(scroll_position.y);
                 let end_row = start_row + visible_lines;
-                let top = if target_bottom <= start_row {
+                let top = if target_top < start_row {
                     Some(target_top)
-                } else if target_top >= end_row {
-                    Some(target_bottom - visible_lines)
+                } else if target_bottom > end_row {
+                    Some((target_bottom - visible_lines).min(target_top))
                 } else {
                     None
                 };
@@ -331,14 +329,6 @@ impl Editor {
                     }
                     None => WasScrolled(false),
                 }
-            }
-            // SUZURI
-            AutoscrollStrategy::WindowY(y) => {
-                let above = display_map.row_space(target_point.row()).above;
-                let lines = (y - f64::from(bounds.top())) / f64::from(line_height);
-                scroll_position.y = display_map
-                    .row_for_visual_y((target_top + f64::from(above) - lines.max(0.)).max(0.));
-                self.set_scroll_position_internal(scroll_position, local, true, window, cx)
             }
         };
 
@@ -545,7 +535,15 @@ impl Editor {
     }
 
     pub fn request_autoscroll(&mut self, autoscroll: Autoscroll, cx: &mut Context<Self>) {
-        self.leave_opened_place(); // SUZURI
+        // SUZURI: The first letter beside a widget moves the cursor to
+        // a fresh paragraph, then inserts the letter. Respect that move's
+        // explicit margin through the ordinary selection update.
+        if autoscroll == Autoscroll::fit()
+            && self.scroll_manager.autoscroll_request == Some((Autoscroll::in_sight(), true))
+        {
+            return;
+        }
+        self.scroll_manager.hold = None; // SUZURI
         #[cfg(any(test, feature = "test-support"))]
         crate::page_counts::asked_to_scroll(cx.entity_id()); // SUZURI
         self.scroll_manager.autoscroll_request = Some((autoscroll, true));
@@ -557,7 +555,7 @@ impl Editor {
         autoscroll: Autoscroll,
         cx: &mut Context<Self>,
     ) {
-        self.leave_opened_place(); // SUZURI
+        self.scroll_manager.hold = None; // SUZURI
         self.scroll_manager.autoscroll_request = Some((autoscroll, false));
         cx.notify();
     }

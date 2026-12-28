@@ -2,10 +2,12 @@
 //! that no key reaches the note, and is drawn into the room that opens in the page.
 
 use std::{
+    cell::Cell,
     ops::Range,
     path::Path,
+    rc::Rc,
     sync::Arc,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use collections::{HashMap, HashSet};
@@ -45,7 +47,7 @@ use crate::{
     glide::Glide,
     help,
     note::{Note, Part, parts},
-    page::{OpenPage, go_to},
+    page::{OpenPage, before, go_to},
     reader::{CourseReader, is_note, open_file, path_of, reader_of},
     reply::Reply,
     row::{Foot, Press, Row, RowKey, Target, help_row, hints, said, visited_row, with_keys, words},
@@ -98,9 +100,6 @@ const LIGHT_STAYS: Duration = Duration::from_millis(1500);
 const LIGHT_GOES: Duration = Duration::from_millis(700);
 /// How long a word may be unfinished before something is said about it.
 const PATIENCE: Duration = Duration::from_millis(500);
-/// What is laid out anew after a wish is not at its place at once.
-const SETTLES: Duration = Duration::from_millis(250);
-
 const EMPTY_ABOVE: Pixels = px(120.);
 const FOOT_SIZE: f32 = 0.84;
 const FOOT_LINE: f32 = 1.5;
@@ -128,6 +127,7 @@ enum Phase {
         place: Range<Anchor>,
         row: Option<Row>,
         y: Glide,
+        at: Rc<Cell<Pixels>>,
         veil: Glide,
     },
     Over,
@@ -212,11 +212,11 @@ pub struct TheLine {
     dimmed: Glide,
     question: Glide,
     row_glides: HashMap<RowKey, RowGlide>,
-    settles_until: Instant,
     /// The height that the page was given last.
     applied: f32,
     is_ticking: bool,
     is_over_reading: bool,
+    measure_again: bool,
     _subscriptions: [Subscription; 3],
 }
 
@@ -370,7 +370,14 @@ impl TheLine {
         for note in note_editors(cx) {
             cx.observe_in(&note, window, |this, _, window, cx| {
                 if matches!(this.phase, Phase::Open) {
-                    this.stay_under_row(window, cx);
+                    if let Some(page) = &mut this.page
+                        && page.is_read(cx) != this.is_over_reading
+                    {
+                        this.is_over_reading = page.is_read(cx);
+                        page.follow(cx);
+                        this.measure_again = true;
+                        cx.notify();
+                    }
                     this.ask_anew_if_kept_off_changed(window, cx);
                 }
             })
@@ -417,9 +424,9 @@ impl TheLine {
             dimmed: Glide::at(0., now),
             question: Glide::at(0., now),
             row_glides: HashMap::default(),
-            settles_until: now,
             applied: 0.,
             is_ticking: false,
+            measure_again: false,
             is_over_reading: page.as_ref().is_some_and(|page| page.is_read(cx)),
             _subscriptions: subscriptions,
             page,
@@ -551,19 +558,12 @@ impl TheLine {
             Outcome::Granted(granted) => self.granted = Some((deed, granted)),
             Outcome::Nothing(why) => shown.nothing = Some(why),
         }
-        self.settle(cx);
     }
 
     fn take_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((_, granted)) = self.granted.take() {
             granted.take_back(window, cx);
-            self.settle(cx);
         }
-    }
-
-    /// Holds the text over the line at its place while the page is laid out anew.
-    fn settle(&mut self, cx: &App) {
-        self.settles_until = cx.background_executor().now() + SETTLES;
     }
 
     /// Looks for an answer beside the window. What is shown stays until there is one.
@@ -1436,10 +1436,8 @@ impl TheLine {
                         cx,
                     );
                     if let Some((start, source)) = heading {
-                        go_to(&copy, &source, start, false, window, cx);
-                        copy.update(cx, |note, cx| {
-                            note.request_autoscroll(Autoscroll::center(), cx)
-                        });
+                        let place = go_to(&copy, &source, start, false, window, cx);
+                        copy.update(cx, |note, cx| note.show_heading(place.start, cx));
                     }
                 })
                 .log_err();
@@ -1670,7 +1668,7 @@ impl TheLine {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let page = self.place(window, cx).map(|(page, _)| page);
+        let page = self.place(window, cx);
         if let Some(page) = &self.page {
             if page.note == note {
                 page.close(cx);
@@ -1687,59 +1685,53 @@ impl TheLine {
 
         let now = cx.background_executor().now();
         let lasts = self.motion(ARRIVES, cx);
-        let goal = page.map_or(y, |page| y.min(page.top() + page.size.height * 0.22));
+        // The heading that was asked for is what the page is placed by.
+        let (under, is_heading) = match self.rows.get(index).map(|row| &row.target) {
+            Some(Target::Place { under, .. }) => (*under, under.is_some()),
+            target => (None, matches!(target, Some(Target::Heading { .. }))),
+        };
+        let stands = under.map_or(place.start, |back| before(&note, place.start, back, cx));
+        let goal = page.map_or(y, |(page, column)| {
+            if is_heading {
+                let top = markdown_live_preview::drawn_line(&note, stands, window, cx)
+                    .map_or(y, |line| line.top());
+                Editor::heading_y(top, page, column.line_height(cx))
+            } else {
+                y.min(page.top() + page.size.height * 0.22)
+            }
+        });
         let mut glide = Glide::at(y.into(), now);
         glide.go(goal.into(), now, lasts);
         let mut veil = Glide::at(1., now);
         veil.go(0., now, lasts);
-        let row = (index < self.rows.len()).then(|| self.rows.swap_remove(index));
-        note.update(cx, |note, cx| {
-            note.scroll_text_to_window_y(place.start, goal, cx);
-        });
+        // Words that the page does not stand by have no place known to fly to.
+        let flies = under.is_none() && index < self.rows.len();
+        let row = flies.then(|| self.rows.swap_remove(index));
+        let at = OpenPage::track(&note, stands, px(glide.value(now)), cx);
         self.phase = Phase::Arriving {
+            at,
             note,
             place,
             row,
             y: glide,
             veil,
         };
-        self.settle(cx);
         self.tick_soon(window, cx);
         cx.notify();
     }
 
     // --- Motion ---
 
-    /// The note can begin to be read under the line, and has other letters then. The line is drawn
-    /// after the note, so it sees to its place while the note is laid out.
+    /// A change of look has its own new text size. Measure the Line once
+    /// and give its existing animation a goal in the new coordinates.
     fn stay_under_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(page) = &mut self.page else {
-            return;
-        };
-        let is_read = page.is_read(cx);
-        if std::mem::replace(&mut self.is_over_reading, is_read) == is_read {
-            return;
-        }
-        let this = cx.weak_entity();
-        page.follow(window, cx, move |window, cx| {
-            // It may be closed by now.
-            this.update(cx, |this, cx| this.follow_page(window, cx))
-                .ok();
-        });
-    }
-
-    fn follow_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.phase, Phase::Open) {
-            return;
-        }
-        // Its rows have the size of the letters on the page. This says how high they are now.
         self.draw(window, cx);
         let now = cx.background_executor().now();
         self.height = Glide::at(self.height.goal(), now);
         self.y = Glide::at(self.y.goal(), now);
         self.applied = self.height.goal();
         if let Some(page) = &self.page {
-            page.keep_open(px(self.applied), px(self.y.goal()), window, cx);
+            page.open(px(self.applied), px(self.y.goal()), window, cx);
         }
     }
 
@@ -1773,23 +1765,14 @@ impl TheLine {
                 let glides = glides.chain([self.height, self.y, self.dimmed, self.question]);
                 glides.into_iter().any(|glide| !glide.is_over(now))
             }
-            Phase::Arriving {
-                note,
-                place,
-                y,
-                veil,
-                ..
-            } => {
-                let y_now = px(y.value(now));
-                note.update(cx, |note, cx| {
-                    note.scroll_text_to_window_y(place.start, y_now, cx)
-                });
+            Phase::Arriving { at, y, veil, .. } => {
+                at.set(px(y.value(now)));
                 !y.is_over(now) || !veil.is_over(now)
             }
             Phase::Over => return,
         };
         cx.notify();
-        if is_moving || now < self.settles_until {
+        if is_moving {
             self.tick_soon(window, cx);
         } else if !matches!(self.phase, Phase::Open) {
             self.end(window, cx);
@@ -1810,6 +1793,7 @@ impl TheLine {
             row,
             y,
             veil,
+            ..
         } = &mut self.phase
         {
             let page = note.read(cx).drawn_text()?.bounds();
@@ -1910,8 +1894,10 @@ impl TheLine {
                 .child(self.draw_foot(foot, column, cx))
                 .into_any_element();
             elements.push((foot, point(column.left, top + height + ABOVE_FOOT)));
-            height += foot_height;
         }
+        // The results already leave room for these words. Keep that room
+        // when an answer takes the place of the loading message.
+        height += foot_height;
         height += if self.wish.is_some() {
             BELOW_WISH
         } else {
@@ -2846,6 +2832,11 @@ impl Focusable for TheLine {
 
 impl Render for TheLine {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A change of look requests the hold at input. Its results need
+        // GPUI layout, available here before the page chooses its scroll.
+        if std::mem::take(&mut self.measure_again) && matches!(self.phase, Phase::Open) {
+            self.stay_under_row(window, cx);
+        }
         if let Some((_, column)) = self.place(window, cx) {
             let font = column.font(cx);
             let size = column.text_size(cx) * QUESTION_SIZE;

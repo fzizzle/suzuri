@@ -16,7 +16,7 @@ use std::{
 use db::uuid::Uuid;
 use editor::{
     Addon, Bias, DisplayPoint, Editor, SelectionEffects, TextOverlayContext,
-    display_map::DisplayRow,
+    display_map::{DisplayRow, ToDisplayPoint as _},
 };
 use gpui::{
     AnyElement, AnyWindowHandle, App, Context, DispatchPhase, Entity, Focusable as _, KeyContext,
@@ -27,7 +27,7 @@ use markdown_live_preview::{
     FootHeight, LayerElements, LayerOwner, LineMark, NoteCovers, PageLayer, TextColumn,
     covered_from, drawn_end, foot_below_line, hide_on_page, hint_words, is_live_preview_enabled,
     is_same_note, lay_sheet_again, line_cut_at, note_editors, on_a_click,
-    reading::{ToggleReadingMode, arrive, follow_window, is_page_on_its_way, is_reading, read},
+    reading::{ToggleReadingMode, follow_window, is_page_on_its_way, is_reading, read},
     set_page_layer, show_and_cover_below, text_column,
 };
 use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToPoint as _};
@@ -39,7 +39,7 @@ use crate::{
     paint::{
         self, BESIDE_TEXT, Thread, WORDS_BESIDE_TEXT, background, line_of_keys, window_y_below,
     },
-    questions::{self, ExamQuestion, all_but},
+    questions::{self, ExamQuestion, all_but, given_lists},
     storage::{Differed, ExamUnderWay, ExamsDb},
     time::{left_in_words, next_day, now, seconds},
 };
@@ -381,7 +381,7 @@ impl Place {
             selections.select_anchors(self.selections.to_vec())
         });
         match self.first_line {
-            Some((line, y)) => editor.scroll_text_to_window_y(line, y, cx),
+            Some(place) => editor.hold_page_at(Some(place), false, cx),
             None => {
                 editor.set_scroll_position(point(0., 0.), window, cx);
             }
@@ -615,6 +615,7 @@ fn show(editor: &mut Editor, from_its_top: bool, window: &mut Window, cx: &mut C
     let shows_answer = exam.has_answer_on_page();
     if shows_answer {
         shown.extend(question.answer.iter().cloned());
+        shown.extend(given_lists(&text, &question.shown));
     }
     let start = snapshot.anchor_after(MultiBufferOffset(question.starts_at()));
     let hidden = all_but(&text, &shown)
@@ -632,105 +633,64 @@ fn show(editor: &mut Editor, from_its_top: bool, window: &mut Window, cx: &mut C
             selections.select_anchor_ranges([start..start])
         });
         editor.set_scroll_position(point(0., 0.), window, cx);
-        if shows_answer {
-            arrive_at_answer(editor, window, cx);
-        } else {
-            arrive_at_question(editor, window, cx);
-        }
+        hold_part(editor, shows_answer, cx);
     }
 }
 
-/// What stands above the question has its height only once it is drawn, and some of it is drawn
-/// only when the page has moved.
-fn arrive_at_question(editor: &mut Editor, window: &Window, cx: &mut Context<Editor>) {
-    arrive(editor, window, cx, |note, window, cx| {
-        // Page Up leads away from there.
-        if !is_page_on_its_way(note.read(cx)) {
-            bring_question(note, window, cx);
+/// Keep the end of the statement above a question, or the end of the
+/// question above its answer. Page Up releases this as soon as it starts.
+fn hold_part(editor: &mut Editor, answer: bool, cx: &mut Context<Editor>) {
+    let Some(exam) = exam(editor) else { return };
+    let part = if answer {
+        exam.question()
+            .and_then(|q| Some(q.answer.first()?.start..q.answer.last()?.end))
+    } else {
+        exam.own_part()
+    };
+    let Some(part) = part else { return };
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let start = snapshot.anchor_after(MultiBufferOffset(part.start));
+    let end = snapshot.anchor_before(MultiBufferOffset(part.end));
+    editor.hold_measured::<Exams>(start, cx, move |editor, page, cx| {
+        let exam = self::exam(editor)?;
+        let map = page.map;
+        let text = map.buffer_snapshot();
+        if !exam.is_on_page
+            || exam.is_lost
+            || exam.has_answer_on_page() != answer
+            || is_page_on_its_way(editor)
+            || !end.is_valid(text)
+        {
+            return None;
         }
-    });
-}
-
-/// Moves the page up when a question does not fit on it below its statement, which has been read
-/// for the question before. The end of the statement stays above it, from a whole line on.
-fn bring_question(note: &Entity<Editor>, window: &mut Window, cx: &mut App) {
-    let Some(part) = exam(note.read(cx))
-        .filter(|exam| exam.is_on_page && !exam.is_lost && !exam.has_answer_on_page())
-        .and_then(Exam::own_part)
-    else {
-        return;
-    };
-    let Some(bounds) = note.read(cx).last_bounds().copied() else {
-        return;
-    };
-    let is_moved = note.update(cx, |editor, cx| editor.scroll_position(cx).y > 0.);
-    let cut = line_cut_at(note, bounds.top() + px(1.), cx).filter(|_| is_moved);
-    note.update(cx, |editor, cx| {
-        let map = editor.display_snapshot(cx);
-        let snapshot = map.buffer_snapshot();
-        let start = snapshot.anchor_after(MultiBufferOffset(part.start));
-        let end = snapshot.anchor_before(MultiBufferOffset(part.end));
-        let top = editor.window_y_of_text(start, &map, window, cx);
-        let bottom = window_y_below(editor, end, &map, window, cx);
-        let Some((top, bottom)) = top.zip(bottom) else {
-            return;
-        };
-        let foot = editor
-            .addon::<Exams>()
-            .map_or(px(0.), |exams| exams.foot_height.get());
-        let free = bounds.bottom() - foot - bottom;
-        // Room for the line that would be cut at the top.
-        let line = (top.end - top.start) * 1.2;
-        let by = match cut {
-            _ if free < px(0.) => free - line,
-            Some(cut) if cut <= free => cut,
-            _ => return,
-        };
-        let y = (top.start + by).max(bounds.top());
-        if (y - top.start).abs() > px(1.) {
-            editor.scroll_text_to_window_y(start, y, cx);
+        let row = start.to_display_point(map).row();
+        let top = map.visual_y_for_row(f64::from(row.0)) + f64::from(map.row_space(row).above);
+        let last = end.to_display_point(map).row();
+        let next = (end.to_point(text).row + 1..=text.max_point().row)
+            .map(|line| text::Point::new(line, 0).to_display_point(map).row())
+            .find(|row| *row > last);
+        let bottom = next.map_or_else(
+            || map.visual_y_for_row(f64::from(map.max_point().row().0) + 1.),
+            |row| map.visual_y_for_row(f64::from(row.0)) + f64::from(map.row_space(row).above),
+        );
+        let column = markdown_live_preview::empty_column(page.bounds, cx);
+        let mut foot = column.line_height(cx) + page.window.rem_size() * 1.5;
+        if column.left < BESIDE_TEXT + px(24.) {
+            foot += paint::LYING_HEIGHT;
         }
+        let height = page.lines(page.bounds.size.height);
+        if answer {
+            let needed = bottom - height + page.lines(foot.max(ROOM_AT_FOOT));
+            return Some(needed.min(top - height * 0.3).max(0.));
+        }
+        let needed = bottom - height + page.lines(foot);
+        if needed <= 0. {
+            return Some(0.);
+        }
+        // Begin at a whole line. If the question is taller, show its start.
+        let row = map.row_for_visual_y(needed).ceil();
+        Some(map.visual_y_for_row(row).min(top))
     });
-}
-
-fn arrive_at_answer(editor: &mut Editor, window: &Window, cx: &mut Context<Editor>) {
-    arrive(editor, window, cx, |note, window, cx| {
-        note.update(cx, |editor, cx| bring_answer(editor, window, cx));
-    });
-}
-
-/// Moves the page up when the answer does not fit on it below the question, where it could be
-/// missed.
-fn bring_answer(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
-    let Some((start, end)) = exam(editor)
-        .filter(|exam| exam.is_on_page && exam.has_answer_on_page())
-        .and_then(|exam| {
-            let answer = &exam.question()?.answer;
-            Some((answer.first()?.start, answer.last()?.end))
-        })
-    else {
-        return;
-    };
-    let map = editor.display_snapshot(cx);
-    let snapshot = map.buffer_snapshot();
-    let start = snapshot.anchor_after(MultiBufferOffset(start));
-    let end = snapshot.anchor_before(MultiBufferOffset(end));
-    let Some(bounds) = editor.last_bounds().copied() else {
-        return;
-    };
-    let top = editor.window_y_of_text(start, &map, window, cx);
-    let bottom = window_y_below(editor, end, &map, window, cx);
-    let Some((top, bottom)) = top.zip(bottom) else {
-        return;
-    };
-    let foot = editor
-        .addon::<Exams>()
-        .map_or(px(0.), |exams| exams.foot_height.get());
-    let missing = bottom - (bounds.bottom() - foot.max(ROOM_AT_FOOT));
-    let highest = bounds.top() + bounds.size.height * 0.3;
-    if missing > px(0.) && top.start > highest {
-        editor.scroll_text_to_window_y(start, (top.start - missing).max(highest), cx);
-    }
 }
 
 fn hang_layer(editor: &mut Editor, cx: &mut Context<Editor>) {
@@ -809,7 +769,7 @@ fn go_on(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
         note_compared(editor, cx);
         keep_under_way(editor, cx);
         show(editor, false, window, cx);
-        arrive_at_answer(editor, window, cx);
+        hold_part(editor, true, cx);
         cx.notify();
         return;
     }

@@ -623,14 +623,20 @@ pub(super) fn jump_to_heading(
     let snapshot = editor.buffer().read(cx).snapshot(cx);
     if let Some(range) = sections::section_range(&snapshot.text(), section) {
         let start = MultiBufferOffset(range.start);
-        if reading::jump_to(editor, start, leaves_here, window, cx) {
+        let heading = sections::block_id(section).is_none();
+        if reading::jump_to(editor, start, leaves_here, heading, window, cx) {
             return;
         }
-        editor.change_selections(
-            editor::SelectionEffects::scroll(editor::scroll::Autoscroll::center()),
-            window,
-            cx,
-            |selections| selections.select_ranges([start..start]),
-        );
+        let effects = if heading {
+            editor::SelectionEffects::no_scroll()
+        } else {
+            editor::SelectionEffects::scroll(editor::scroll::Autoscroll::center())
+        };
+        editor.change_selections(effects, window, cx, |selections| {
+            selections.select_ranges([start..start])
+        });
+        if heading {
+            editor.show_heading(snapshot.anchor_after(start), cx);
+        }
     }
 }

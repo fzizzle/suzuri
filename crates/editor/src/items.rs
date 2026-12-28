@@ -743,7 +743,15 @@ impl Item for Editor {
         }
     }
 
+    // SUZURI
+    fn given_name(&self, _: &App) -> Option<SharedString> {
+        self.given_name.clone()
+    }
+
     fn tab_tooltip_text(&self, cx: &App) -> Option<SharedString> {
+        if let Some(name) = self.given_name(cx) {
+            return Some(name); // SUZURI
+        }
         let multi_buffer = self.buffer().read(cx);
         if let Some(file) = multi_buffer
             .as_singleton()
@@ -770,7 +778,9 @@ impl Item for Editor {
     }
 
     fn tab_content_text(&self, detail: usize, cx: &App) -> SharedString {
-        if let Some(path) = path_for_buffer(&self.buffer, detail, true, cx) {
+        if let Some(name) = self.given_name(cx) {
+            name // SUZURI
+        } else if let Some(path) = path_for_buffer(&self.buffer, detail, true, cx) {
             path.to_string().into()
         } else {
             // Use the same logic as the displayed title for consistency
@@ -867,7 +877,11 @@ impl Item for Editor {
                 } else {
                     util::truncate_and_trailoff(
                         &self.title(cx),
-                        params.max_title_len.unwrap_or(MAX_TAB_TITLE_LEN),
+                        // SUZURI: A given name is short, and its end is the part one needs.
+                        params
+                            .max_title_len
+                            .or(self.given_name.as_ref().map(|name| name.len()))
+                            .unwrap_or(MAX_TAB_TITLE_LEN),
                     )
                 })
                 .single_line()
@@ -1005,6 +1019,11 @@ impl Item for Editor {
             .collect::<HashSet<_>>();
         cx.spawn(async move |_, cx| {
             let still_saving = wait_for_saves(&buffers, wait_at_most, cx).await;
+            for buffer in &buffers {
+                if let Some(check) = cx.update(|cx| project::check_note_link(buffer, cx)) {
+                    check.await.ok();
+                }
+            }
             let buffers = buffers
                 .into_iter()
                 .filter(|buffer| {
@@ -1454,6 +1473,7 @@ impl SerializableItem for Editor {
                         language: None,
                         mtime: None,
                         base_digest: None,
+                        file_read: None,
                     }
                 }
             }
@@ -1529,13 +1549,14 @@ impl SerializableItem for Editor {
                 contents,
                 mtime,
                 base_digest,
+                file_read,
                 ..
             } => {
                 // SUZURI: a file blamed for two consecutive crashes on launch is
                 // left out of the restored session; see `suzuri_recovery`. What was unsaved in it
                 // is kept, as it is when the file cannot be opened.
                 let unsaved = crate::unsaved::Unsaved::new(
-                    &abs_path,
+                    file_read.as_deref().unwrap_or(&abs_path),
                     contents.as_deref(),
                     item_id,
                     workspace_id,
@@ -1556,57 +1577,35 @@ impl SerializableItem for Editor {
                     Some(project.open_path(project_path, cx))
                 });
 
-                let editor = match opened_buffer {
-                    Some(opened_buffer) => window.spawn(cx, async move |cx| {
-                        let (_, buffer) = opened_buffer
+                let editor = window.spawn(cx, async move |cx| {
+                    let buffer = match opened_buffer {
+                        Some(opened) => opened.await.context("Failed to open path in project")?.1,
+                        // The caller adds the editor to the pane, also for a standalone file.
+                        None => project
+                            .update(cx, |project, cx| project.open_local_buffer(&abs_path, cx))
                             .await
-                            .context("Failed to open path in project")?;
-
-                        if let Some(contents) = contents {
-                            restore_draft(&buffer, &abs_path, contents, mtime, base_digest, cx)
-                                .await?;
-                        }
-
-                        cx.update(|window, cx| {
-                            cx.new(|cx| {
-                                let mut editor =
-                                    Editor::for_buffer(buffer, Some(project), window, cx);
-
-                                editor.read_metadata_from_db(item_id, workspace_id, window, cx);
-                                editor
-                            })
-                        })
-                    }),
-                    None => {
-                        // File is not in any worktree (e.g., opened as a standalone file).
-                        // Open the buffer directly via the project rather than through
-                        // workspace.open_abs_path(), which has the side effect of adding
-                        // the item to a pane. The caller (deserialize_to) will add the
-                        // returned item to the correct pane.
-                        window.spawn(cx, async move |cx| {
-                            let buffer = project
-                                .update(cx, |project, cx| project.open_local_buffer(&abs_path, cx))
-                                .await
-                                .with_context(|| {
-                                    format!("Failed to open buffer for {abs_path:?}")
-                                })?;
-
-                            if let Some(contents) = contents {
-                                restore_draft(&buffer, &abs_path, contents, mtime, base_digest, cx)
-                                    .await?;
-                            }
-
-                            cx.update(|window, cx| {
-                                cx.new(|cx| {
-                                    let mut editor =
-                                        Editor::for_buffer(buffer, Some(project), window, cx);
-                                    editor.read_metadata_from_db(item_id, workspace_id, window, cx);
-                                    editor
-                                })
-                            })
-                        })
+                            .with_context(|| format!("Failed to open buffer for {abs_path:?}"))?,
+                    };
+                    if let Some(contents) = contents {
+                        restore_draft(
+                            &buffer,
+                            &abs_path,
+                            contents,
+                            mtime,
+                            base_digest,
+                            file_read,
+                            cx,
+                        )
+                        .await?;
                     }
-                };
+                    cx.update(|window, cx| {
+                        cx.new(|cx| {
+                            let mut editor = Editor::for_buffer(buffer, Some(project), window, cx);
+                            editor.read_metadata_from_db(item_id, workspace_id, window, cx);
+                            editor
+                        })
+                    })
+                });
                 unsaved.keep_unless_opened(editor, cx) // SUZURI
             }
             SerializedEditor {
@@ -1675,6 +1674,7 @@ impl SerializableItem for Editor {
         // SUZURI: what was given up is not written down again.
         let is_given_up = crate::unsaved::is_given_up(cx.entity_id(), &buffer, cx);
         let is_dirty = buffer.read(cx).is_dirty() && !is_given_up;
+        let file_read = buffer.read(cx).file_read(cx);
         let mtime = buffer.read(cx).saved_mtime();
         let was_saved_note =
             mtime.is_some() && abs_path.as_deref().is_some_and(suzuri_kept::is_note);
@@ -1740,6 +1740,7 @@ impl SerializableItem for Editor {
                 language,
                 mtime,
                 base_digest,
+                file_read,
             };
             log::debug!("Serializing editor {item_id:?} in workspace {workspace_id:?}");
             let written = editor.contents.clone(); // SUZURI
@@ -1854,6 +1855,9 @@ impl EventEmitter<SearchEvent> for Editor {}
 impl Editor {
     /// Panes keep increasing `detail` until tabs for files with the same name look different.
     pub fn tab_description(&self, detail: usize, cx: &App) -> Option<SharedString> {
+        if self.given_name.is_some() {
+            return None; // SUZURI: The name is enough, without the folder.
+        }
         let path = path_for_buffer(&self.buffer, detail, false, cx)?;
         let description = path.trim();
         if description.is_empty() {
@@ -2645,6 +2649,7 @@ async fn restore_draft(
     contents: String,
     mut mtime: Option<MTime>,
     base_digest: Option<String>,
+    file_read: Option<PathBuf>,
     cx: &mut AsyncWindowContext,
 ) -> Result<()> {
     let mut disputed = false;
@@ -2657,6 +2662,28 @@ async fn restore_draft(
                 suzuri_kept::KeptVersions::store(cx),
             )
         });
+        // A draft from an older version does not say which file it was written for, so the one
+        // that was just read is taken, and compared with it below.
+        let target = match file_read {
+            Some(name) => (name != path).then_some(name),
+            None => buffer.read_with(cx, |page, _| page.read_link_target.clone()),
+        };
+        if buffer.read_with(cx, |page, _| page.read_link_target != target) {
+            anyhow::ensure!(
+                !buffer.read_with(cx, |page, _| page.is_dirty()),
+                "Another tab already has a draft."
+            );
+            buffer.update(cx, |page, cx| {
+                let current = std::mem::replace(&mut page.read_link_target, target);
+                restore_serialized_buffer_contents(page, contents, mtime, cx);
+                page.check_link(&current, cx).ok();
+                if let Some(name) = page.file_read(cx) {
+                    suzuri_kept::KeptVersions::observe(&cx.entity(), name, cx);
+                }
+            });
+            return Ok(());
+        }
+        let path = target.as_deref().unwrap_or(path);
         if disk == contents {
             return Ok(());
         }
@@ -3712,6 +3739,7 @@ mod tests {
                 language: Some("Rust".to_string()),
                 mtime: Some(mtime),
                 base_digest: None,
+                file_read: None,
             };
 
             editor_db
@@ -3750,6 +3778,7 @@ mod tests {
                 language: None,
                 mtime: None,
                 base_digest: None,
+                file_read: None,
             };
 
             editor_db
@@ -3794,6 +3823,7 @@ mod tests {
                 language: Some("Rust".to_string()),
                 mtime: None,
                 base_digest: None,
+                file_read: None,
             };
 
             editor_db
@@ -3838,6 +3868,7 @@ mod tests {
                 language: Some("Rust".to_string()),
                 mtime: Some(old_mtime),
                 base_digest: None,
+                file_read: None,
             };
 
             editor_db
@@ -3873,6 +3904,7 @@ mod tests {
                 language: None,
                 mtime: None,
                 base_digest: None,
+                file_read: None,
             };
 
             editor_db
@@ -3928,6 +3960,7 @@ mod tests {
                 language: Some("Rust".to_string()),
                 mtime: Some(mtime),
                 base_digest: None,
+                file_read: None,
             };
 
             editor_db
@@ -4055,6 +4088,7 @@ mod tests {
             language: None,
             mtime: None,
             base_digest: None,
+            file_read: None,
         };
 
         editor_db

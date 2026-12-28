@@ -103,7 +103,50 @@ pub(crate) struct Heights {
     pub(super) has_live_inputs: bool,
     /// Set by the loader used for the current intrinsic measurement only.
     resource: std::cell::Cell<Option<Status>>,
+    /// The open row and its source, relative to the formula being measured.
+    pub(super) open_row: std::cell::Cell<Option<Range<Pixels>>>,
+    pub(super) table: std::cell::RefCell<Vec<(Option<usize>, gpui::LayoutId)>>,
     cells: Vec<Subscription>,
+}
+
+impl Heights {
+    /// Ink relative to the block, before any hitbox exists.
+    pub(crate) fn formula_ink(
+        &self,
+        id: CustomBlockId,
+        height: Pixels,
+        width_em: f32,
+        height_em: f32,
+        numbers: Option<NumbersPlace>,
+    ) -> Option<gpui::Bounds<Pixels>> {
+        let setting = self.setting?;
+        let input = self.inputs.get(&id)?;
+        let ink = setting.formula_height(width_em, height_em, numbers, input.left);
+        let top = (height - ink + setting.beside_formula.0 - setting.beside_formula.1
+            + setting.line_height * input.above)
+            / 2.;
+        Some(gpui::Bounds::new(
+            gpui::point(px(0.), top),
+            size(ink * (width_em / height_em), ink),
+        ))
+    }
+
+    pub(crate) fn opening_changed(&self) {
+        self.version.changed();
+    }
+
+    /// The numbered row of a table, or the field being edited in a block.
+    pub(crate) fn measured_row(
+        &self,
+        block: CustomBlockId,
+        index: Option<usize>,
+    ) -> Option<Range<Pixels>> {
+        self.measured.get(&block)?.rows.get(&index).cloned()
+    }
+
+    pub(crate) fn body(&self, block: CustomBlockId) -> Option<(Entity<Editor>, Pixels)> {
+        self.measured.get(&block)?.body()
+    }
 }
 
 #[cfg(test)]
@@ -179,12 +222,22 @@ impl Setting {
         room_above: f32,
         stands_in: Pixels,
     ) -> f64 {
+        let ink = self.formula_height(width_em, height_em, numbers, stands_in);
+        let (above, below) = self.beside_formula;
+        self.rows(&[self.line_height * room_above, above, ink, below])
+    }
+
+    fn formula_height(
+        &self,
+        width_em: f32,
+        height_em: f32,
+        numbers: Option<NumbersPlace>,
+        stands_in: Pixels,
+    ) -> Pixels {
         let em = self.text_size * self.formula_scale;
         let column = (self.width - stands_in).max(self.em);
         let available = room_for_formula(width_em, numbers, column, column - self.em * 2.);
-        let formula = fit_display_math(size(em * width_em, em * height_em), available);
-        let (above, below) = self.beside_formula;
-        self.rows(&[self.line_height * room_above, above, formula.height, below])
+        fit_display_math(size(em * width_em, em * height_em), available).height
     }
 }
 
@@ -268,6 +321,13 @@ pub(crate) fn before_layout(
     window: &mut Window,
     cx: &mut App,
 ) -> bool {
+    if editor
+        .read(cx)
+        .addon::<LivePreviewAddon>()
+        .is_some_and(|addon| addon.sheet_hint.is_some())
+    {
+        crate::page_layer::measure_hint(editor, space, window, cx);
+    }
     let note = editor.read(cx);
     let Some(addon) = note.addon::<LivePreviewAddon>() else {
         return false;

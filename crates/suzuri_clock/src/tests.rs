@@ -889,7 +889,12 @@ async fn test_what_differed_comes_back_the_next_day(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn test_escape_gives_the_page_back(cx: &mut TestAppContext) {
     let text = format!("{}\n{LIST}", "A line above.\n\n".repeat(40));
-    let (desk, cx) = Desk::new(&[("note.md", &text)], cx).await;
+    let boxed = format!(
+        "{}> [!note] Box\n{}\n{LIST}",
+        "A line above.\n\n".repeat(8),
+        "> Words of the box.\n>\n".repeat(60)
+    );
+    let (desk, cx) = Desk::new(&[("note.md", &text), ("box.md", &boxed)], cx).await;
     let note = desk.read("note.md", cx).await;
     // The height of a table is a guess until it is first drawn.
     for row in [70., 80., 90., 25.] {
@@ -936,6 +941,22 @@ async fn test_escape_gives_the_page_back(cx: &mut TestAppContext) {
     tap("escape", cx);
     assert!(!is_drawn(PROMPT, cx) && !takes_exam(&note, cx));
     assert_eq!(view(&note, cx), before);
+
+    // Inside a tall box the start of the box belongs above the page.
+    let note = desk.read("box.md", cx).await;
+    note.update_in(cx, |note, window, cx| {
+        note.set_scroll_position(point(0., 30.3), window, cx);
+    });
+    draw(cx);
+    let before = view(&note, cx).2.y;
+    assert!((before - 30.3).abs() < 0.01);
+    begin(cx);
+    assert!(takes_exam(&note, cx));
+    tap("escape", cx);
+    tap("escape", cx);
+    assert!(!takes_exam(&note, cx));
+    let after = view(&note, cx).2.y;
+    assert!((after - before).abs() < 0.01, "{before} to {after}");
 }
 
 /// Has the window write, from another note than the one with the exam, and comes back to that.
@@ -1257,8 +1278,11 @@ async fn test_a_question_is_seen_that_does_not_fit_below_its_statement(cx: &mut 
         );
         assert!(is_drawn(MORE, cx) && !is_drawn(ABOVE, cx));
         for asks in ["Compute how far", "Which angle"] {
+            editor::page_counts::take();
             tap("down", cx);
             settle(cx);
+            let counts = editor::page_counts::take()[&note.entity_id()];
+            assert_eq!(counts.late_moves, 0, "{asks}, {counts:?}");
             let foot = cx.debug_bounds(FOOT).expect("the thread lies there");
             let asked = line(asks, cx);
             assert!(
@@ -2753,6 +2777,117 @@ fn what_stands_under_a_heading_for_data_shows() {
     assert!(!asked(note)[0].shown.contains("namely"));
     let note = "## Exercise 3\n\nFind the elongation.\n\n### Data analysis\n\nIt is namely 7.\n";
     assert!(!asked(note)[0].shown.contains("namely"));
+}
+
+#[test]
+fn every_assumption_shows_by_its_name_on_a_line_of_its_own() {
+    const NAMES: [&str; 5] = [
+        "Open to the air",
+        "Wide barrel",
+        "No friction",
+        "Steady jet",
+        "No leaks",
+    ];
+    let with_formula = "The surface hardly moves, so $v_1 \\approx 0$.";
+    let in_words = "The water loses nothing on its way.";
+    let mut wrong = Vec::new();
+    for (count, explained, title) in [1, 3, 5]
+        .into_iter()
+        .flat_map(|count| [(count, with_formula), (count, in_words)])
+        .flat_map(|(count, explained)| {
+            [
+                (count, explained, "Assumptions"),
+                (count, explained, "Given"),
+            ]
+        })
+    {
+        let items: Vec<String> = (1..=count)
+            .zip(NAMES)
+            .map(|(at, name)| format!("{at}. **{name}.**"))
+            .collect();
+        let list: Vec<String> = items
+            .iter()
+            .map(|item| format!("{item} {explained}"))
+            .collect();
+        let note = format!(
+            "## Problem statement\n\nWater runs.\n\n- **(a)** Find the speed.\n\
+             - **(b)** Find the time.\n\n## {title}\n\n{}\n\n## (a) The speed\n\n\
+             It is 3.\n\n## (b) The time\n\nIt is 4.\n",
+            list.join("\n")
+        );
+        for question in find(&note) {
+            let part = question.part.as_deref().unwrap_or_default();
+            let lists = crate::questions::given_lists(&note, &question.shown);
+            let answered = [&question.shown[..], &question.answer[..], &lists[..]].concat();
+            for (when, shown, listed) in [
+                ("asked", &question.shown, &items),
+                ("answered", &answered, &list),
+            ] {
+                let mut page = note.clone();
+                for hidden in crate::questions::all_but(&note, shown).into_iter().rev() {
+                    page.replace_range(hidden, "");
+                }
+                let heading = (when == "answered").then(|| format!("## ({part}) "));
+                let lost: Vec<&str> = listed
+                    .iter()
+                    .chain(&heading)
+                    .filter(|start| !page.lines().any(|line| line.starts_with(start.as_str())))
+                    .map(String::as_str)
+                    .collect();
+                if when == "asked" && page.contains(with_formula) {
+                    wrong.push(format!("{title} {count} {part}: the explanation shows"));
+                }
+                if !lost.is_empty() {
+                    wrong.push(format!(
+                        "{title} {count} {explained:.9} {part} {when}: {lost:?}"
+                    ));
+                }
+            }
+        }
+    }
+    // What stands under the question, a name in it, and whether that shows while it is asked.
+    let boxed = "\n\n> [!info] Assumptions\n> 1. **Open to the air.** Both ends.\n\
+                 > 2. **No friction.** Nothing is lost.\n";
+    let listed = "Find the speed.\n\n### Assumptions\n\n1. **Open to the air.** Both ends.\n\n";
+    let solved = "1. **Speed is 4 m/s.** By the balance.\n";
+    for (under, name, shows) in [
+        (
+            format!("Find the speed.\n\nBy the balance it is 3 m/s.{boxed}"),
+            "No friction",
+            true,
+        ),
+        (
+            format!("Find the speed with these assumptions.{boxed}"),
+            "No friction",
+            true,
+        ),
+        (
+            format!("State the assumptions.{boxed}"),
+            "No friction",
+            false,
+        ),
+        (
+            format!("{listed}### Solution\n\n{solved}"),
+            "Speed is",
+            false,
+        ),
+        (
+            format!("{listed}We put in the balance.\n\n{solved}"),
+            "Speed is",
+            false,
+        ),
+        (
+            format!("{listed}$$\nh = 1\n$$\n\n2. **No friction.** Nothing is lost.\n"),
+            "No friction",
+            true,
+        ),
+    ] {
+        let note = format!("## Question 1\n\n{under}");
+        if asked(&note)[0].shown.contains(name) != shows {
+            wrong.push(format!("{under:?}: {name} shows is not {shows}"));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
 }
 
 #[test]

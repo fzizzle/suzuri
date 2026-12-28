@@ -272,7 +272,12 @@ impl OutlineViewDelegate {
                     },
                     cx,
                 );
-                active_editor.request_autoscroll(Autoscroll::center(), cx);
+                // SUZURI: leave the section below the selected heading in sight.
+                if self.is_note {
+                    active_editor.show_heading(outline_item.range.start, cx);
+                } else {
+                    active_editor.request_autoscroll(Autoscroll::center(), cx);
+                }
             });
         }
     }
@@ -450,6 +455,9 @@ impl PickerDelegate for OutlineViewDelegate {
                     cx,
                     |s| s.select_ranges([rows.start..rows.start]),
                 );
+                if self.is_note {
+                    active_editor.show_heading(rows.start, cx); // SUZURI
+                }
                 active_editor.clear_row_highlights::<OutlineRowHighlights>();
                 window.focus(&active_editor.focus_handle(cx), cx);
             }

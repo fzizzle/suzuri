@@ -225,7 +225,7 @@ fn go_to_footnote(note: &mut Editor, label: &str, window: &mut Window, cx: &mut 
         let content = line.trim_start_matches([' ', '\t', '>']);
         if content.starts_with(&definition) {
             let position = MultiBufferOffset(line_start + line.len() - content.len());
-            jump_to(note, position, true, window, cx);
+            jump_to(note, position, true, false, window, cx);
             return;
         }
         line_start += line.len();
@@ -239,6 +239,7 @@ pub(crate) fn jump_to(
     editor: &mut Editor,
     position: MultiBufferOffset,
     leaves_here: bool,
+    heading: bool,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> bool {
@@ -257,7 +258,14 @@ pub(crate) fn jump_to(
     let snapshot = editor.buffer().read(cx).snapshot(cx);
     let row = position.to_point(&snapshot).row;
     unfold_callouts_around(editor, row, false, window, cx);
-    place::bring_into_view(editor, snapshot.anchor_after(position), window, cx);
+    let at = snapshot.anchor_after(position);
+    if heading {
+        super::uncover(editor, at..at, cx);
+        super::chosen_row::moved_otherwise(editor);
+        editor.show_heading(at, cx);
+    } else {
+        place::bring_into_view(editor, at, window, cx);
+    }
     true
 }
 

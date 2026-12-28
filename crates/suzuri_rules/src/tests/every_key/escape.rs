@@ -308,3 +308,99 @@ async fn a_drag_outlives_its_drawing(cx: &mut TestAppContext) {
     }
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
+
+#[gpui::test]
+async fn escape_after_an_outside_edit_keeps_the_page_still(cx: &mut TestAppContext) {
+    init(false, cx);
+    let mut faults = Vec::new();
+    let long = "\n\nLine.".repeat(80);
+    let tail = long.as_str();
+    let replaced = TABLE.replace("Top.", "![Other](b.png)");
+    for (control, note, changed, type_first, tail) in [
+        (Picture, IMAGE, IMAGE.replace("Top.\n\n", ""), true, tail),
+        (CellPress, TABLE, replaced.clone(), true, tail),
+        (CellPress, TABLE, replaced, false, tail),
+        (
+            Picture,
+            "Top.\n\n![Plot](a.png)",
+            "![Plot](a.png)".into(),
+            true,
+            "",
+        ),
+    ] {
+        let mut desk = open_note(&format!("{note}{tail}"), cx, Desk::settle).await;
+        desk.select(&[3..3]);
+        let at = try_control(control, &mut desk).unwrap();
+        let changed = changed + tail;
+        desk.comes_in(&changed).await;
+        desk.settle(400);
+        let before = desk.seen();
+        assert_eq!(before.text, changed);
+        desk.one_key("escape");
+        desk.cx.simulate_mouse_up(at, Left, Default::default());
+        desk.settle(500);
+        let after = desk.seen();
+        let end = changed.len();
+        if after.text != changed
+            || after.field.is_some()
+            || after.selections != [end..end]
+            || after.scroll != before.scroll
+        {
+            faults.push(format!(
+                "{control:?} left {:?}, scroll {} to {}",
+                after.selections, before.scroll, after.scroll
+            ));
+        }
+        let mut expected = changed;
+        if type_first {
+            desk.one_key("q");
+            desk.settle(500);
+            let typed = desk.seen();
+            if typed.text != format!("{expected}q")
+                || !tail.is_empty() && typed.scroll <= after.scroll
+            {
+                faults.push(format!(
+                    "{control:?} typed at {:?}, scroll {}",
+                    typed.selections, typed.scroll
+                ));
+            }
+        } else {
+            expected.pop();
+        }
+        desk.one_key("backspace");
+        if desk.look().text != expected {
+            faults.push(format!(
+                "{control:?} Backspace failed after typing={type_first}, end={end}"
+            ));
+        }
+        desk.cx.update(|window, _| window.remove_window());
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+#[gpui::test]
+async fn escape_obeys_a_lock_or_cover_that_arrives_during_a_picture_drag(cx: &mut TestAppContext) {
+    use controls::State::{Locked, Paper};
+    init(false, cx);
+    let mut faults = Vec::new();
+    for state in [Locked, Paper] {
+        let mut desk = open_note(IMAGE, cx, Desk::settle).await;
+        desk.select(&[3..3]);
+        let at = try_control(Picture, &mut desk).unwrap();
+        desk.editor.update_in(&mut desk.cx, |editor, window, cx| {
+            state.lay(editor, window, cx)
+        });
+        let before = desk.look();
+        desk.one_key("escape");
+        desk.cx.simulate_mouse_up(at, Left, Default::default());
+        let after = desk.look();
+        if after.selections != before.selections || after.text != IMAGE {
+            faults.push(format!(
+                "{state:?} moved {:?} to {:?}",
+                before.selections, after.selections
+            ));
+        }
+        desk.cx.update(|window, _| window.remove_window());
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}

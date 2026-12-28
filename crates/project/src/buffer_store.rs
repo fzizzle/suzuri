@@ -35,6 +35,7 @@ use worktree::{File, PathChange, ProjectEntryId, Worktree, WorktreeId, WorktreeS
 
 /// A set of open buffers.
 pub struct BufferStore {
+    pub(super) renaming: HashMap<BufferId, async_channel::Receiver<()>>,
     state: BufferStoreState,
     loading_buffers: HashMap<ProjectPath, Shared<Task<Result<Entity<Buffer>, Arc<anyhow::Error>>>>>,
     worktree_store: Entity<WorktreeStore>,
@@ -84,6 +85,9 @@ struct LocalBufferStore {
     worktree_store: Entity<WorktreeStore>,
     _subscription: Subscription,
 }
+
+// SUZURI: The two names of a move can arrive in consecutive reports.
+type RemovedNotes = HashMap<ProjectEntryId, (Arc<RelPath>, std::path::PathBuf, u64)>;
 
 enum OpenBuffer {
     Complete { buffer: WeakEntity<Buffer> },
@@ -500,13 +504,13 @@ impl LocalBufferStore {
                 });
                 cx.background_spawn(async move {
                     let (file, written_at) = save.await?;
-                    Ok((file, Some(written_at)))
+                    Ok((file, Some(written_at), None))
                 })
             }
         };
 
         let saved = cx.spawn(async move |this, cx| {
-            let (new_file, mtime) = match save.await {
+            let (new_file, mtime, target) = match save.await {
                 Ok(saved) => saved,
                 Err(error) => {
                     let half_written = error.downcast_ref::<fs::HalfWritten>();
@@ -547,6 +551,13 @@ impl LocalBufferStore {
             // has already reported a different change since the write.
             buffer_handle.update(cx, |buffer, cx| {
                 let current = buffer.file().map(|file| file.disk_state());
+                if has_changed_file {
+                    buffer.read_link_target = target.or_else(|| {
+                        let tree = new_file.worktree.read(cx);
+                        let path = suzuri_note::file_behind(tree, &new_file.path);
+                        (path != tree.absolutize(&new_file.path)).then_some(path)
+                    });
+                }
                 if new_name
                     || (current != Some(new_file.disk_state())
                         && (current == old_disk_state
@@ -581,25 +592,21 @@ impl LocalBufferStore {
         worktree: &Entity<Worktree>,
         cx: &mut Context<BufferStore>,
     ) {
-        cx.subscribe(worktree, |this, worktree, event, cx| {
-            if worktree.read(cx).is_local()
-                && let worktree::Event::UpdatedEntries(changes) = event
-            {
-                Self::local_worktree_entries_changed(this, &worktree, changes, cx);
-            }
-            // SUZURI: The window has only this note, or its whole folder has another name.
-            if let worktree::Event::UpdatedRootAbsPath { old } = event {
-                let snapshot = worktree.read(cx).snapshot();
-                let worktree_id = snapshot.id();
-                let moves = snapshot.files(true, 0).map(|entry| {
-                    let path = entry.path.clone();
-                    let page = this.get_by_path(&ProjectPath { worktree_id, path });
-                    let from = old.as_path().join(entry.path.as_std_path());
-                    let to = snapshot.absolutize(&entry.path);
-                    (page.map(|p| p.entity_id()), from, to)
-                });
-                KeptVersions::moved(moves, cx);
-            }
+        // The old folder can already be gone when we hear of a rename through a link.
+        let mut previous = worktree.read(cx).snapshot();
+        let mut gone = RemovedNotes::default();
+        cx.subscribe(worktree, move |this, worktree, event, cx| {
+            let changes = match event {
+                worktree::Event::UpdatedEntries(changes) if worktree.read(cx).is_local() => {
+                    changes.as_ref()
+                }
+                worktree::Event::UpdatedRootAbsPath { .. } => &[],
+                _ => return,
+            };
+            Self::local_worktree_entries_changed(
+                this, &worktree, &previous, changes, &mut gone, cx,
+            );
+            previous = worktree.read(cx).snapshot();
         })
         .detach();
     }
@@ -607,7 +614,9 @@ impl LocalBufferStore {
     fn local_worktree_entries_changed(
         this: &mut BufferStore,
         worktree_handle: &Entity<Worktree>,
+        previous: &worktree::Snapshot,
         changes: &[(Arc<RelPath>, ProjectEntryId, PathChange)],
+        gone: &mut RemovedNotes,
         cx: &mut Context<BufferStore>,
     ) {
         let snapshot = worktree_handle.read(cx).snapshot();
@@ -623,15 +632,85 @@ impl LocalBufferStore {
                 .entry_for_path(path)
                 .is_some_and(|e| e.is_file() && !moved.contains_key(&e.id))
         };
-        let worktree_id = snapshot.id();
-        let moves = moved.iter().filter_map(|(id, &path)| {
-            let entry = snapshot.entry_for_id(*id).filter(|_| !replacement(path))?;
-            let from = snapshot.absolutize(path);
-            let path = path.clone();
-            let page = this.get_by_path(&ProjectPath { worktree_id, path });
-            let to = snapshot.absolutize(&entry.path);
-            Some((page.map(|p| p.entity_id()), from, to))
+        let last = std::mem::take(gone);
+        let moves = changes.iter().filter_map(|(path, id, how)| {
+            let removed =
+                *how == PathChange::Removed && moved.contains_key(id) && !replacement(path);
+            let before = || suzuri_note::file_before(previous, path, &snapshot);
+            let Some(entry) = snapshot.entry_for_id(*id) else {
+                if removed
+                    && let Some(old) = previous.entry_for_id(*id)
+                    && old.is_file()
+                    && old.canonical_path.is_none()
+                {
+                    gone.insert(*id, (path.clone(), before(), old.inode));
+                }
+                return None;
+            };
+            if !entry.is_file() || entry.canonical_path.is_some() {
+                return None;
+            }
+            let from = match how {
+                PathChange::Removed if removed => before(),
+                // The folder itself can become a link. Follow the same file only.
+                PathChange::Updated | PathChange::Added | PathChange::AddedOrUpdated
+                    if previous.entry_for_path(path).is_some_and(|old| {
+                        old.inode == entry.inode && old.canonical_path.is_none()
+                    }) =>
+                {
+                    before()
+                }
+                PathChange::Added | PathChange::AddedOrUpdated | PathChange::Loaded => {
+                    let (old, file, inode) = last.get(id)?;
+                    if *inode != entry.inode || snapshot.entry_for_path(old).is_some() {
+                        return None;
+                    }
+                    file.clone()
+                }
+                _ => return None,
+            };
+            let to = suzuri_note::file_behind(&snapshot, &entry.path);
+            if from == to {
+                return None;
+            }
+            Some((from, (None, to, Some(entry.inode))))
         });
+        // A linked folder and its target can both report the same move.
+        let mut moves: HashMap<_, _> = moves.collect();
+        let root_moved = previous.abs_path() != snapshot.abs_path();
+        if root_moved {
+            for (from, (to, inode)) in suzuri_note::moved_files(
+                previous,
+                RelPath::empty(),
+                previous.abs_path(),
+                snapshot.abs_path(),
+            ) {
+                moves.insert(from, (None, to, Some(inode)));
+            }
+        }
+        let mut following = Vec::new();
+        if !moves.is_empty() {
+            for page in this.buffers() {
+                let buffer = page.read(cx);
+                // The worktree already has the new root, but the page still knows the old target.
+                let source = if root_moved && buffer.read_link_target.is_none() {
+                    File::from_dyn(buffer.file())
+                        .filter(|file| file.worktree == *worktree_handle)
+                        .map(|file| previous.absolutize(&file.path))
+                } else {
+                    buffer.file_read(cx)
+                };
+                if let Some(source) = source
+                    && let Some((seen, to, _)) = moves.get_mut(&source)
+                {
+                    seen.get_or_insert(page.entity_id());
+                    following.push((page, to.clone()));
+                }
+            }
+        }
+        let moves = moves
+            .into_iter()
+            .map(|(from, (seen, to, inode))| (seen, from, to, inode));
         KeptVersions::moved(moves, cx);
         for (path, entry_id, _) in changes {
             Self::local_worktree_entry_changed(
@@ -643,6 +722,21 @@ impl LocalBufferStore {
                 &replacement,
                 cx,
             );
+        }
+        // Use the name the page actually kept. An alias can have taken the old entry id.
+        for (page, to) in following {
+            page.update(cx, |page, cx| {
+                if let Some(file) = page.file().and_then(|f| f.as_local()) {
+                    page.read_link_target = (file.abs_path(cx) != to).then_some(to);
+                }
+            });
+        }
+        for page in this.buffers() {
+            if page.read(cx).link_changed
+                && let Some(check) = suzuri_note::check_note_link(&page, cx)
+            {
+                check.detach();
+            }
         }
     }
 
@@ -690,7 +784,7 @@ impl LocalBufferStore {
 
         if snapshot.entry_for_id(entry_id).is_none()
             && snapshot.entry_for_path(path.as_ref()).is_none()
-            && Self::unloaded_ancestor_hides_path(snapshot, path)
+            && snapshot.unloaded_ancestor_hides_path(path)
         {
             let mut refresh = worktree
                 .read(cx)
@@ -703,7 +797,7 @@ impl LocalBufferStore {
                     refresh.next().await;
                     this.update(cx, |this, cx| {
                         let snapshot = worktree.read(cx).snapshot();
-                        if Self::unloaded_ancestor_hides_path(&snapshot, &path) {
+                        if snapshot.unloaded_ancestor_hides_path(&path) {
                             log::warn!(
                                 "buffer path {path:?} is still hidden by an unloaded directory after a refresh"
                             );
@@ -826,13 +920,6 @@ impl LocalBufferStore {
         }
 
         None
-    }
-
-    fn unloaded_ancestor_hides_path(snapshot: &worktree::Snapshot, path: &RelPath) -> bool {
-        path.ancestors()
-            .skip(1)
-            .find_map(|ancestor| snapshot.entry_for_path(ancestor))
-            .is_some_and(|entry| entry.kind == worktree::EntryKind::UnloadedDir)
     }
 
     fn save_buffer(
@@ -1053,6 +1140,7 @@ impl BufferStore {
             non_searchable_buffers: Default::default(),
             worktree_store,
             project_search: Default::default(),
+            renaming: Default::default(),
         }
     }
 
@@ -1081,6 +1169,7 @@ impl BufferStore {
             non_searchable_buffers: Default::default(),
             worktree_store,
             project_search: Default::default(),
+            renaming: Default::default(),
         }
     }
 
@@ -1177,6 +1266,20 @@ impl BufferStore {
         buffer: Entity<Buffer>,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
+        // A rename can fail. Read the actual path once it has finished either way.
+        if let Some(wait) = self.renaming.get(&buffer.read(cx).remote_id())
+            && !wait.is_closed()
+        {
+            let wait = wait.clone();
+            let store = cx.entity();
+            let save = cx.spawn(async move |_, cx| {
+                wait.recv().await.ok();
+                store
+                    .update(cx, |store, cx| store.save_buffer(buffer, cx))
+                    .await
+            });
+            return suzuri_note::to_the_end(save, cx);
+        }
         match &mut self.state {
             BufferStoreState::Local(this) => this.save_buffer(buffer, cx),
             BufferStoreState::Remote(this) => this.save_remote_buffer(buffer, None, cx),
@@ -1230,8 +1333,8 @@ impl BufferStore {
         });
         let is_remote = buffer.replica_id().is_remote();
         // SUZURI: Remember the home before a delayed rename reaches this page.
-        if let Some(file) = buffer.file().and_then(|file| file.as_local()) {
-            KeptVersions::observe(&buffer_entity, file.abs_path(cx), cx);
+        if let Some(name) = buffer.file_read(cx) {
+            KeptVersions::observe(&buffer_entity, name, cx);
         }
         let open_buffer = OpenBuffer::Complete {
             buffer: buffer_entity.downgrade(),
@@ -1429,8 +1532,8 @@ impl BufferStore {
             }
             BufferEvent::Reloaded => {
                 // SUZURI: A page belongs to the note whose file it has read.
-                if let Some(file) = buffer.read(cx).file().and_then(|file| file.as_local()) {
-                    KeptVersions::observe(&buffer, file.abs_path(cx), cx);
+                if let Some(name) = buffer.read(cx).file_read(cx) {
+                    KeptVersions::observe(&buffer, name, cx);
                 }
                 let Some((downstream_client, project_id)) = self.downstream_client.as_ref() else {
                     return;

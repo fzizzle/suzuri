@@ -137,6 +137,36 @@ impl Scene {
         self.paint_operations.len()
     }
 
+    /// Whether an opaque quad painted from `after` on lies over all of `area`, with its ground or
+    /// with its frame: a dark round a hole is painted as one wide frame.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn is_inked(&self, after: usize, area: Bounds<ScaledPixels>) -> bool {
+        self.paint_operations[after..].iter().any(|operation| {
+            let PaintOperation::Primitive(Primitive::Quad(quad)) = operation else {
+                return false;
+            };
+            let sides = &quad.border_widths;
+            let hole = Bounds::from_corners(
+                quad.bounds.origin
+                    + Point {
+                        x: sides.left,
+                        y: sides.top,
+                    },
+                quad.bounds.bottom_right()
+                    - Point {
+                        x: sides.right,
+                        y: sides.bottom,
+                    },
+            );
+            let is_ground = quad.background.as_solid().is_some_and(|it| it.is_opaque());
+            quad.bounds
+                .intersect(&quad.content_mask.bounds)
+                .intersect(&area)
+                == area
+                && (is_ground || quad.border_color.is_opaque() && !hole.intersects(&area))
+        })
+    }
+
     /// The atlas tiles of the one-colour sprites in the scene, those of a layer
     /// that is still open included.
     pub(crate) fn monochrome_tiles(&self) -> impl Iterator<Item = &AtlasTile> {

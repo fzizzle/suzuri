@@ -10,7 +10,7 @@ use collections::{HashMap, HashSet};
 
 use editor::{
     DisplayPoint, Editor, EditorEvent, SavedSheet, SelectionEffects, Spot,
-    display_map::{Concealment, DisplayRow, DisplaySnapshot, ToDisplayPoint as _},
+    display_map::{Concealment, DisplayRow, ToDisplayPoint as _},
     scroll::{Autoscroll, AutoscrollStrategy},
 };
 use gpui::{
@@ -50,12 +50,6 @@ pub(crate) struct Sheet {
     is_lent: bool,
 }
 
-/// The words at the edge of a sheet laid by the reader or brought back with the note.
-pub(crate) struct Hint {
-    /// Whether the page was moved for them already.
-    pub has_room: bool,
-}
-
 /// The cursor as it was put on the last piece of a note when that was
 /// uncovered. Nothing is covered any more, but the piece is what the reader was
 /// waiting for, so it stays drawn like the ones before it for as long as this
@@ -75,15 +69,6 @@ impl LastPiece {
             cursor: selection.range(),
         }
     }
-}
-
-/// The piece uncovered last, as it was scrolled into view. It can grow after
-/// that: a widget has the height it was estimated at until it has been drawn,
-/// and a figure until its file has been read.
-pub(crate) struct UncoveredPiece {
-    cursor: Anchor,
-    height: f64,
-    scroll_top: f64,
 }
 
 /// Whether everything showing stays drawn, wherever the cursor is.
@@ -225,8 +210,7 @@ pub(crate) fn register(
                     see_text(editor, cx);
                 }
             }
-            EditorEvent::SelectionsChanged { .. } => follow_selections(editor, window, cx),
-            EditorEvent::ScrollPositionChanged { .. } => leave_piece_when_scrolled(editor, cx),
+            EditorEvent::SelectionsChanged { .. } => follow_selections(editor, true, window, cx),
             _ => {}
         },
     ));
@@ -319,7 +303,7 @@ pub(crate) fn toggle(
 
 fn show_hint(editor: &mut Editor) {
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-        addon.sheet_hint = Some(Hint { has_room: false });
+        addon.sheet_hint = Some(Default::default());
     }
 }
 
@@ -331,10 +315,17 @@ pub fn cover_below(
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) {
+    let at = editor.drawn_text().and_then(|drawn| {
+        let map = &drawn.snapshot().display_snapshot;
+        below
+            .is_valid(map.buffer_snapshot())
+            .then(|| drawn.height_of_row(below.to_display_point(map).row()).start)
+    });
     lift_sheet(editor, window, cx);
     lay_sheet(editor, below, window, cx);
     if is_laid(editor) {
         show_hint(editor);
+        hold_piece(editor, at, cx);
     }
 }
 
@@ -493,7 +484,7 @@ pub fn uncover_next(editor: &mut Editor, window: &mut Window, cx: &mut Context<E
         remember(editor, sheet.as_ref(), window, cx);
     }
     set_sheet(editor, sheet, last_piece, cx);
-    scroll_to_piece(editor, window, cx);
+    hold_piece(editor, None, cx);
     true
 }
 
@@ -584,9 +575,7 @@ fn put_sheet_away(editor: &mut Editor, window: &Window, cx: &mut Context<Editor>
     if lift_sheet(editor, window, cx) {
         return;
     }
-    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-        addon.uncovered_piece = None;
-    }
+    editor.release_hold::<Sheet>();
     if editor
         .addon::<LivePreviewAddon>()
         .is_some_and(|addon| addon.last_piece.is_some())
@@ -600,7 +589,7 @@ fn put_sheet_away(editor: &mut Editor, window: &Window, cx: &mut Context<Editor>
 /// copies that line, or the rest of it, would take the whole note along. What a
 /// widget stands in for is on one line in the same way.
 pub(crate) fn prepare_edit(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
-    follow_selections(editor, window, cx);
+    follow_selections(editor, false, window, cx);
     put_sheet_away(editor, window, cx);
 }
 
@@ -631,17 +620,16 @@ fn set_sheet(
     };
     let is_laid = sheet.is_some();
     addon.sheet = sheet;
+    addon.sheet_stopped = None;
     if !is_laid {
         addon.sheet_hint = None;
-    } else if let Some(hint) = &mut addon.sheet_hint {
-        hint.has_room = false;
     }
     addon.restoring_sheet = None;
     // Whoever lays or lifts one has the last word over what waits to come back.
     addon.sheet_aside = None;
     addon.last_piece = last_piece;
-    addon.uncovered_piece = None;
     let markers = addon.markers.clone();
+    editor.release_hold::<Sheet>();
     apply_heading_line_styles(editor, markers.as_deref(), cx);
     apply_decorations(editor, cx);
     ask_again::sheet_changed(editor, cx);
@@ -710,10 +698,10 @@ fn carry_sheet(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor
         return;
     }
     let new = editor.buffer().read(cx).snapshot(cx);
+    editor.release_hold::<Sheet>();
     let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
         return;
     };
-    addon.uncovered_piece = None;
     // A program can empty a note to write it again a moment later. All of it is covered until
     // then, and what comes next is held against the text from before.
     if new.text().trim().is_empty() {
@@ -1152,19 +1140,19 @@ fn is_on_last_row(editor: &Editor, cx: &mut Context<Editor>) -> bool {
 /// of the last line showing, so moving or clicking there can put a selection
 /// at the end of the note. Typing would then write there instead of where the
 /// cursor is drawn. A selection that starts among the covered text is a jump
-/// to it, from a search or a link, and that asks to see it.
-fn follow_selections(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+/// to it, from a search or a link: it `stops` at the edge of the sheet, which
+/// only the reader lifts. A command that writes is no jump, and lifts it.
+fn follow_selections(
+    editor: &mut Editor,
+    stops: bool,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
     if !keeps_page_drawn(editor)
         && let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
     {
         // Coming back to the last piece is not uncovering it.
         addon.last_piece = None;
-    }
-    let cursor = editor.selections.newest_anchor().head();
-    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-        addon
-            .uncovered_piece
-            .take_if(|piece| piece.cursor != cursor);
     }
     // A note that is written again puts its cursor back before the sheet has been carried over, and
     // until then its boundary is in a text that is gone. No reader has jumped.
@@ -1210,10 +1198,32 @@ fn follow_selections(editor: &mut Editor, window: &mut Window, cx: &mut Context<
             let at_top = start.0 == 0 && selection.end.to_offset(&snapshot).0 == 0;
             (!at_top && covered.contains(&start)) || covered_rows.contains(&start)
         });
-    if jumped {
-        lift_sheet(editor, window, cx);
-    } else {
+    if !jumped {
         keep_selections_before(editor, from.0, window, cx);
+        let at = editor
+            .selections
+            .newest_anchor()
+            .head()
+            .to_offset(&snapshot);
+        if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+            addon
+                .sheet_stopped
+                .take_if(|stopped| stopped.to_offset(&snapshot) != at);
+        }
+    } else if stops {
+        // Before the first row of a derivation that is still to come.
+        let edge = if covered_rows.is_empty() {
+            from.0
+        } else {
+            covered_rows.start.0 - 1
+        };
+        keep_selections_before(editor, edge, window, cx);
+        editor.request_autoscroll(Autoscroll::center(), cx);
+        let at = editor.selections.newest_anchor().head();
+        if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+            addon.sheet_stopped = Some(at);
+            addon.sheet_hint.get_or_insert_default();
+        }
     }
 }
 
@@ -1325,85 +1335,57 @@ fn keep_selections_before(
     });
 }
 
-/// Scrolls as little as it takes to show the piece the cursor starts, which
-/// is the last thing on the page. One taller than the window shows its top.
-/// On a page that is read, what lies over its edges stays there, while it gives
-/// way to the cursor of somebody who writes.
-fn scroll_to_piece(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
-    let Some(visible_rows) = editor.visible_line_count() else {
-        return;
-    };
-    let snapshot = editor.display_snapshot(cx);
-    let Range {
-        start: top,
-        end: bottom,
-    } = piece_at_cursor(editor, &snapshot);
-    let mut position = editor.scroll_position(cx);
-    let scrolled = snapshot.visual_y_for_row(position.y);
-    let (mut lowest, mut highest) = (bottom - visible_rows, top);
-    if reading::is_reading(editor) {
-        let line_height = reading::line_height(editor, window, cx);
-        let top_row = snapshot.row_for_visual_y(top);
-        let covered = question_strip::covered_at(editor, top_row, line_height, cx);
-        highest -= f64::from(covered / line_height);
-        lowest += f64::from(page_layer::covered_foot(editor) / line_height);
-    }
-    let target = scrolled.max(lowest).min(highest).max(0.);
-    if target != scrolled {
-        position.y = snapshot.row_for_visual_y(target);
-        editor.set_scroll_position(position, window, cx);
-    }
-    let piece = UncoveredPiece {
-        cursor: editor.selections.newest_anchor().head(),
-        height: bottom - top,
-        scroll_top: editor.scroll_position(cx).y,
-    };
-    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-        addon.uncovered_piece = Some(piece);
-    }
-}
-
-/// From the row of the cursor to the end of the page.
-fn piece_at_cursor(editor: &Editor, snapshot: &DisplaySnapshot) -> Range<f64> {
-    let row = editor
-        .selections
-        .newest::<Point>(snapshot)
-        .head()
-        .to_display_point(snapshot)
-        .row();
-    let bottom = snapshot.visual_y_for_row(f64::from(snapshot.max_point().row().0) + 1.0);
-    snapshot.visual_y_for_row(f64::from(row.0))..bottom
-}
-
-/// Scrolls again when the piece has another height than it had when it was
-/// scrolled into view. What is above it can change as the reader likes, as
-/// when a callout there is opened. Call it while a frame is drawn, once the widgets are
-/// measured: nothing tells of a widget that gets another height there.
-pub(crate) fn keep_piece_in_view(editor: &Entity<Editor>, window: &mut Window, cx: &mut App) {
-    editor.update(cx, |editor, cx| {
-        let height_then = editor
-            .addon::<LivePreviewAddon>()
-            .and_then(|addon| addon.uncovered_piece.as_ref())
-            .filter(|piece| editor.selections.newest_anchor().head() == piece.cursor)
-            .map(|piece| piece.height);
-        let Some(height_then) = height_then else {
-            return;
-        };
-        let piece = piece_at_cursor(editor, &editor.display_snapshot(cx));
-        if (piece.end - piece.start - height_then).abs() > 0.01 {
-            scroll_to_piece(editor, window, cx);
+/// Show the piece from the cursor to the end of the page, including any
+/// change in its height while a picture loads. Leave changes above it alone.
+fn hold_piece(editor: &mut Editor, laid_at: Option<gpui::Pixels>, cx: &mut Context<Editor>) {
+    let cursor = editor.selections.newest_anchor().head();
+    let height = std::cell::Cell::new(None::<f64>);
+    editor.hold_measured::<Sheet>(cursor, cx, move |editor, page, cx| {
+        if cursor != editor.selections.newest_anchor().head() {
+            return None;
         }
+        let row = cursor.to_display_point(page.map).row();
+        let top = page.map.visual_y_for_row(f64::from(row.0));
+        let end = page
+            .map
+            .visual_y_for_row(f64::from(page.map.max_point().row().0) + 1.);
+        let (above, below) = if reading::is_reading(editor) {
+            (
+                question_strip::covered_at(editor, f64::from(row.0), page.line_height, cx),
+                page_layer::covered_foot(editor),
+            )
+        } else {
+            Default::default()
+        };
+        let hint = editor
+            .addon::<LivePreviewAddon>()?
+            .sheet_hint
+            .as_ref()
+            .map(|hint| hint.get())
+            .unwrap_or_default();
+        let bottom = end + page.lines(hint);
+        if height
+            .replace(Some(bottom - top))
+            .is_some_and(|was| (was - (bottom - top)).abs() < 0.01)
+        {
+            return Some(page.scrolled);
+        }
+        // Laying the sheet can leave the cursor in a tall piece. Only make
+        // room for the words if that keeps the whole piece in sight.
+        let start = if let Some(y) = laid_at {
+            if y < page.bounds.top() || y >= page.bounds.bottom() {
+                return Some(page.scrolled);
+            }
+            let start = top - page.lines(y - page.bounds.top());
+            if bottom - top > page.lines(page.bounds.size.height - above - below) {
+                return Some(start);
+            }
+            start
+        } else {
+            page.scrolled
+        };
+        Some(page.fit_at(start, top..bottom, above, below))
     });
-}
-
-/// Where the reader has scrolled to is where the page stays.
-fn leave_piece_when_scrolled(editor: &mut Editor, cx: &mut Context<Editor>) {
-    let scroll_top = editor.scroll_position(cx).y;
-    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-        addon
-            .uncovered_piece
-            .take_if(|piece| (piece.scroll_top - scroll_top).abs() > 0.01);
-    }
 }
 
 /// A display formula of several rows that can be uncovered one at a time.

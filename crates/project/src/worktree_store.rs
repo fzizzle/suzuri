@@ -689,6 +689,7 @@ impl WorktreeStore {
         &mut self,
         entry_id: ProjectEntryId,
         new_project_path: ProjectPath,
+        mut open_files: Vec<Arc<RelPath>>,
         cx: &mut Context<Self>,
     ) -> Task<Result<CreatedEntry>> {
         let Some(old_worktree) = self.worktree_for_entry(entry_id, cx) else {
@@ -703,7 +704,8 @@ impl WorktreeStore {
 
         match &self.state {
             WorktreeStoreState::Local { fs } => {
-                let abs_old_path = old_worktree.read(cx).absolutize(&old_entry.path);
+                let before = old_worktree.read(cx).snapshot();
+                let abs_old_path = before.absolutize(&old_entry.path);
                 let new_worktree_ref = new_worktree.read(cx);
                 let is_root_entry = new_worktree_ref
                     .root_entry()
@@ -719,11 +721,13 @@ impl WorktreeStore {
                 };
 
                 let fs = fs.clone();
-                let case_sensitive = new_worktree
-                    .read(cx)
-                    .as_local()
-                    .unwrap()
-                    .fs_is_case_sensitive();
+                let local = new_worktree_ref.as_local().unwrap();
+                let case_sensitive = local.fs_is_case_sensitive();
+                // SUZURI: Scanning the destination for the first time after the move can
+                // give a new id to the file before the old name is reported gone.
+                let load = local
+                    .unloaded_ancestor_hides_path(&new_project_path.path)
+                    .then(|| local.refresh_entries_for_paths(vec![new_project_path.path.clone()]));
 
                 let do_rename =
                     async move |fs: &dyn Fs, old_path: &Path, new_path: &Path, overwrite| {
@@ -742,6 +746,9 @@ impl WorktreeStore {
                 let rename = cx.background_spawn({
                     let abs_new_path = abs_new_path.clone();
                     async move {
+                        if let Some(mut load) = load {
+                            load.recv().await;
+                        }
                         // If we're on a case-insensitive FS and we're doing a case-only rename (i.e. `foobar` to `FOOBAR`)
                         // we want to overwrite, because otherwise we run into a file-already-exists error.
                         let overwrite = !case_sensitive
@@ -790,16 +797,20 @@ impl WorktreeStore {
                                 );
                                 Task::ready(Ok(this.root_entry().cloned()))
                             } else {
-                                // First refresh the parent directory (in case it was newly created)
-                                if let Some(parent) = new_project_path.path.parent() {
-                                    let _ = local.refresh_entries_for_paths(vec![parent.into()]);
-                                }
-                                // Then refresh the new path
-                                local.refresh_entry(
-                                    new_project_path.path.clone(),
-                                    Some(old_entry.path),
+                                // SUZURI: The refresh can remove a whole folder before its
+                                // children are scanned under their new names.
+                                crate::suzuri_note::renamed_here(
+                                    &before,
+                                    &old_entry,
+                                    local,
+                                    &new_project_path.path,
                                     cx,
-                                )
+                                );
+                                // Scan both names together so open files keep their entry ids.
+                                open_files.push(old_entry.path);
+                                open_files
+                                    .extend(new_project_path.path.parent().map(RelPath::into_arc));
+                                local.refresh_entry(new_project_path.path.clone(), open_files, cx)
                             }
                         })
                         .await?
@@ -1520,7 +1531,7 @@ impl WorktreeStore {
             let scan_id = worktree.read(cx).scan_id();
             anyhow::Ok((
                 scan_id,
-                this.rename_entry(entry_id, (new_worktree_id, rel_path).into(), cx),
+                this.rename_entry(entry_id, (new_worktree_id, rel_path).into(), Vec::new(), cx),
             ))
         })?;
         Ok(proto::ProjectEntryResponse {

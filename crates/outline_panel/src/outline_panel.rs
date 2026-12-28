@@ -1543,6 +1543,15 @@ impl OutlinePanel {
                             cx,
                             |s| s.select_ranges(Some(anchor..anchor)),
                         );
+                        // SUZURI: an outline item in a note is a heading.
+                        if matches!(entry, PanelEntry::Outline(OutlineEntry::Outline(_)))
+                            && multi_buffer_snapshot
+                                .as_singleton()
+                                .and_then(|buffer| buffer.language())
+                                .is_some_and(|language| language.name() == "Markdown")
+                        {
+                            editor.show_heading(anchor, cx);
+                        }
                     });
                 } else {
                     let mut offset = Point::default();

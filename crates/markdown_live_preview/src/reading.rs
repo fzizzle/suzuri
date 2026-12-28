@@ -4,7 +4,6 @@
 //! brings up to date in each `recompute`, so that asking [`is_reading`] needs neither the window
 //! nor another entity. The body of a callout is told by the note it is drawn in.
 
-mod arrival;
 mod behaviour;
 pub(crate) mod book;
 pub(crate) mod callout;
@@ -23,7 +22,6 @@ mod place;
 mod screens;
 mod search;
 mod settling;
-mod stays;
 pub(crate) mod table;
 mod writing_pages;
 
@@ -45,8 +43,6 @@ use crate::{
 use settings::Settings as _;
 use workspace::Workspace;
 
-pub use arrival::arrive;
-pub(crate) use arrival::{after_layout, arrive_with};
 pub use behaviour::selected_on_page;
 pub(crate) use behaviour::{
     body_selected, go_back_by, has_selected_text, is_selecting, leave_widget, press_widget,
@@ -66,10 +62,9 @@ pub(crate) use journey::covers_lines;
 pub(crate) use journey::turned_page;
 pub use journey::{is_page_on_its_way, uncover};
 pub(crate) use links::{jump_to, link_at, link_in_text, link_text};
+pub(crate) use place::remember_top;
 pub use place::{WayBack, show_text};
-pub(crate) use place::{
-    first_text_on_screen, hold_page, line_height, screen_y, scroll_by, settle_opened_place,
-};
+pub(crate) use place::{first_text_on_screen, hold_page, measured_text, screen_y, show_line};
 #[cfg(test)]
 pub(crate) use screens::{TestScreen, test_screens};
 pub(crate) use search::{marked, marked_title, marks_result, redraw as mark_matches, show_result};
@@ -184,11 +179,6 @@ pub(crate) struct NoteReading {
     glide: Option<behaviour::Glide>,
     /// Counts what moved the page, so that none of it goes on once something else does.
     movements: usize,
-    /// What the page is being held at while its formulas are typeset, and the movement that is.
-    held: Option<(usize, place::Place)>,
-    arrival: Option<arrival::Arrival>,
-    opening: Option<place::Opening>,
-    top_inside: Option<stays::TopInside>,
     matches: search::Matches,
     page: page::PageState,
     pub(crate) book: book::Book,
@@ -287,7 +277,7 @@ pub(crate) fn register(
     editor: &mut Editor,
     window: &mut Window,
     cx: &mut Context<Editor>,
-) -> [Subscription; 7] {
+) -> [Subscription; 6] {
     let this = cx.entity();
     let weak_editor = cx.weak_entity();
     let clicked_editor = cx.weak_entity();
@@ -322,11 +312,6 @@ pub(crate) fn register(
             search::follow(editor, window, cx)
         }),
         edge::listen_to_scrolling(editor, cx),
-        cx.subscribe(&this, |editor, _, event: &editor::EditorEvent, cx| {
-            if matches!(event, editor::EditorEvent::ScrollPositionChanged { .. }) {
-                arrival::page_scrolled(editor, cx);
-            }
-        }),
         // While writing, the size is asked for wherever something is drawn.
         theme_settings::observe_buffer_font_size_adjustment(cx, |editor, cx| {
             column::refresh(editor, cx);
@@ -421,9 +406,10 @@ fn follow(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     let focus_handle = editor.focus_handle(cx);
     let is_in_use = focus_handle.contains_focused(window, cx);
     let place = place::Place::take(editor, window, cx);
+    let mut show_cursor = false;
     if is_reading(editor) {
         place::settle_cursor(editor, place::Wanted::Paragraph, window, cx);
-        place::leave_widget(editor, window, cx);
+        show_cursor = place::leave_widget(editor, window, cx) && is_in_use;
         behaviour::forget_selected_in_bodies(editor, cx);
     } else {
         if behaviour::finish_editing(editor, cx).is_none() {
@@ -439,17 +425,16 @@ fn follow(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
         behaviour::take_keys(editor, window, cx);
     }
     recompute(editor, cx);
-    if let Some(place) = place.clone() {
-        place.restore(editor, window, cx);
-    }
-    if is_in_use {
-        place::keep(place, editor, window, cx);
+    if is_in_use || place.is_some() {
+        place::keep(place, editor, show_cursor, cx);
     }
 }
 
-/// Whether the addon's editor shows a whole note. A cell of a notebook does not.
+/// Whether the addon's editor shows a whole note. A cell of a notebook does not, and neither does a
+/// field to write in, as a chat's message: it is outside the project, and a page would lock it.
 pub(crate) fn is_note(addon: &LivePreviewAddon) -> bool {
-    addon.markers.is_some() && addon.callout.is_none() && !addon.reveal_requires_focus
+    let is_whole = addon.callout.is_none() && !addon.reveal_requires_focus;
+    addon.markers.is_some() && is_whole && addon.in_project
 }
 
 /// Whether the window `addon`'s note is in is reading.

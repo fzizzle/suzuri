@@ -6,7 +6,10 @@ use fs::MTime;
 use futures::channel::oneshot;
 use gpui::{App, AppContext as _, Entity, Task};
 use language::{Buffer, DiskState};
-use std::{path::Path, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use suzuri_kept::{Expected, Format, KeptVersions, NewText};
 use util::rel_path::RelPath;
 use worktree::{File, Worktree};
@@ -39,19 +42,120 @@ pub(crate) async fn move_study_file(fs: &dyn fs::Fs, old: &Path, new: &Path) -> 
     Some(left())
 }
 
+pub(crate) fn renamed_here(
+    before: &worktree::Snapshot,
+    entry: &worktree::Entry,
+    after: &worktree::Snapshot,
+    new: &RelPath,
+    cx: &mut App,
+) {
+    // Renaming a link leaves its target where it is.
+    if entry.canonical_path.is_some() || KeptVersions::global(cx).is_none() {
+        return;
+    }
+    let old = file_behind(before, &entry.path);
+    let new = file_behind(after, new);
+    let moves: collections::HashMap<_, _> = moved_files(before, &entry.path, &old, &new).collect();
+    KeptVersions::moved(
+        moves
+            .into_iter()
+            .map(|(from, (to, inode))| (None, from, to, Some(inode))),
+        cx,
+    );
+}
+
+/// A link may be the only scanned name of a note in an ignored folder.
+/// Only targets inside the moved folder go along.
+pub(crate) fn moved_files(
+    before: &worktree::Snapshot,
+    path: &RelPath,
+    old: &Path,
+    new: &Path,
+) -> impl Iterator<Item = (PathBuf, (PathBuf, u64))> {
+    before
+        .traverse_from_path(true, false, true, path)
+        .take_while(move |entry| entry.path.starts_with(path))
+        .filter_map(move |entry| {
+            let from = file_behind(before, &entry.path);
+            let rest = from.strip_prefix(old).ok()?;
+            let to = new.components().chain(rest.components()).collect();
+            Some((from, (to, entry.inode)))
+        })
+}
+
+/// What the worktree knows about a new name, including links in its parents.
+pub fn file_behind(tree: &worktree::Snapshot, path: &RelPath) -> PathBuf {
+    file_before(tree, path, tree)
+}
+
+pub(crate) fn file_before(
+    tree: &worktree::Snapshot,
+    path: &RelPath,
+    now: &worktree::Snapshot,
+) -> PathBuf {
+    path.ancestors()
+        .find_map(|parent| {
+            let entry = tree.entry_for_path(parent)?;
+            // The first scan to resolve the root can be the rename itself.
+            let target = if parent.is_empty() && entry.canonical_path.is_none() {
+                now.root_entry().filter(|root| root.inode == entry.inode)?
+            } else {
+                entry
+            };
+            let target = target.canonical_path.as_ref()?;
+            let rest = path.strip_prefix(parent).ok()?.as_std_path().components();
+            Some(target.components().chain(rest).collect())
+        })
+        .unwrap_or_else(|| tree.absolutize(path))
+}
+
+/// Check also before asking what to do with a page. A sync can preserve the file's date.
+pub fn check_note_link(page: &Entity<Buffer>, cx: &App) -> Option<Task<Result<PathBuf>>> {
+    let buffer = page.read(cx);
+    let file = File::from_dyn(buffer.file())?;
+    let tree = file.worktree.read(cx).as_local()?;
+    let name = tree.absolutize(&file.path);
+    let linked = buffer.read_link_target.is_some();
+    let deleted = file.disk_state.is_deleted();
+    if !suzuri_kept::is_note(&name) {
+        return None;
+    }
+    let fs = tree.fs().clone();
+    let page = page.clone();
+    let mut file = file.clone();
+    Some(cx.spawn(async move |cx| {
+        let target = match worktree::read_link_target(fs.as_ref(), &name).await {
+            Err(_) if linked => {
+                page.update(cx, |page, cx| {
+                    if File::from_dyn(page.file()) == Some(&file) {
+                        file.disk_state = DiskState::Deleted;
+                        page.file_updated(Arc::new(file), cx);
+                        page.check_link(&None, cx).ok();
+                    }
+                });
+                anyhow::bail!("Suzuri cannot find the linked file. Use Save As.");
+            }
+            Err(_) if deleted => None,
+            result => result?,
+        };
+        page.update(cx, |page, cx| page.check_link(&target, cx))?;
+        Ok(target.unwrap_or(name))
+    }))
+}
+
 /// Resolves to the file and the time at which the page was written into it. None if it is no note,
 /// or if there is no place for kept versions, as on a server.
 pub(crate) fn save(
-    buffer: &Entity<Buffer>,
+    handle: &Entity<Buffer>,
     is_saved_as: bool,
     worktree: &Entity<Worktree>,
     path: Arc<RelPath>,
     cx: &mut App,
-) -> Option<Task<Result<(Arc<File>, Option<MTime>)>>> {
+) -> Option<Task<Result<(Arc<File>, Option<MTime>, Option<PathBuf>)>>> {
     let versions = KeptVersions::global(cx)
         .filter(|_| suzuri_kept::is_note(&worktree.read(cx).absolutize(&path)))?;
-    let page = buffer.entity_id().as_u64();
-    let buffer = buffer.read(cx);
+    let page = handle.entity_id().as_u64();
+    let buffer = handle.read(cx);
     let text = buffer.text_snapshot();
     let has_file = !is_saved_as && matches!(buffer.file()?.disk_state(), DiskState::Present { .. });
     let is_new_note = File::from_dyn(buffer.file()).is_none_or(|file| {
@@ -65,30 +169,42 @@ pub(crate) fn save(
         has_bom: buffer.has_bom(),
     };
 
+    let existing = (!is_new_note).then_some(handle);
+    let checked = existing.and_then(|page| check_note_link(page, cx));
     let executor = cx.background_executor().clone();
     let (tell, told) = oneshot::channel();
     let saved = worktree.update(cx, |worktree, cx| {
         let worktree = worktree.as_local()?;
         let fs = worktree.fs().clone();
-        let note = worktree.absolutize(&path);
-        let check = versions.update(cx, |versions, cx| {
-            versions.for_save(page, note.clone(), is_new_note, cx)
-        });
-        let write = cx.background_spawn(async move {
-            let (store, available, mut kept) = check.await?;
-            let new = NewText {
-                page,
-                expected: saved_version.map_or(Expected::NoFile, |version| {
-                    Expected::Text(text.rope_for_version(&version).to_string())
-                }),
-                text: text.text(),
-                format,
+        let name = worktree.absolutize(&path);
+        let new_name = file_behind(worktree, &path);
+        let write = cx.spawn(async move |_, cx| {
+            let note = match checked {
+                Some(checked) => checked.await?,
+                None => fs.canonicalize(&name).await.unwrap_or(new_name),
             };
-            let saved = suzuri_kept::save(fs.as_ref(), &executor, &store, &note, new).await;
+            let target = (note != name).then(|| note.clone());
+            let check = versions.update(cx, |versions, cx| {
+                versions.for_save(page, note.clone(), is_new_note, cx)
+            });
+            let (store, available, mut kept) = check.await?;
+            let saved = cx
+                .background_spawn(async move {
+                    let new = NewText {
+                        page,
+                        expected: saved_version.map_or(Expected::NoFile, |version| {
+                            Expected::Text(text.rope_for_version(&version).to_string())
+                        }),
+                        text: text.text(),
+                        format,
+                    };
+                    suzuri_kept::save(fs.as_ref(), &executor, &store, &note, new).await
+                })
+                .await;
             // Nobody waits for it if the page has gone. It is told of at the next start then.
             kept.extend(saved.kept);
             tell.send((kept, available && saved.recorded)).ok();
-            saved.mtime
+            saved.mtime.map(|at| (at, target))
         });
         Some(worktree.write_with(path, write, cx))
     })?;
@@ -101,21 +217,20 @@ pub(crate) fn save(
         for kept in kept {
             cx.update(|cx| KeptVersions::tell(kept, cx));
         }
-        let (file, mtime) = saved?;
-        Ok((file, Some(mtime)))
+        let (file, (mtime, target)) = saved?;
+        Ok((file, Some(mtime), target))
     }))
 }
 
 /// The page has another name because it was saved under it. If its file is still there, that is one
 /// more note, and the kept versions stay with the first.
 pub(crate) fn saved_as(page: &Entity<Buffer>, old: Option<&dyn language::File>, cx: &mut App) {
-    if let Some(new) = page.read(cx).file().and_then(|file| file.as_local()) {
-        let name = new.abs_path(cx);
+    if let Some(name) = page.read(cx).file_read(cx) {
         if let Some(old) = old
             .and_then(|f| f.as_local())
             .filter(|f| f.disk_state().is_deleted())
         {
-            KeptVersions::moved([(Some(page.entity_id()), old.abs_path(cx), name)], cx);
+            KeptVersions::moved([(Some(page.entity_id()), old.abs_path(cx), name, None)], cx);
         } else {
             KeptVersions::observe(page, name, cx);
         }
@@ -141,6 +256,168 @@ mod tests {
     use settings::SettingsStore;
     use std::path::Path;
     use util::path;
+
+    #[gpui::test]
+    async fn two_notes_move_into_an_unread_folder(cx: &mut gpui::TestAppContext) {
+        use suzuri_kept::Why;
+        use util::rel_path::rel_path;
+
+        for (linked, pause) in [(true, false), (true, true), (false, false), (false, true)] {
+            let fs = FakeFs::new(cx.executor());
+            let root = Path::new(path!("/notes"));
+            let mut notes = serde_json::json!({"A.md": "First.", "B.md": "Second."});
+            let away = if linked {
+                Path::new(path!("/elsewhere"))
+            } else {
+                notes[".git"] = serde_json::json!({});
+                notes[".gitignore"] = "away\n".into();
+                Path::new(path!("/notes/away"))
+            };
+            fs.insert_tree(root, notes).await;
+            fs.insert_tree(away, serde_json::json!({"C.md": "Third."}))
+                .await;
+            if linked {
+                fs.insert_symlink(root.join("away"), away.into()).await;
+            }
+            let store = cx.update(|cx| {
+                let settings = SettingsStore::test(cx);
+                cx.set_global(settings);
+                KeptVersions::init(path!("/kept").into(), fs.clone(), cx);
+                KeptVersions::store(cx).unwrap().0
+            });
+            let project = crate::Project::test(fs.clone(), [root], cx).await;
+            let mut pages = Vec::new();
+            for name in ["A.md", "B.md"] {
+                let old = root.join(name);
+                let text = format!("An older {name}.");
+                store
+                    .keep(fs.as_ref(), &old, text.as_bytes(), None, Why::GaveWay)
+                    .await
+                    .unwrap();
+                let page = project
+                    .update(cx, |p, cx| p.open_local_buffer(old, cx))
+                    .await
+                    .unwrap();
+                page.update(cx, |p, cx| p.set_text(format!("New in {name}."), cx));
+                pages.push((name, page, text));
+            }
+            cx.run_until_parked();
+            let tree = project.read_with(cx, |p, cx| p.worktrees(cx).next().unwrap());
+            assert!(tree.read_with(cx, |tree, _| {
+                tree.entry_for_path(rel_path("away"))
+                    .unwrap()
+                    .kind
+                    .is_unloaded()
+            }));
+            let rename = |name: &str, cx: &mut gpui::TestAppContext| {
+                project.update(cx, |p, cx| {
+                    let tree = tree.read(cx);
+                    let entry = tree.entry_for_path(rel_path(name)).unwrap().id;
+                    let path = rel_path(&format!("away/{name}")).into();
+                    p.rename_entry(
+                        entry,
+                        crate::ProjectPath {
+                            worktree_id: tree.id(),
+                            path,
+                        },
+                        cx,
+                    )
+                })
+            };
+            let one = rename("A.md", cx);
+            if pause {
+                cx.executor().simulate_random_delay().await;
+            }
+            let two = rename("B.md", cx);
+            futures::future::try_join(one, two).await.unwrap();
+            cx.run_until_parked();
+            for (name, page, text) in pages {
+                project
+                    .update(cx, |p, cx| p.save_buffer(page, cx))
+                    .await
+                    .unwrap();
+                cx.run_until_parked();
+                let new = away.join(name);
+                assert_eq!(fs.load(&new).await.unwrap(), format!("New in {name}."));
+                assert!(!fs.is_file(&root.join(name)).await);
+                let versions = store.versions(fs.as_ref(), &new).await.unwrap();
+                let kept = versions
+                    .iter()
+                    .find(|v| !v.is_left && v.why() == Some(Why::GaveWay))
+                    .unwrap();
+                assert_eq!(fs.load(&kept.path).await.unwrap(), text);
+            }
+        }
+    }
+
+    #[gpui::test]
+    async fn save_after_a_move_through_a_link(cx: &mut gpui::TestAppContext) {
+        let mut failures = Vec::new();
+        for (root_moves, target) in [
+            (true, "A.md"),
+            (true, path!("ignored/A.md")),
+            (false, "A.md"),
+        ] {
+            let fs = FakeFs::new(cx.executor());
+            fs.insert_tree(
+                path!("/house"),
+                serde_json::json!({"notes": {
+                    "A.md": "Before.", ".git": {}, ".gitignore": "ignored\n",
+                    "ignored": {"A.md": "Before."}
+                }}),
+            )
+            .await;
+            fs.insert_symlink(path!("/door"), path!("/house").into())
+                .await;
+            fs.insert_symlink(path!("/house/notes/link.md"), target.into())
+                .await;
+            cx.update(|cx| {
+                let settings = SettingsStore::test(cx);
+                cx.set_global(settings);
+                KeptVersions::init(path!("/kept").into(), fs.clone(), cx);
+            });
+            let (folder, name) = if root_moves {
+                (path!("/house/notes"), "link.md")
+            } else {
+                (path!("/door/notes"), "A.md")
+            };
+            let folder = Path::new(folder);
+            let project = crate::Project::test(fs.clone(), [folder], cx).await;
+            let page = project
+                .update(cx, |p, cx| p.open_local_buffer(folder.join(name), cx))
+                .await
+                .unwrap();
+            cx.run_until_parked();
+            let destination = if root_moves {
+                fs.rename(folder, Path::new(path!("/moved")), Default::default())
+                    .await
+                    .unwrap();
+                cx.run_until_parked();
+                cx.executor()
+                    .advance_clock(worktree::ROOT_PATH_CHECK_INTERVAL);
+                Path::new(path!("/moved")).join(target)
+            } else {
+                project
+                    .update(cx, |p, cx| {
+                        let file = page.read(cx).file().unwrap();
+                        let worktree_id = file.worktree_id(cx);
+                        let entry = File::from_dyn(Some(file)).unwrap().entry_id.unwrap();
+                        let path = util::rel_path::rel_path("B.md").into();
+                        p.rename_entry(entry, crate::ProjectPath { worktree_id, path }, cx)
+                    })
+                    .await
+                    .unwrap();
+                PathBuf::from(path!("/house/notes/B.md"))
+            };
+            cx.run_until_parked();
+            page.update(cx, |page, cx| page.set_text("After.", cx));
+            let saved = project.update(cx, |p, cx| p.save_buffer(page, cx)).await;
+            if saved.is_err() || fs.load(&destination).await.unwrap() != "After." {
+                failures.push((destination, saved));
+            }
+        }
+        assert!(failures.is_empty(), "{failures:?}");
+    }
 
     #[gpui::test]
     async fn save_keeps_an_unseen_change_to_each_kind_of_standalone_note(

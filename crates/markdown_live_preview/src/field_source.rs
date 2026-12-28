@@ -406,12 +406,21 @@ pub(super) fn put_beside(
     let effects = if how == Exit::Command {
         editor::SelectionEffects::no_scroll()
     } else {
-        editor::SelectionEffects::default()
+        crate::clicked_in_sight()
     };
     editor.change_selections(effects, window, cx, |selections| {
         selections.select_ranges([place..place]);
     });
-    let places = onward.then(|| [snapshot.anchor_after(end), snapshot.anchor_after(place)]);
+    // Escape after an outside edit may have landed at the end of plain text.
+    let beside = onward
+        && editor.addon::<LivePreviewAddon>().is_some_and(|addon| {
+            addon.applied_blocks.iter().any(|block| {
+                !block.below
+                    && crate::beside::has_ends_of_its_own(&block.kind)
+                    && block.range.end.to_point(&snapshot) == end
+            })
+        });
+    let places = beside.then(|| [snapshot.anchor_after(end), snapshot.anchor_after(place)]);
     keys::beside(editor, places, cx);
 }
 
@@ -422,7 +431,7 @@ pub(super) fn put_cursor(
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) {
-    editor.change_selections(Default::default(), window, cx, |selections| {
+    editor.change_selections(crate::clicked_in_sight(), window, cx, |selections| {
         selections.select_ranges([place..place]);
     });
     keys::set(editor, KeysAt::Note, cx);
@@ -475,28 +484,11 @@ fn on_save<A: gpui::Action>(
 pub(super) fn watch(
     editor: &mut Editor,
     field: &Entity<Editor>,
+    at: Anchor,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> Vec<Subscription> {
-    let opening = field.downgrade();
-    crate::reading::arrive(editor, window, cx, move |note, window, cx| {
-        let Some(field) = current(note.read(cx)).filter(|field| field.downgrade() == opening)
-        else {
-            return;
-        };
-        let Some((page, bounds)) =
-            crate::page_in_sight(note, cx).zip(field.read(cx).last_bounds().copied())
-        else {
-            return;
-        };
-        let distance =
-            (bounds.top() - page.top()).min((bounds.bottom() - page.bottom()).max(gpui::px(0.)));
-        if distance.abs() > gpui::px(0.5) {
-            note.update(cx, |editor, cx| {
-                crate::reading::scroll_by(editor, distance, window, cx)
-            });
-        }
-    });
+    crate::reading::show_line(editor, at, Some(field.entity_id()), cx);
     let mut watching = unwritten::watch(editor, window, cx);
     let mut composing = false;
     watching.extend([
@@ -675,6 +667,17 @@ pub(super) fn name(text: &str) -> String {
     } else {
         key.to_owned()
     }
+}
+
+/// The field's blur arrives after drawing. When focus has already moved
+/// and the name is safely in the note, measure and draw its ordinary row.
+pub(super) fn leaving_new_key(property: &ActivePropertyEdit, window: &Window, cx: &App) -> bool {
+    property.target == PropertyEditTarget::NewKey
+        && window.is_window_active()
+        && !property.editor.read(cx).is_focused(window)
+        && property.source.pending.is_none()
+        && new_key(&property.source.text)
+            .is_some_and(|key| key == name(&property.editor.read(cx).text(cx)))
 }
 
 /// Saving may trim the space after the colon.

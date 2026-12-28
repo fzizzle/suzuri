@@ -28,9 +28,8 @@ pub struct Block {
     pub text: String,
     /// How deep in quotes it stands.
     depth: usize,
-    /// The title of the callout that it stands in, or that it is. Of a callout in another one the
-    /// outer one.
-    pub callout: Option<usize>,
+    /// The titles of the callouts that it stands in, or that it is, the outer one first.
+    pub callouts: Vec<usize>,
     /// In [`Blocks::exercises`].
     pub exercise: Option<usize>,
     /// The letter of the heading that it stands under, as `b` in "b. The velocity", and which block
@@ -282,25 +281,27 @@ fn without_item_mark(text: &str) -> Option<&str> {
 }
 
 fn find_callouts(note: &str, blocks: &mut [Block]) {
-    let mut around: Option<(usize, usize)> = None;
+    let mut around: Vec<usize> = Vec::new();
     for index in 0..blocks.len() {
         let before = index
             .checked_sub(1)
             .map_or(0, |before| blocks[before].range.end);
         let block = &blocks[index];
-        // A line that is no quote ends the callout.
+        // A line that is no quote, or is quoted less, ends a callout.
         let between = note.get(before..block.range.start).unwrap_or_default();
         let lines = between.split('\n').collect::<Vec<_>>();
-        let goes_on = lines
+        let depth = lines
             .get(1..lines.len().saturating_sub(1))
             .unwrap_or_default()
             .iter()
-            .all(|line| line.trim_start().starts_with('>'));
-        around = around.filter(|(_, depth)| goes_on && block.depth >= *depth);
-        if around.is_none() && block.kind == Kind::Title {
-            around = Some((index, block.depth));
+            .fold(block.depth, |depth, line| depth.min(unquoted(line).0));
+        around.retain(|&title| blocks[title].depth <= depth);
+        // Only the first line of a quote can be the title of a callout.
+        let over = index.checked_sub(1).map_or(0, |over| blocks[over].depth);
+        if depth.min(over) < block.depth && block.kind == Kind::Title {
+            around.push(index);
         }
-        blocks[index].callout = around.map(|(title, _)| title);
+        blocks[index].callouts = around.clone();
     }
 }
 
@@ -344,7 +345,7 @@ fn cut(note: &str) -> Vec<Block> {
                     kind,
                     text,
                     depth: first.depth,
-                    callout: None,
+                    callouts: Vec::new(),
                     exercise: None,
                     part: None,
                 });
@@ -437,22 +438,15 @@ mod tests {
 
     #[test]
     fn test_blocks_know_the_callout_they_are_in() {
-        let note = "One.\n\n> [!note]- A title\n> Two.\n>\n> $$x$$\n> > [!tip] Inner\n> > Three.\n> Four.\n\n> [!tip]\n> Five.\n\n> A quote.\n";
+        let note = "One.\n\n> [!note]- A title\n> Two.\n>\n> $$x$$\n>\n> > [!tip] Inner\n> > Three.\n> Four.\n\n> [!tip]\n> Five.\n> > Quoted.\n> > [!note] Text\n\n> A quote.\n> [!note] Text\n";
         let blocks = Blocks::read(note);
-        let callouts = blocks.all.iter().map(|block| block.callout);
+        let callouts = blocks.all.iter().map(|block| block.callouts.as_slice());
+        let [none, outer, inner, other]: [&[usize]; 4] = [&[], &[1], &[1, 4], &[7]];
         assert_eq!(
             callouts.collect::<Vec<_>>(),
             [
-                None,
-                Some(1),
-                Some(1),
-                Some(1),
-                Some(1),
-                Some(1),
-                Some(1),
-                Some(7),
-                Some(7),
-                None
+                none, outer, outer, outer, inner, inner, outer, other, other, other, other, none,
+                none
             ]
         );
         assert_eq!(blocks.all[1].title(), Some(("note", "A title")));

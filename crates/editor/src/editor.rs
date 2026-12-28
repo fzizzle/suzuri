@@ -138,6 +138,7 @@ pub use git::{
 pub(crate) use git::{DiffHunkKey, StoredReviewComment};
 use git::{DiffReviewDragState, DiffReviewOverlay, InlineBlamePopover};
 pub(crate) use git::{DisplayDiffHunk, PhantomDiffReviewIndicator};
+pub use held_line::MeasuredPage; // SUZURI
 pub use hover_popover::hover_markdown_style;
 pub use inlays::Inlay;
 pub use inline_input::InlineInputState;
@@ -151,9 +152,7 @@ pub use multi_buffer::{
     MultiBufferOffset, MultiBufferOffsetUtf16, MultiBufferSnapshot, PathKey, RowInfo, ToOffset,
     ToPoint,
 };
-pub use note_place::{
-    FirstTextOnScreen, LeftWords, NoteWork, OpenedText, SavedSheet, SettleOpenedPlace, Spot,
-}; // SUZURI
+pub use note_place::{FirstTextOnScreen, LeftWords, NoteWork, SavedSheet, Spot}; // SUZURI
 pub use page::{PageLink, RangeColors}; // SUZURI
 pub use page_column::PageColumn; // SUZURI
 pub use settled_layout::AfterLayout; // SUZURI
@@ -1027,6 +1026,9 @@ pub trait Addon: 'static {
         None
     }
 
+    // SUZURI: A gap in a box changes the height that its parent measures.
+    fn opening_changed(&self) {}
+
     // SUZURI: Once the text has a width, before even the scroll limits are known.
     fn before_layout(&self) -> Option<BeforeLayout> {
         None
@@ -1038,8 +1040,17 @@ pub trait Addon: 'static {
         None
     }
 
-    // SUZURI: Runs when a note that opens at a place in it is drawn for the first time.
-    fn settle_opened_place(&self) -> Option<SettleOpenedPlace> {
+    // SUZURI: The line inside a block, in visual rows from the start of the document.
+    fn measured_text(
+        &self,
+        _editor: &Editor,
+        _text: Anchor,
+        _inside: Option<(gpui::EntityId, Anchor)>,
+        _map: &DisplaySnapshot,
+        _line_height: Pixels,
+        _window: &Window,
+        _cx: &mut App,
+    ) -> Option<Range<f64>> {
         None
     }
 
@@ -1508,6 +1519,7 @@ pub struct Editor {
     in_project_search: bool,
     previous_search_ranges: Option<Arc<[Range<Anchor>]>>,
     breadcrumb_header: Option<String>,
+    given_name: Option<SharedString>, // SUZURI
     focused_block: Option<FocusedBlock>,
     next_scroll_position: NextScrollCursorCenterTopBottom,
     addons: TypeIdHashMap<Box<dyn Addon>>,
@@ -2247,6 +2259,7 @@ impl Editor {
         clone.searchable = self.searchable;
         clone.read_only = self.read_only;
         clone.is_results_list = self.is_results_list; // SUZURI
+        clone.given_name = self.given_name.clone(); // SUZURI
         clone.enable_mouse_wheel_zoom = self.enable_mouse_wheel_zoom;
         clone.enable_lsp_data = self.enable_lsp_data;
         clone.needs_initial_data_update = self.enable_lsp_data;
@@ -2913,6 +2926,7 @@ impl Editor {
             in_project_search: false,
             previous_search_ranges: None,
             breadcrumb_header: None,
+            given_name: None, // SUZURI
             focused_block: None,
             next_scroll_position: NextScrollCursorCenterTopBottom::default(),
             addons: Default::default(),
@@ -3492,6 +3506,10 @@ impl Editor {
     }
 
     pub fn title<'a>(&self, cx: &'a App) -> Cow<'a, str> {
+        // SUZURI
+        if let Some(name) = &self.given_name {
+            return name.to_string().into();
+        }
         self.buffer().read(cx).title(cx)
     }
 
@@ -10082,6 +10100,13 @@ impl Editor {
         self.breadcrumb_header = Some(new_header);
     }
 
+    // SUZURI: A name the tab and the window say in place of the file's.
+    pub fn set_given_name(&mut self, name: String, cx: &mut Context<Self>) {
+        self.given_name = Some(name.into());
+        cx.emit(EditorEvent::TitleChanged);
+        cx.notify();
+    }
+
     pub fn clear_search_within_ranges(&mut self, cx: &mut Context<Self>) {
         self.clear_background_highlights(HighlightKey::SearchWithinRange, cx);
     }
@@ -12294,7 +12319,9 @@ impl Editor {
         let multi_buffer = self.buffer().read(cx);
         // In a multi-buffer layout, we don't want to include the filename in the breadcrumbs
         let mut breadcrumbs = if let Some(buffer) = multi_buffer.as_singleton() {
-            let text = self.breadcrumb_header.clone().unwrap_or_else(|| {
+            let given = self.given_name.as_ref().map(ToString::to_string); // SUZURI
+            let header = given.or_else(|| self.breadcrumb_header.clone());
+            let text = header.unwrap_or_else(|| {
                 buffer
                     .read(cx)
                     .snapshot()

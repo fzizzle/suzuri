@@ -35,9 +35,191 @@ It is hidden-4 more.
 What does it cost?
 ";
 
-/// It is read, and nobody has asked anything yet.
-async fn steps(cx: &mut TestAppContext) -> Desk<'_> {
-    let mut desk = Desk::new(cx).await;
+async fn in_linked_folder(cx: &mut TestAppContext, ways: &[(&str, &str, &str)]) {
+    use fs::Fs as _;
+    use project::ProjectPath;
+    use util::rel_path::rel_path;
+
+    let mut first = true;
+    for &(way, from, to) in ways {
+        let folder = if matches!(way, "inside" | "outside" | "target moved") {
+            path!("/notes/deep")
+        } else {
+            path!("/shared")
+        };
+        for state in ["covered", "unsaved", "itself", "covered before"] {
+            if state == "covered before" && !matches!(way, "moved in" | "target moved outside") {
+                continue;
+            }
+            if !first {
+                cx.update(|cx| cx.remove_global::<Voice>());
+            }
+            first = false;
+            let mut desk = with_keys(cx).await;
+            let fs = desk.desk.file_system.clone();
+            let links = format!("See [[Beam]], [one]({to}), [two](deep/Beam.md) and [[Note]].");
+            let beam = STEPS.replace("What does it cost?", &links);
+            fs.insert_tree(folder, json!({"x.txt": ""})).await;
+            fs.insert_tree(path!("/away"), json!({"x.txt": ""})).await;
+            fs.insert_tree(path!("/notes/plain"), json!({"x.txt": ""}))
+                .await;
+            let link = Path::new(path!("/notes/linked"));
+            fs.insert_symlink(link, folder.into()).await;
+            let real = |name: &str| match name.strip_prefix("linked/") {
+                Some(rest) => Path::new(folder).join(rest),
+                None => Path::new(path!("/notes")).join(name),
+            };
+            if !from.is_empty() {
+                fs.insert_file(real(from), beam.as_bytes().to_vec()).await;
+            }
+            desk.wait(2);
+            let project = desk.update_workspace(|workspace, _, _| workspace.project().clone());
+            let worktree_id = project.read_with(desk.cx, |project, cx| {
+                project.worktrees(cx).next().unwrap().read(cx).id()
+            });
+            let path = |name: &str| ProjectPath {
+                worktree_id,
+                path: rel_path(name).into(),
+            };
+            if from.is_empty() {
+                let (_, text) = desk.open_unsaved().await;
+                text.update(desk.cx, |text, cx| {
+                    text.edit([(0..0, beam.as_str())], None, cx)
+                });
+                project
+                    .update(desk.cx, |project, cx| {
+                        project.save_buffer_as(text, path(to), cx)
+                    })
+                    .await
+                    .unwrap();
+            } else {
+                desk.note = desk.desk.open(from, desk.cx).await;
+                if state == "covered before" {
+                    desk.read();
+                    desk.cover("Step 1");
+                }
+                match way {
+                    "outside" => fs
+                        .rename(&real(from), &real(to), Default::default())
+                        .await
+                        .unwrap(),
+                    "target moved" | "target moved outside" | "became a link" => {
+                        let old = if way.starts_with("target moved") {
+                            Path::new(folder)
+                        } else {
+                            Path::new(path!("/notes/plain"))
+                        };
+                        let new = Path::new(path!("/away/new"));
+                        fs.rename(old, new, Default::default()).await.unwrap();
+                        if way.starts_with("target moved") {
+                            fs.remove_file(link, Default::default()).await.unwrap();
+                            fs.insert_symlink(link, new.into()).await;
+                        } else {
+                            fs.insert_symlink(old, new.into()).await;
+                        }
+                    }
+                    _ => {
+                        let (old, new) = if way == "folder" {
+                            ("plain", "linked/plain")
+                        } else {
+                            (from, to)
+                        };
+                        project
+                            .update(desk.cx, |p, cx| {
+                                let entry = p.entry_for_path(&path(old), cx).unwrap().id;
+                                p.rename_entry(entry, path(new), cx)
+                            })
+                            .await
+                            .unwrap();
+                        if way == "saved" {
+                            let text = desk.note.read_with(desk.cx, |note, cx| {
+                                note.buffer().read(cx).as_singleton().unwrap()
+                            });
+                            text.update(desk.cx, |text, cx| {
+                                text.edit([(0..0, "Mine. ")], None, cx)
+                            });
+                            project
+                                .update(desk.cx, |p, cx| p.save_buffer(text, cx))
+                                .await
+                                .unwrap();
+                        }
+                    }
+                }
+            }
+            desk.wait(3);
+            match state {
+                "unsaved" => desk.change("hidden-1", "private-edit"),
+                "covered before" => {
+                    assert!(desk.note.read_with(desk.cx, |n, _| is_partly_off_page(n)))
+                }
+                _ => {
+                    desk.read();
+                    desk.cover("Step 1");
+                }
+            }
+            if state != "itself" {
+                desk.note = desk.desk.open_text("Reading.md", &links, desk.cx).await;
+            }
+            desk.write("Why?");
+            let sent = format!("{}{}", desk.opening(), desk.question());
+            let case = format!("{way} in {folder}, {state}");
+            assert!(!sent.contains("hidden-1"), "{case}: {sent}");
+            assert!(sent.contains("The plate cools."), "{case}: {sent}");
+            assert_eq!(sent.contains("private-edit"), state == "unsaved", "{case}");
+            assert_eq!(
+                sent.matches("A beam rests").count(),
+                usize::from(!state.starts_with("covered")),
+                "{case}"
+            );
+            desk.cx.update(|window, _| window.remove_window());
+            desk.cx.run_until_parked();
+        }
+    }
+}
+
+#[gpui::test]
+async fn linked_folder_created(cx: &mut TestAppContext) {
+    in_linked_folder(
+        cx,
+        &[
+            ("created", "", "linked/Beam.md"),
+            ("renamed", "linked/Old.md", "linked/Beam.md"),
+            ("outside", "linked/Old.md", "linked/Beam.md"),
+        ],
+    )
+    .await;
+}
+
+#[gpui::test]
+async fn linked_folder_moves(cx: &mut TestAppContext) {
+    in_linked_folder(
+        cx,
+        &[
+            ("moved in", "Beam.md", "linked/Beam.md"),
+            ("inside", "Beam.md", "linked/Beam.md"),
+            ("saved", "Old.md", "linked/Beam.md"),
+            ("folder", "plain/Beam.md", "linked/plain/Beam.md"),
+            ("moved out", "linked/Beam.md", "Beam.md"),
+        ],
+    )
+    .await;
+}
+
+#[gpui::test]
+async fn linked_folder_changes(cx: &mut TestAppContext) {
+    in_linked_folder(
+        cx,
+        &[
+            ("became a link", "plain/Beam.md", "plain/Beam.md"),
+            ("target moved", "linked/Beam.md", "linked/Beam.md"),
+            ("target moved outside", "linked/Beam.md", "linked/Beam.md"),
+        ],
+    )
+    .await;
+}
+
+async fn with_keys(cx: &mut TestAppContext) -> Desk<'_> {
+    let desk = Desk::new(cx).await;
     desk.cx.update(|_, cx| {
         let keys = settings::KeymapFile::load_asset_allow_partial_failure(
             settings::DEFAULT_KEYMAP_PATH,
@@ -45,11 +227,64 @@ async fn steps(cx: &mut TestAppContext) -> Desk<'_> {
         );
         cx.bind_keys(keys.expect("the shipped keys are read"));
     });
+    desk
+}
+
+/// It is read, and nobody has asked anything yet.
+async fn steps(cx: &mut TestAppContext) -> Desk<'_> {
+    let mut desk = with_keys(cx).await;
     let method = "A linked-secret way.\n";
     desk.desk.open_text("Method.md", method, desk.cx).await;
     desk.note = desk.desk.open_text("Beam.md", STEPS, desk.cx).await;
     desk.read();
     desk
+}
+
+async fn through_a_third_note(cx: &mut TestAppContext, covered: bool) {
+    let mut desk = with_keys(cx).await;
+    let fs = desk.desk.file_system.clone();
+    let beam = path!("/notes/Beam.md");
+    fs.insert_file(beam, STEPS.as_bytes().to_vec()).await;
+    fs.insert_symlink(path!("/notes/Twin.md"), beam.into())
+        .await;
+    desk.wait(2);
+    desk.note = desk.desk.open("Twin.md", desk.cx).await;
+    let first = desk.note.clone();
+    let links = if covered {
+        desk.read();
+        desk.cover("Step 1");
+        "See [[Beam]] and [[Note]].\n"
+    } else {
+        desk.change("hidden-1", "private-edit");
+        "See [[Other]] and [[Note]].\n"
+    };
+    desk.note = desk.desk.open_text("Reading.md", links, desk.cx).await;
+    desk.redirect_link().await;
+    if covered {
+        assert!(first.read_with(desk.cx, |n, _| is_partly_off_page(n)));
+    } else {
+        assert!(first.read_with(desk.cx, |n, cx| n.text(cx).contains("private-edit")));
+    }
+    desk.write("Why?");
+    let sent = format!("{}{}", desk.opening(), desk.question());
+    assert!(sent.contains("The plate cools."), "{sent}");
+    assert!(
+        !sent.contains("hidden-1") && !sent.contains("private-edit"),
+        "{sent}"
+    );
+    if !covered {
+        assert!(sent.contains("The rod is long."), "{sent}");
+    }
+}
+
+#[gpui::test]
+async fn link_changes_while_a_step_is_covered(cx: &mut TestAppContext) {
+    through_a_third_note(cx, true).await;
+}
+
+#[gpui::test]
+async fn link_changes_while_edits_are_unsaved(cx: &mut TestAppContext) {
+    through_a_third_note(cx, false).await;
 }
 
 impl Desk<'_> {

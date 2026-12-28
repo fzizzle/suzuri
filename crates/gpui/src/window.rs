@@ -1069,6 +1069,8 @@ pub(crate) struct Frame {
     pub(crate) debug_bounds: FxHashMap<String, Bounds<Pixels>>,
     #[cfg(any(test, feature = "test-support"))]
     debug_bounds_records: Vec<(String, Bounds<Pixels>)>,
+    #[cfg(any(test, feature = "test-support"))]
+    painted_text: Vec<(usize, Bounds<Pixels>, SharedString)>,
     #[cfg(any(feature = "inspector", debug_assertions))]
     pub(crate) next_inspector_instance_ids: FxHashMap<Rc<crate::InspectorElementPath>, usize>,
     #[cfg(any(feature = "inspector", debug_assertions))]
@@ -1128,6 +1130,8 @@ impl Frame {
             debug_bounds: FxHashMap::default(),
             #[cfg(any(test, feature = "test-support"))]
             debug_bounds_records: Vec::new(),
+            #[cfg(any(test, feature = "test-support"))]
+            painted_text: Vec::new(),
 
             #[cfg(any(feature = "inspector", debug_assertions))]
             next_inspector_instance_ids: FxHashMap::default(),
@@ -1158,6 +1162,7 @@ impl Frame {
         {
             self.debug_bounds.clear();
             self.debug_bounds_records.clear();
+            self.painted_text.clear();
         }
 
         #[cfg(any(feature = "inspector", debug_assertions))]
@@ -5149,6 +5154,32 @@ impl Window {
     pub(crate) fn element_opacity(&self) -> f32 {
         self.invalidator.debug_assert_paint_or_prepaint();
         self.element_opacity
+    }
+
+    /// The lines of text that the last frame painted, for a test to read: where each was seen,
+    /// its words, and whether opaque ink was laid over all of it afterwards. A view that is cached
+    /// paints nothing anew, so call [`Window::refresh`] before that frame.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn painted_text(&self) -> Vec<(Bounds<Pixels>, SharedString, bool)> {
+        let frame = &self.rendered_frame;
+        let painted = frame.painted_text.iter().map(|(after, seen, text)| {
+            let is_inked = frame
+                .scene
+                .is_inked(*after, seen.scale(self.scale_factor()));
+            (*seen, text.clone(), is_inked)
+        });
+        painted.collect()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn record_painted_text(&mut self, area: Bounds<Pixels>, text: &SharedString) {
+        let seen = self.content_mask().bounds.intersect(&area);
+        if seen.size.width > px(0.) && seen.size.height > px(0.) {
+            let after = self.next_frame.scene.len();
+            self.next_frame
+                .painted_text
+                .push((after, seen, text.clone()));
+        }
     }
 
     /// Obtain the current content mask. This method should only be called during element drawing.

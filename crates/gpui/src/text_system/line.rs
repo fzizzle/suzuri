@@ -141,6 +141,11 @@ impl ShapedLine {
             &mut Window,
         ),
     ) -> Result<()> {
+        #[cfg(any(test, feature = "test-support"))]
+        window.record_painted_text(
+            crate::Bounds::new(origin, crate::size(self.layout.width, line_height)),
+            &self.text,
+        );
         paint_line(
             origin,
             &self.layout,
@@ -471,6 +476,15 @@ impl WrappedLine {
             None => self.layout.wrap_width,
         };
 
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            let layout = &self.layout.unwrapped_layout;
+            let height = line_height * (self.wrap_boundaries.len() + 1) as f32;
+            window.record_painted_text(
+                crate::Bounds::new(origin, crate::size(layout.width, height)),
+                &self.text,
+            );
+        }
         paint_line(
             origin,
             &self.layout.unwrapped_layout,

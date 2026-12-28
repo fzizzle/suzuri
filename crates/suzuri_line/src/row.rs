@@ -49,6 +49,8 @@ pub enum Target {
         path: Arc<Path>,
         start: usize,
         source: String,
+        /// How far before it the heading stands by which the page is placed.
+        under: Option<usize>,
     },
     File {
         path: Arc<Path>,
@@ -121,6 +123,7 @@ fn found_row(found: &Found, asked: &Asked) -> Row {
                     path: path.clone(),
                     start,
                     source: note.text.get(range).unwrap_or_default().to_string(),
+                    under: None,
                 },
             )
         }
@@ -139,6 +142,7 @@ fn found_row(found: &Found, asked: &Asked) -> Row {
                     path: path.clone(),
                     start,
                     source: source.to_string(),
+                    under: found.under.map(|heading| start.saturating_sub(heading)),
                 },
             )
         }

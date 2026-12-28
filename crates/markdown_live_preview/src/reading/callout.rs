@@ -49,8 +49,10 @@ pub(crate) fn render(
             .addon::<crate::LivePreviewAddon>()?
             .excerpt
     });
-    let top = !excerpt.is_some_and(|part| part.open_top);
-    let bottom = !excerpt.is_some_and(|part| part.open_bottom);
+    let top = excerpt.is_none_or(|part| part.open_top == 0);
+    let bottom = excerpt.is_none_or(|part| part.open_bottom == 0);
+    // A box inside that goes on too brings the room under it.
+    let has_room_under = excerpt.is_none_or(|part| part.open_bottom < 2);
     // Keep the ground at its page colour when only the words should fade.
     let ground = color.opacity(CALLOUT_FILL / excerpt.map_or(1., crate::Excerpt::opacity));
     let line_height = measures.text_size() * measures.tight_line_height();
@@ -114,8 +116,8 @@ pub(crate) fn render(
                     .into_any_element(),
             ))
             .cursor_pointer()
-            .on_page_click(move |_, _, cx| {
-                toggle_callout(&editor, &range, folding.is_folded, cx);
+            .on_page_click(move |_, window, cx| {
+                toggle_callout(&editor, &range, folding.is_folded, window, cx);
             })
         });
 
@@ -152,7 +154,9 @@ pub(crate) fn render(
                 .children(body.map(|body| {
                     div()
                         .when(top, |this| this.pt(measures.between_paragraphs()))
-                        .pb(measures.between_paragraphs())
+                        .when(has_room_under, |this| {
+                            this.pb(measures.between_paragraphs())
+                        })
                         .line_height(relative(measures.relative_line_height()))
                         .child(body)
                 })),

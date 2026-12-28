@@ -94,14 +94,15 @@ pub(super) fn keep_before(
 }
 
 pub(super) fn wait_until_saved(note: Option<PathBuf>, cx: &App) -> Task<()> {
-    let Some((note, (store, fs))) = note.zip(KeptVersions::store(cx)) else {
+    let Some((note, (store, _))) = note.zip(KeptVersions::store(cx)) else {
         return Task::ready(());
     };
-    cx.background_spawn(async move { store.wait_until_saved(fs.as_ref(), &note).await })
+    cx.background_spawn(async move { store.wait_until_saved(&note).await })
 }
 
 /// The file can have been changed since Suzuri saw it last.
-pub(super) fn look_at_opened(note: PathBuf, buffer: &Buffer, cx: &App) {
+pub(super) fn look_at_opened(note: PathBuf, page: &Entity<Buffer>, cx: &App) {
+    let buffer = page.read(cx);
     let has_file = matches!(
         buffer.file().map(|file| file.disk_state()),
         Some(DiskState::Present { .. })
@@ -111,6 +112,7 @@ pub(super) fn look_at_opened(note: PathBuf, buffer: &Buffer, cx: &App) {
     else {
         return;
     };
+    let opened = page.downgrade();
     let (page, loaded) = (buffer.text_snapshot(), buffer.saved_version().clone());
     cx.spawn(async move |cx| {
         let look = cx.background_spawn({
@@ -123,7 +125,15 @@ pub(super) fn look_at_opened(note: PathBuf, buffer: &Buffer, cx: &App) {
             }
         });
         match look.await {
-            Ok(kept) => cx.update(|cx| tell_all(kept, cx)),
+            Ok(kept) => cx.update(|cx| {
+                // A sync may have replaced the file. Only now is its new number recorded.
+                if let Some(page) = opened.upgrade()
+                    && let Some(name) = page.read(cx).file_read(cx)
+                {
+                    KeptVersions::observe(&page, name, cx);
+                }
+                tell_all(kept, cx);
+            }),
             Err(error) => log::error!("could not compare a note with what it was: {error:#}"),
         }
         cx.update(|cx| KeptVersions::tell_asked(note, cx));
@@ -691,6 +701,12 @@ impl Keeper {
                 if let Some(editor) = item.downcast::<Editor>() {
                     editor.update(cx, |editor, cx| {
                         cx.on_release(move |_, _| drop(reading)).detach();
+                        // Which note and when, in place of the long path it is kept at.
+                        if let Some(when) = kept.when() {
+                            let note = kept.note.file_stem().unwrap_or_default().to_string_lossy();
+                            let when = when.format("%-d %b %H:%M");
+                            editor.set_given_name(format!("{note}, {when}"), cx);
+                        }
                         show_to_be_read(editor, kept.note, page.as_deref(), window, cx)
                     });
                 }
@@ -804,7 +820,7 @@ fn mark_told(kept: Vec<Kept>, cx: &mut App) {
 /// Also of a kept version.
 fn path_in_front(item: &dyn ItemHandle, cx: &App) -> Option<PathBuf> {
     let buffer = note_buffer(item, cx)?;
-    Some(buffer.read(cx).file()?.as_local()?.abs_path(cx))
+    buffer.read(cx).file_read(cx)
 }
 
 pub(super) fn note_path(item: &dyn ItemHandle, cx: &App) -> Option<PathBuf> {

@@ -28,7 +28,7 @@ use workspace::{ItemId, WorkspaceId, WorkspaceSettings};
 use crate::{
     DisplayPoint, Editor, EditorEvent, RowExt as _, SelectionEffects, SelectionHistoryMode,
     display_map::{DisplayRow, DisplaySnapshot, ToDisplayPoint as _},
-    scroll::{ScrollAnchor, ScrollOffset, WasScrolled},
+    scroll::{ScrollAnchor, ScrollOffset},
 };
 use store::SuzuriNotePlacesDb;
 pub(crate) use store::forget_closed_tabs;
@@ -50,9 +50,6 @@ const LONGEST_SEARCHED: usize = 8 * 1024 * 1024;
 /// when the line at the top says as much. See `Addon::first_text_on_screen`.
 pub type FirstTextOnScreen =
     fn(&mut Editor, &Window, &mut Context<Editor>) -> Option<(Anchor, Pixels)>;
-
-/// See to it that [`Editor::opened_text`] gets to where it belongs.
-pub type SettleOpenedPlace = fn(&mut Editor, &mut Window, &mut Context<Editor>);
 
 /// Where a note was left.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -403,23 +400,6 @@ fn for_each_line(text: &MultiBufferSnapshot, mut act: impl FnMut(u32, u32)) {
     }
 }
 
-/// Where a note was opened, for as long as nobody has moved it.
-#[derive(Clone, Copy)]
-pub(crate) struct OpenedAt {
-    scroll: ScrollAnchor,
-    text: Option<(Anchor, f64)>,
-}
-
-/// The text a note was opened at. See [`Editor::opened_text`].
-pub struct OpenedText {
-    pub text: Anchor,
-    /// How many lines below the top of the editor the text belongs.
-    pub lines: f64,
-    /// Whether the line at the top of the editor is enough to have it there. The text can still be
-    /// in a widget now.
-    pub is_top_line: bool,
-}
-
 /// What an editor knows of the place in its note.
 #[derive(Default)]
 pub(crate) struct PlaceMemory {
@@ -547,16 +527,15 @@ impl Editor {
             .iter()
             .any(|selection| selection.head() == head && selection.tail() == tail);
         let opened_at = place.top.as_ref().and_then(|top| {
-            Some(OpenedAt {
-                scroll: ScrollAnchor {
-                    anchor: text.anchor_before(top.line.find(text)?),
-                    offset: point(top.right, top.below_line),
-                },
-                text: top
-                    .text
-                    .as_ref()
-                    .and_then(|(spot, lines)| Some((text.anchor_after(spot.find(text)?), *lines))),
-            })
+            let scroll = ScrollAnchor {
+                anchor: text.anchor_before(top.line.find(text)?),
+                offset: point(top.right, top.below_line),
+            };
+            let first = top
+                .text
+                .as_ref()
+                .and_then(|(spot, lines)| Some((text.anchor_after(spot.find(text)?), *lines)));
+            Some((scroll, first))
         });
 
         if !is_selected {
@@ -567,9 +546,11 @@ impl Editor {
             });
             self.selection_history.mode = SelectionHistoryMode::Normal;
         }
-        let scroll = opened_at.map_or_else(ScrollAnchor::new, |opened_at| opened_at.scroll);
+        let (scroll, first) = opened_at.unwrap_or_else(|| (ScrollAnchor::new(), None));
         self.set_scroll_anchor(scroll, window, cx);
-        self.scroll_manager.opened_at = opened_at;
+        if opened_at.is_some() {
+            self.hold_opening(scroll, first, cx);
+        }
     }
 
     /// From now on the place can be told in the text as it is now, whatever a program does to it.
@@ -636,113 +617,25 @@ impl Editor {
         }
     }
 
-    /// The text the note was opened at, or `None` once somebody has moved the page. A widget is
-    /// measured while it is drawn, so whoever draws text in one has to see to it that this text
-    /// gets to where it belongs.
-    pub fn opened_text(&self) -> Option<OpenedText> {
-        let opened_at = self.scroll_manager.opened_at?;
-        let (text, lines) = opened_at
-            .text
-            .unwrap_or((opened_at.scroll.anchor, -opened_at.scroll.offset.y));
-        Some(OpenedText {
-            text,
-            lines,
-            is_top_line: opened_at.text.is_none(),
-        })
-    }
-
-    /// Runs when the note is drawn for the first time, which can be long after it was opened in a
-    /// tab behind another one.
-    pub(crate) fn settle_opened_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.scroll_manager.opened_at.is_some()
-            && let Some(settle) = self
-                .addons
-                .values()
-                .find_map(|addon| addon.settle_opened_place())
-        {
-            settle(self, window, cx);
-        }
-    }
-
-    /// Scrolls a note that has just been opened, which does not count as moving it.
-    pub fn correct_opened_place(
-        &mut self,
-        lines: f64,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(mut opened_at) = self.scroll_manager.opened_at else {
-            return;
-        };
-        let map = self.display_snapshot(cx);
-        let mut position = self.scroll_manager.scroll_position(&map, cx);
-        position.y = map.row_after_visual_offset(position.y, lines);
-        self.set_scroll_position(position, window, cx);
-        opened_at.scroll = self
-            .scroll_manager
-            .native_anchor(&self.display_snapshot(cx), cx);
-        self.scroll_manager.opened_at = Some(opened_at);
-    }
-
     /// Whether the page is where the note was opened, or at its very top.
     pub fn is_as_opened(&self, cx: &App) -> bool {
         let scroll = self.scroll_manager.shared_scroll_anchor(cx).scroll_anchor;
         let text = self.buffer.read(cx).snapshot(cx);
-        self.scroll_manager.opened_at.is_some()
+        self.has_opening_hold()
             || (scroll.anchor.to_point(&text) == Point::zero() && scroll.offset.y <= 0.)
     }
 
     /// Opens the note so many lines further down than it was left, as for words that wait for the
     /// reader there. That does not count as moving it either.
     pub fn open_further_down(&mut self, lines: f64, window: &mut Window, cx: &mut Context<Self>) {
-        if self.scroll_manager.opened_at.is_none() {
-            // Nothing holds a note that opens at its very top.
-            let scroll = self
-                .scroll_manager
-                .native_anchor(&self.display_snapshot(cx), cx);
-            self.scroll_manager.opened_at = Some(OpenedAt { scroll, text: None });
-        }
-        self.correct_opened_place(lines, window, cx);
-        if let Some(opened_at) = &mut self.scroll_manager.opened_at {
-            // The top line is what holds the place from now on.
-            opened_at.text = None;
-        }
-    }
-
-    /// Says that the page is on its way to somewhere else.
-    pub fn leave_opened_place(&mut self) {
-        self.scroll_manager.opened_at = None;
-    }
-
-    /// Goes on showing the place the note was opened at while the widgets there are drawn and get
-    /// their height. Until then one can be lower than the place in it is deep, or the note can end
-    /// above it.
-    pub(crate) fn hold_opened_place(
-        &mut self,
-        map: &DisplaySnapshot,
-        max_scroll_top: ScrollOffset,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> WasScrolled {
-        let Some(opened_at) = self.scroll_manager.opened_at else {
-            return WasScrolled(false);
-        };
-        let row = opened_at.scroll.anchor.to_display_point(map).row();
-        let mut y = row.as_f64() + opened_at.scroll.offset.y;
-        if opened_at.scroll.offset.y >= 1. {
-            // Its last row is enough for a widget to be drawn, and measured.
-            y = y.min(last_row_of_widgets(row, y, map).as_f64());
-        }
-        y = y.min(max_scroll_top);
-
-        let mut position = self.scroll_manager.scroll_position(map, cx);
-        if (position.y - y).abs() < 1e-3 {
-            return WasScrolled(false);
-        }
-        position.y = y;
-        let was_scrolled = self.set_scroll_position(position, window, cx);
-        self.scroll_manager.opened_at = Some(opened_at);
-        was_scrolled
+        let map = self.display_snapshot(cx);
+        let mut position = self.scroll_manager.scroll_position(&map, cx);
+        position.y = map.row_after_visual_offset(position.y, lines);
+        self.set_scroll_position(position, window, cx);
+        let scroll = self
+            .scroll_manager
+            .native_anchor(&self.display_snapshot(cx), cx);
+        self.hold_opening(scroll, None, cx);
     }
 
     /// The line and words last left in the note, including work from another tab.
@@ -969,10 +862,7 @@ impl Editor {
         workspace_id: WorkspaceId,
         cx: &mut Context<Self>,
     ) -> Option<impl Future<Output = Result<()>> + use<>> {
-        if !self.keeps_place(cx)
-            || WorkspaceSettings::get(None, cx).restore_on_startup
-                == RestoreOnStartupBehavior::EmptyTab
-        {
+        if !self.keeps_place(cx) {
             return None;
         }
         // It is saved again, with what only the window knows, when it is time for that. This can be
@@ -990,12 +880,17 @@ impl Editor {
                 .and_then(|path| store::flush_place_of_note(path, cx))
         };
         let place = self.place.known.as_ref()?;
-        let write_tab = store::write_place_of_tab(item_id, workspace_id, place, cx);
+        // A start with an empty tab brings no tab back. The note keeps its place all the same.
+        let write_tab = (WorkspaceSettings::get(None, cx).restore_on_startup
+            != RestoreOnStartupBehavior::EmptyTab)
+            .then(|| store::write_place_of_tab(item_id, workspace_id, place, cx));
         Some(async move {
             if let Some(write_note) = write_note {
                 write_note.await;
             }
-            write_tab.await
+            futures::future::OptionFuture::from(write_tab)
+                .await
+                .unwrap_or(Ok(()))
         })
     }
 
@@ -1032,7 +927,7 @@ impl Editor {
         let scrolled = self.scroll_manager.scroll_position(&map, cx).y;
         let top = match &self.place.known {
             // The page can still be on its way there.
-            Some(known) if self.scroll_manager.opened_at.is_some() => known.top.clone(),
+            Some(known) if self.has_opening_hold() => known.top.clone(),
             _ if scrolled <= 0. => None,
             _ => {
                 // Not the line the page was scrolled to: when that was in a widget, a click there
@@ -1116,7 +1011,7 @@ impl Editor {
         let map = self.display_snapshot(cx);
         let is_top_line =
             !self.is_page() && self.scroll_manager.native_anchor(&map, cx).offset.y < 1.;
-        if self.scroll_manager.opened_at.is_some() || is_top_line {
+        if self.has_opening_hold() || is_top_line {
             return None;
         }
         let find = self
@@ -1137,7 +1032,11 @@ impl Editor {
 }
 
 /// The last row of what is drawn below or in place of the line at `row`, as far as `y`.
-fn last_row_of_widgets(row: DisplayRow, y: ScrollOffset, map: &DisplaySnapshot) -> DisplayRow {
+pub(crate) fn last_row_of_widgets(
+    row: DisplayRow,
+    y: ScrollOffset,
+    map: &DisplaySnapshot,
+) -> DisplayRow {
     let end = (y.ceil() as u32).min(map.max_point().row().0) + 1;
     let mut last = row;
     for (start, block) in map.blocks_in_range(row..DisplayRow(end)) {

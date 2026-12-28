@@ -5,11 +5,11 @@ use editor::{
     Editor,
     actions::{Redo, Undo},
 };
-use gpui::{Action, App, Context, EntityId, Subscription, WeakEntity, Window, px};
+use gpui::{Action, App, Context, EntityId, Subscription, WeakEntity, Window};
 use multi_buffer::{
     Anchor, MultiBuffer, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _, ToPoint as _,
 };
-use std::{cell::Cell, ops::Range};
+use std::ops::Range;
 
 use crate::{
     LivePreviewAddon, beside,
@@ -19,7 +19,6 @@ use crate::{
     field_source::{self, Asks, Refusal, refusal},
     keys,
     markers::BlockRenderKind,
-    page::page_in_sight,
     property_card::{PropertyAddress, start_property_edit},
     reading, table_arrows,
     tables::{TableCellPosition, TableStructure, parse_table_at},
@@ -56,10 +55,10 @@ fn go_on_with<A: Action>(
             Some(Shown::Cell(cell)) => {
                 let place = cell.start;
                 table_arrows::enter(&note, cell, false, window, cx);
-                show(&note, place, window, cx);
+                show(&note, place, cx);
             }
             Some(Shown::Text(Some(place))) => {
-                show(&note, place, window, cx);
+                show(&note, place, cx);
             }
             Some(Shown::Property(card, key)) => {
                 start_property_edit(note.clone(), card, Some(key), window, cx);
@@ -395,41 +394,9 @@ fn unfold_at(editor: &mut Editor, at: MultiBufferOffset, cx: &mut Context<Editor
     }
 }
 
-fn show(note: &WeakEntity<Editor>, place: Anchor, window: &Window, cx: &mut App) {
-    note.update(cx, |note, cx| bring_into_sight(note, place, window, cx))
+fn show(note: &WeakEntity<Editor>, place: Anchor, cx: &mut App) {
+    note.update(cx, |note, cx| reading::show_line(note, place, None, cx))
         .ok();
-}
-
-/// Scrolls as little as it takes to show the line or the row of a table that `place` is in. Where
-/// a row is in its table is known only once it was drawn.
-fn bring_into_sight(editor: &mut Editor, place: Anchor, window: &Window, cx: &mut Context<Editor>) {
-    let seen_with = Cell::new(None);
-    reading::arrive(editor, window, cx, move |note, window, cx| {
-        // The next key can have moved the cursor already, and the page with it.
-        let cursor = note.read(cx).selections.newest_anchor().head();
-        let first = seen_with.get().unwrap_or(cursor);
-        seen_with.set(Some(first));
-        if first != cursor {
-            return;
-        }
-        let page = page_in_sight(note, cx);
-        note.update(cx, |editor, cx| {
-            let line = reading::screen_y(editor, place, window, cx);
-            if let Some((page, line)) = page.zip(line) {
-                let air = reading::line_height(editor, window, cx);
-                let above = line.start - air - page.top();
-                let below = line.end + air - page.bottom();
-                let distance = if above < px(0.) {
-                    above
-                } else {
-                    below.max(px(0.)).min(above)
-                };
-                if distance.abs() > px(1.) {
-                    reading::scroll_by(editor, distance, window, cx);
-                }
-            }
-        });
-    });
 }
 
 /// The change of a table does not move the cursor of the note. So a step back or on in the note
@@ -480,10 +447,10 @@ fn show_step_on<A: Action>(
             cx.propagate();
         }
         let weak = weak.clone();
-        window.defer(cx, move |window, cx| {
+        window.defer(cx, move |_, cx| {
             let place = weak.update(cx, |editor, cx| place_to_show(editor, &before, cx));
             if let Ok(Some(place)) = place {
-                show(&weak, place, window, cx);
+                show(&weak, place, cx);
             }
         });
     })
@@ -500,6 +467,7 @@ fn place_to_show(
     let cursor = editor.selections.newest_anchor().head().to_point(&after);
     let rows = changed.start.to_point(&after).row..=changed.end.to_point(&after).row;
     if rows.contains(&cursor.row) {
+        reading::show_line(editor, editor.selections.newest_anchor().head(), None, cx);
         return None;
     }
     editor.scroll_manager.take_autoscroll_request();

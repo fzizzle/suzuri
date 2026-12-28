@@ -160,9 +160,8 @@ pub async fn save(
     let mut kept = Vec::new();
     let mut recorded = true;
     let mtime = async {
-        let file = where_it_leads(fs, note).await?;
         let bytes = new.format.write(&new.text)?;
-        let last_saved = store.last_saved(&file).await;
+        let last_saved = store.last_saved(note).await;
         let mut last_saved = last_saved.lock().await;
         let written = store.note_written(fs, note, new.expected_text(), &new.text);
         recorded &= written.await.is_ok();
@@ -171,8 +170,7 @@ pub async fn save(
             fs,
             executor,
             store,
-            name: note,
-            note: &file,
+            note,
             bytes: &bytes,
             new: &new,
             last_saved: &last_saved,
@@ -205,28 +203,10 @@ pub(crate) async fn text_in(fs: &dyn Fs, file: &Path) -> Option<String> {
     Some(text)
 }
 
-/// A link stays, and the file it leads to is written.
-pub(crate) async fn where_it_leads(fs: &dyn Fs, note: &Path) -> Result<PathBuf> {
-    let mut path = note.to_path_buf();
-    // As many as the system follows.
-    for _ in 0..40 {
-        if !fs.is_symlink(&path).await.unwrap_or(false) {
-            return Ok(path);
-        }
-        let target = fs.read_link(&path).await?;
-        path = path
-            .parent()
-            .map_or(target.clone(), |parent| parent.join(target));
-    }
-    bail!("The link leads nowhere")
-}
-
 struct Saving<'a> {
     fs: &'a dyn Fs,
     executor: &'a BackgroundExecutor,
     store: &'a Store,
-    /// The note as the page has it, which can be a link.
-    name: &'a Path,
     note: &'a Path,
     new: &'a NewText,
     bytes: &'a [u8],
@@ -254,7 +234,11 @@ impl Saving<'_> {
         let folder = self.note.parent().context("The note has no folder")?;
         // One look says whether the note is new. One that goes after it is found gone by what
         // writes it, and is not made again.
-        let is_new = self.fs.metadata(self.note).await?.is_none();
+        let file = self.fs.metadata(self.note).await?;
+        if file.as_ref().is_some_and(|file| file.is_symlink) {
+            bail!("The file was replaced by a link. Use Save As.");
+        }
+        let is_new = file.is_none();
         if is_new {
             if let Expected::Text(_) = self.new.expected {
                 bail!(IS_GONE);
@@ -356,14 +340,14 @@ impl Saving<'_> {
         let why = Why::CameWhileSaving;
         let keep = self
             .store
-            .keep(self.fs, self.name, old, unseen.paragraphs(), why);
+            .keep(self.fs, self.note, old, unseen.paragraphs(), why);
         let kept = match keep.await {
             Ok(k) => k,
             Err(_) => {
                 *self.recorded = false;
                 let path = self.backup(old).await?;
                 Kept {
-                    note: self.name.into(),
+                    note: self.note.into(),
                     path,
                     is_left: false,
                 }
@@ -419,7 +403,7 @@ impl Saving<'_> {
             if !unseen.is_nothing() {
                 self.keep(&old, &unseen, kept).await?;
             }
-            let backup = self.store.put_aside(self.fs, self.name, &old).await;
+            let backup = self.store.put_aside(self.fs, self.note, &old).await;
             let aside = match &backup {
                 Ok((path, _)) => path.clone(),
                 Err(_) => {

@@ -15,7 +15,7 @@ use gpui::{
     Task,
 };
 use markdown_live_preview::{
-    LinkedFile, find_linked_file, is_note_extension, note_editors,
+    LinkedFile, NoteKey, find_linked_file, is_note_extension, note_editors,
     reading::{is_reading, selected_on_page},
 };
 use multi_buffer::MultiBufferRow;
@@ -77,7 +77,7 @@ pub fn gather(editor: &Entity<Editor>, cx: &mut App) -> Task<NoteSource> {
         let title = file
             .as_ref()
             .map_or_else(|| "Untitled".to_string(), |file| title(file.file_name(cx)));
-        let own_path = file.and_then(|file| Some(file.as_local()?.abs_path(cx)));
+        let own_path = NoteKey::of(editor, cx).file(cx);
         let fs = editor
             .project()
             .map(|project| project.read(cx).fs().clone());
@@ -206,7 +206,8 @@ fn unsaved_notes(cx: &App) -> Vec<(PathBuf, language::BufferSnapshot)> {
     note_editors(cx)
         .into_iter()
         .filter_map(|editor| {
-            let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
+            let editor = editor.read(cx);
+            let buffer = editor.buffer().read(cx).as_singleton()?;
             if !seen.insert(buffer.entity_id()) {
                 return None;
             }
@@ -214,13 +215,12 @@ fn unsaved_notes(cx: &App) -> Vec<(PathBuf, language::BufferSnapshot)> {
             if !buffer.is_dirty() {
                 return None;
             }
-            Some((buffer.file()?.as_local()?.abs_path(cx), buffer.snapshot()))
+            Some((NoteKey::of(editor, cx).file(cx)?, buffer.snapshot()))
         })
         .collect()
 }
 
-/// A link must not restore a note that a sheet hides. Resolve aliases
-/// together with the other paths, off the drawing thread.
+/// A link must not restore a note that a sheet hides.
 pub(crate) fn covered_paths(cx: &App) -> HashSet<PathBuf> {
     note_editors(cx)
         .into_iter()
@@ -231,8 +231,7 @@ pub(crate) fn covered_paths(cx: &App) -> HashSet<PathBuf> {
             {
                 return None;
             }
-            let buffer = editor.buffer().read(cx).as_singleton()?;
-            Some(buffer.read(cx).file()?.as_local()?.abs_path(cx))
+            NoteKey::of(editor, cx).file(cx)
         })
         .collect()
 }
@@ -240,34 +239,30 @@ pub(crate) fn covered_paths(cx: &App) -> HashSet<PathBuf> {
 /// In the order given, each once and without the open note.
 async fn read_notes(
     paths: Vec<PathBuf>,
-    skip: HashSet<PathBuf>,
+    mut seen: HashSet<PathBuf>,
     fs: Arc<dyn Fs>,
     edits: Vec<(PathBuf, language::BufferSnapshot)>,
 ) -> Vec<OtherNote> {
     let mut current = HashMap::default();
     for (path, snapshot) in edits {
-        let path = fs.canonicalize(&path).await.unwrap_or(path);
         // Where two windows disagree there is no safe version to send.
         current
             .entry(path)
             .and_modify(|copy| *copy = None)
             .or_insert(Some(snapshot));
     }
-    let mut seen = HashSet::default();
-    for own_path in skip {
-        // A new note has a path before it has a file.
-        seen.insert(fs.canonicalize(&own_path).await.unwrap_or(own_path));
-    }
+    let case_sensitive = fs.is_case_sensitive().await;
     let mut notes = Vec::new();
     for path in paths {
         let Some(real_path) = fs.canonicalize(&path).await.log_err() else {
             continue;
         };
-        if !seen.insert(real_path.clone()) || is_drawing(&path) {
+        let key = NoteKey::path_key(real_path.clone(), case_sensitive);
+        if !seen.insert(key.clone()) || is_drawing(&path) {
             continue;
         }
         let is_wanted = fs
-            .metadata(&path)
+            .metadata(&real_path)
             .await
             .log_err()
             .flatten()
@@ -275,12 +270,12 @@ async fn read_notes(
         if !is_wanted {
             continue;
         }
-        let text = match current.remove(&real_path) {
+        let text = match current.remove(&key) {
             Some(Some(snapshot)) if snapshot.len() as u64 <= MAX_LINKED_NOTE_BYTES => {
                 Some(snapshot.text())
             }
             Some(_) => None,
-            None => fs.load(&path).await.log_err(),
+            None => fs.load(&real_path).await.log_err(),
         };
         if let Some(text) = text {
             notes.push(OtherNote {
