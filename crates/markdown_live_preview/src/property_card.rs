@@ -438,7 +438,7 @@ pub(super) fn start_property_edit(
         field_source::watch(editor, &property_editor, window, cx)
     });
 
-    property_editor.update(cx, |editor, cx| {
+    property_editor.update(cx, |editor, _| {
         subscriptions.extend(cell_steps::register(&weak_editor, editor));
         let weak = weak_editor.clone();
         let range = frontmatter_range.clone();
