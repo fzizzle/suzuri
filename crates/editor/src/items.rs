@@ -1542,7 +1542,7 @@ impl SerializableItem for Editor {
                 // left out of the restored session; see `suzuri_recovery`. What was unsaved in it
                 // is kept, as it is when the file cannot be opened.
                 let unsaved = crate::unsaved::Unsaved::new(
-                    &abs_path,
+                    file_read.as_deref().unwrap_or(&abs_path),
                     contents.as_deref(),
                     item_id,
                     workspace_id,
