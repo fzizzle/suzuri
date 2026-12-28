@@ -576,6 +576,26 @@ async fn undo_in_a_question_keeps_what_was_asked(cx: &mut TestAppContext) {
     assert_eq!(desk.look().field.unwrap().0, "why");
 }
 
+fn select_table(desk: &mut Desk, cells: bool) {
+    if cells {
+        let start = desk.cx.debug_bounds("mdlp-cell-1-0").unwrap().center();
+        let end = desk.cx.debug_bounds("mdlp-cell-1-1").unwrap().center();
+        desk.cx
+            .simulate_mouse_down(start, gpui::MouseButton::Left, Default::default());
+        desk.settle(150);
+        desk.cx
+            .simulate_mouse_move(end, gpui::MouseButton::Left, Default::default());
+        desk.cx
+            .simulate_mouse_up(end, gpui::MouseButton::Left, Default::default());
+        desk.settle(150);
+    } else {
+        desk.press_field("mdlp-row-handle-1");
+        assert!(desk.cx.debug_bounds("mdlp-unit-delete").is_some());
+    }
+    desk.one_key("ctrl-c");
+    assert_eq!(desk.seen().clipboard.as_deref(), Some("3\t4"));
+}
+
 mod commands;
 mod controls;
 mod field_table;

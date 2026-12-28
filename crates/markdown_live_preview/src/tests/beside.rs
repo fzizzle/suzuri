@@ -58,6 +58,13 @@ fn middle_click(vault: &mut Vault, at: Point<Pixels>) {
     }
 }
 
+fn right_click(vault: &mut Vault, at: Point<Pixels>) {
+    let button = MouseButton::Right;
+    vault.cx.simulate_mouse_down(at, button, Modifiers::none());
+    vault.cx.simulate_mouse_up(at, button, Modifiers::none());
+    draw(vault);
+}
+
 /// In the margin of the page, at a part of the height of the only widget in the note.
 #[track_caller]
 fn margin_beside(vault: &mut Vault, side: Side, part: f32) -> Point<Pixels> {
@@ -330,6 +337,44 @@ async fn test_the_cursor_is_seen_beside_a_picture(cx: &mut TestAppContext) {
     assert_eq!(vault.cx.debug_bounds(CURSOR), None);
 }
 
+#[gpui::test]
+async fn test_a_selected_drawing_stays_selected_under_its_menu(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    for (drawing, selector) in [
+        (TABLE, "mdlp-cell-0-1"),
+        ("![shot](a.png)", "MDLP-IMAGE-a.png"),
+    ] {
+        let note = format!("top\n\n{drawing}\n\nend");
+        for selected in [drawing, note.as_str()] {
+            for side in [Some(Left), Some(Right), None] {
+                set_note(&mut vault, &note);
+                let start = note.find(selected).expect("it is in the note");
+                vault.editor.update_in(vault.cx, |editor, window, cx| {
+                    let range = MultiBufferOffset(start)..MultiBufferOffset(start + selected.len());
+                    editor.change_selections(Default::default(), window, cx, |selections| {
+                        selections.select_ranges([range]);
+                    });
+                });
+                draw(&mut vault);
+                let at = match side {
+                    Some(side) => margin_beside(&mut vault, side, 0.9),
+                    None => bounds(&mut vault, selector).center(),
+                };
+                right_click(&mut vault, at);
+                let copy = bounds(&mut vault, "MENU_ITEM-Copy").center();
+                vault.cx.simulate_click(copy, Modifiers::none());
+                draw(&mut vault);
+                let copied = vault
+                    .cx
+                    .update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+                assert_eq!(copied.as_deref(), Some(selected), "{side:?} of {drawing:?}");
+                type_text(&mut vault, "z");
+                assert_eq!(note_text(&mut vault), note.replace(selected, "z"));
+            }
+        }
+    }
+}
+
 /// Dragging from the margin still selects text, and opens no cell.
 #[gpui::test]
 async fn test_text_is_selected_from_beside_a_table(cx: &mut TestAppContext) {
@@ -546,10 +591,13 @@ enum Press {
     Margin(Side),
     /// Right beside what is drawn.
     Near(Side),
-    /// The right button in the margin of the page, and its menu closed again.
-    Menu(Side),
     On,
     Below,
+    /// The right button at the same places, and its menu closed again.
+    Menu(Side),
+    MenuNear(Side),
+    MenuOn,
+    MenuBelow,
     /// From on it, or from beside it, to the first line of the note.
     DragOut,
     DragFromBeside,
@@ -558,15 +606,19 @@ enum Press {
     MiddleBeside,
 }
 
-const PRESSES: [Press; 13] = [
+const PRESSES: [Press; 17] = [
     Press::Margin(Left),
     Press::Margin(Right),
     Press::Near(Left),
     Press::Near(Right),
-    Press::Menu(Left),
-    Press::Menu(Right),
     Press::On,
     Press::Below,
+    Press::Menu(Left),
+    Press::Menu(Right),
+    Press::MenuNear(Left),
+    Press::MenuNear(Right),
+    Press::MenuOn,
+    Press::MenuBelow,
     Press::DragOut,
     Press::DragFromBeside,
     Press::DragIn,
@@ -589,15 +641,21 @@ fn lines_in(holder: Holder, drawing: &str, index: usize) -> String {
     }
 }
 
-/// The editor that draws the drawing, and where: its block and, in that, what is drawn.
-#[track_caller]
-pub(super) fn drawn(vault: &mut Vault) -> (Bounds<Pixels>, Bounds<Pixels>) {
+/// The editor of the note and those of the boxes in it, from the outside in.
+fn drawn_editors(vault: &mut Vault) -> Vec<Entity<Editor>> {
     let mut editors = vec![vault.editor.clone()];
     let mut index = 0;
     while let Some(editor) = editors.get(index).cloned() {
         editors.extend(super::callout_body_editors(&editor, vault.cx));
         index += 1;
     }
+    editors
+}
+
+/// The editor that draws the drawing, and where: its block and, in that, what is drawn.
+#[track_caller]
+pub(super) fn drawn(vault: &mut Vault) -> (Bounds<Pixels>, Bounds<Pixels>) {
+    let editors = drawn_editors(vault);
     let found = editors.iter().rev().find_map(|editor| {
         let id = editor.entity_id();
         editor.read_with(vault.cx, |editor, _| {
@@ -663,16 +721,12 @@ async fn press_by_each_drawing(holder: Holder, cx: &mut TestAppContext) {
             continue;
         }
         for press in PRESSES {
-            if is_diagram && matches!(press, Press::Near(_)) {
-                continue;
-            }
-            // On the page and beside an embed only the left button is aimed at a line.
-            let is_not_aimed = holder == Holder::Page || is_embed;
-            if is_not_aimed && matches!(press, Press::Menu(_)) {
+            if is_diagram && matches!(press, Press::Near(_) | Press::MenuNear(_)) {
                 continue;
             }
             let head = if is_properties { "" } else { "Text.\n\n" };
-            let note = if matches!(press, Press::Below) && !is_properties {
+            let is_below = matches!(press, Press::Below | Press::MenuBelow);
+            let note = if is_below && !is_properties {
                 format!("{head}{widget}")
             } else {
                 format!("{head}{widget}\n\nend\n")
@@ -694,12 +748,15 @@ async fn press_by_each_drawing(holder: Holder, cx: &mut TestAppContext) {
             let at = match press {
                 Press::Margin(Left) | Press::Menu(Left) => point(page.left() + px(20.), y),
                 Press::Margin(Right) | Press::Menu(Right) => point(page.right() - px(40.), y),
-                Press::Near(Left) => point(ink.left() - px(40.), y),
-                Press::Near(Right) | Press::MiddleBeside | Press::DragFromBeside => {
-                    point(ink.right() + px(40.), y)
+                Press::Near(Left) | Press::MenuNear(Left) => point(ink.left() - px(40.), y),
+                Press::Near(Right)
+                | Press::MenuNear(Right)
+                | Press::MiddleBeside
+                | Press::DragFromBeside => point(ink.right() + px(40.), y),
+                Press::Below | Press::MenuBelow => {
+                    point(ink.left() + px(30.), whole.bottom() + px(120.))
                 }
-                Press::Below => point(ink.left() + px(30.), whole.bottom() + px(120.)),
-                Press::On | Press::DragOut | Press::DragIn | Press::MiddleOn => on,
+                Press::On | Press::MenuOn | Press::DragOut | Press::DragIn | Press::MiddleOn => on,
             };
             let outside = point(page.left() + px(60.), page.top() + px(10.));
             match press {
@@ -719,11 +776,15 @@ async fn press_by_each_drawing(holder: Holder, cx: &mut TestAppContext) {
                     });
                     middle_click(&mut vault, at);
                 }
-                Press::Menu(_) => {
-                    let button = MouseButton::Right;
-                    vault.cx.simulate_mouse_down(at, button, Modifiers::none());
-                    vault.cx.simulate_mouse_up(at, button, Modifiers::none());
-                    draw(&mut vault);
+                Press::Menu(_) | Press::MenuNear(_) | Press::MenuOn | Press::MenuBelow => {
+                    right_click(&mut vault, at);
+                    // A box shows the menu of a picture or a formula in it itself.
+                    let has_menu = drawn_editors(&mut vault).iter().any(|editor| {
+                        editor.read_with(vault.cx, |editor, _| editor.has_mouse_context_menu())
+                    });
+                    if !has_menu {
+                        wrong.push(format!("{press:?} of {note:?}: no menu"));
+                    }
                     vault.cx.dispatch_action(menu::Cancel);
                     draw(&mut vault);
                 }
@@ -745,7 +806,10 @@ async fn press_by_each_drawing(holder: Holder, cx: &mut TestAppContext) {
             }
 
             let side = match press {
-                Press::Margin(side) | Press::Near(side) | Press::Menu(side) => Some(side),
+                Press::Margin(side)
+                | Press::Near(side)
+                | Press::Menu(side)
+                | Press::MenuNear(side) => Some(side),
                 _ => None,
             };
             let line_beside = match side {
@@ -765,10 +829,8 @@ async fn press_by_each_drawing(holder: Holder, cx: &mut TestAppContext) {
             let expected = match (press, line_beside) {
                 (_, Some(line)) => Some(note.replacen(&widget, &line, 1)),
                 // What a note ends with has a line below it.
-                (Press::Below, None) if is_table && holder == Holder::Page => {
-                    Some(format!("{note}\n\nz"))
-                }
-                (Press::Below, None) => Some(format!("{note}z")),
+                _ if is_below && is_table && holder == Holder::Page => Some(format!("{note}\n\nz")),
+                _ if is_below => Some(format!("{note}z")),
                 _ => None,
             };
             let is_right = match expected {
@@ -777,7 +839,12 @@ async fn press_by_each_drawing(holder: Holder, cx: &mut TestAppContext) {
                 None if matches!(press, Press::MiddleOn | Press::MiddleBeside) => {
                     after.matches("word").count() <= 1
                 }
-                None => after != note && after.matches('z').count() == 1,
+                None => {
+                    // The cursor was in the first line, and does not stay there.
+                    let has_moved =
+                        !matches!(press, Press::On | Press::MenuOn) || after.starts_with(head);
+                    has_moved && after != note && after.matches('z').count() == 1
+                }
             };
             if !is_right {
                 wrong.push(format!("{press:?} of {note:?}: {after:?}"));
