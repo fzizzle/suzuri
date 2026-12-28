@@ -324,7 +324,21 @@ pub(crate) fn show_line(editor: &mut Editor, position: Anchor, cx: &mut Context<
             page.line_height,
             cx,
         );
-        Some(page.fit(span, covered, page_layer::covered_foot(editor)))
+        let to = page.fit(span, covered, page_layer::covered_foot(editor));
+        // A table row includes the padding around its text. If only that
+        // padding is clipped, a search hit is already fully in sight.
+        if to != page.scrolled && is_reading(editor) {
+            let buffer = page.map.buffer_snapshot();
+            let addon = editor.addon::<LivePreviewAddon>()?;
+            if widget_at(addon, position.to_point(buffer), buffer)
+                .is_some_and(|block| matches!(block.kind, BlockRenderKind::Table(_)))
+                && (to - page.scrolled).abs()
+                    <= page.lines(super::measures::Measures::new(cx).cell_padding().1)
+            {
+                return Some(page.scrolled);
+            }
+        }
+        Some(to)
     });
 }
 
