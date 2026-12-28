@@ -2416,6 +2416,24 @@ impl Pane {
         save_intent: SaveIntent,
         cx: &mut AsyncWindowContext,
     ) -> Result<bool> {
+        Self::save_or_discard(project, pane, item, save_intent, None, cx).await
+    }
+
+    // SUZURI: A discard at Quit waits for all the other windows.
+    pub(super) async fn save_or_discard(
+        project: Entity<Project>,
+        pane: Entity<Pane>,
+        item: &dyn ItemHandle,
+        save_intent: SaveIntent,
+        discard_on_quit: Option<&std::cell::Cell<bool>>,
+        cx: &mut AsyncWindowContext,
+    ) -> Result<bool> {
+        let defer_discard = || {
+            discard_on_quit.is_some_and(|discard| {
+                discard.set(true);
+                true
+            })
+        };
         // SUZURI: begin. Says first what is safe, and names what each button keeps.
         const CONFLICT_MESSAGE: &str = "What you wrote is safe on this page. It was also changed somewhere else. Which one do you want to keep?";
 
@@ -2424,6 +2442,9 @@ impl Pane {
 
         let path_style = project.read_with(cx, |project, cx| project.path_style(cx));
         if save_intent == SaveIntent::Skip {
+            if defer_discard() {
+                return Ok(true);
+            }
             let is_saveable_singleton = cx.update(|_window, cx| {
                 item.can_save(cx) && item.buffer_kind(cx) == ItemBufferKind::Singleton
             })?;
@@ -2524,13 +2545,17 @@ impl Pane {
             }) {
                 return Ok(false);
             }
+            // SUZURI: Name the file even when it has gone.
+            let name = pane.read_with(cx, |pane, cx| {
+                Self::file_names_for_prompt(&mut pane.items.get(item_ix).into_iter(), cx)
+            });
             if (has_deleted_file || missing_note) && is_singleton {
                 let answer = pane.update_in(cx, |pane, window, cx| {
                     pane.activate_item(item_ix, true, true, window, cx);
                     window.prompt(
                         PromptLevel::Warning,
                         DELETED_MESSAGE,
-                        None,
+                        Some(&name),
                         &["Keep it", "Close", "Cancel"], // SUZURI
                         cx,
                     )
@@ -2565,7 +2590,7 @@ impl Pane {
                         .await?
                     }
                     // The close loop checks the version once more after the question.
-                    Ok(1) if missing_note => return Ok(true),
+                    Ok(1) if defer_discard() || missing_note => return Ok(true),
                     Ok(1) => {
                         cx.update(|_window, cx| item.give_up_unsaved(false, cx))?; // SUZURI
                         pane.update_in(cx, |pane, window, cx| {
@@ -2588,7 +2613,13 @@ impl Pane {
                 }
                 let answer = pane.update_in(cx, |pane, window, cx| {
                     pane.activate_item(item_ix, true, true, window, cx);
-                    window.prompt(PromptLevel::Warning, CONFLICT_MESSAGE, None, &answers, cx)
+                    window.prompt(
+                        PromptLevel::Warning,
+                        CONFLICT_MESSAGE,
+                        Some(&name),
+                        &answers,
+                        cx,
+                    )
                 })?;
                 let answer = answer.await;
                 pane.update(cx, |pane, _| {
@@ -2675,6 +2706,7 @@ impl Pane {
                         });
                         match answer {
                             Ok(0) => {}
+                            Ok(1) if defer_discard() => return Ok(true), // SUZURI
                             Ok(1) => {
                                 // Don't save this file - reload from disk to discard changes
                                 let is_reloaded = can_save && is_singleton;
@@ -2704,11 +2736,12 @@ impl Pane {
                 // SUZURI: After a timeout or a question, check again before writing. A save
                 // may have completed or a different version arrived in the meantime.
                 if can_save && (still_saving || !will_autosave) {
-                    return Box::pin(Self::save_item(
+                    return Box::pin(Self::save_or_discard(
                         project,
                         pane,
                         item,
                         SaveIntent::SaveAll,
+                        discard_on_quit,
                         cx,
                     ))
                     .await;
