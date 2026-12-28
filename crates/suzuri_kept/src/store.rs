@@ -1,6 +1,7 @@
 //! The folder of kept versions. Each note has a folder in it, and each version is a file whose name
 //! says when and why it was kept.
 
+use crate::left_behind::clean_folder;
 use crate::{join, names::Home, questions::is_of_questions, save::text_in, taking_apart::Syncs};
 use anyhow::{Context as _, Result};
 use chrono::{DateTime, Local, NaiveDateTime, TimeDelta};
@@ -174,8 +175,8 @@ pub struct Store {
     pub(crate) folder: PathBuf,
     /// Tells what this run of the program has begun from what an earlier one left.
     pub(crate) run: Uuid,
-    /// The folders that are noted down in this run of the program.
-    noted_folders: Arc<Mutex<HashSet<PathBuf>>>,
+    /// The folders that are noted down in this run of the program. The lock says that it goes on.
+    noted_folders: Arc<Mutex<HashMap<PathBuf, fs::FileLock>>>,
     /// One change of the folder at a time.
     pub(crate) changes: Arc<Mutex<()>>,
     pub(crate) names: Arc<parking_lot::Mutex<crate::names::Names>>,
@@ -322,17 +323,22 @@ impl Store {
         let (text, second) = (fs.load(note).await?, fs.load(second).await?);
         let missing = join::gives_way(&second, &text);
         let _change = self.changes.lock().await;
-        for kept in self.versions(fs, note).await? {
-            if fs.load_bytes(&kept.path).await? == second.as_bytes() {
-                return Ok(None);
-            }
-        }
-        if missing.is_empty() {
+        if missing.is_empty() || self.has_version(fs, note, second.as_bytes()).await? {
             return Ok(None);
         }
         let why = Why::SecondFile;
         let kept = self.keep_alone(fs, note, second.as_bytes(), None, why, true);
         kept.await.map(Some)
+    }
+
+    /// Whether this very text is kept. Then it was told of, or is going to be.
+    pub(crate) async fn has_version(&self, fs: &dyn Fs, note: &Path, text: &[u8]) -> Result<bool> {
+        for kept in self.versions(fs, note).await? {
+            if fs.load_bytes(&kept.path).await? == text {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     async fn keep_alone(
@@ -601,7 +607,15 @@ impl Store {
         store.questions_in(fs, note, file).await?;
         store.take_in(fs, note, file).await?;
         remove(fs, &self.seen_path(home, "asked")).await?;
-        store.untold(fs, note).await
+        let mut told = store.untold(fs, note).await?;
+        // The folder can have got another name as the program ended. No save has noted that one down.
+        if let Some(folder) = note.parent() {
+            match clean_folder(fs, self, folder).await {
+                Ok(found) => told.extend(found),
+                Err(error) => log::error!("could not clean up in {folder:?}: {error:#}"),
+            }
+        }
+        Ok(told)
     }
 
     pub(crate) fn with_homes(&self, homes: Vec<Home>) -> Self {
@@ -783,16 +797,39 @@ impl Store {
     /// Before anything is left there that has to be found again.
     pub(crate) async fn note_folder(&self, fs: &dyn Fs, folder: &Path) -> Result<()> {
         let mut noted = self.noted_folders.lock().await;
-        if noted.contains(folder) {
+        if noted.contains_key(folder) {
             return Ok(());
         }
+        self.make_folder_of_seen(fs).await?;
+        let path = self.run_path(&self.run());
+        let lock = fs.try_lock_file(&path, fs::FileLockKind::Shared).await?;
+        let goes_on = lock.context("The store is busy")?;
         let mut folders = self.folders(fs).await?;
         if !folders.iter().any(|noted| noted == folder) {
             folders.push(folder.to_path_buf());
             self.write_folders(fs, &folders).await?;
         }
-        noted.insert(folder.to_path_buf());
+        noted.insert(folder.to_path_buf(), goes_on);
         Ok(())
+    }
+
+    /// By this a file that is left behind says which run of the program made it.
+    pub(crate) fn run(&self) -> String {
+        hash(self.run.as_bytes())
+    }
+
+    fn run_path(&self, run: &str) -> PathBuf {
+        self.folder_of_seen().join(format!("{run}.run"))
+    }
+
+    /// None if that run goes on, or was not on this computer. The number of a process would say
+    /// neither.
+    pub(crate) async fn ended(&self, fs: &dyn Fs, run: &str) -> Result<Option<fs::FileLock>> {
+        let path = self.run_path(run);
+        if !fs.is_file(&path).await {
+            return Ok(None);
+        }
+        fs.try_lock_file(&path, fs::FileLockKind::Exclusive).await
     }
 
     /// The folders in which notes were saved.
@@ -809,7 +846,7 @@ impl Store {
     pub(crate) async fn forget_folders(&self, fs: &dyn Fs, folders: &[PathBuf]) -> Result<()> {
         let noted = self.noted_folders.lock().await;
         let mut left = self.folders(fs).await?;
-        left.retain(|folder| noted.contains(folder) || !folders.contains(folder));
+        left.retain(|folder| noted.contains_key(folder) || !folders.contains(folder));
         self.write_folders(fs, &left).await
     }
 

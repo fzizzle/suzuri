@@ -12,20 +12,12 @@ use std::path::Path;
 /// Never touches a file that another program made, or that is in use now.
 /// Returns backups that could not be moved into the list of kept versions yet.
 pub async fn clean_up(fs: &dyn Fs, store: &Store) -> Result<Vec<Kept>> {
-    clean(fs, store, is_in_use).await
-}
-
-pub(crate) async fn clean(
-    fs: &dyn Fs,
-    store: &Store,
-    is_in_use: fn(&str) -> bool,
-) -> Result<Vec<Kept>> {
     let mut pending = Vec::new();
     let folders = store.folders(fs).await?;
     let mut cleaned = Vec::new();
     for folder in folders {
-        match clean_folder(fs, store, &folder, is_in_use).await {
-            Ok(()) => cleaned.push(folder),
+        match clean_folder(fs, store, &folder).await {
+            Ok(_) => cleaned.push(folder),
             Err(error) => log::error!("could not clean up in {folder:?}: {error:#}"),
         }
     }
@@ -68,20 +60,23 @@ pub(crate) async fn clean(
     Ok(pending)
 }
 
-async fn clean_folder(
-    fs: &dyn Fs,
-    store: &Store,
-    folder: &Path,
-    is_in_use: fn(&str) -> bool,
-) -> Result<()> {
+/// Resolves to what was kept, for nobody knows of it yet.
+pub(crate) async fn clean_folder(fs: &dyn Fs, store: &Store, folder: &Path) -> Result<Vec<Kept>> {
+    let mut found = Vec::new();
     let names = names_in(fs, folder).await?;
     for name in &names {
-        let Some(label) = fs::label_beside(name).filter(|_| !is_in_use(name)) else {
+        let mut label = fs::label_beside(name).unwrap_or_default().split('-');
+        let (Some(of_note), Some(expected)) = (label.next(), label.next()) else {
             continue;
         };
-        let Some((of_note, expected)) = label.split_once('-') else {
-            continue;
-        };
+        // An older version of the program did not say which run it was.
+        let mut _ended = None;
+        if let Some(run) = label.next() {
+            _ended = store.ended(fs, run).await?;
+            if _ended.is_none() {
+                continue;
+            }
+        }
         let path = folder.join(name);
         let note = names.iter().find(|name| hash(name.as_bytes()) == of_note);
         if note.is_some() && hash(&fs.load_bytes(&path).await?) == expected {
@@ -91,12 +86,12 @@ async fn clean_folder(
         }
         // Of a note that is gone too, it can be all there is.
         let note = note.map_or_else(|| folder.join("a note.md"), |note| folder.join(note));
-        look_at(fs, store, &path, &note).await?;
+        found.extend(look_at(fs, store, &path, &note).await?);
     }
-    Ok(())
+    Ok(found)
 }
 
-async fn look_at(fs: &dyn Fs, store: &Store, left: &Path, note: &Path) -> Result<()> {
+async fn look_at(fs: &dyn Fs, store: &Store, left: &Path, note: &Path) -> Result<Option<Kept>> {
     let text = fs.load_bytes(left).await?;
     let in_note = if fs.is_file(note).await {
         fs.load_bytes(note).await?
@@ -107,30 +102,14 @@ async fn look_at(fs: &dyn Fs, store: &Store, left: &Path, note: &Path) -> Result
         &String::from_utf8_lossy(&text),
         &String::from_utf8_lossy(&in_note),
     );
-    if !missing.is_empty() {
-        store
-            .keep(fs, note, &text, Some(&missing), Why::LeftBehind)
-            .await?;
+    let mut kept = None;
+    // It can be there again and again, if it cannot be removed.
+    if !missing.is_empty() && !store.has_version(fs, note, &text).await? {
+        let keep = store.keep(fs, note, &text, Some(&missing), Why::LeftBehind);
+        kept = Some(keep.await?);
     }
-    remove(fs, left).await
-}
-
-/// Whether the program that made the file is still running. The name has its number.
-fn is_in_use(name: &str) -> bool {
-    let Some(process) = fs::process_beside(name) else {
-        return false;
-    };
-    process == std::process::id() || is_running(process)
-}
-
-#[cfg(unix)]
-fn is_running(process: u32) -> bool {
-    // SAFETY: The signal 0 only asks whether the process is there.
-    i32::try_from(process)
-        .is_ok_and(|process| process > 0 && unsafe { libc::kill(process, 0) } == 0)
-}
-
-#[cfg(not(unix))]
-fn is_running(_: u32) -> bool {
-    false
+    if let Err(error) = remove(fs, left).await {
+        log::error!("could not remove the copy at {left:?}: {error:#}");
+    }
+    Ok(kept)
 }

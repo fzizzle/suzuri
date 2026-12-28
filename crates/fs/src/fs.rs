@@ -2,7 +2,7 @@ mod change_places; // SUZURI
 pub mod fs_watcher;
 mod git_clone_progress;
 
-pub use change_places::{label_beside, path_beside, process_beside}; // SUZURI
+pub use change_places::{label_beside, path_beside}; // SUZURI
 use parking_lot::Mutex;
 use slotmap::{KeyData, SlotMap};
 use std::ffi::OsString;
