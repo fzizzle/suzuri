@@ -347,7 +347,7 @@ Files: `crates/markdown/src/markdown.rs` (style overrides preserve shared render
 
 A text that is new on a page is parsed before that page is shown, if it is done within the milliseconds that `crates/markdown_live_preview/src/frame_wait.rs` has for a frame. Zed parses in the background, so a table is first drawn with empty cells and grows. A diagram that was drawn already, with the same source and theme, is taken over by whatever text has it next: the last eight, and all that are shown. A block of a note is made anew when the text above it changes, and its diagram would go back to its source for a moment
 
-Files: `crates/markdown/src/markdown.rs` (`first_parse_timeout`, `take_parsed`), `crates/markdown/src/drawn_diagrams.rs`, `crates/markdown/src/mermaid.rs` (`MermaidState::update`, `CachedMermaidDiagram::new`, `drop_images`), `crates/mermaid_render/src/mermaid_render.rs` (`PartialEq`)
+Files: `crates/markdown/src/markdown.rs` (`first_parse_timeout`, `take_parsed`, `reset_within`), `crates/markdown/src/drawn_diagrams.rs`, `crates/markdown/src/mermaid.rs` (`MermaidState::update`, `CachedMermaidDiagram::new`, `drop_images`), `crates/mermaid_render/src/mermaid_render.rs` (`PartialEq`)
 
 ### A Mermaid diagram keeps its picture until the one for the new theme is ready
 
