@@ -612,7 +612,8 @@ impl MultiWorkspace {
             return;
         };
         cx.spawn(async move |_, cx| {
-            if !crate::prepare_window_to_close(window_handle, CloseIntent::CloseWindow, cx)
+            // SUZURI: Only Quit shares answers across windows.
+            if !crate::prepare_window_to_close(window_handle, None, cx)
                 .await
                 .context("preparing the window to close")?
             {

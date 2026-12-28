@@ -3964,6 +3964,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Result<bool>> {
+        self.prepare_close_with_answers(close_intent, None, window, cx)
+    }
+
+    // SUZURI: A Quit carries answers from one window to the next.
+    fn prepare_close_with_answers(
+        &mut self,
+        close_intent: CloseIntent,
+        quit: Option<Rc<Quitting>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<bool>> {
         let active_call = self.active_global_call();
 
         cx.spawn_in(window, async move |this, cx| {
@@ -4068,9 +4079,10 @@ impl Workspace {
                     .unwrap_or(false);
             let save_result = this
                 .update_in(cx, |this, window, cx| {
-                    this.save_all_internal(
+                    this.save_all_with_answers(
                         SaveIntent::Close,
                         allow_hot_exit_serialization,
+                        quit, // SUZURI
                         window,
                         cx,
                     )
@@ -4219,45 +4231,63 @@ impl Workspace {
 
     fn save_all_internal(
         &mut self,
-        mut save_intent: SaveIntent,
+        save_intent: SaveIntent,
         allow_hot_exit_serialization: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Result<bool>> {
+        self.save_all_with_answers(save_intent, allow_hot_exit_serialization, None, window, cx)
+    }
+
+    // SUZURI
+    fn at_risk<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = &'a dyn ItemHandle> {
+        self.panes.iter().flat_map(move |pane| {
+            let pane = pane.read(cx);
+            pane.items()
+                .map(Box::as_ref)
+                .filter(move |item| pane.would_be_lost(*item, cx))
+        })
+    }
+
+    // SUZURI: Only Quit shares answers with other windows.
+    fn save_all_with_answers(
+        &mut self,
+        mut save_intent: SaveIntent,
+        allow_hot_exit_serialization: bool,
+        quit: Option<Rc<Quitting>>, // SUZURI
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<bool>> {
         if self.project.read(cx).is_disconnected(cx) {
-            return Task::ready(Ok(true));
+            return Task::ready(Ok(quit.is_none() || self.at_risk(cx).next().is_none()));
         }
-        // SUZURI: begin. Closing also has to see to notes that were deleted elsewhere, each once.
+        // SUZURI: begin. One answer per text, even when it is open in two panes.
         let is_closing = save_intent == SaveIntent::Close;
-        let mut seen = HashSet::default();
+        let mut closing = quit.as_ref().map(|q| q.checked.take()).unwrap_or_default();
         let mut dirty_items = Vec::new();
         for pane in &self.panes {
-            for item in pane.read(cx).items() {
-                let is_only_copy = is_closing
-                    && !item.is_dirty(cx)
-                    && pane.read(cx).would_be_lost(item.as_ref(), cx)
-                    && item
-                        .read_only_toggle_buffer(cx)
-                        .is_some_and(|buffer| seen.insert(buffer.entity_id()));
-                if item.is_dirty(cx) || is_only_copy {
-                    item.tab_content_text(0, cx);
-                    dirty_items.push((pane.clone(), item.boxed_clone()));
+            for item in pane.read(cx).items().map(Box::as_ref) {
+                if is_closing {
+                    if !pane.read(cx).would_be_lost(item, cx) {
+                        continue;
+                    }
+                    if item.read_only_toggle_buffer(cx).is_some() && closing.has(item, cx) {
+                        continue;
+                    }
+                    closing.note(item, cx);
+                } else if !item.is_dirty(cx) {
+                    continue;
                 }
+                dirty_items.push((pane.clone(), item.boxed_clone()));
             }
         }
-        // SUZURI: end
 
         let project = self.project.clone();
-        // SUZURI: begin. A second tab can become dirty while the first one is being saved.
-        let mut closing = if is_closing {
-            TextsThen::of(dirty_items.iter().map(|(_, item)| item.as_ref()), cx)
-        } else {
-            TextsThen::default()
-        };
         cx.spawn_in(window, async move |workspace, cx| {
+            let quit = quit.as_deref();
             let mut given_up = None;
             // SUZURI: end
-            let dirty_items = if save_intent == SaveIntent::Close && !dirty_items.is_empty() {
+            let dirty_items = if is_closing && !dirty_items.is_empty() {
                 let mut serialize_tasks = Vec::new();
                 let mut remaining_dirty_items = Vec::new();
                 if allow_hot_exit_serialization {
@@ -4290,43 +4320,38 @@ impl Workspace {
                     remaining_dirty_items = dirty_items;
                 }
 
-                if !remaining_dirty_items.is_empty() {
-                    workspace.update(cx, |_, cx| cx.emit(Event::Activate))?;
-                }
-
-                // SUZURI: A deleted note without changes has its own question, as at its tab.
-                let changed = cx.update(|_, cx| {
+                // SUZURI: begin. Only changed notes belong in the group question.
+                let prompt = workspace.update_in(cx, |_, window, cx| {
+                    remaining_dirty_items.first()?;
+                    cx.emit(Event::Activate);
                     let changed = remaining_dirty_items
                         .iter()
-                        .filter(|(_, item)| item.is_dirty(cx));
-                    changed
-                        .map(|(_, item)| item.boxed_clone())
-                        .collect::<Vec<_>>()
+                        .map(|(_, item)| item.as_ref())
+                        .filter(|item| item.is_dirty(cx))
+                        .collect::<Vec<_>>();
+                    if changed.len() < 2 {
+                        return None;
+                    }
+                    let asked = TextsThen::of(changed.iter().copied(), cx);
+                    let detail = Pane::file_names_for_prompt(changed, cx);
+                    let answer = window.prompt(
+                        PromptLevel::Warning,
+                        "Do you want to save all changes in the following files?",
+                        Some(&detail),
+                        &["Save all", "Discard all", "Cancel"],
+                        cx,
+                    );
+                    Some((answer, asked))
                 })?;
-                if changed.len() > 1 {
-                    // SUZURI: begin. Autosave and serialization may have changed the list.
-                    let (answer, asked) = workspace.update_in(cx, |_, window, cx| {
-                        cx.emit(Event::Activate);
-                        let asked = TextsThen::of(changed.iter().map(Box::as_ref), cx);
-                        let detail = Pane::file_names_for_prompt(&mut changed.iter(), cx);
-                        let answer = window.prompt(
-                            PromptLevel::Warning,
-                            "Do you want to save all changes in the following files?",
-                            Some(&detail),
-                            &["Save all", "Discard all", "Cancel"],
-                            cx,
-                        );
-                        (answer, asked)
-                    })?;
+                if let Some((answer, asked)) = prompt {
                     match answer.await.log_err() {
                         Some(0) => save_intent = SaveIntent::SaveAll,
                         Some(1) => {
                             save_intent = SaveIntent::Skip;
                             given_up = Some(asked);
                         }
+                        _ => return Ok(false),
                         // SUZURI: end
-                        Some(2) => return Ok(false),
-                        _ => {}
                     }
                 }
 
@@ -4335,60 +4360,61 @@ impl Workspace {
                 dirty_items
             };
 
-            for (pane, item) in dirty_items {
-                let (singleton, project_entry_ids) = cx.update(|_, cx| {
-                    (
-                        item.buffer_kind(cx) == ItemBufferKind::Singleton,
-                        item.project_entry_ids(cx),
-                    )
-                })?;
-                if !singleton && project_entry_ids.is_empty() {
-                    continue;
-                }
-                // SUZURI: begin. Check each answer at its turn, before beginning the write.
-                let mut item_intent = save_intent;
-                if is_closing {
-                    cx.update(|_, cx| {
+            for (pane, handle) in dirty_items {
+                let item = handle.as_ref();
+                // SUZURI: begin. A discard only covers the words in the question.
+                let intent = cx.update(|_, cx| {
+                    if item.buffer_kind(cx) != ItemBufferKind::Singleton
+                        && item.project_entry_ids(cx).is_empty()
+                    {
+                        return None;
+                    }
+                    if is_closing {
+                        closing.note(item, cx);
                         if !item.is_dirty(cx)
-                            || given_up
-                                .as_ref()
-                                .is_some_and(|texts| !texts.has(item.as_ref(), cx))
+                            || given_up.as_ref().is_some_and(|texts| !texts.has(item, cx))
                         {
-                            item_intent = SaveIntent::Close;
+                            return Some(SaveIntent::Close);
                         }
-                        closing.note(item.as_ref(), cx);
-                    })?;
-                }
-                match Pane::save_item(project.clone(), pane, &*item, item_intent, cx).await {
-                    // SUZURI: end
-                    Ok(true) => {}
-                    Ok(false) => return Ok(false),
-                    // SUZURI: begin. The window would stay, and nobody would know why.
-                    Err(error) if is_closing => {
-                        if !Pane::ask_to_lose(item.as_ref(), &error, cx).await? {
+                    }
+                    Some(save_intent)
+                })?;
+                let Some(intent) = intent else { continue };
+                let quitting = quit.is_some();
+                let save = Pane::save_or_discard(project.clone(), pane, item, intent, quitting, cx);
+                match save.await {
+                    Ok(SaveOutcome::Proceed) => continue,
+                    Ok(SaveOutcome::Cancel) => return Ok(false),
+                    Ok(SaveOutcome::DiscardOnQuit) => {}
+                    Err(error) if !is_closing => return Err(error),
+                    Err(error) => {
+                        if !Pane::ask_to_lose(item, &error, cx).await? {
                             return Ok(false);
                         }
-                        cx.update(|_, cx| {
-                            closing.note(item.as_ref(), cx);
-                            item.give_up_unsaved(false, cx)
-                        })?;
                     }
-                    Err(error) => return Err(error),
                 }
+                cx.update(|_, cx| {
+                    if let Some(quit) = quit {
+                        if closing.has(item, cx) {
+                            quit.discard.borrow_mut().note(item, cx);
+                        }
+                    } else {
+                        closing.note(item, cx);
+                        item.give_up_unsaved(false, cx);
+                    }
+                })?;
             }
-            if is_closing {
-                return workspace.update(cx, |workspace, cx| {
-                    workspace.items(cx).all(|item| {
-                        let item = item.as_ref();
-                        let is_at_risk = workspace
-                            .pane_for(item)
-                            .is_some_and(|pane| pane.read(cx).would_be_lost(item, cx));
-                        !is_at_risk || closing.has(item, cx)
-                    })
-                });
+            if !is_closing {
+                return Ok(true);
             }
+            if let Some(quit) = quit {
+                quit.checked.replace(closing);
+                return Ok(true);
+            }
+            workspace.update(cx, |workspace, cx| {
+                workspace.at_risk(cx).all(|item| closing.has(item, cx))
+            })
             // SUZURI: end
-            Ok(true)
         })
     }
 
@@ -12819,55 +12845,68 @@ pub fn reload(cx: &mut App) {
     .detach_and_log_err(cx);
 }
 
+// SUZURI: begin. Windows take turns with the same list. A discard waits for the last answer.
+#[derive(Default)]
+pub(crate) struct Quitting {
+    checked: RefCell<TextsThen>,
+    discard: RefCell<TextsThen>,
+}
+
 pub async fn prepare_windows_to_quit(
     workspace_windows: &[WindowHandle<MultiWorkspace>],
     cx: &mut AsyncApp,
 ) -> bool {
-    // If the user cancels any save prompt, then keep the app open.
-    let mut prepared_windows = Vec::new();
-    let mut cancelled = false;
-    for window in workspace_windows {
-        match prepare_window_to_close(*window, CloseIntent::Quit, cx).await {
-            Ok(true) => prepared_windows.push(*window),
-            Ok(false) => {
-                cancelled = true;
-                break;
-            }
-            Err(error) => {
-                log::error!(
-                    "failed to prepare window {:?} to close before quitting: {error:#}",
-                    window.window_id()
-                );
-                cancelled = true;
-                break;
+    let quit = Rc::new(Quitting::default());
+    let mut pending = workspace_windows.to_vec();
+    while !pending.is_empty() {
+        for window in pending.drain(..) {
+            let ready = prepare_window_to_close(window, Some(&quit), cx).await;
+            if ready.log_err() != Some(true) {
+                return false;
             }
         }
+        cx.update(flush_windows_serialization_on_quit).await;
+        // A note could have changed or disappeared during another window's question.
+        cx.update(|cx| {
+            let checked = quit.checked.borrow();
+            let discard = quit.discard.borrow();
+            let mut given_up = Vec::new();
+            for window in cx.windows() {
+                let Some(window) = window.downcast::<MultiWorkspace>() else {
+                    continue;
+                };
+                let Ok(root) = window.read(cx) else { continue };
+                for item in root.workspaces().flat_map(|w| w.read(cx).at_risk(cx)) {
+                    if !checked.has(item, cx) {
+                        pending.push(window);
+                        break;
+                    }
+                    if item.read_only_toggle_buffer(cx).is_some() && discard.has(item, cx) {
+                        given_up.push(item.boxed_clone());
+                    }
+                }
+            }
+            if pending.is_empty() {
+                for item in given_up {
+                    item.give_up_unsaved(false, cx);
+                }
+            }
+        });
     }
-
-    if cancelled {
-        flush_windows_serialization(&prepared_windows, cx).await;
-        for window in prepared_windows {
-            window
-                .update(cx, |_, window, _cx| {
-                    window.remove_window();
-                })
-                .log_err();
-        }
-        return false;
-    }
-
-    // Flush all pending workspace serialization before quitting so that
-    // session_id/window_id are up-to-date in the database.
-    flush_windows_serialization(workspace_windows, cx).await;
-
     true
 }
 
 pub(crate) async fn prepare_window_to_close(
     window: WindowHandle<MultiWorkspace>,
-    close_intent: CloseIntent,
+    quit: Option<&Rc<Quitting>>,
     cx: &mut AsyncApp,
 ) -> Result<bool> {
+    let close_intent = if quit.is_some() {
+        CloseIntent::Quit
+    } else {
+        CloseIntent::CloseWindow
+    };
+    // SUZURI: end
     let active_and_workspaces = window
         .update(cx, |multi_workspace, window, _cx| {
             if close_intent == CloseIntent::Quit {
@@ -12888,7 +12927,7 @@ pub(crate) async fn prepare_window_to_close(
     for workspace in workspaces {
         prepared = match window.update(cx, |_, window, cx| {
             workspace.update(cx, |workspace, cx| {
-                workspace.prepare_to_close(close_intent, window, cx)
+                workspace.prepare_close_with_answers(close_intent, quit.cloned(), window, cx) // SUZURI
             })
         }) {
             Ok(task) => task.await,

@@ -49,6 +49,8 @@ CLOSING = {"editor", "project", "project_panel", "settings", "workspace", "zed"}
 
 # These fail whatever is changed, also with Zed's defaults. One that passes must leave the list.
 FAIL_ANYWAY = {
+    # Zed closes earlier windows when Quit is cancelled in a later one, and Suzuri keeps them all.
+    "zed::bin/zed zed::tests::test_quit_checks_all_workspaces_for_dirty_items",
     # Expects LaTeX colors between dollars in Markdown, which the fork took out to leave prices plain.
     "language syntax_map::syntax_map_tests::test_markdown_injections_with_same_start_and_different_ends",
     # The fork asks once more before a window closes over a save that failed, and the test gives no
@@ -90,7 +92,6 @@ WITH_ZED_DEFAULTS = {
     "workspace tests::test_save_prompt_when_dirty_multi_buffer_closed_with_some_of_its_dirty_items_not_present_in_the_pane",
     "zed::bin/zed zed::tests::test_open_paths_action",
     "zed::bin/zed zed::tests::test_pane_actions",
-    "zed::bin/zed zed::tests::test_quit_checks_all_workspaces_for_dirty_items",
     "zed::bin/zed zed::tests::test_reload_checks_all_workspaces_for_dirty_items",
     "zed::bin/zed zed::tests::test_window_edit_state_restoring_disabled",
 }
