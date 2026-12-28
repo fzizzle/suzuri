@@ -38,7 +38,7 @@ pub use pandoc::{not_fetched, offer};
 
 use output::Place;
 use pandoc::CslInput;
-use preprocess::{Drawing, Picture, Preprocessed, Vault};
+use preprocess::{Drawing, MissingEmbed, Picture, Preprocessed, Vault};
 
 /// Typst rather than a LaTeX engine: the live preview already provisions it,
 /// so a PDF export on a machine with no TeX costs one small download instead
@@ -171,7 +171,7 @@ struct Request {
     bibliography: Option<PathBuf>,
     csl: Option<CslInput>,
     pdf_engine: String,
-    missing_embeds: Vec<String>,
+    missing_embeds: Vec<MissingEmbed>,
 }
 
 fn export(
@@ -452,7 +452,7 @@ fn announce_success(
     workspace: &mut Workspace,
     format: Format,
     output: &Path,
-    missing_embeds: &[String],
+    missing_embeds: &[MissingEmbed],
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
@@ -474,10 +474,26 @@ fn announce_success(
             "Exported {name}, without {}: {}.",
             plural(
                 missing_embeds.len(),
-                "one embedded note",
-                "some embedded notes"
+                if missing_embeds.iter().any(|embed| embed.part.is_some()) {
+                    "one embedded item"
+                } else {
+                    "one embedded note"
+                },
+                if missing_embeds.iter().any(|embed| embed.part.is_some()) {
+                    "some embedded items"
+                } else {
+                    "some embedded notes"
+                }
             ),
-            summarize(missing_embeds)
+            summarize(
+                &missing_embeds
+                    .iter()
+                    .map(|embed| match embed.part {
+                        Some(reason) => format!("{} ({reason})", embed.label),
+                        None => embed.label.clone(),
+                    })
+                    .collect::<Vec<_>>()
+            )
         )
     };
     #[cfg(test)]
@@ -1247,7 +1263,10 @@ print(answer)
             write_note(note, cx);
             start(Format::Latex, cx);
             let said = ended(cx);
-            if expected.iter().any(|part| !said.contains(part)) || said.contains(unexpected) {
+            if expected.iter().any(|part| !said.contains(part))
+                || said.contains(unexpected)
+                || said.contains("embedded note")
+            {
                 wrong.push(format!("missing embeds for {note:?}: {said}"));
             }
         }

@@ -67,7 +67,7 @@ fn a_page_of_drawings_becomes_a_picture() {
          ![](suzuri-drawing-3.svg){width=200}\n\n```\n![[code.html]]\n```\n\n\
          <iframe src=\"https://example.com/v\"></iframe>\n"
     );
-    assert_eq!(output.missing_embeds, Vec::<String>::new());
+    assert_eq!(output.missing_embeds, Vec::<super::MissingEmbed>::new());
     let names = output
         .drawings
         .iter()
@@ -412,7 +412,13 @@ fn a_note_embedding_itself_does_not_recurse_forever() {
 #[test]
 fn a_missing_embed_is_reported_rather_than_silently_dropped() {
     let output = run_in("![[Nowhere]]\n", &EmptyVault);
-    assert_eq!(output.missing_embeds, vec!["Nowhere".to_string()]);
+    assert_eq!(
+        output.missing_embeds,
+        vec![super::MissingEmbed {
+            label: "Nowhere".into(),
+            part: None
+        }]
+    );
     assert!(output.text.contains("Nowhere"));
 }
 
@@ -420,7 +426,13 @@ fn a_missing_embed_is_reported_rather_than_silently_dropped() {
 fn a_missing_section_is_reported() {
     let vault = MapVault::with(&[("Notes", "## Present\n\nText.\n")]);
     let output = run_in("![[Notes#Absent]]\n", &vault);
-    assert_eq!(output.missing_embeds, vec!["Notes#Absent".to_string()]);
+    assert_eq!(
+        output.missing_embeds,
+        vec![super::MissingEmbed {
+            label: "Notes#Absent".into(),
+            part: Some("This note has no such section.")
+        }]
+    );
 }
 
 #[test]
@@ -641,7 +653,13 @@ fn embeds_find_nested_headings_and_blocks() {
         assert!(output.missing_embeds.is_empty());
     }
     let output = run_in("![[Method#^nowhere]]\n", &vault);
-    assert_eq!(output.missing_embeds, ["Method#^nowhere"]);
+    assert_eq!(
+        output.missing_embeds,
+        [super::MissingEmbed {
+            label: "Method#^nowhere".into(),
+            part: Some("This note has no such block.")
+        }]
+    );
 }
 
 #[test]
@@ -652,7 +670,13 @@ fn a_section_of_the_same_note_is_embedded() {
     );
     let output = run_in("![[#Nowhere]]\n", &EmptyVault);
     assert_eq!(output.text, "\\#Nowhere\n");
-    assert_eq!(output.missing_embeds, ["#Nowhere"]);
+    assert_eq!(
+        output.missing_embeds,
+        [super::MissingEmbed {
+            label: "#Nowhere".into(),
+            part: Some("This note has no such section.")
+        }]
+    );
 
     // In an embedded note it is that note's section.
     let vault = MapVault::with(&[(
@@ -704,7 +728,13 @@ fn embeds_in_quotes_and_callouts_are_embedded() {
     }
     let output = run_in("> ![[#Nowhere]]\n", &vault);
     assert_eq!(output.text, "> \\#Nowhere\n");
-    assert_eq!(output.missing_embeds, ["#Nowhere"]);
+    assert_eq!(
+        output.missing_embeds,
+        [super::MissingEmbed {
+            label: "#Nowhere".into(),
+            part: Some("This note has no such section.")
+        }]
+    );
 }
 
 #[test]

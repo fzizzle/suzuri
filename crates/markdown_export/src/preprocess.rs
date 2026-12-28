@@ -63,6 +63,12 @@ pub trait Vault {
 /// Why a Quarto note is neither exported nor taken into an export.
 pub const QUARTO_WAITS: &str = "Quarto notes can’t be exported yet";
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct MissingEmbed {
+    pub label: String,
+    pub part: Option<&'static str>,
+}
+
 /// The result of rewriting one document.
 pub struct Preprocessed {
     /// Markdown in Pandoc's dialect.
@@ -71,7 +77,7 @@ pub struct Preprocessed {
     /// they appeared. The export still succeeds; these are reported so the
     /// user learns which sections are missing from the output rather than
     /// discovering the hole themselves.
-    pub missing_embeds: Vec<String>,
+    pub missing_embeds: Vec<MissingEmbed>,
     pub drawings: Vec<Drawing>,
     pub pictures: Vec<Picture>,
 }
@@ -146,7 +152,7 @@ struct State<'a> {
     /// The keys of the library Pandoc formats citations from; empty when
     /// there is none.
     citation_keys: &'a HashSet<String>,
-    missing_embeds: Vec<String>,
+    missing_embeds: Vec<MissingEmbed>,
     drawings: Vec<Drawing>,
     pictures: Vec<Picture>,
     /// Notes currently being expanded, innermost last. A target already in
@@ -257,7 +263,7 @@ fn convert_body(body: &str, source: &Source, state: &mut State) -> String {
         }
     }
     for label in &mut state.missing_embeds[missing..] {
-        *label = put_back(label, &aside);
+        label.label = put_back(&label.label, &aside);
     }
     put_back(&output, &aside)
 }
