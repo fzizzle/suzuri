@@ -5,7 +5,7 @@ use crate::{join, names::Home, questions::is_of_questions, save::text_in, taking
 use anyhow::{Context as _, Result};
 use chrono::{DateTime, Local, NaiveDateTime, TimeDelta};
 use collections::{HashMap, HashSet};
-use fs::{Fs, RemoveOptions, RenameOptions};
+use fs::{Fs, MTime, RemoveOptions, RenameOptions};
 use futures::{
     StreamExt as _,
     lock::{Mutex, OwnedMutexGuard},
@@ -168,6 +168,9 @@ fn time_in(name: &str) -> Option<NaiveDateTime> {
 pub struct Store {
     /// A single operation uses the homes it found at its start.
     pub(crate) homes: Option<Vec<Home>>,
+    /// Told the number and the time of the file that a save has put at the name of the note, at the
+    /// moment it is there: the note can be renamed before anybody could look.
+    pub placed: Option<Arc<dyn Fn(u64, MTime) + Send + Sync>>,
     pub(crate) folder: PathBuf,
     /// Tells what this run of the program has begun from what an earlier one left.
     pub(crate) run: Uuid,
@@ -237,6 +240,7 @@ impl Store {
         Self {
             folder,
             homes: None,
+            placed: None,
             run: Uuid::new_v4(),
             noted_folders: Default::default(),
             changes: Default::default(),

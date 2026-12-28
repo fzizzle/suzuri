@@ -257,8 +257,15 @@ impl Saving<'_> {
         let Some(mtime) = written.map_err(say_gone)? else {
             return self.write_over(kept).await;
         };
+        // Afterwards the note can have another name at once, and nobody could ask for its number.
+        let placed = self.fs.metadata(&beside).await.ok().flatten();
         match self.fs.change_places(&beside, self.note).await {
-            Ok(()) => self.look_at_old(&beside, mtime, kept).await,
+            Ok(()) => {
+                if let (Some(tell), Some(file)) = (&self.store.placed, placed) {
+                    tell(file.inode, mtime);
+                }
+                self.look_at_old(&beside, mtime, kept).await
+            }
             Err(error) => {
                 remove(self.fs, &beside).await?;
                 if error.kind() == io::ErrorKind::NotFound {
@@ -309,14 +316,16 @@ impl Saving<'_> {
         kept: &mut Vec<Kept>,
     ) -> Result<MTime> {
         let (old, unseen) = loop {
-            let (old, written_at) =
-                self.fs
-                    .read_with_mtime(beside)
-                    .await
-                    .map_err(|error| fs::HalfWritten {
-                        at: Some(mtime),
-                        error: error.into(),
-                    })?;
+            let read = self.fs.read_with_mtime(beside).await;
+            // The folder has another name by now, and the note with the new text went along. So did
+            // what was in it, which is found there at the next start.
+            if matches!(&read, Err(error) if error.kind() == io::ErrorKind::NotFound) {
+                return Ok(mtime);
+            }
+            let (old, written_at) = read.map_err(|error| fs::HalfWritten {
+                at: Some(mtime),
+                error: error.into(),
+            })?;
             let unseen = self.unseen_in(&old);
             // Another program that had it open writes on in it, here where nobody looks for it.
             let age = SystemTime::now().duration_since(written_at.timestamp_for_user());

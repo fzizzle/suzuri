@@ -87,7 +87,7 @@ struct LocalBufferStore {
 }
 
 // SUZURI: The two names of a move can arrive in consecutive reports.
-type RemovedNotes = HashMap<ProjectEntryId, (Arc<RelPath>, std::path::PathBuf, u64)>;
+type RemovedNotes = HashMap<ProjectEntryId, (Arc<RelPath>, std::path::PathBuf)>;
 
 enum OpenBuffer {
     Complete { buffer: WeakEntity<Buffer> },
@@ -643,7 +643,7 @@ impl LocalBufferStore {
                     && old.is_file()
                     && old.canonical_path.is_none()
                 {
-                    gone.insert(*id, (path.clone(), before(), old.inode));
+                    gone.insert(*id, (path.clone(), before()));
                 }
                 return None;
             };
@@ -661,8 +661,8 @@ impl LocalBufferStore {
                     before()
                 }
                 PathChange::Added | PathChange::AddedOrUpdated | PathChange::Loaded => {
-                    let (old, file, inode) = last.get(id)?;
-                    if *inode != entry.inode || snapshot.entry_for_path(old).is_some() {
+                    let (old, file) = last.get(id)?;
+                    if snapshot.entry_for_path(old).is_some() {
                         return None;
                     }
                     file.clone()

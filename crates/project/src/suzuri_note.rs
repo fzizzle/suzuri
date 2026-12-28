@@ -1,7 +1,7 @@
 //! Saves the page of a note with [`suzuri_kept`], so that nothing is written over that no page has
 //! seen.
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use fs::MTime;
 use futures::channel::oneshot;
 use gpui::{App, AppContext as _, Entity, Task};
@@ -176,6 +176,7 @@ pub(crate) fn save(
     let saved = worktree.update(cx, |worktree, cx| {
         let worktree = worktree.as_local()?;
         let fs = worktree.fs().clone();
+        let placed = Arc::new(worktree.put_in_place(path.clone()));
         let name = worktree.absolutize(&path);
         let new_name = file_behind(worktree, &path);
         let write = cx.spawn(async move |_, cx| {
@@ -187,7 +188,8 @@ pub(crate) fn save(
             let check = versions.update(cx, |versions, cx| {
                 versions.for_save(page, note.clone(), is_new_note, cx)
             });
-            let (store, available, mut kept) = check.await?;
+            let (mut store, available, mut kept) = check.await?;
+            store.placed = Some(placed);
             let saved = cx
                 .background_spawn(async move {
                     let new = NewText {
@@ -203,14 +205,24 @@ pub(crate) fn save(
                 .await;
             // Nobody waits for it if the page has gone. It is told of at the next start then.
             kept.extend(saved.kept);
-            tell.send((kept, available && saved.recorded)).ok();
+            let written_at = saved.mtime.as_ref().ok().copied();
+            tell.send((kept, available && saved.recorded, written_at))
+                .ok();
             saved.mtime.map(|at| (at, target))
         });
         Some(worktree.write_with(path, write, cx))
     })?;
+    let page = handle.clone();
     Some(cx.spawn(async move |cx| {
-        let saved = saved.await;
-        let (kept, available) = told.await.unwrap_or_default();
+        let mut saved = saved.await;
+        let (kept, available, written_at) = told.await.unwrap_or_default();
+        // It is saved, also if the file has another name by now. The page follows it there.
+        if let (Err(_), Some(at), false) = (&saved, written_at, is_new_note || is_saved_as) {
+            let file = page.read_with(cx, |page, _| File::from_dyn(page.file()).cloned());
+            saved = file
+                .map(|file| (Arc::new(file), (at, None)))
+                .context("No file");
+        }
         if !available && saved.is_ok() {
             cx.update(KeptVersions::unavailable);
         }

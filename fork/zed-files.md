@@ -505,6 +505,12 @@ Zed opens a handle on a lone file, and watches it, once at the start. Who saves 
 
 Files: `crates/worktree/src/worktree.rs` (`run`, `report_root_moved_or_deleted`, `reload_entries_for_paths`, `is_in_bin`, tagged)
 
+### A note renamed at the moment of its save stays the same note
+
+A save puts another file, with another number, at the name of the note. If the note or its folder is renamed before the list of files has looked again, only the save knows that number. It tells the list as soon as the file is in place, and the list uses it when the old name goes. Number and time must both fit, so a file that another program put there is not taken for the note. What reached the file counts as saved, also if the file has another name by then. `rename_at_save.rs` of `suzuri_disk_changes` fails if a merge drops it
+
+Files: `crates/worktree/src/worktree.rs` (`PutInPlace`, `RemovedEntries::insert`, `put_in_place`, `write_with`), `crates/suzuri_kept/src/store.rs` (`placed`), `crates/suzuri_kept/src/save.rs` (`run`, `look_at_old`), `crates/project/src/suzuri_note.rs` (`save`)
+
 ### A page knows which file it read
 
 A link can lead to another file while a note is open or while Suzuri is closed. Each read follows the link once and returns the file it read with the text. The page and its draft keep that name. Kept versions, questions and covers use it too. When a file moves, the project looks at its old and new folders so these follow the file even through a link.

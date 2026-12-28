@@ -156,6 +156,7 @@ pub struct LocalWorktree {
     share_private_files: bool,
     scanning_enabled: bool,
     force_defer_watch: bool,
+    put_in_place: PutInPlace, // SUZURI
 }
 
 pub struct PathPrefixScanRequest {
@@ -292,6 +293,10 @@ struct BackgroundScannerState {
     scanning_enabled: bool,
 }
 
+/// SUZURI: The number and the time of the file that a save has just put at a name. Until the list has
+/// looked at that name again, only the save knows them.
+type PutInPlace = Arc<Mutex<HashMap<Arc<RelPath>, (u64, MTime)>>>;
+
 /// The entries that were removed from the snapshot as part of the current
 /// update. Their entry ids may be re-used if the same inode is discovered
 /// at a new path, or if the given path is re-created after being deleted.
@@ -304,6 +309,7 @@ struct BackgroundScannerState {
 struct RemovedEntries {
     current: RemovedEntriesGeneration,
     previous: RemovedEntriesGeneration,
+    put_in_place: PutInPlace, // SUZURI
 }
 
 #[derive(Default)]
@@ -318,7 +324,13 @@ impl RemovedEntries {
     }
 
     fn insert(&mut self, entry: &Entry) {
-        self.current.insert(entry);
+        // SUZURI: A folder renamed right after a save has the file of that save, and not the one the
+        // list knew. It is still the same note.
+        let mut entry = entry.clone();
+        if let Some((inode, mtime)) = self.put_in_place.lock().remove(&entry.path) {
+            (entry.inode, entry.mtime) = (inode, Some(mtime));
+        }
+        self.current.insert(&entry);
     }
 
     fn take_by_path(&mut self, path: &RelPath, inode: u64) -> Option<Entry> {
@@ -626,6 +638,7 @@ impl Worktree {
                 settings,
                 scanning_enabled,
                 force_defer_watch: false,
+                put_in_place: Default::default(), // SUZURI
             };
             worktree.start_background_scanner(scan_requests_rx, path_prefixes_to_scan_rx, cx);
             Worktree::Local(worktree)
@@ -1393,6 +1406,7 @@ impl LocalWorktree {
         let snapshot = self.snapshot();
         let share_private_files = self.share_private_files;
         let next_entry_id = self.next_entry_id.clone();
+        let put_in_place = self.put_in_place.clone(); // SUZURI
         let fs = self.fs.clone();
         let scanning_enabled = self.scanning_enabled;
         let force_defer_watch = self.force_defer_watch;
@@ -1431,7 +1445,10 @@ impl LocalWorktree {
                         scanning_enabled,
                         path_prefixes_to_scan: Default::default(),
                         paths_to_scan: Default::default(),
-                        removed_entries: RemovedEntries::default(),
+                        removed_entries: RemovedEntries {
+                            put_in_place, // SUZURI
+                            ..Default::default()
+                        },
                         changed_paths: Default::default(),
                     }),
                     phase: BackgroundScannerPhase::InitialScan,
@@ -1966,6 +1983,14 @@ impl LocalWorktree {
         self.write_with(path, write, cx)
     }
 
+    /// For a `write` that puts another file at `path`: tell it at once which one that is.
+    pub fn put_in_place(&self, path: Arc<RelPath>) -> impl Fn(u64, MTime) + Send + Sync + use<> {
+        let files = self.put_in_place.clone();
+        move |inode, mtime| {
+            files.lock().insert(path.clone(), (inode, mtime));
+        }
+    }
+
     /// Lets `write` write the file at `path`, and looks at it afterwards.
     pub fn write_with<T: 'static + Send>(
         &self,
@@ -1976,6 +2001,7 @@ impl LocalWorktree {
         let fs = self.fs.clone();
         let is_private = self.is_path_private(&path);
         let abs_path = self.absolutize(&path);
+        let put_in_place = self.put_in_place.clone();
         // SUZURI: end
 
         cx.spawn(async move |this, cx| {
@@ -1986,7 +2012,9 @@ impl LocalWorktree {
                         .unwrap()
                         .refresh_entry(path.clone(), None, cx)
                 })?
-                .await?;
+                .await;
+            put_in_place.lock().remove(&path);
+            let entry = entry?;
             let worktree = this.upgrade().context("worktree dropped")?;
             if let Some(entry) = entry {
                 Ok((File::for_entry(entry, worktree), written))
