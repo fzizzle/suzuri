@@ -135,6 +135,7 @@ code; `SUZURI` marks our changes in Zed's files. When you have understood it, ad
 - What the exam asks live preview
 - Zed's own search and outline keep to what shows
 - The search in all files leaves covered notes out
+- An older version of a covered note is covered too
 - Text from elsewhere uncovers nothing
 - What the voice mode asks live preview
 - The open row: a formula on lines of its own is edited where it is drawn

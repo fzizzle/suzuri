@@ -183,12 +183,12 @@ pub(crate) fn take_covers(editor: &mut Editor, window: &mut Window, cx: &mut Con
 }
 
 /// Takes off this page what is covered in the other views of the note.
-fn follow(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+pub(crate) fn follow(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     let this = cx.entity_id();
     let Some(addon) = editor.addon::<LivePreviewAddon>() else {
         return;
     };
-    let note = NoteKey::of(editor, cx);
+    let note = covered::note_of(editor, cx);
     // Two windows do not hear of a new name at the same moment. The answers of an exam must not
     // show in between.
     let covered_by = &addon.other_views.covered_by;

@@ -742,6 +742,11 @@ fn carry_sheet(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor
     }
 }
 
+/// Whether a line is known again by its words.
+pub(crate) fn is_telling(line: &str) -> bool {
+    line.chars().filter(|sign| sign.is_alphanumeric()).count() > 1
+}
+
 /// Where the sheet that began at `from` of `old` begins in `new`, and how many rows show of the
 /// formula above it. Nothing that was covered is left above.
 pub(crate) fn boundary_in(
@@ -778,7 +783,6 @@ pub(crate) fn boundary_in(
     let mut kept = ((kept + moved).max(0) as usize).min(new_lines.len());
 
     // A line that was covered and now stands higher takes the sheet up with it.
-    let is_telling = |line: &&str| line.chars().filter(|sign| sign.is_alphanumeric()).count() > 1;
     let showed = old_lines.iter().take(shown).map(|line| line.trim());
     let showed = showed.collect::<HashSet<_>>();
     let covered = old_lines

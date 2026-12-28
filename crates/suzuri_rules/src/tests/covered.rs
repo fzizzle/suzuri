@@ -178,10 +178,7 @@ fn has_cell(cover: Cover, place: Place) -> bool {
 /// Cells that are not as they should be, and what shows there: each row is a mend still to be made
 /// (run 52268675249). A mend takes its cells out of this list, or the test fails.
 #[rustfmt::skip]
-const RED: &[(&[Cover], &[Place], &str)] = &[
-    // An older version opens beside, without the cover.
-    (&[Cover::Exam, Cover::Paper], &[Place::Older], "almond mango quasar quince walnut"),
-];
+const RED: &[(&[Cover], &[Place], &str)] = &[];
 
 /// The words of the note in `shown`, as often as they are there, and what else a cell can say.
 fn words_in(shown: &str) -> Vec<&'static str> {
