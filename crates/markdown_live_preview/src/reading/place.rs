@@ -515,6 +515,11 @@ pub(super) fn leave_widget(
         widget.kind,
         BlockRenderKind::Callout { .. } | BlockRenderKind::Quote
     );
+    let start = matches!(
+        widget.kind,
+        BlockRenderKind::Table(_) | BlockRenderKind::Math { .. }
+    )
+    .then_some(widget.range.start);
     let after = widget.range.end.to_point(&snapshot).row + 1;
     let before = widget.range.start.to_point(&snapshot).row.checked_sub(1);
     let beside = [Some(after), before]
@@ -545,6 +550,10 @@ pub(super) fn leave_widget(
         // A box has a cursor in its own text. Code, a table and a formula have none. Park
         // the cursor beside them until the reader actually types.
         super::behaviour::put_cursor(editor, line, window, cx);
+        return false;
+    } else if let Some(start) = start {
+        // There is no line beside it. A letter in one of its rows would change what that says.
+        super::behaviour::put_cursor(editor, start, window, cx);
         return false;
     }
     true
