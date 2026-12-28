@@ -3,8 +3,8 @@
 
 use gpui::{
     AnyElement, App, Div, Hsla, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    Pixels, Styled as _, Transformation, Window, div, linear_color_stop, linear_gradient, px, size,
-    svg,
+    Pixels, SharedString, Styled as _, Transformation, Window, div, linear_color_stop,
+    linear_gradient, px, size, svg,
 };
 use markdown_live_preview::{
     TextColumn,
@@ -43,9 +43,9 @@ impl Scene {
         measures::Measures::at_size(self.column.text_size(cx), cx)
     }
 
-    /// From the edge of a callout to what is in it.
-    pub(super) fn inset(&self, callout: Option<&str>, cx: &App) -> Pixels {
-        callout.map_or(px(0.), |_| self.measures_of_text(cx).callout_inset())
+    /// From the edge of the outer callout to what is in the inner one.
+    pub(super) fn inset(&self, callouts: &[SharedString], cx: &App) -> Pixels {
+        self.measures_of_text(cx).callout_inset() * callouts.len() as f32
     }
 
     /// Lines of a page that are cut by its edge look like a mistake. Where nothing is cut there is
@@ -67,17 +67,17 @@ impl Scene {
         fades.filter_map(|(fade, is_cut)| is_cut.then_some(fade))
     }
 
-    /// Room before the moving line, its ground, and where the next excerpt starts.
+    /// Room before the moving line, the grounds of its boxes, and where the next excerpt starts.
     pub(super) fn band(
         &self,
-        callout: Option<&str>,
+        callouts: &[SharedString],
         below: &[&Piece],
         height: Pixels,
         formula: bool,
         cx: &App,
     ) -> (Pixels, Option<Div>, Pixels) {
         let measures = self.measures_of_text(cx);
-        let Some(callout) = callout else {
+        if callouts.is_empty() {
             let (above, under) = if formula {
                 measures.beside_formula()
             } else {
@@ -85,18 +85,32 @@ impl Scene {
             };
             return (measures.between_paragraphs() + above, None, height + under);
         };
-        let goes_on = below.first().is_some_and(|piece| piece.excerpt.open_top);
-        let height = height + measures.between_paragraphs();
-        let end = if goes_on {
-            height
-        } else {
-            height + measures.callout_edge()
-        };
-        let band = div()
-            .h(end)
-            .bg(callout_fill(callout, cx))
-            .when(!goes_on, |this| this.rounded_b(measures.callout_corner()));
-        (px(0.), Some(band), end)
+        // Each box holds the line, or what it holds of the inner one, over its own edge.
+        let goes_on = below.first().map_or(0, |piece| piece.excerpt.open_top);
+        let inset = measures.callout_inset();
+        let mut end = height + measures.between_paragraphs();
+        let mut grounds = Vec::new();
+        for (level, callout) in callouts.iter().enumerate().rev() {
+            let is_closed = level >= goes_on;
+            if is_closed {
+                end += measures.callout_edge();
+            }
+            let ground = div()
+                .debug_selector(move || format!("within-reach-box-{level}"))
+                .absolute()
+                .top_0()
+                .left(inset * level as f32)
+                .right(inset * level as f32)
+                .h(end)
+                .bg(callout_fill(callout, cx))
+                .when(is_closed, |this| this.rounded_b(measures.callout_corner()));
+            grounds.push(ground);
+            if is_closed && level > 0 {
+                end += measures.between_paragraphs();
+            }
+        }
+        let grounds = div().h(end).children(grounds.into_iter().rev());
+        (px(0.), Some(grounds), end)
     }
 
     pub(super) fn excerpts(

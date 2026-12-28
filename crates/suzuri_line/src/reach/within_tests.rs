@@ -1137,23 +1137,100 @@ async fn test_the_covered_rows_of_the_line_stay_covered(cx: &mut TestAppContext)
 }
 
 async fn beside_a_folded_hint(body: &str, cx: &mut TestAppContext) {
+    // The first three can be around the line, the outer one first.
+    const TITLES: [&str; 6] = [
+        "mdlp-callout-title-Rule",
+        "mdlp-callout-title-Inner",
+        "mdlp-callout-title-Deep",
+        "mdlp-callout-title-Within",
+        "mdlp-callout-title-Try",
+        "mdlp-callout-title-Out",
+    ];
     let note = format!(
         "# Exercise 3\n\nThe sheet is [[Kilns.pdf#page=2|sheet 4]].\n\n> [!tip] Rule\n{body}\n\nHere.\n"
     );
+    // As many boxes are around the line as it has quote marks.
+    let start = &note[..note.find("The line itself").expect("a line")];
+    let depth = start
+        .rsplit('\n')
+        .next()
+        .map_or(0, |marks| marks.matches('>').count());
     let mut desk = Desk::new(note.leak(), &all_files(), 1280., cx).await;
     desk.rest_at("The line itself");
-    let title = "mdlp-callout-title-Rule";
-    let gap = desk.line().center().y - desk.bounds(title).center().y;
+    let line = desk.line();
+    let on_page = TITLES.map(|title| desk.cx.debug_bounds(title));
     assert!(desk.hold_for_the_sheet());
     assert!(
         desk.cx.debug_bounds("markdown-quote").is_none(),
-        "a continuation of Rule became a quote"
+        "a continuation of a box became a quote"
     );
-    let beside = desk.bounds("within-reach-mark").center().y - desk.bounds(title).center().y;
+    let mark = desk.bounds("within-reach-mark");
+    let mut text_left = px(0.);
+    for (index, (title, on_page)) in TITLES.into_iter().zip(on_page).enumerate() {
+        let Some(on_page) = on_page else {
+            continue;
+        };
+        let beside = desk.bounds(title);
+        let gap = line.center().y - on_page.center().y;
+        let seen = mark.center().y - beside.center().y;
+        assert!(
+            (seen - gap).abs() < px(1.),
+            "{title} to line {gap} on the page, {seen} beside the sheet"
+        );
+        if index + 1 == depth {
+            text_left = beside.left();
+        }
+    }
+    // The mark stands 20 px before the line, and the line where the words of its box begin.
+    let left = mark.left() + px(20.);
     assert!(
-        (beside - gap).abs() < px(1.),
-        "title to line {gap} on the page, {beside} beside the sheet"
+        depth == 0 || (left - text_left).abs() < px(1.),
+        "the line at {left}, the words of its box at {text_left}"
     );
+    for (ground, of) in [
+        ("within-reach-box-0", "mdlp-callout-Rule"),
+        ("within-reach-box-1", "mdlp-callout-Inner"),
+        ("within-reach-box-2", "mdlp-callout-Deep"),
+    ]
+    .into_iter()
+    .take(depth)
+    {
+        let Some(of) = desk.cx.debug_bounds(of) else {
+            continue;
+        };
+        let ground = desk.bounds(ground);
+        assert_eq!(
+            (ground.left(), ground.size.width),
+            (of.left(), of.size.width)
+        );
+    }
+}
+
+#[gpui::test]
+async fn a_line_inside_two_boxes_stays_inside_both(cx: &mut TestAppContext) {
+    beside_a_folded_hint(
+        "> Over it.\n>\n> > [!note] Inner\n> > Before it.\n> >\n> > The line itself.\n> >\n> > > [!hint]- Within\n> > > Kept.\n>\n> > [!hint]- Try\n> > Kept.",
+        cx,
+    )
+    .await;
+}
+
+#[gpui::test]
+async fn a_line_inside_three_boxes_stays_inside_all(cx: &mut TestAppContext) {
+    beside_a_folded_hint(
+        "> > [!note] Inner\n> > > [!info] Deep\n> > > The line itself.\n> >\n> > > [!hint]- Within\n> > > Kept.\n>\n> > [!hint]- Try\n> > Kept.",
+        cx,
+    )
+    .await;
+}
+
+#[gpui::test]
+async fn the_boxes_that_end_with_the_line_close_under_it(cx: &mut TestAppContext) {
+    beside_a_folded_hint(
+        "> > [!note] Inner\n> > The line itself.\n\n> [!hint]- Out\n> Kept.",
+        cx,
+    )
+    .await;
 }
 
 #[gpui::test]

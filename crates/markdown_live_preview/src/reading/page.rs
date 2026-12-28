@@ -579,7 +579,7 @@ impl Plan {
         let addon = editor.addon::<LivePreviewAddon>();
         let excerpt = addon.and_then(|addon| addon.excerpt);
         let is_body = addon.is_some_and(|addon| addon.callout.is_some())
-            || excerpt.is_some_and(|part| part.open_top);
+            || excerpt.is_some_and(|part| part.open_top > 0);
         let step_rooms = book.rooms(snapshot);
         let rows_of = |range: &Range<Anchor>| {
             range.start.to_point(snapshot).row..range.end.to_point(snapshot).row
