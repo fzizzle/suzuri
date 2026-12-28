@@ -6,7 +6,7 @@ use crate::{
     beside,
     callout_block::{callout_parent, refocus_main_editor},
     cell_bars, cell_steps, copied_cells,
-    field_source::{self, Asks},
+    field_source::{self, Asks, Written},
     formulas::MathKey,
     found_piece::PieceFormulas,
     keys::{self, KeysAt},
@@ -596,12 +596,8 @@ fn replace_cells(
     weak_editor: &WeakEntity<Editor>,
     text: Option<&str>,
     cx: &mut App,
-) -> Option<Result<text::TransactionId, field_source::Refusal>> {
-    let asks = if text.is_some() {
-        Asks::Field
-    } else {
-        Asks::Control
-    };
+) -> Option<Result<Written, field_source::Refusal>> {
+    let asks = text.map_or(Asks::Control, |_| Asks::Field);
     weak_editor.upgrade()?.update(cx, |editor, cx| {
         let Some((grid_rows, columns, structure)) = selected_cells_in_table(editor, cx) else {
             // Reading can have taken the selection since a letter was typed.
@@ -624,18 +620,25 @@ fn replace_cells(
                 let start = range.start.to_offset(&snapshot);
                 let value = if index == 0 { word.as_str() } else { "" };
                 let bar = bar_before_empty_cell(&snapshot, start, value);
-                (
-                    start..range.end.to_offset(&snapshot),
-                    format!("{bar} {value} "),
-                )
+                let range = start..range.end.to_offset(&snapshot);
+                (range, format!("{bar} {value} "))
+            })
+            .filter(|(range, value)| {
+                snapshot
+                    .bytes_in_range(range.clone())
+                    .flatten()
+                    .ne(value.as_bytes())
             })
             .collect::<Vec<_>>();
+        if edits.is_empty() && field_source::refusal(editor, asks, cx).is_none() {
+            return Some(Ok(Written::Already));
+        }
         let written = cell_steps::change_note(editor, asks, cx, |note| note.replace(edits));
         if written.is_ok() {
             copied_cells::keep_selection(editor, cx);
             cx.notify();
         }
-        Some(written)
+        Some(written.map(Written::Step))
     })
 }
 
@@ -720,19 +723,18 @@ pub(super) fn type_over_selected_cells(
         let weak_editor = cx.weak_entity();
         // Opening a cell needs the editor, which is taken here.
         window.defer(cx, move |window, cx| {
-            if let Some(Ok(step)) = replace_cells(&weak_editor, Some(&text), cx) {
-                table_arrows::enter(&weak_editor, first.clone(), false, window, cx);
+            let Some(Ok(written)) = replace_cells(&weak_editor, Some(&text), cx) else {
+                return;
+            };
+            table_arrows::enter(&weak_editor, first.clone(), false, window, cx);
+            if let Written::Step(step) = written {
                 weak_editor
                     .update(cx, |editor, cx| {
-                        let Some(cell) = editor
-                            .addon_mut::<LivePreviewAddon>()
-                            .and_then(LivePreviewAddon::open_cell_mut)
-                        else {
-                            return;
-                        };
+                        let cell = editor.addon_mut::<LivePreviewAddon>()?.open_cell_mut()?;
                         cell.came_from = Some((step, first));
                         let field = cell.editor.entity_id();
                         cell_steps::remember(editor, step, Some(field), cx);
+                        Some(())
                     })
                     .log_err();
             }

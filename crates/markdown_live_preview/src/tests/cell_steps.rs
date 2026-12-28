@@ -108,6 +108,15 @@ async fn undo_brings_back_the_cells_that_were_typed_over(cx: &mut TestAppContext
     act(&mut vault, Undo);
     act(&mut vault, editor::actions::Cancel);
     assert_eq!(note_text(&mut vault), NOTE);
+
+    // Replacing a rectangle twice with the same letter adds no second step.
+    for _ in 0..2 {
+        drag_over_cells(&mut vault);
+        type_text(&mut vault, "b");
+        assert_cell(&mut vault, &typed.replace("word", "b"), "b");
+    }
+    act(&mut vault, Undo);
+    assert_cell(&mut vault, NOTE, "1");
 }
 
 /// Redo after a letter was taken away with Backspace has nothing to bring back.
