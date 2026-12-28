@@ -1563,73 +1563,35 @@ impl SerializableItem for Editor {
                     Some(project.open_path(project_path, cx))
                 });
 
-                let editor = match opened_buffer {
-                    Some(opened_buffer) => window.spawn(cx, async move |cx| {
-                        let (_, buffer) = opened_buffer
+                let editor = window.spawn(cx, async move |cx| {
+                    let buffer = match opened_buffer {
+                        Some(opened) => opened.await.context("Failed to open path in project")?.1,
+                        // The caller adds the editor to the pane, also for a standalone file.
+                        None => project
+                            .update(cx, |project, cx| project.open_local_buffer(&abs_path, cx))
                             .await
-                            .context("Failed to open path in project")?;
-
-                        if let Some(contents) = contents {
-                            restore_draft(
-                                &buffer,
-                                &abs_path,
-                                contents,
-                                mtime,
-                                base_digest,
-                                file_read,
-                                cx,
-                            )
-                            .await?;
-                        }
-
-                        cx.update(|window, cx| {
-                            cx.new(|cx| {
-                                let mut editor =
-                                    Editor::for_buffer(buffer, Some(project), window, cx);
-
-                                editor.read_metadata_from_db(item_id, workspace_id, window, cx);
-                                editor
-                            })
-                        })
-                    }),
-                    None => {
-                        // File is not in any worktree (e.g., opened as a standalone file).
-                        // Open the buffer directly via the project rather than through
-                        // workspace.open_abs_path(), which has the side effect of adding
-                        // the item to a pane. The caller (deserialize_to) will add the
-                        // returned item to the correct pane.
-                        window.spawn(cx, async move |cx| {
-                            let buffer = project
-                                .update(cx, |project, cx| project.open_local_buffer(&abs_path, cx))
-                                .await
-                                .with_context(|| {
-                                    format!("Failed to open buffer for {abs_path:?}")
-                                })?;
-
-                            if let Some(contents) = contents {
-                                restore_draft(
-                                    &buffer,
-                                    &abs_path,
-                                    contents,
-                                    mtime,
-                                    base_digest,
-                                    file_read,
-                                    cx,
-                                )
-                                .await?;
-                            }
-
-                            cx.update(|window, cx| {
-                                cx.new(|cx| {
-                                    let mut editor =
-                                        Editor::for_buffer(buffer, Some(project), window, cx);
-                                    editor.read_metadata_from_db(item_id, workspace_id, window, cx);
-                                    editor
-                                })
-                            })
-                        })
+                            .with_context(|| format!("Failed to open buffer for {abs_path:?}"))?,
+                    };
+                    if let Some(contents) = contents {
+                        restore_draft(
+                            &buffer,
+                            &abs_path,
+                            contents,
+                            mtime,
+                            base_digest,
+                            file_read,
+                            cx,
+                        )
+                        .await?;
                     }
-                };
+                    cx.update(|window, cx| {
+                        cx.new(|cx| {
+                            let mut editor = Editor::for_buffer(buffer, Some(project), window, cx);
+                            editor.read_metadata_from_db(item_id, workspace_id, window, cx);
+                            editor
+                        })
+                    })
+                });
                 unsaved.keep_unless_opened(editor, cx) // SUZURI
             }
             SerializedEditor {
