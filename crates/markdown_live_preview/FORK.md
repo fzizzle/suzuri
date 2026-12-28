@@ -188,6 +188,23 @@ release, even in the first cell. Both restore a cursor only in unchanged text. A
 an edit the cursor goes to the end of the note without selecting anything.
 Test in `suzuri_rules/src/tests/every_key/{controls,escape,commands}.rs`.
 
+## Whose question it is ("Ask me later")
+
+A question and the unsaved words about the same line are one row of `suzuri_asked_lines`. The row
+belongs to the home of its note, which `KeptVersions::home_of` tells, and not to a path. While it
+is not clear whose note a page shows, nothing is asked and no earlier words are offered.
+
+Whose a row is gets decided in one place, `asked_lines`. A row without a home was written by an
+older version, or while the record of the names could not be read. The note that has its path as
+name gives it its home if no other note began under that name. Otherwise the line decides: the note
+that began under that name comes before the one that is there now, unless that one has more of the
+line. A note elsewhere with a line that is only alike shows the question and does not keep it. If no
+note has the line, the row stays in the database, and nobody is asked it.
+
+The box writes its words 0.4 seconds after the last key, every 2 seconds while typing goes on, and
+when it closes. Enter closes it only once the question is saved. Escape takes back only the words
+of its own window. Test in `suzuri_rules/src/tests/every_key/asked_later.rs`.
+
 ## Tests
 
 `crates/markdown_live_preview/src/tests.rs` uses `EditorTestContext` with `cx.set_state`
