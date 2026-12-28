@@ -897,7 +897,9 @@ fn every_assumption_a_step_leans_on_stands_there_by_its_name() {
             .map(|need| need.caption.clone())
             .collect();
         let is_told = |name: &str| captions.iter().any(|caption| caption.contains(name));
-        if !assumed.iter().all(|(name, _)| is_told(name)) {
+        // Nor is an assumed equation called after a sign in it.
+        let is_sign_named = is_told("pressure on") || is_told("speed of");
+        if is_sign_named || !assumed.iter().all(|(name, _)| is_told(name)) {
             wrong.push(format!("{count} formulas {has_formula}: {captions:?}"));
         }
     }
