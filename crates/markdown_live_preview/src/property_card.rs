@@ -348,6 +348,24 @@ fn set_property_value(
         .log_err();
 }
 
+fn editable_values(source: &str) -> impl DoubleEndedIterator<Item = FrontmatterProperty> {
+    parse_frontmatter_properties(source)
+        .into_iter()
+        .filter(|property| matches!(property.value, FrontmatterValue::Scalar(_)))
+}
+
+pub(super) fn value_at(
+    snapshot: &MultiBufferSnapshot,
+    range: &Range<Anchor>,
+    at: MultiBufferOffset,
+) -> Option<PropertyAddress> {
+    let (start, source) = card_source(snapshot, range)?;
+    let at = at.0.checked_sub(start)?;
+    editable_values(&source)
+        .find(|row| row.value_span.start <= at && at <= row.value_span.end)
+        .map(|row| row.address())
+}
+
 /// Compare with the start of the field in the current text. A new name
 /// starts before its own value, so Backtab skips that whole line.
 fn adjacent_value(
@@ -358,9 +376,7 @@ fn adjacent_value(
 ) -> Option<PropertyAddress> {
     let (start, source) = card_source(snapshot, range)?;
     let at = at.to_offset(snapshot).0.checked_sub(start)?;
-    let mut fields = parse_frontmatter_properties(&source)
-        .into_iter()
-        .filter(|property| matches!(property.value, FrontmatterValue::Scalar(_)));
+    let mut fields = editable_values(&source);
     let next = if backwards {
         fields.rfind(|property| property.value_span.start < at)
     } else {
@@ -403,9 +419,7 @@ pub(super) fn start_property_edit(
         let at = MultiBufferOffset(start + block.body.end);
         (PropertyEditTarget::NewKey, at..at, String::new())
     };
-    let source = main_editor.update(cx, |editor, cx| {
-        field_source::FieldSource::open(editor, &snapshot, span, cx)
-    });
+    let source = field_source::FieldSource::new(&snapshot, span);
     let property_editor = cx.new(|cx| {
         let mut editor = Editor::single_line(window, cx);
         editor.set_text_style_refinement(TextStyleRefinement {
@@ -424,7 +438,7 @@ pub(super) fn start_property_edit(
     });
 
     property_editor.update(cx, |editor, cx| {
-        subscriptions.extend(cell_steps::register(&weak_editor, editor, cx));
+        subscriptions.extend(cell_steps::register(&weak_editor, editor));
         let weak = weak_editor.clone();
         let range = frontmatter_range.clone();
         let finish = move |how, window: &mut Window, cx: &mut App| {

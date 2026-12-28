@@ -275,3 +275,40 @@ async fn a_last_letter_in_a_renamed_property_stays_out_of_the_new_row(cx: &mut T
     });
     assert_eq!(desk.see().text, note.replace("title", "other"));
 }
+
+#[gpui::test]
+async fn undo_shows_the_words_of_the_property_i_edited(cx: &mut TestAppContext) {
+    init(false, cx);
+    let mut faults = vec![];
+    for (row, field, words, next) in [
+        ("title: 'two''s'", "mdlp-property-field-0", "two's", false),
+        (
+            "title: first\ntitle: second",
+            "mdlp-property-field-1",
+            "second",
+            true,
+        ),
+    ] {
+        let note = format!("---\n{row}\nother: kept\n---\nBody.\n");
+        let mut desk = open_note(&note, cx, Desk::settle).await;
+        desk.press_field(field);
+        desk.one_key("end");
+        desk.one_key("x");
+        assert_ne!(desk.see().text, note);
+        if next {
+            desk.one_key("tab");
+            assert_eq!(desk.see().field.unwrap().0, "kept");
+        }
+        desk.one_key("ctrl-z");
+        let undone = desk.see();
+        if undone.text != note
+            || undone.field.as_ref().map(|(text, _)| text.as_str()) != Some(words)
+        {
+            faults.push(format!(
+                "{row:?} left {:?} in {:?}",
+                undone.field, undone.text
+            ));
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}

@@ -1,12 +1,11 @@
-//! Undo and Redo in an open field. Once the words of the field itself are used up they go on with
-//! the steps of the note. What such a step changes is always shown: the cell it is in opens, or
-//! the cursor goes to its place in the text.
+//! Undo and Redo follow the note's history. A field shows the words at that step.
+//! A step elsewhere opens its cell or takes the cursor to its place in the note.
 
 use editor::{
     Editor,
     actions::{Redo, Undo},
 };
-use gpui::{Action, App, Context, Subscription, WeakEntity, Window, px};
+use gpui::{Action, App, Context, EntityId, Subscription, WeakEntity, Window, px};
 use multi_buffer::{
     Anchor, MultiBuffer, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _, ToPoint as _,
 };
@@ -21,18 +20,15 @@ use crate::{
     keys,
     markers::BlockRenderKind,
     page::page_in_sight,
+    property_card::{PropertyAddress, start_property_edit},
     reading, table_arrows,
     tables::{TableCellPosition, TableStructure, parse_table_at},
 };
 
-pub(crate) fn register(
-    note: &WeakEntity<Editor>,
-    field: &mut Editor,
-    cx: &Context<Editor>,
-) -> [Subscription; 2] {
+pub(crate) fn register(note: &WeakEntity<Editor>, field: &mut Editor) -> [Subscription; 2] {
     [
-        go_on_with::<Undo>(note, field, true, cx),
-        go_on_with::<Redo>(note, field, false, cx),
+        go_on_with::<Undo>(note, field, true),
+        go_on_with::<Redo>(note, field, false),
     ]
 }
 
@@ -40,21 +36,21 @@ fn go_on_with<A: Action>(
     note: &WeakEntity<Editor>,
     field: &mut Editor,
     is_back: bool,
-    cx: &Context<Editor>,
 ) -> Subscription {
     let note = note.clone();
-    let weak = cx.weak_entity();
+    let draft = field.buffer().clone();
     field.register_action::<A>(move |_, window, cx| {
-        // Redo has no more to bring back in a field that was written in since, as in any text.
-        let is_used_up = weak
-            .read_with(cx, |field, cx| {
-                let words = field.buffer().read(cx);
-                !has_step(words, true, cx) && (is_back || !has_step(words, false, cx))
-            })
-            .unwrap_or(false);
-        let shown = is_used_up
-            .then(|| note.update(cx, |editor, cx| step(editor, is_back, window, cx)))
-            .and_then(Result::ok)
+        // Only unwritten words, such as a refused edit, have local steps.
+        let draft = draft.read(cx);
+        if next_step(draft, true, cx).is_some()
+            || (!is_back && next_step(draft, false, cx).is_some())
+        {
+            cx.propagate();
+            return;
+        }
+        let shown = note
+            .update(cx, |editor, cx| step(editor, is_back, window, cx))
+            .ok()
             .flatten();
         match shown {
             Some(Shown::Cell(cell)) => {
@@ -65,14 +61,12 @@ fn go_on_with<A: Action>(
             Some(Shown::Text(Some(place))) => {
                 show(&note, place, window, cx);
             }
-            Some(Shown::Text(None)) => {}
-            None => cx.propagate(),
+            Some(Shown::Property(card, key)) => {
+                start_property_edit(note.clone(), card, Some(key), window, cx);
+            }
+            Some(Shown::Text(None)) | None => {}
         }
     })
-}
-
-fn has_step(buffer: &MultiBuffer, is_back: bool, cx: &App) -> bool {
-    next_step(buffer, is_back, cx).is_some()
 }
 
 fn next_step(buffer: &MultiBuffer, is_back: bool, cx: &App) -> Option<text::TransactionId> {
@@ -98,13 +92,36 @@ fn size(buffer: &MultiBuffer, step: text::TransactionId, cx: &App) -> Option<usi
 }
 
 /// The buffer is shared. Only steps begun in this view belong to its cells.
-pub(super) fn remember(editor: &mut Editor, step: Option<text::TransactionId>, cx: &App) {
-    if let Some(step) = step
-        && let Some(size) = size(editor.buffer().read(cx), step, cx)
+pub(super) struct OwnStep {
+    edits: usize,
+    field: Option<EntityId>,
+}
+
+pub(super) fn remember(
+    editor: &mut Editor,
+    step: text::TransactionId,
+    field: Option<EntityId>,
+    cx: &App,
+) {
+    if let Some(edits) = size(editor.buffer().read(cx), step, cx)
         && let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
     {
-        addon.own_steps.insert(step, size);
+        addon.own_steps.insert(step, OwnStep { edits, field });
     }
+}
+
+fn own_step<'a>(editor: &'a Editor, id: text::TransactionId, cx: &App) -> Option<&'a OwnStep> {
+    let step = editor.addon::<LivePreviewAddon>()?.own_steps.get(&id)?;
+    (step.edits == size(editor.buffer().read(cx), id, cx)?).then_some(step)
+}
+
+pub(super) fn continues(editor: &Editor, field: EntityId, cx: &App) -> bool {
+    editor
+        .buffer()
+        .read(cx)
+        .last_transaction_id(cx)
+        .and_then(|id| own_step(editor, id, cx))
+        .is_some_and(|step| step.field == Some(field))
 }
 
 pub(super) struct Change<'a, 'cx> {
@@ -163,18 +180,19 @@ pub(super) fn change_note(
     });
     let step = step.ok_or(Refusal::Changed)?;
     crate::sheet::wrote_here(editor);
-    remember(editor, Some(step), cx);
+    remember(editor, step, None, cx);
     Ok(step)
 }
 
 /// Where a step of the note is to be seen.
 enum Shown {
     Cell(Range<Anchor>),
+    Property(Range<Anchor>, PropertyAddress),
     /// The cursor is there, or else the place itself is given.
     Text(Option<Anchor>),
 }
 
-/// Takes one step in the note, and closes the field. `None` if there is none to take from here.
+/// Leave the field only if the step was taken elsewhere.
 fn step(
     editor: &mut Editor,
     is_back: bool,
@@ -185,22 +203,22 @@ fn step(
         return None;
     }
     let buffer = editor.buffer().clone();
-    let last = buffer.read(cx).last_transaction_id(cx);
-    let addon = editor.addon_mut::<LivePreviewAddon>()?;
-    let opened_after = addon.open.as_mut()?.source_mut().opened_after;
     let next = next_step(buffer.read(cx), is_back, cx)?;
-    // What another view or program has written since the field was opened stays.
-    if last != opened_after
-        || addon.own_steps.get(&next).copied()? != size(buffer.read(cx), next, cx)?
-    {
-        return None;
-    }
+    let here =
+        own_step(editor, next, cx)?.field == Some(field_source::current(editor)?.entity_id());
+    let addon = editor.addon::<LivePreviewAddon>()?;
+    let card = addon
+        .open_property()
+        .map(|property| property.frontmatter_range.clone());
     let came_from = addon
         .open_cell()
         .and_then(|cell| cell.came_from.clone())
-        .filter(|(added, _)| is_back && last == Some(*added));
-    let field = field_source::leave(editor, field_source::Exit::Move, cx)?.at?;
-
+        .filter(|(added, _)| is_back && next == *added);
+    let field = if here {
+        None
+    } else {
+        Some(field_source::leave(editor, field_source::Exit::Move, cx)?.at?)
+    };
     let before = buffer.read(cx).snapshot(cx);
     buffer.update(cx, |buffer, cx| {
         if is_back {
@@ -208,19 +226,27 @@ fn step(
         } else {
             buffer.redo(cx)
         }
-    });
+    })?;
     cx.notify();
+    let Some(field) = field else {
+        field_source::show_step(editor, window, cx);
+        return Some(Shown::Text(None));
+    };
     if let Some((_, cell)) = came_from {
         return Some(Shown::Cell(cell));
     }
     let after = buffer.read(cx).snapshot(cx);
     let field = field.to_offset(&before);
-    let changed = changed_text(&before, &after).unwrap_or(field..field);
+    let changed = changed_text(&before.text(), &after.text()).unwrap_or(field..field);
+    unfold_at(editor, changed.start, cx);
     if let Some(cell) = changed_cell(editor, &before, &after, changed.start, field) {
-        unfold_at(editor, changed.start, cx);
         return Some(Shown::Cell(cell));
     }
-    unfold_at(editor, changed.end, cx);
+    if let Some(card) = card
+        && let Some(key) = crate::property_card::value_at(&after, &card, changed.start)
+    {
+        return Some(Shown::Property(card, key));
+    }
     // Inside the properties no cursor shows. A letter below them gets a line of its own.
     let below = editor
         .addon::<LivePreviewAddon>()
@@ -238,11 +264,7 @@ fn step(
 }
 
 /// The part of the text that is not as it was, from its first letter to its last.
-fn changed_text(
-    before: &MultiBufferSnapshot,
-    after: &MultiBufferSnapshot,
-) -> Option<Range<MultiBufferOffset>> {
-    let (before, after) = (before.text(), after.text());
+pub(super) fn changed_text(before: &str, after: &str) -> Option<Range<MultiBufferOffset>> {
     if before == after {
         return None;
     }
@@ -485,7 +507,7 @@ fn place_to_show(
     cx: &mut Context<Editor>,
 ) -> Option<Anchor> {
     let after = editor.buffer().read(cx).snapshot(cx);
-    let changed = changed_text(before, &after)?;
+    let changed = changed_text(&before.text(), &after.text())?;
     let cursor = editor.selections.newest_anchor().head().to_point(&after);
     let rows = changed.start.to_point(&after).row..=changed.end.to_point(&after).row;
     if rows.contains(&cursor.row) {

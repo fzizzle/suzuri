@@ -669,6 +669,14 @@ async fn check(place: Place, cx: &mut TestAppContext) {
                 after.text
             ));
         }
+        if place == FormulaGrip && matches!(key, "backspace" | "delete" | "ctrl-x") {
+            desk.one_key("z");
+            let wanted = place.beside(&expected, "z");
+            let text = desk.see().text;
+            if text != wanted {
+                faults.push(format!("{key} then z expected {wanted:?}, saw {text:?}"));
+            }
+        }
         // Escape can remove an outline without moving the note cursor.
         if after == before && key != "escape" {
             previous = Some(desk);
@@ -699,6 +707,18 @@ async fn motion_after_a_tick_returns_the_keys_to_the_open_row(cx: &mut TestAppCo
         assert_eq!(desk.see().text, wanted, "{key}");
         desk.cx.update(|window, _| window.remove_window());
     }
+
+    let note = "Top\n\nForce $F = 6$ here.\n\n- [ ] check\n\nEnd\n";
+    let mut desk = open(note, cx).await;
+    let at = note.find('6').unwrap();
+    desk.select(&[at..at]);
+    desk.press_field("mdlp-task-open");
+    desk.one_key("end");
+    desk.one_key("z");
+    assert_eq!(
+        desk.look().text,
+        note.replace("[ ]", "[x]").replace("here.", "here.z")
+    );
 }
 
 // The label of a bookmark is a field of Zed's inside the note, with the keys of the note at Note.

@@ -50,7 +50,9 @@ pub use colors::{ColorLayer, Ink};
 pub use cover_rows::{cover_rows, row_count, row_starts};
 pub use equation_numbers::{NUMBER_GAP_EM, NumbersPlace};
 pub use number_check::{NumberMismatch, check_numbers, count_checked_pairs};
-pub use open_row::{Caret, DrawnRow, OpenRows, RowKind, WrittenRow, draw_row, rows_to_open};
+pub use open_row::{
+    Caret, DrawnRow, OpenRows, RowEdit, RowKind, WrittenRow, draw_row, next_open_row, rows_to_open,
+};
 pub use pieces::{Area, Pieces, Sign, cut};
 pub use relations::{
     BOX_EM, FirstRow, Redrawn, Relation, cut_at_relations, is_chain, unnumbered_result, without_box,
