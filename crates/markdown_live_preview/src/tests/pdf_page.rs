@@ -953,3 +953,121 @@ async fn test_the_arrows_turn_the_pages_of_the_pdf_in_sight(cx: &mut TestAppCont
     let editor = active(&mut vault);
     editor.read_with(vault.cx, |editor, cx| assert_eq!(editor.text(cx), note));
 }
+
+#[gpui::test]
+async fn test_alt_left_and_alt_right_navigate_a_pdf_opened_from_a_note(cx: &mut TestAppContext) {
+    use super::reading_behaviour::{press, read, switch};
+    use gpui::Focusable as _;
+
+    let pdf = sheet(&[(600, 800); 3]);
+    let mut vault = read(
+        cx,
+        &[
+            ("Note.md", "See [[first.pdf]] and [[second.pdf]]\n"),
+            ("first.pdf", &pdf),
+            ("second.pdf", &pdf),
+        ],
+        "Note.md",
+    )
+    .await;
+    vault.cx.executor().allow_parking();
+    vault.cx.update(|_, cx| pdf_viewer::init(cx));
+    vault
+        .workspace
+        .update_in(vault.cx, |workspace, window, cx| {
+            let toolbar = workspace.active_pane().read(cx).toolbar().clone();
+            let controls = cx.new(|_| pdf_viewer::PdfViewToolbarControls::new());
+            toolbar.update(cx, |toolbar, cx| {
+                toolbar.add_item(controls, window, cx);
+            });
+        });
+    switch(&mut vault);
+    draw(&mut vault);
+
+    let link = vault.editor.downgrade();
+    let active_name = |vault: &Vault| {
+        vault.workspace.read_with(vault.cx, |workspace, cx| {
+            workspace
+                .active_item(cx)
+                .map(|item| item.tab_content_text(0, cx).to_string())
+        })
+    };
+    let follow = |vault: &mut Vault, target: &'static str| {
+        vault
+            .cx
+            .update(|window, cx| open_wikilink(&link, target, window, cx));
+        for _ in 0..200 {
+            vault.cx.run_until_parked();
+            draw(vault);
+            let viewer = vault.workspace.read_with(vault.cx, |workspace, cx| {
+                workspace.active_item_as::<PdfViewer>(cx)
+            });
+            if viewer.is_some()
+                && active_name(vault).as_deref() == Some(target)
+                && vault.cx.debug_bounds("pdf-page-0").is_some()
+            {
+                return viewer.expect("the PDF is active");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("{target} did not open from the link");
+    };
+    let viewer_focused = |vault: &mut Vault, viewer: &Entity<PdfViewer>| {
+        let handle = viewer.read_with(vault.cx, |viewer, cx| viewer.focus_handle(cx));
+        vault.cx.update(|window, _| handle.is_focused(window))
+    };
+
+    let first = follow(&mut vault, "first.pdf");
+    assert_eq!(active_name(&vault).as_deref(), Some("first.pdf"));
+    let panes = vault
+        .workspace
+        .read_with(vault.cx, |workspace, _| workspace.panes().len());
+    assert_eq!(panes, 1, "the PDF opened in the same pane");
+    assert!(viewer_focused(&mut vault, &first), "the PDF has focus");
+
+    // While typing in the page-number input, alt-left stays with the field.
+    press(&mut vault, "ctrl-g");
+    assert!(
+        !viewer_focused(&mut vault, &first),
+        "ctrl-g moved focus to the page input"
+    );
+    press(&mut vault, "2");
+    press(&mut vault, "alt-left");
+    assert_eq!(
+        active_name(&vault).as_deref(),
+        Some("first.pdf"),
+        "alt-left did not leave the PDF"
+    );
+    assert!(
+        !viewer_focused(&mut vault, &first),
+        "focus stayed in the page input"
+    );
+
+    // Back on the PDF (not_editing), alt-left returns to the note and alt-right goes forward.
+    press(&mut vault, "escape");
+    assert!(
+        viewer_focused(&mut vault, &first),
+        "escape returned focus to the PDF"
+    );
+    press(&mut vault, "alt-left");
+    assert_eq!(
+        active_name(&vault).as_deref(),
+        Some("Note.md"),
+        "alt-left returned to the note"
+    );
+    press(&mut vault, "alt-right");
+    assert_eq!(
+        active_name(&vault).as_deref(),
+        Some("first.pdf"),
+        "alt-right returned to the PDF"
+    );
+
+    // From one PDF to another, both alt-left and alt-right work in PdfViewer.
+    let second = follow(&mut vault, "second.pdf");
+    assert_eq!(active_name(&vault).as_deref(), Some("second.pdf"));
+    assert!(viewer_focused(&mut vault, &second));
+    press(&mut vault, "alt-left");
+    assert_eq!(active_name(&vault).as_deref(), Some("first.pdf"));
+    press(&mut vault, "alt-right");
+    assert_eq!(active_name(&vault).as_deref(), Some("second.pdf"));
+}
