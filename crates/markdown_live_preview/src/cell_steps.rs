@@ -127,7 +127,6 @@ pub(super) fn continues(editor: &Editor, field: EntityId, cx: &App) -> bool {
 pub(super) struct Change<'a, 'cx> {
     buffer: &'a mut MultiBuffer,
     cx: &'a mut Context<'cx, MultiBuffer>,
-    pub(super) group_with: Option<text::TransactionId>,
 }
 
 impl Change<'_, '_> {
@@ -159,24 +158,10 @@ pub(super) fn change_note(
     // The first letter over a rectangle starts the visit to its first cell.
     let typing = asks == Asks::Field && keys::selected_cells(editor).is_some();
     let step = editor.buffer().update(cx, |buffer, cx| {
-        let previous = buffer.last_transaction_id(cx);
         buffer.finalize_last_transaction(cx);
         buffer.start_transaction(cx);
-        let mut note = Change {
-            buffer,
-            cx,
-            group_with: None,
-        };
-        change(&mut note);
-        let group_with = note.group_with;
+        change(&mut Change { buffer, cx });
         buffer.end_transaction(cx)?;
-        // Each movement in a resize belongs to the same drag, unless
-        // another writer has taken a step in between.
-        if let Some(first) = group_with
-            && previous == Some(first)
-        {
-            buffer.group_until_transaction(first, cx);
-        }
         if !typing {
             buffer.finalize_last_transaction(cx);
         }

@@ -789,7 +789,9 @@ fn attach_live_preview(
         handle_press: None,
         source_revealed: None,
         last_resize_at: None,
+        image_press: None,
         image_move: None,
+        image_resize: None,
         callout_collapse: Vec::new(),
         inline_math: Vec::new(),
         math_keys: HashSet::default(),
@@ -875,9 +877,8 @@ struct LivePreviewAddon {
     /// Where the table with an open cell starts, and how far it is from the left of the text.
     open_table_left: Rc<Cell<Option<(Anchor, Pixels)>>>,
     keys: keys::Keys,
-    /// The table cell the left button went down on, so dragging out of it
-    /// into another cell starts a cell selection. Cleared on mouse up.
-    cell_press: Option<(Range<Anchor>, TableCellPosition)>,
+    /// Table, cell and any note cursor to return to until mouse up.
+    cell_press: Option<(Anchor, TableCellPosition, Option<Anchor>)>,
     /// Unit being dragged (outlined in place, Obsidian-style) and the unit
     /// the pointer is currently over (gets the insertion line). Rendered
     /// only while a drag is active.
@@ -894,13 +895,16 @@ struct LivePreviewAddon {
     /// Block explicitly revealed via its `</>` button. Tables and images
     /// only show source through this, never from cursor overlap alone.
     source_revealed: Option<Range<Anchor>>,
-    /// When a resize drag last wrote a width, so selection isn't cleared by
-    /// the selection refresh that buffer edits trigger mid-drag.
+    /// Keep the picture selected when its new width or position reaches the note.
     last_resize_at: Option<std::time::Instant>,
+    /// The selections before pressing the picture and the line the reader took hold of.
+    image_press: Option<(Arc<[language::Selection<Anchor>]>, String)>,
     /// The image widget currently being dragged to a new position, with the
     /// row its line will land above (`None` while the pointer is outside the
     /// text area). Set from `on_drag_move`, consumed on mouse up.
     image_move: Option<(Range<Anchor>, Option<u32>)>,
+    /// Width to show until the handle is released or Escape cancels the drag.
+    image_resize: Option<(Range<Anchor>, u32)>,
     /// Callouts the reader has expanded or collapsed by clicking their title,
     /// overriding the `+`/`-` their syntax asks for. Anchored, so the state
     /// follows the callout as text above it changes.
