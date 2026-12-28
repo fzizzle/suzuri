@@ -23,8 +23,12 @@ use gpui::{
 };
 use language::{Language, LanguageRegistry};
 use session::{AppSession, Session};
+use settings::Settings as _;
 use std::rc::Rc;
-use workspace::{AppState, OpenOptions, WorkspaceDb, WorkspaceMatching};
+use workspace::{
+    AppState, OpenMode, OpenOptions, RestoreOnStartupBehavior, WorkspaceDb, WorkspaceMatching,
+    WorkspaceSettings,
+};
 
 const NOTES: &str = path!("/notes");
 
@@ -65,6 +69,8 @@ pub(super) struct App {
     database: ThreadSafeConnection,
     autosave: AutosaveSetting,
     keeps_drafts: bool,
+    restores: RestoreOnStartupBehavior,
+    no_ai: bool,
     starts: usize,
     running: Option<Running>,
 }
@@ -96,6 +102,8 @@ impl App {
             database: db::AppDatabase::test_new().0,
             autosave,
             keeps_drafts: true,
+            restores: RestoreOnStartupBehavior::LastSession,
+            no_ai: false,
             starts: 0,
             running: None,
         }
@@ -105,6 +113,58 @@ impl App {
     /// keeps no draft of what was not saved.
     pub(super) fn keep_no_drafts(&mut self) {
         self.keeps_drafts = false;
+    }
+
+    /// From the next start on the setting `restore_on_startup` is this.
+    pub(super) fn restore_at_start(&mut self, restores: RestoreOnStartupBehavior) {
+        self.restores = restores;
+    }
+
+    /// From the next start on AI is off, so that a window holds one project, and a folder opened
+    /// into it takes its place.
+    pub(super) fn turn_ai_off(&mut self) {
+        self.no_ai = true;
+    }
+
+    /// Chooses the folder of notes for the window in front, as Open Recent does.
+    pub(super) fn open_folder_here(&mut self) {
+        self.front().update(|window, cx| {
+            let multi_workspace = window.root::<MultiWorkspace>().flatten().expect("a window");
+            multi_workspace.update(cx, |multi_workspace, cx| {
+                let folder = vec![PathBuf::from(NOTES)];
+                multi_workspace
+                    .open_project(folder, OpenMode::Activate, window, cx)
+                    .detach_and_log_err(cx);
+            });
+        });
+        self.settle();
+    }
+
+    /// Neither saves nor shows anything: how many windows there are, none when it is not running.
+    pub(super) fn window_count(&self) -> usize {
+        let running = self.running.as_ref();
+        running.map_or(0, |running| running.cx.read(windows).len())
+    }
+
+    /// The file and the text of every page of every window.
+    pub(super) fn all_pages(&mut self) -> Vec<(String, String)> {
+        let Some(running) = &mut self.running else {
+            return Vec::new();
+        };
+        let mut pages = Vec::new();
+        for window in running.cx.read(windows) {
+            window
+                .update(&mut running.cx, |window, _, cx| {
+                    for workspace in window.workspaces() {
+                        for editor in workspace.read(cx).items_of_type::<Editor>(cx) {
+                            let name = file_name(&editor, cx);
+                            pages.push((name, editor.read(cx).text(cx)));
+                        }
+                    }
+                })
+                .expect("an open window");
+        }
+        pages
     }
 
     pub(super) fn is_running(&self) -> bool {
@@ -137,7 +197,9 @@ impl App {
         });
         let session = Session::new(id.clone(), kvp).await;
         let (autosave, keeps_drafts) = (self.autosave, self.keeps_drafts);
-        let state = cx.update(|cx| boot(self.fs.clone(), session, autosave, keeps_drafts, cx));
+        let (restores, no_ai) = (self.restores, self.no_ai);
+        let fs = self.fs.clone();
+        let state = cx.update(|cx| boot(fs, session, autosave, keeps_drafts, restores, no_ai, cx));
 
         let asked = start.paths();
         let last = cx.read(|cx| state.session.read(cx).last_session_id().map(String::from));
@@ -597,6 +659,8 @@ fn boot(
     session: Session,
     autosave: AutosaveSetting,
     keeps_drafts: bool,
+    restores: RestoreOnStartupBehavior,
+    no_ai: bool,
     cx: &mut gpui::App,
 ) -> Arc<AppState> {
     // The app's own settings, not those of the tests, which format a note on saving.
@@ -605,6 +669,8 @@ fn boot(
     SettingsStore::update_global(cx, |store, cx| {
         store.update_user_settings(cx, |settings| {
             settings.workspace.autosave = Some(autosave);
+            settings.workspace.restore_on_startup = Some(restores);
+            settings.project.disable_ai = Some(no_ai.into());
             settings
                 .session
                 .get_or_insert_default()
@@ -656,16 +722,32 @@ async fn restore(
         let stack = state.session.read(cx).last_session_window_stack();
         (WorkspaceDb::global(cx), stack)
     });
+    let restores = cx.read(|cx| WorkspaceSettings::get(None, cx).restore_on_startup);
+    let fs = state.fs.as_ref();
     let mut locations = Vec::new();
-    if let Some(last_session) = last_session {
-        let is_ordered = stack.is_some();
-        let fs = state.fs.as_ref();
-        let found = workspace::last_session_workspace_locations(&db, last_session, stack, fs).await;
-        locations = found.unwrap_or_default();
-        // The one that was in front is opened last.
-        if is_ordered {
-            locations.reverse();
+    match (restores, last_session) {
+        (RestoreOnStartupBehavior::LastSession, Some(last_session)) => {
+            let is_ordered = stack.is_some();
+            let found =
+                workspace::last_session_workspace_locations(&db, last_session, stack, fs).await;
+            locations = found.unwrap_or_default();
+            // The one that was in front is opened last.
+            if is_ordered {
+                locations.reverse();
+            }
         }
+        (RestoreOnStartupBehavior::LastWorkspace, _) => {
+            let last = workspace::last_opened_workspace_location(&db, fs).await;
+            locations.extend(last.map(|(workspace_id, location, paths)| {
+                workspace::SessionWorkspace {
+                    workspace_id,
+                    location,
+                    paths,
+                    window_id: None,
+                }
+            }));
+        }
+        _ => {}
     }
     let mut saved = cx.update(|cx| workspace::read_serialized_multi_workspaces(locations, cx));
     if joins {

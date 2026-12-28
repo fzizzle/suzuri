@@ -6,6 +6,7 @@
 use super::super::*;
 use super::program::{App, Change, Start};
 use anyhow::ensure;
+use workspace::RestoreOnStartupBehavior;
 
 const NOTE: &str = "The beam holds.\n";
 const OTHER: &str = "The wall stands.\n";
@@ -19,11 +20,19 @@ const LATER: &str = "Later. ";
 
 /// Rows in which the program does something else than the table says: the row, what is found, and
 /// one sentence about it. A row that fails in another way counts as a fault.
-const KNOWN: &[(&str, &str, &str)] = &[(
-    "page without a file, Window, Don't Save",
-    r#"after the restart the tabs are ["other.md", "note.md", "untitled"], and the untitled page has Some("")"#,
-    "The words are gone, but an empty untitled tab comes back.",
-)];
+const KNOWN: &[(&str, &str, &str)] = &[
+    (
+        "page without a file, Window, Don't Save",
+        r#"after the restart the tabs are ["other.md", "note.md", "untitled"], and the untitled page has Some("")"#,
+        "The words are gone, but an empty untitled tab comes back.",
+    ),
+    (
+        "typed, a note alone, crash, nothing restored at the start",
+        r#"no page has the words, only [("untitled", "")]"#,
+        "With nothing restored at the start, words left by a crash show only once the note is \
+         opened by itself.",
+    ),
+];
 
 /// Keys of the program's keymap. `secondary` is Ctrl, and Cmd on a Mac.
 mod keys {
@@ -145,6 +154,11 @@ mod nothing_is_closed_unasked_and_nothing_asked_twice {
     #[gpui::test]
     fn of_pages_without_a_file_full_disks_and_second_tabs(cx: &mut TestAppContext) {
         check(cx, &[pages_without_a_file, disk_full, open_twice]);
+    }
+
+    #[gpui::test]
+    fn of_a_window_that_holds_one_note(cx: &mut TestAppContext) {
+        check(cx, &[one_note_closed, one_note_left]);
     }
 }
 
@@ -1142,4 +1156,202 @@ fn open_twice(table: &mut Table) {
             },
         );
     }
+}
+
+/// The folder in one window, and `note.md` by itself in another, in front, with something typed.
+fn type_in_own_window(mut app: App) -> Result<App> {
+    app.start(Start::Folder);
+    app.open_in_new_window("note.md");
+    type_mine(&mut app)?;
+    Ok(app)
+}
+
+/// `note.md` by itself in the only window, with something typed.
+fn type_in_only_window(mut app: App) -> Result<App> {
+    app.start(Start::File);
+    type_mine(&mut app)?;
+    Ok(app)
+}
+
+fn has_windows(app: &App, wanted: usize) -> Result<()> {
+    let count = app.window_count();
+    ensure!(count == wanted, "there are {count} windows, not {wanted}");
+    Ok(())
+}
+
+fn words_are_on_a_page(app: &mut App) -> Result<()> {
+    let mine = format!("{MINE}{NOTE}");
+    let pages = app.all_pages();
+    ensure!(
+        pages
+            .iter()
+            .any(|(name, text)| name == "note.md" && *text == mine),
+        "no page has the words, only {pages:?}"
+    );
+    Ok(())
+}
+
+/// Nothing was asked and the program is gone. Started again by itself, it has the words on a page.
+fn comes_back(app: &mut App) -> Result<()> {
+    has_gone(app)?;
+    app.start(Start::Nothing);
+    words_are_on_a_page(app)
+}
+
+/// Rule 8 and "unsaved words belong to the note": closing or replacing the window of one note
+/// asks, as it does not come back.
+fn one_note_closed(table: &mut Table) {
+    let mine = format!("{MINE}{NOTE}");
+    table.row("typed, a note alone beside the folder, Window", |cx| {
+        let mut app = type_in_own_window(folder(AutosaveSetting::Off, cx))?;
+        app.press(keys::WINDOW);
+        has_windows(&app, 2)?;
+        asked(&mut app, "note.md")?;
+        app.answer("Cancel");
+        has_windows(&app, 2)?;
+        has_page(&mut app, "note.md", &mine)?;
+        app.press(keys::WINDOW);
+        has_windows(&app, 2)?;
+        asked(&mut app, "note.md")?;
+        app.answer("Don't Save");
+        has_windows(&app, 1)?;
+        app.window(0);
+        has_text(&app, "note.md", NOTE)?;
+        nothing_kept(&mut app)?;
+        app.open_in_new_window("note.md");
+        has_page(&mut app, "note.md", NOTE)
+    });
+    table.row(
+        "typed, a note alone beside the folder, Window, Save",
+        |cx| {
+            let mut app = type_in_own_window(folder(AutosaveSetting::Off, cx))?;
+            app.press(keys::WINDOW);
+            has_windows(&app, 2)?;
+            asked(&mut app, "note.md")?;
+            app.answer("Save");
+            has_windows(&app, 1)?;
+            has_text(&app, "note.md", &mine)
+        },
+    );
+    table.row(
+        "saving itself, a note alone beside the folder, Window",
+        |cx| {
+            let mut app = type_in_own_window(folder(after_a_delay(), cx))?;
+            app.press(keys::WINDOW);
+            has_windows(&app, 1)?;
+            app.window(0);
+            not_asked(&mut app)?;
+            has_text(&app, "note.md", &mine)
+        },
+    );
+    table.row(
+        "changed elsewhere, a note alone beside the folder, Window",
+        |cx| {
+            let mut app = type_in_own_window(folder(after_a_delay(), cx))?;
+            app.other_program(Change::Write("note.md", THEIRS));
+            app.press(keys::WINDOW);
+            has_windows(&app, 2)?;
+            ensure!(app.is_asked(), "nothing was asked");
+            has_text(&app, "note.md", THEIRS)
+        },
+    );
+    table.row("typed, a note alone, the folder in its place", |cx| {
+        let mut app = folder(AutosaveSetting::Off, cx);
+        app.turn_ai_off();
+        let mut app = type_in_only_window(app)?;
+        app.open_folder_here();
+        asked(&mut app, "note.md")?;
+        app.answer("Cancel");
+        has_page(&mut app, "note.md", &mine)
+    });
+}
+
+/// Leaving the program asks only about what will not be on a page at the next start.
+fn one_note_left(table: &mut Table) {
+    let mine = format!("{MINE}{NOTE}");
+    table.row("typed, a note alone and the only window, Window", |cx| {
+        let mut app = type_in_only_window(folder(AutosaveSetting::Off, cx))?;
+        app.press(keys::WINDOW);
+        comes_back(&mut app)?;
+        has_text(&app, "note.md", NOTE)
+    });
+    table.row("typed, a note alone beside the folder, Quit", |cx| {
+        let mut app = type_in_own_window(folder(AutosaveSetting::Off, cx))?;
+        app.quit();
+        comes_back(&mut app)?;
+        has_text(&app, "note.md", NOTE)
+    });
+    table.row("typed, a note alone beside the folder, crash", |cx| {
+        let mut app = type_in_own_window(folder(AutosaveSetting::Off, cx))?;
+        app.wait(SETTLED);
+        app.crash();
+        comes_back(&mut app)?;
+        has_text(&app, "note.md", NOTE)
+    });
+    table.row("typed, a note alone, deleted while closed, Quit", |cx| {
+        let mut app = type_in_own_window(folder(AutosaveSetting::Off, cx))?;
+        app.quit();
+        has_gone(&mut app)?;
+        app.other_program(Change::Delete("note.md"));
+        comes_back(&mut app)?;
+        ensure!(!app.has_file("note.md"), "the file was made again");
+        Ok(())
+    });
+    for (restores, name) in [
+        (
+            RestoreOnStartupBehavior::EmptyTab,
+            "nothing restored at the start",
+        ),
+        (
+            RestoreOnStartupBehavior::LastWorkspace,
+            "only the last window restored",
+        ),
+    ] {
+        table.row(format!("typed, a note alone, Quit, {name}"), |cx| {
+            let mut app = folder(AutosaveSetting::Off, cx);
+            app.restore_at_start(restores);
+            let mut app = type_in_own_window(app)?;
+            app.quit();
+            asked(&mut app, "note.md")?;
+            app.answer("Cancel");
+            has_page(&mut app, "note.md", &mine)
+        });
+    }
+    table.row(
+        "typed, a folder window, Quit, nothing restored at the start",
+        |cx| {
+            let mut app = folder(AutosaveSetting::Off, cx);
+            app.restore_at_start(RestoreOnStartupBehavior::EmptyTab);
+            app.start(Start::Folder);
+            app.open("note.md");
+            type_mine(&mut app)?;
+            app.quit();
+            has_gone(&mut app)?;
+            app.start(Start::Folder);
+            has_page(&mut app, "note.md", &mine)
+        },
+    );
+    table.row(
+        "typed, a note alone, the folder added to its window, Quit",
+        |cx| {
+            let mut app = type_in_only_window(folder(AutosaveSetting::Off, cx))?;
+            app.open("");
+            has_windows(&app, 1)?;
+            app.quit();
+            asked(&mut app, "note.md")?;
+            app.answer("Cancel");
+            words_are_on_a_page(&mut app)
+        },
+    );
+    table.row(
+        "typed, a note alone, crash, nothing restored at the start",
+        |cx| {
+            let mut app = folder(AutosaveSetting::Off, cx);
+            app.restore_at_start(RestoreOnStartupBehavior::EmptyTab);
+            let mut app = type_in_own_window(app)?;
+            app.wait(SETTLED);
+            app.crash();
+            comes_back(&mut app)
+        },
+    );
 }

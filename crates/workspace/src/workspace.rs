@@ -4054,18 +4054,27 @@ impl Workspace {
             // if the workspace will be reachable again, either via session
             // restore or by reopening its folder paths. Otherwise prompt, so
             // we don't orphan the buffers.
-            let allow_hot_exit_serialization = close_intent == CloseIntent::Quit
-                || save_last_workspace
-                || this
-                    .read_with(cx, |workspace, cx| {
-                        workspace
-                            .project
-                            .read(cx)
-                            .visible_worktrees(cx)
-                            .next()
-                            .is_some()
-                    })
-                    .unwrap_or(false);
+            // SUZURI: begin. A file opened by itself is not a way back: nobody who opens it
+            // among other files is told. The start brings back every window of the last session
+            // that has unsaved text, see `last_session_workspace_locations`, but only the
+            // project that the window shows gets a page.
+            let allow_hot_exit_serialization = this
+                .update_in(cx, |this, window, cx| {
+                    let has_folder = this.project.read(cx).visible_worktrees(cx).any(|worktree| {
+                        let root = worktree.read(cx).root_entry();
+                        root.is_some_and(|entry| entry.is_dir())
+                    });
+                    let stays = close_intent == CloseIntent::Quit || save_last_workspace;
+                    let is_shown = window
+                        .root::<MultiWorkspace>()
+                        .flatten()
+                        .is_none_or(|shown| *shown.read(cx).workspace() == cx.entity());
+                    let restores = WorkspaceSettings::get(None, cx).restore_on_startup;
+                    has_folder
+                        || stays && is_shown && restores == RestoreOnStartupBehavior::LastSession
+                })
+                .unwrap_or(false);
+            // SUZURI: end
             let save_result = this
                 .update_in(cx, |this, window, cx| {
                     this.save_all_internal(
@@ -4256,10 +4265,10 @@ impl Workspace {
             let dirty_items = if save_intent == SaveIntent::Close && !dirty_items.is_empty() {
                 let mut serialize_tasks = Vec::new();
                 let mut remaining_dirty_items = Vec::new();
+                // SUZURI: What was typed in the last second goes to the file first. Only this app
+                // would know of it otherwise, and nobody is to be asked about it.
+                Self::autosave_before_closing(&dirty_items, &project, cx).await;
                 if allow_hot_exit_serialization {
-                    // SUZURI: What was typed in the last second goes to the file, too. Only this
-                    // app would know of it otherwise. What cannot be saved is kept here as before.
-                    Self::autosave_before_closing(&dirty_items, &project, cx).await;
                     workspace.update(cx, |workspace, cx| {
                         for (pane, item) in dirty_items {
                             if let Some(task) = item
@@ -4282,7 +4291,12 @@ impl Workspace {
                         }
                     }
                 } else {
-                    remaining_dirty_items = dirty_items;
+                    // SUZURI: It may just have been saved.
+                    for (pane, item) in dirty_items {
+                        if cx.update(|_, cx| item.is_dirty(cx))? {
+                            remaining_dirty_items.push((pane, item));
+                        }
+                    }
                 }
 
                 if !remaining_dirty_items.is_empty() {
