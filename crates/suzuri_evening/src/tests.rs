@@ -27,6 +27,8 @@ struct Desk {
     fs: Arc<FakeFs>,
     workspace: Entity<Workspace>,
     note: Entity<Editor>,
+    /// Whether words of the evening were drawn before the grammar was there.
+    drew_unparsed: bool,
 }
 
 impl Desk {
@@ -64,21 +66,36 @@ impl Desk {
     }
 
     async fn window(fs: Arc<FakeFs>, cx: &mut TestAppContext) -> (Self, &mut VisualTestContext) {
+        Self::started(fs, false, cx).await
+    }
+
+    /// With `is_grammar_late` the note is drawn before it can be told what is in it, as when the
+    /// app has just been started.
+    async fn started(
+        fs: Arc<FakeFs>,
+        is_grammar_late: bool,
+        cx: &mut TestAppContext,
+    ) -> (Self, &mut VisualTestContext) {
         let project = Project::test(fs.clone(), [path!("/notes").as_ref()], cx).await;
-        project.read_with(cx, |project, _| {
-            project.languages().add(language::markdown_lang());
-            project.languages().add(Arc::new(language::Language::new(
-                language::LanguageConfig {
-                    name: "Markdown-Inline".into(),
-                    hidden: true,
-                    ..Default::default()
-                },
-                Some(tree_sitter_md::INLINE_LANGUAGE.into()),
-            )));
-        });
         let (root, cx) =
-            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
         let workspace = root.read_with(cx, |root, _| root.workspace().clone());
+        let add_grammars = |cx: &mut VisualTestContext| {
+            project.read_with(cx, |project, _| {
+                project.languages().add(language::markdown_lang());
+                project.languages().add(Arc::new(language::Language::new(
+                    language::LanguageConfig {
+                        name: "Markdown-Inline".into(),
+                        hidden: true,
+                        ..Default::default()
+                    },
+                    Some(tree_sitter_md::INLINE_LANGUAGE.into()),
+                )));
+            });
+        };
+        if !is_grammar_late {
+            add_grammars(cx);
+        }
         let note = workspace
             .update_in(cx, |workspace, window, cx| {
                 workspace.open_abs_path(
@@ -94,11 +111,19 @@ impl Desk {
             .unwrap();
         cx.update(|window, _| window.resize(size(px(900.), px(650.))));
         draw(cx);
+        let mut drew_unparsed = false;
+        if is_grammar_late {
+            frames(cx);
+            drew_unparsed = cx.debug_bounds("evening-words-away").is_some();
+            add_grammars(cx);
+            frames(cx);
+        }
         (
             Self {
                 fs,
                 workspace,
                 note,
+                drew_unparsed,
             },
             cx,
         )

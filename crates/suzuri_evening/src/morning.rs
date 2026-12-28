@@ -17,7 +17,7 @@ use gpui::{
     px,
 };
 use markdown_live_preview::{
-    LayerElements, LayerOwner, PageLayer, Thing, book_step, evening_line_at, evening_line_bounds,
+    LayerElements, LayerOwner, PageLayer, book_step, evening_line_at, evening_line_bounds,
     hint_words, is_partly_off_page, set_page_layer, text_font, tinted_boxes,
 };
 use multi_buffer::{Anchor, ToPoint as _};
@@ -109,13 +109,12 @@ pub(super) fn call_back(note: &mut Editor, window: &mut Window, cx: &mut Context
 }
 
 /// Leaves the words of this evening on the page.
-pub(super) fn rest(note: &mut Editor, line: &Thing, window: &mut Window, cx: &mut Context<Editor>) {
+pub(super) fn rest(note: &mut Editor, at: Anchor, window: &mut Window, cx: &mut Context<Editor>) {
     let words = note.note_work(cx).words.unwrap_or_default();
     let morning = Morning {
         words: words.into(),
-        line: RefCell::new(Some(line.clone())),
         moves: Cell::new(Moves::Freely),
-        ..Morning::new(line.range.start, cx)
+        ..Morning::new(at, cx)
     };
     morning.life.state.set(State::Resting);
     lay(note, morning, window, cx);
@@ -335,7 +334,6 @@ pub(super) struct Morning {
     tries: Cell<usize>,
     /// Until the reader does something.
     moves: Cell<Moves>,
-    line: RefCell<Option<Thing>>,
     listeners: RefCell<Vec<Subscription>>,
 }
 
@@ -354,7 +352,6 @@ impl Morning {
             }),
             tries: Cell::new(0),
             moves: Cell::new(Moves::Never),
-            line: RefCell::default(),
             listeners: RefCell::default(),
         }
     }
@@ -455,6 +452,15 @@ impl Morning {
     }
 }
 
+/// Whether it is known what each row of the note is part of.
+fn is_parsed(note: &Entity<Editor>, cx: &App) -> bool {
+    let buffer = note.read(cx).buffer().read(cx).as_singleton();
+    buffer.is_none_or(|buffer| {
+        let buffer = buffer.read(cx);
+        buffer.language().is_some() && !buffer.is_parsing()
+    })
+}
+
 fn way_out(cx: &App) -> String {
     let key = ui::text_for_keystroke(&Default::default(), "escape", cx);
     format!("{key} puts this away.")
@@ -493,22 +499,19 @@ impl PageLayer for Morning {
             room::give_back_soon(note, window, cx);
             return LayerElements::default();
         }
-        if self.line.borrow().is_none() {
-            self.line.replace(evening_line_at(note, self.at, cx));
+        // Before the parse a row can be read that will lie in a table or a box. The end of the
+        // parse draws the page again.
+        if !is_parsed(note, cx) {
+            return LayerElements::default();
         }
-        let bounds = self
-            .line
-            .borrow()
+        // Read from the page as it is now, never from one that was drawn before.
+        let line = evening_line_at(note, self.at, cx);
+        let shown = line
             .as_ref()
-            .and_then(|line| evening_line_bounds(note, line, cx));
-        if bounds.is_none() {
-            let has_line = self.line.borrow().is_some();
-            // A formula is a line of its own only once it is drawn.
-            if is_waiting {
-                self.line.take();
-            }
+            .and_then(|line| Some((line, evening_line_bounds(note, line, cx)?)));
+        let Some((line, bounds)) = shown else {
             let tries = self.tries.get();
-            if has_line
+            if line.is_some()
                 && self.has_words()
                 && tries < MOST_TRIES
                 && (is_waiting || matches!(self.life.state.get(), State::Showing(_)))
@@ -528,7 +531,7 @@ impl PageLayer for Morning {
                 self.go_dark();
             }
             return LayerElements::default();
-        }
+        };
         if is_waiting {
             self.life.state.set(State::Showing(now));
         }
@@ -542,12 +545,7 @@ impl PageLayer for Morning {
                 frame.until_fade = None;
             }
         }
-        let is_taken = self
-            .line
-            .borrow()
-            .as_ref()
-            .is_some_and(|line| room::is_taken(note, line, cx));
-        let has_words = frame.words > 0. && self.has_words() && !is_taken;
+        let has_words = frame.words > 0. && self.has_words() && !room::is_taken(note, line, cx);
         if !frame.next_frame && frame.until_fade.is_none() && !has_words {
             if !(self.has_words() && self.life.are_words_wanted()) {
                 room::give_back_soon(note, window, cx);
@@ -569,12 +567,7 @@ impl PageLayer for Morning {
             });
             self.life.hold.replace(Some(task));
         }
-        let Some((line, step)) = self.line.borrow().as_ref().and_then(|line| {
-            let bounds = evening_line_bounds(note, line, cx)?;
-            Some((bounds, book_step(note, line, cx)))
-        }) else {
-            return LayerElements::default();
-        };
+        let step = book_step(note, line, cx);
         let colors = cx.theme().colors();
         let ink = colors.editor_foreground;
         let ground = colors.editor_background;
@@ -583,7 +576,7 @@ impl PageLayer for Morning {
         let reduce_motion = cx.reduce_motion();
         let (font, size) = text_font(note, cx);
         let boxes = tinted_boxes(note, cx);
-        let mut place = placement(page, line, step, note, &boxes, &font, size, window, cx);
+        let mut place = placement(page, bounds, step, note, &boxes, &font, size, window, cx);
         let words = has_words.then(|| {
             let said = [
                 self.when
@@ -609,10 +602,7 @@ impl PageLayer for Morning {
         let words = words.unwrap_or_default();
         if !self.life.are_words_wanted() {
             room::give_back_soon(note, window, cx);
-        } else if has_words
-            && place.wants_room()
-            && let Some(line) = self.line.borrow().as_ref()
-        {
+        } else if has_words && place.wants_room() {
             // The widgets above are still being measured, which moves the words.
             let below = room::below_page(line, place);
             if room::is_made(note, cx)
