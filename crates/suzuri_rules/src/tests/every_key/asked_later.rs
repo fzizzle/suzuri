@@ -266,8 +266,8 @@ async fn an_old_question_goes_to_the_note_with_its_line(cx: &mut TestAppContext)
     }
 }
 
-/// An older version did not follow the line when it was edited. The note that began under the name
-/// and still has it is asked all the same.
+/// An older version did not follow the line when it was edited. A note is asked all the same while
+/// it has the name, unless another one began under that.
 #[gpui::test]
 async fn an_old_question_is_asked_after_its_line_was_edited(cx: &mut TestAppContext) {
     save_after_delay(cx);
@@ -282,6 +282,8 @@ async fn an_old_question_is_asked_after_its_line_was_edited(cx: &mut TestAppCont
         ("renamed.md", "note.md", rewritten, false),
         ("renamed.md", "note.md", "", false),
         ("renamed.md", "renamed.md", corrected, true),
+        ("renamed.md", "renamed.md", rewritten, true),
+        ("renamed.md", "renamed.md", "", true),
         ("other.md", "note.md", corrected, true),
         ("other.md", "note.md", rewritten, false),
         ("other.md", "other.md", corrected, true),

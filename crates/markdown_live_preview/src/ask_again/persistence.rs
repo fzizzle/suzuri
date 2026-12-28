@@ -60,10 +60,10 @@ type Mark = (String, String, String, u32);
 /// gets decided here alone.
 ///
 /// While nobody can tell which note it is there is no `home`, and only the row `own` of the box that
-/// asks. A row has no home if it was written then, or by an older version. The note that began under
-/// its path and is still there has it. Otherwise it is about a note that has its line now: the one
-/// that began there, or the one that is there now if its line is more alike. Once found it gets the
-/// home, unless the line only looks alike and the note is elsewhere.
+/// asks. A row has no home if it was written then, or by an older version. The note with its path as
+/// name has it if no other note began under that name. Otherwise it is about a note that has its line
+/// now: the one that began there, or the one that is there now if its line is more alike. Once found
+/// it gets the home, unless the line only looks alike and the note is elsewhere.
 pub(crate) fn asked_lines(
     database: &Connection,
     home: Option<&NoteHome>,
@@ -96,9 +96,11 @@ pub(crate) fn asked_lines(
         };
         let is_there = path == abs_path;
         let is_about = |home: &&NoteHome| {
+            let has_name_alone = home.name == Path::new(&path) && home.first_text.is_none();
             let began_there = NoteHome::first(Path::new(&path)).folder == home.folder;
             let in_first = || home.first_text.as_deref().and_then(found_in);
-            began_there && (is_there || found_in(text).is_some())
+            has_name_alone
+                || began_there && found_in(text).is_some()
                 || is_there && found_in(text) > in_first()
         };
         let found = home.filter(|home| row_home.is_none() && is_about(home));
@@ -183,6 +185,7 @@ mod tests {
             let another = NoteHome {
                 folder: "another".into(),
                 first_text: Some("After it.".into()),
+                ..NoteHome::first(Path::new(path))
             };
             assert_eq!(words(&another)?, [("".into(), unsaved.unsaved)]);
             let first = NoteHome::first(Path::new(path));
