@@ -6851,6 +6851,7 @@ fn build_diff(
     let mut old_paths = old_snapshot.entries_by_path.cursor::<PathKey>(());
     let mut new_paths = new_snapshot.entries_by_path.cursor::<PathKey>(());
     let mut last_newly_loaded_dir_path = None;
+    let mut changed_link: Option<&RelPath> = None;
     old_paths.next();
     new_paths.next();
     for event_root in event_roots {
@@ -6878,6 +6879,16 @@ fn build_diff(
                             old_paths.next();
                         }
                         Ordering::Equal => {
+                            // SUZURI: The file can keep every attribute while the folder
+                            // behind a link moves. Its readers need the new name too.
+                            let below_link =
+                                changed_link.is_some_and(|p| new_entry.path.starts_with(p));
+                            if !below_link
+                                && new_entry.is_dir()
+                                && old_entry.canonical_path != new_entry.canonical_path
+                            {
+                                changed_link = Some(&new_entry.path);
+                            }
                             if phase == EventsReceivedDuringInitialScan {
                                 if old_entry.id != new_entry.id {
                                     changes.push((old_entry.path.clone(), old_entry.id, Removed));
@@ -6900,7 +6911,7 @@ fn build_diff(
                                 } else {
                                     changes.push((new_entry.path.clone(), new_entry.id, Updated));
                                 }
-                            } else if event_root.was_rescanned {
+                            } else if event_root.was_rescanned || below_link {
                                 changes.push((new_entry.path.clone(), new_entry.id, Updated));
                             }
                             old_paths.next();
