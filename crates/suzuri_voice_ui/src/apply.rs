@@ -23,6 +23,7 @@ use crate::{
 /// What a running talk has to do with a request, if anything.
 pub(crate) fn input_of(request: &UserRequest) -> Option<Input> {
     match request {
+        UserRequest::PutAwayUnsent => Some(Input::PutAwayUnsent),
         UserRequest::StopSpeech => Some(Input::Hush),
         UserRequest::Quiet(quiet) => Some(Input::SetQuiet(*quiet)),
         UserRequest::Pause => Some(Input::NoteLeft),
@@ -232,6 +233,7 @@ impl Page {
             State::Ended => return,
         };
         self.view.update(cx, |view, cx| {
+            view.show_unsent(talk.not_sent().filter(|_| state != State::Away), cx);
             view.set_status(status, cx);
             view.set_look(look, cx);
             view.set_speaking(state == State::Speaking, cx);

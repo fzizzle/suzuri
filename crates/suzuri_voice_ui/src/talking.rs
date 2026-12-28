@@ -232,6 +232,7 @@ impl Talking {
             // "Not now". There is no talk to look back on.
             UserRequest::End if self.running.is_none() => self.give_up_wanted(cx),
             UserRequest::End
+            | UserRequest::PutAwayUnsent
             | UserRequest::StopSpeech
             | UserRequest::Quiet(_)
             | UserRequest::Pause

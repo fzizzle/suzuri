@@ -1734,33 +1734,190 @@ async fn only_the_words_that_never_reached_the_partner_are_left(cx: &mut TestApp
 }
 
 #[gpui::test]
-async fn a_tool_does_not_take_the_words_still_being_spoken(cx: &mut TestAppContext) {
+async fn what_remains_of_an_interrupted_question(cx: &mut TestAppContext) {
+    use super::place::stand;
+    use Between::*;
     use suzuri_voice::talk::Input;
-    let mut desk = Desk::aloud(cx).await;
-    desk.start_aloud();
-    desk.driver().update(desk.cx, |talk, cx| {
-        talk.handle(Input::SpeechStarted, cx);
-        talk.handle(Input::SpeechStarted, cx);
-        talk.handle(
-            Input::Heard {
-                text: "Why is this?".into(),
-                language: Language::English,
-                goes_on: false,
-            },
-            cx,
-        );
-    });
-    draw(desk.cx);
-    assert_eq!(desk.last_question(), "Why is this?");
-    assert_eq!(desk.questions(), 0);
-    super::place::stand(&mut desk, true);
-    assert!(desk.cx.debug_bounds("unsent-text").is_none());
-    super::place::stand(&mut desk, false);
-    desk.until("the microphone returns", |desk| desk.devices().are_open());
-    desk.wait(3);
-    assert_eq!(desk.questions(), 0);
-    assert_eq!(desk.detail().as_deref(), Some("Not sent: Why is this?"));
-    assert!(desk.cx.debug_bounds("unsent-text").is_some());
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Between {
+        Speaking,
+        Written,
+        AnswerWhileAway,
+        Refused,
+        Offline,
+        SignedOut,
+        More,
+        Again,
+        EndAway,
+        Timeout,
+        EndBack,
+        EndKey,
+        EndVoice,
+        Late,
+        Command,
+        Copy,
+        Dismiss,
+        Asked,
+        Other,
+    }
+
+    fn half(desk: &mut Desk<'_>, text: &str) {
+        desk.driver().update(desk.cx, |talk, cx| {
+            talk.handle(Input::SpeechStarted, cx);
+            talk.handle(Input::SpeechStarted, cx);
+            talk.handle(
+                Input::Heard {
+                    text: text.into(),
+                    language: Language::English,
+                    goes_on: false,
+                },
+                cx,
+            );
+        });
+        draw(desk.cx);
+        assert!(desk.last_question().ends_with(text));
+    }
+
+    let mut wrong = Vec::new();
+    for case in [
+        Speaking,
+        Written,
+        AnswerWhileAway,
+        Refused,
+        Offline,
+        SignedOut,
+        More,
+        Again,
+        EndAway,
+        Timeout,
+        EndBack,
+        EndKey,
+        EndVoice,
+        Late,
+        Command,
+        Copy,
+        Dismiss,
+        Asked,
+        Other,
+    ] {
+        let mut desk = Desk::aloud(cx).await;
+        desk.start_aloud();
+        if matches!(case, Written | AnswerWhileAway) {
+            desk.ask_for(UserRequest::Quiet(true));
+        }
+        if matches!(
+            case,
+            Speaking | Written | AnswerWhileAway | Offline | SignedOut
+        ) {
+            desk.write("Where does heat go?");
+        }
+        if matches!(case, Speaking | Written) {
+            desk.answer("It leaves there.\nThe air takes it.\nThat is all of it.\n");
+            if case == Speaking {
+                desk.listen_until_shown("It leaves there.");
+            }
+        }
+        let question = "Why is this?";
+        if case == Late {
+            desk.driver()
+                .update(desk.cx, |talk, cx| talk.handle(Input::SpeechStarted, cx));
+        } else {
+            half(
+                &mut desk,
+                if case == Command {
+                    "Stop listening."
+                } else {
+                    question
+                },
+            );
+        }
+        let asked = desk.questions();
+        if case == EndKey {
+            desk.ask_for(UserRequest::End);
+        } else {
+            stand(&mut desk, true);
+            assert!(desk.cx.debug_bounds("unsent-text").is_none());
+            match case {
+                Late => desk.driver().update(desk.cx, |talk, cx| {
+                    talk.handle(
+                        Input::Heard {
+                            text: question.into(),
+                            language: Language::English,
+                            goes_on: false,
+                        },
+                        cx,
+                    );
+                }),
+                EndAway => desk.ask_for(UserRequest::End),
+                Timeout => desk.wait(601),
+                AnswerWhileAway => desk.answer("Into the air.\n"),
+                Refused => *lock(&desk.devices().0.refused) = true,
+                Offline => desk.fail(Problem::Offline),
+                SignedOut => desk.fail(Problem::SignedOut),
+                _ => {}
+            }
+            stand(&mut desk, false);
+            desk.wait_a_moment();
+        }
+        match case {
+            Refused => desk.until("the microphone is refused", |desk| {
+                desk.notice().is_some_and(|s| s.contains("microphone"))
+            }),
+            Speaking => desk.listen_until_shown("The air takes it."),
+            More | Again => {
+                if case == More {
+                    half(&mut desk, "And the plate?");
+                }
+                stand(&mut desk, true);
+                stand(&mut desk, false);
+            }
+            EndBack => desk.ask_for(UserRequest::End),
+            EndVoice => {
+                lock(&desk.outside.borrow().speech.understanding).text = Some("Stop listening.");
+                desk.speak_a_sentence();
+                desk.be_quiet_until("the talk ends", |desk| !desk.is_talking());
+            }
+            Copy => desk.press(NoticeAction::Copy),
+            Dismiss => desk.escape(),
+            Asked => desk.write(question),
+            Other => desk.write("What is its area?"),
+            _ => {}
+        }
+        desk.wait(9);
+        let expected = match case {
+            Command | Copy | Dismiss | Asked => None,
+            More => Some("Not sent: Why is this? And the plate?"),
+            _ => Some("Not sent: Why is this?"),
+        };
+        let visible = desk.cx.debug_bounds("unsent-text").is_some();
+        let detail = desk.detail();
+        if case == Refused {
+            assert!(desk.notice().is_some_and(|s| s.contains("microphone")));
+            assert!(desk.cx.debug_bounds("Write instead").is_some());
+        }
+        if case == Copy {
+            assert_eq!(
+                desk.cx
+                    .read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .as_deref(),
+                Some(question)
+            );
+        }
+        if visible != expected.is_some() || detail.as_deref() != expected {
+            wrong.push((case, visible, detail));
+        }
+        if case != Offline {
+            assert_eq!(
+                desk.questions(),
+                asked + usize::from(matches!(case, Asked | Other)),
+                "{case:?}"
+            );
+        }
+        desk.cx.update(|window, _| window.remove_window());
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
 }
 
 #[gpui::test]

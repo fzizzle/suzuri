@@ -295,7 +295,13 @@ impl<'a> Desk<'a> {
 
     fn detail(&mut self) -> Option<String> {
         self.desk.view.read_with(self.cx, |view, _| {
-            let detail = view.notice.as_ref()?.notice.detail.clone()?;
+            let detail = view
+                .unsent
+                .as_ref()
+                .or(view.notice.as_ref())?
+                .notice
+                .detail
+                .clone()?;
             Some(detail.to_string())
         })
     }

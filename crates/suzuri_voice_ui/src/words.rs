@@ -743,11 +743,6 @@ pub(crate) struct NoticeStrip {
 }
 
 impl NoticeStrip {
-    /// Whether the student can do this now.
-    pub(crate) fn offers(&self, action: NoticeAction) -> bool {
-        !self.fade.is_leaving() && self.notice.actions.contains(&action)
-    }
-
     pub(crate) fn draw(
         &self,
         page: &TextOverlayContext,
@@ -755,6 +750,7 @@ impl NoticeStrip {
         now: Instant,
         voice_color: Option<Hsla>,
         keys: &StripKeys,
+        copy_index: Option<usize>,
         view: &WeakEntity<TalkView>,
         window: &mut Window,
         cx: &mut App,
@@ -767,7 +763,8 @@ impl NoticeStrip {
             } else {
                 height - ABOVE_CONTENT - BELOW_CONTENT - RULE
             };
-            let content = self.content(column.width, keys, view, window, cx);
+            let index = copy_index.unwrap_or(0);
+            let content = self.content(column.width, keys, index, view, window, cx);
             content.max_h(most_height.max(px(0.))).into_any_element()
         };
         let height = div()
@@ -792,7 +789,12 @@ impl NoticeStrip {
         let shown = self.fade.shown(now, cx);
         let done = self.notice.progress.zip(voice_color);
         let content = content(window, cx);
-        let strip = strip(NOTICE, texts, page, column, shown, done, content, cx);
+        let name = if copy_index.is_some() {
+            "unsent-strip"
+        } else {
+            NOTICE
+        };
+        let strip = strip(name, texts, page, column, shown, done, content, cx);
         (strip.into_any_element(), hidden_by(height))
     }
 
@@ -800,6 +802,7 @@ impl NoticeStrip {
         &self,
         width: Pixels,
         keys: &StripKeys,
+        index: usize,
         view: &WeakEntity<TalkView>,
         window: &Window,
         cx: &App,
@@ -814,7 +817,7 @@ impl NoticeStrip {
             .text_color(colors.text)
             .child(self.notice.sentence.clone());
         if let Some(scroll) = &self.scroll {
-            let focus = keys.focused(window);
+            let focus = keys.handle(index);
             return v_flex()
                 .w(width)
                 .child(

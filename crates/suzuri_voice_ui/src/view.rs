@@ -90,6 +90,7 @@ pub enum UserRequest {
     },
     End,
     StopSpeech,
+    PutAwayUnsent,
     Write(SharedString),
     Quiet(bool),
     Pause,
@@ -124,9 +125,10 @@ pub struct TalkView {
     subject: Subject,
     /// Runs from a scroll until the page has come to rest.
     scroll_settles: Option<Task<()>>,
-    /// There are never words and a notice at the same time.
+    /// An answer or a notice, with any unsent words below it.
     pub(crate) words: Option<WordStrip>,
     pub(crate) notice: Option<NoticeStrip>,
+    pub(crate) unsent: Option<NoticeStrip>,
     /// The last written answer, and how far it is scrolled. It is read on from there
     /// when something else has stood in its place.
     last_answer: Option<(Words, ScrollHandle)>,
@@ -381,6 +383,7 @@ impl TalkView {
         if self.is_talking != is_talking {
             self.is_talking = is_talking;
             self.status = None;
+            self.unsent = None;
             self.offers_changed(cx);
         }
     }
@@ -543,6 +546,27 @@ impl TalkView {
         }
     }
 
+    pub(crate) fn show_unsent(&mut self, words: Option<String>, cx: &mut Context<Self>) {
+        if self.unsent.as_ref().and_then(|strip| strip.notice.unsent()) == words.as_deref() {
+            return;
+        }
+        self.unsent = words.map(|text| NoticeStrip {
+            notice: StripNotice::interrupted(&text),
+            scroll: Some(ScrollHandle::new()),
+            fade: Fade::in_place_of(None, cx.background_executor().now()),
+        });
+        self.keep_keyboard_within(self.actions().count(), cx);
+        self.redraw(cx);
+    }
+
+    fn actions(&self) -> impl Iterator<Item = NoticeAction> + '_ {
+        self.notice
+            .iter()
+            .chain(&self.unsent)
+            .filter(|strip| !strip.fade.is_leaving())
+            .flat_map(|strip| strip.notice.actions.iter().copied())
+    }
+
     /// Shows a notice in place of what was at the foot of the page, or takes the
     /// one that is there away. News of the download waits until there is room.
     pub fn show_notice(&mut self, notice: Option<StripNotice>, cx: &mut Context<Self>) {
@@ -632,17 +656,17 @@ impl TalkView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self
-            .notice
-            .as_ref()
-            .is_some_and(|notice| notice.offers(action))
-        {
+        if !self.actions().any(|offered| offered == action) {
             return;
         }
         let request = match action {
             NoticeAction::Copy => {
-                if let Some(text) = self.notice.as_ref().and_then(|strip| strip.notice.unsent()) {
+                let strip = self.unsent.as_ref().or(self.notice.as_ref());
+                if let Some(text) = strip.and_then(|strip| strip.notice.unsent()) {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_string()));
+                    if self.unsent.is_some() {
+                        cx.emit(UserRequest::PutAwayUnsent);
+                    }
                 }
                 return;
             }
@@ -685,6 +709,10 @@ impl TalkView {
     /// Puts away what is at the foot of the page. Returns whether there was
     /// something.
     fn dismiss(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.unsent.is_some() && !self.gives_way {
+            cx.emit(UserRequest::PutAwayUnsent);
+            return true;
+        }
         if self.note.is_none() || self.strip_fade().is_none_or(|fade| fade.is_leaving()) {
             return false;
         }
@@ -726,10 +754,7 @@ impl TalkView {
         if self.is_covered || self.field.is_some() {
             return false;
         }
-        let has_actions = self
-            .notice
-            .as_ref()
-            .is_some_and(|strip| !strip.fade.is_leaving() && !strip.notice.actions.is_empty());
+        let has_actions = self.actions().next().is_some();
         let has_more = self
             .words
             .as_ref()
@@ -748,9 +773,9 @@ impl TalkView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let actions = self.notice.as_ref().map(|strip| strip.notice.actions.len());
+        let count = self.actions().count();
         if let Some(chosen) = self.keys.chosen(window)
-            && let Some(count) = actions.filter(|count| *count > 0)
+            && count > 0
         {
             let step = if forward { 1 } else { count - 1 };
             self.keys.choose((chosen + step) % count, window, cx);
@@ -765,8 +790,9 @@ impl TalkView {
     ) -> bool {
         let is_scrolled = self.words.as_ref().is_some_and(|words| words.scroll(key))
             || self
-                .notice
+                .unsent
                 .as_ref()
+                .or(self.notice.as_ref())
                 .and_then(|strip| strip.scroll.as_ref())
                 .is_some_and(|scroll| {
                     let line = window.text_style().font_size.to_pixels(window.rem_size())
@@ -780,10 +806,10 @@ impl TalkView {
     }
 
     pub(crate) fn press_chosen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let action = self.keys.chosen(window).and_then(|chosen| {
-            let strip = self.notice.as_ref()?;
-            strip.notice.actions.get(chosen).copied()
-        });
+        let action = self
+            .keys
+            .chosen(window)
+            .and_then(|chosen| self.actions().nth(chosen));
         if let Some(action) = action {
             self.press(action, window, cx);
         }
@@ -1211,16 +1237,33 @@ impl TalkView {
     ) -> Option<(AnyElement, Pixels)> {
         self.keys.forget_unused(window);
         let now = cx.background_executor().now();
-        if self.strip_fade()?.needs_frame(now, cx.reduce_motion()) {
+        let unsent = self.unsent.as_ref().map(|strip| strip.fade);
+        let mut fades = self.strip_fade().copied().into_iter().chain(unsent);
+        if fades.any(|fade| fade.needs_frame(now, cx.reduce_motion())) {
             window.request_animation_frame();
         }
+        let mut elements = v_flex();
+        let mut height = px(0.);
         if let Some(words) = &mut self.words {
             let focus = self.keys.focused(window);
-            return Some(words.draw(page, note, now, focus, window, cx));
+            let (element, h) = words.draw(page, note, now, focus, window, cx);
+            elements = elements.child(element);
+            height += h;
         }
         let (color, view) = (voice_color(cx), cx.weak_entity());
-        let notice = self.notice.as_ref()?;
-        Some(notice.draw(page, note, now, color, &self.keys, &view, window, cx))
+        let mut copy = None;
+        for notice in self.notice.iter().chain(&self.unsent) {
+            let (element, h) =
+                notice.draw(page, note, now, color, &self.keys, copy, &view, window, cx);
+            copy = Some(if notice.fade.is_leaving() {
+                0
+            } else {
+                notice.notice.actions.len()
+            });
+            elements = elements.child(element);
+            height += h;
+        }
+        (height > px(0.)).then(|| (elements.into_any_element(), height))
     }
 
     /// The line, on an element that sees clicks and lets them through.

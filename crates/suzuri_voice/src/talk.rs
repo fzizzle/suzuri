@@ -63,6 +63,7 @@ pub enum State {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Input {
     SpeechStarted,
+    PutAwayUnsent,
     /// Exactly one for every `SpeechStarted`, with empty text for a cough or an error.
     Heard {
         text: String,
@@ -171,7 +172,6 @@ pub struct WrittenAnswer {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Notice {
-    NotSent(String),
     NotInstalled,
     SignIn,
     Unavailable(String),
@@ -253,6 +253,8 @@ pub struct Talk {
     over: Option<Vec<String>>,
     /// What was heard since the last question went out.
     unsent: Vec<Said>,
+    /// These are for the student alone. They never go into the next question.
+    not_sent: Vec<String>,
     /// What was understood last. A text that goes on holds it once more.
     last_text: String,
     /// It is part of the question, and neither an echo nor a command.
@@ -493,6 +495,7 @@ impl Talk {
             clips: VecDeque::new(),
             over: None,
             unsent: Vec::new(),
+            not_sent: Vec::new(),
             last_text: String::new(),
             last_text_counts: false,
             heard_before: None,
@@ -548,6 +551,7 @@ impl Talk {
 
     fn take(&mut self, input: Input, now: Instant, outputs: &mut Vec<Output>) {
         match input {
+            Input::PutAwayUnsent => self.not_sent.clear(),
             Input::SpeechStarted => self.speech_started(now, outputs),
             Input::Heard {
                 text,
@@ -610,7 +614,10 @@ impl Talk {
                     self.set_quiet(quiet, now, outputs);
                 }
             }
-            Input::End => self.end(EndReason::Asked, None, now, outputs),
+            Input::End => {
+                self.keep_unsent();
+                self.end(EndReason::Asked, None, now, outputs);
+            }
             Input::SpeechReady => {
                 if !self.speech {
                     self.speech = true;
@@ -761,11 +768,12 @@ impl Talk {
             self.keep_heard_part(answer, outputs);
         }
         self.ended = true;
+        self.not_sent.extend(not_sent);
         outputs.push(Output::End(Ending {
             reason,
             questions: self.turns.len() - self.earlier_turns,
             lasted: now.duration_since(self.started),
-            not_sent,
+            not_sent: self.not_sent(),
         }));
     }
 
@@ -805,10 +813,18 @@ impl Talk {
         }
     }
 
-    fn leave(&mut self, now: Instant, outputs: &mut Vec<Output>) {
-        self.stop_sound(outputs);
-        self.away_since = Some(now);
-        self.set_microphone(outputs);
+    pub fn not_sent(&self) -> Option<String> {
+        (!self.not_sent.is_empty()).then(|| self.not_sent.join(" "))
+    }
+
+    fn keep_words(&mut self, words: &str) {
+        let words = ending(words, true).unwrap_or(words).trim();
+        if holds_words(words) && Command::read(words).is_none() {
+            self.not_sent.push(words.to_string());
+        }
+    }
+
+    fn keep_unsent(&mut self) {
         let over = self.over.take();
         self.unsent.retain(|part| !is_echo(&part.text, &over));
         let mut left = joined(&self.unsent);
@@ -820,18 +836,23 @@ impl Talk {
             let more = after_sent(&words, sent);
             left = format!("{more} {left}").trim().to_string();
         }
+        self.keep_words(&left);
+    }
+
+    fn leave(&mut self, now: Instant, outputs: &mut Vec<Output>) {
+        self.stop_sound(outputs);
+        self.away_since = Some(now);
+        self.set_microphone(outputs);
+        self.keep_unsent();
         // The page is cleared, and still it is known what has to come back.
         outputs.push(Output::Show(Show::Nothing));
         let comes_back = matches!(
             &self.page,
             Some(Show::Notice(notice))
-                if matches!(notice, Notice::NotSent(_))
-                    || self.stuck.as_ref() == Some(notice)
+                if self.stuck.as_ref() == Some(notice)
                     || self.connection.as_ref().is_some_and(|problem| notice.is_of(problem))
         );
-        if holds_words(&left) {
-            self.page = Some(Show::Notice(Notice::NotSent(left)));
-        } else if !comes_back {
+        if !comes_back {
             self.page = None;
         }
     }
@@ -846,13 +867,13 @@ impl Talk {
         }
     }
 
-    /// Opens or closes the microphone, if that has to change. Closing it makes the
-    /// speech program forget the clips.
     fn set_microphone(&mut self, outputs: &mut Vec<Output>) {
         let microphone = self.speech && self.away_since.is_none() && self.stuck.is_none();
         if microphone != self.microphone {
             self.microphone = microphone;
-            self.clips.clear();
+            if self.away_since.is_none() {
+                self.clips.clear();
+            }
             // The loudspeaker closes with it. Both are opened anew, and tell anew
             // what is wrong.
             self.deaf = None;
@@ -959,6 +980,15 @@ impl Talk {
         let Some(clip) = self.clips.pop_front() else {
             return;
         };
+        if self.away_since.is_some() {
+            let sent = self.unanswered().and_then(Answer::last_spoken);
+            let before = self.not_sent.last().map(String::as_str).or(sent);
+            let more = before
+                .filter(|_| goes_on)
+                .map_or(text, |before| after_sent(text, before));
+            self.keep_words(more);
+            return;
+        }
         let text = text.trim();
         let part = last_spoken(&self.unsent).or_else(|| self.unanswered()?.last_spoken());
         let is_same =
@@ -1149,6 +1179,17 @@ impl Talk {
             && answer.turn == turn
         {
             answer.is_known = true;
+            for part in &answer.said {
+                if self.not_sent.is_empty() {
+                    break;
+                }
+                let sent = letters_and_digits(&part.text);
+                if sent == letters_and_digits(&self.not_sent.join(" ")) {
+                    self.not_sent.clear();
+                }
+                self.not_sent
+                    .retain(|part| letters_and_digits(part) != sent);
+            }
         }
     }
 
