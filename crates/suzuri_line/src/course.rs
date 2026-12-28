@@ -1,11 +1,7 @@
 //! All the notes of the folders that are open, and what in them answers a question. Each note has
 //! a small table of its own words, so that a note that changes costs no more than itself.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::Path,
-    sync::Arc,
-};
+use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 use collections::HashSet;
 
@@ -28,6 +24,9 @@ pub struct Course {
 pub struct Found {
     pub note: Arc<Note>,
     pub place: FoundPlace,
+    /// Where the heading starts that was asked for, when something stands between it and these
+    /// words that the reader should see too, a picture for one.
+    pub under: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -503,6 +502,7 @@ impl Search<'_> {
         let found = |place| Found {
             note: note.clone(),
             place,
+            under: None,
         };
         let none = || vec![false; wanted.len()];
         let mut formulas = BTreeMap::<u32, f32>::new();
@@ -590,7 +590,7 @@ impl Search<'_> {
         };
         // A heading that says all of what was typed stands for its exercise, which may have
         // none of the words itself.
-        let mut said_by_heading = BTreeSet::new();
+        let mut said_by_heading = BTreeMap::new();
         if self.formula.is_none() && wanted.iter().any(|wanted| !wanted.word.is_everyday) {
             for (heading, has) in in_headings.iter().enumerate() {
                 let heading = heading as u32;
@@ -604,7 +604,7 @@ impl Search<'_> {
                 let first = (0..note.pieces.len() as u32)
                     .find(|piece| note.headings_over(*piece).any(|over| over == heading));
                 if let Some(first) = first {
-                    said_by_heading.insert(first);
+                    said_by_heading.insert(first, heading);
                     if !candidates.iter().any(|(piece, ..)| *piece == first) {
                         candidates.push((first, none(), 0.));
                     }
@@ -613,7 +613,7 @@ impl Search<'_> {
         }
         let is_all_everyday = wanted.iter().all(|wanted| wanted.word.is_everyday);
         'pieces: for (piece, has, mut score) in candidates {
-            let is_said = said_by_heading.contains(&piece);
+            let is_said = said_by_heading.contains_key(&piece);
             let mut has_own = self.formula.is_some() || is_said;
             for (index, wanted) in wanted.iter().enumerate() {
                 let is_over = || {
@@ -648,8 +648,17 @@ impl Search<'_> {
                 // Above a piece that has every word, twice over.
                 score += wanted.iter().map(|wanted| wanted.worth).sum::<f32>() + 1.5;
             }
+            let under = said_by_heading.get(&piece).and_then(|heading| {
+                let heading = &note.headings.get(*heading as usize)?.range;
+                let words = note.pieces.get(piece as usize)?.range.start;
+                let between = note.text.get(heading.end..words)?;
+                (!between.trim().is_empty()).then_some(heading.start)
+            });
             lists.pieces.push(Scored {
-                found: found(FoundPlace::Piece(piece)),
+                found: Found {
+                    under,
+                    ..found(FoundPlace::Piece(piece))
+                },
                 score,
             });
         }

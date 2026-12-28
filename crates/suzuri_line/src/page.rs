@@ -233,6 +233,13 @@ fn row_with_room(
         .unwrap_or(end)
 }
 
+/// The place so far before the words that were found, for the heading over them.
+pub fn before(note: &Entity<Editor>, words: Anchor, back: usize, cx: &App) -> Anchor {
+    let snapshot = note.read(cx).buffer().read(cx).snapshot(cx);
+    let at = MultiBufferOffset(words.to_offset(&snapshot).0.saturating_sub(back));
+    snapshot.anchor_after(snapshot.clip_offset(at, Bias::Left))
+}
+
 /// Finds in the note, as it is now, what was found in its file, and puts the cursor there. Gives
 /// where it is, for as long as it was not changed.
 pub fn go_to(
