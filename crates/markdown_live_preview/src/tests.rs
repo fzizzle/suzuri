@@ -5,7 +5,7 @@ use crate::{
     callout_block::toggle_callout,
     callout_text::{
         CALLOUT_TITLE_ROWS, CalloutKind, CalloutSyntax, QuartoCallout, body_height_estimate,
-        callout_body, callout_height_estimate, folded_by_mark, parse_callout_header,
+        callout_bodies, callout_body, callout_height_estimate, parse_callout_header,
         parse_quarto_div_opener, quarto_attribute_spans, quarto_callout_body,
         quote_height_estimate,
     },
@@ -1521,7 +1521,8 @@ fn drop_image_on_row(cx: &mut EditorTestContext, row: u32, target_row: u32) {
         let snapshot = editor.buffer().read(cx).snapshot(cx);
         let range = snapshot.anchor_before(Point::new(row, 0))
             ..snapshot.anchor_after(Point::new(row, snapshot.line_len(MultiBufferRow(row))));
-        move_image_to_row(editor, &range, target_row, cx);
+        let source: String = snapshot.text_for_range(range.clone()).collect();
+        move_image_to_row(editor, &range, &source, target_row, cx);
     });
     cx.executor().run_until_parked();
 }
@@ -1801,34 +1802,6 @@ async fn test_the_pointer_maps_to_the_nearest_row_boundary(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-async fn test_dragging_an_image_moves_its_whole_line(cx: &mut TestAppContext) {
-    let mut cx = markdown_test_context(cx).await;
-    cx.set_state(indoc::indoc! {"
-        ˇfirst
-
-        ![shot](a.png)
-
-        last
-    "});
-    cx.executor().run_until_parked();
-
-    drop_image_on_row(&mut cx, 2, 0);
-
-    pretty_assertions::assert_eq!(
-        cx.buffer_text(),
-        indoc::indoc! {"
-            ![shot](a.png)
-
-            first
-
-            last
-        "},
-        "the image should have moved above the first line, taking one of the \
-         blank lines that surrounded it rather than leaving both behind"
-    );
-}
-
-#[gpui::test]
 async fn test_dragging_an_image_down_lands_above_the_target_line(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;
     cx.set_state(indoc::indoc! {"
@@ -1983,7 +1956,7 @@ async fn test_resizing_an_image_leaves_a_comment_before_it_alone(cx: &mut TestAp
         cx.update_editor(|editor, _, cx| {
             let addon = editor.addon::<LivePreviewAddon>().expect("live preview");
             let image = addon.applied_blocks[0].range.clone();
-            resize_image_to_width(editor, &image, 321, &Cell::new(None), cx);
+            resize_image_to_width(editor, &image, 321, cx);
         });
         cx.executor().run_until_parked();
         assert_eq!(cx.buffer_text(), resized);
@@ -3208,84 +3181,6 @@ async fn test_drag_across_cells_selects_copies_and_clears(cx: &mut TestAppContex
     });
 }
 
-#[gpui::test]
-async fn test_drag_row_reorders_via_mouse(cx: &mut TestAppContext) {
-    let mut cx = markdown_test_context(cx).await;
-    cx.set_state(indoc::indoc! {"
-        ˇplain line
-
-        | A | B |
-        | --- | --- |
-        | one | 1 |
-        | two | 2 |
-    "});
-    cx.executor().run_until_parked();
-
-    let handle = cx
-        .cx
-        .debug_bounds("mdlp-row-handle-0")
-        .expect("row handle rendered");
-    let target = cx
-        .cx
-        .debug_bounds("mdlp-cell-1-0")
-        .expect("target cell rendered");
-
-    let start = handle.center();
-    cx.cx
-        .simulate_mouse_down(start, gpui::MouseButton::Left, gpui::Modifiers::none());
-    // Cross the drag threshold, then hover the target row.
-    cx.cx.simulate_mouse_move(
-        start + gpui::point(gpui::px(0.), gpui::px(6.)),
-        gpui::MouseButton::Left,
-        gpui::Modifiers::none(),
-    );
-    let below_target = target.center() + gpui::point(gpui::px(0.), target.size.height * 0.3);
-    cx.cx.simulate_mouse_move(
-        below_target,
-        gpui::MouseButton::Left,
-        gpui::Modifiers::none(),
-    );
-    cx.executor().run_until_parked();
-
-    let (drag_active, source_set, boundary_set) = cx.update_editor(|editor, _, cx| {
-        let addon = editor.addon::<LivePreviewAddon>().expect("addon");
-        (
-            cx.has_active_drag(),
-            addon.drag_source.as_ref().map(|s| s.unit),
-            addon.drop_boundary.as_ref().map(|(_, boundary)| *boundary),
-        )
-    });
-    assert!(
-        drag_active,
-        "drag should be active after moving past threshold"
-    );
-    assert_eq!(
-        source_set,
-        Some(TableUnit::Row(0)),
-        "source should be recorded"
-    );
-    assert_eq!(
-        boundary_set,
-        Some(TableBoundary::Row(2)),
-        "lower half of row 1 should target the boundary below it"
-    );
-
-    cx.cx.simulate_mouse_up(
-        below_target,
-        gpui::MouseButton::Left,
-        gpui::Modifiers::none(),
-    );
-    cx.executor().run_until_parked();
-
-    let text = cx.buffer_text();
-    let rows: Vec<&str> = text.lines().filter(|line| line.starts_with('|')).collect();
-    assert_eq!(
-        rows,
-        vec!["| A | B |", "| --- | --- |", "| two | 2 |", "| one | 1 |"],
-        "rows should be reordered by the drop: {text:?}"
-    );
-}
-
 // Also pins that GPUI hit-testing intersects a hitbox with the content mask
 // active when it was inserted, which is what keeps gutter clicks off blocks.
 #[gpui::test]
@@ -3394,49 +3289,6 @@ async fn test_drag_row_drop_anywhere_on_table(cx: &mut TestAppContext) {
         rows,
         vec!["| A | B |", "| --- | --- |", "| two | 2 |", "| one | 1 |"],
         "release anywhere over the table should still apply the tracked drop: {text:?}"
-    );
-}
-
-#[gpui::test]
-async fn test_drag_column_release_on_handle_strip(cx: &mut TestAppContext) {
-    let mut cx = markdown_test_context(cx).await;
-    cx.set_state(indoc::indoc! {"
-        ˇplain line
-
-        | A | B |
-        | --- | --- |
-        | one | 1 |
-    "});
-    cx.executor().run_until_parked();
-
-    let source = cx
-        .cx
-        .debug_bounds("mdlp-column-handle-0")
-        .expect("column handle rendered");
-    let target = cx
-        .cx
-        .debug_bounds("mdlp-column-handle-1")
-        .expect("second column handle rendered");
-
-    let start = source.center();
-    cx.cx
-        .simulate_mouse_down(start, gpui::MouseButton::Left, gpui::Modifiers::none());
-    cx.cx.simulate_mouse_move(
-        start + gpui::point(gpui::px(6.), gpui::px(0.)),
-        gpui::MouseButton::Left,
-        gpui::Modifiers::none(),
-    );
-    let right_half = target.center() + gpui::point(target.size.width * 0.3, gpui::px(0.));
-    cx.cx
-        .simulate_mouse_move(right_half, gpui::MouseButton::Left, gpui::Modifiers::none());
-    cx.cx
-        .simulate_mouse_up(right_half, gpui::MouseButton::Left, gpui::Modifiers::none());
-    cx.executor().run_until_parked();
-
-    let text = cx.buffer_text();
-    assert!(
-        text.contains("| B | A |"),
-        "dragging a column along the handle strip should reorder: {text:?}"
     );
 }
 
@@ -4520,41 +4372,46 @@ async fn test_collapsed_callout_hides_its_body(cx: &mut TestAppContext) {
 }
 
 #[test]
-fn test_what_begins_folded_inside_a_quote() {
-    let cases: [(&str, &[&str]); 8] = [
+fn test_what_callouts_hold() {
+    let cases: [(&str, &[&str], &[&str]); 7] = [
         (
-            "> Words.\n>\n> > [!hint]- Title\n> > Folded.\n> >\n> > Too.\n>\n> Not.",
+            "> Words.\n>\n> > [!note]- Title\n> > Folded.\n> >\n> > Too.\n>\n> Not.",
             &["> > Folded.\n> >\n> > Too.\n"],
+            &[],
         ),
         (
-            "> > [!hint]- One\n> > Folded.\n>\n> > [!hint]- Two\n> > Folded.",
-            &["> > Folded.\n", "> > Folded."],
+            "> [!hint]- One\n> Folded.\n\n> [!answer]+ Two\n> Open.",
+            &["> Folded.\n"],
+            &["> Folded.\n", "> Open."],
         ),
         (
             "> [!note] Outer\n> > [!tip] Open\n> > > [!hint]- Deep\n> > > Folded.\n>\n> > Not.",
             &["> > > Folded.\n"],
+            &["> > > Folded.\n"],
         ),
         (
-            "> > [!hint]- Outer\n> > > [!tip] Inside\n> > > Folded.",
-            &["> > > [!tip] Inside\n> > > Folded."],
+            "> [!hint]- Outer\n> > [!tip]- Hint\n> > Folded.",
+            &["> > [!tip]- Hint\n> > Folded.", "> > Folded."],
+            &["> > [!tip]- Hint\n> > Folded.", "> > Folded."],
         ),
         (
-            "> > [!hint]+ Open\n> > Not.\n>\n> > [!hint] No mark\n> > Not.",
-            &[],
+            "> [!note]- Outer\n> > [!hint]+ Inside\n> > Folded.",
+            &["> > [!hint]+ Inside\n> > Folded."],
+            &["> > Folded."],
         ),
-        // The quote's own title: whether that is folded is the reader's to say.
-        ("> [!hint]- Opened\n> Not.", &[]),
         // A row that goes on without the mark of its quote, and a mark in code.
         (
             "> > [!hint]- Title\n> > Folded,\n> as is this,\nand this é",
             &["> > Folded,\n> as is this,\nand this é"],
+            &["> > Folded,\n> as is this,\nand this é"],
         ),
-        ("> ```\n> > [!hint]- Code\n> > Not.\n> ```", &[]),
+        ("> ```\n> > [!hint]- Code\n> > Not.\n> ```", &[], &[]),
     ];
-    for (quote, folded) in cases {
-        let found = folded_by_mark(quote, 2).into_iter();
-        let found = found.map(|body| &quote[body]).collect::<Vec<_>>();
-        assert_eq!(found, folded, "{quote}");
+    for (note, folded, answers) in cases {
+        let bodies = callout_bodies(note);
+        let [is_folded, holds_one] = [bodies.folded, bodies.answers]
+            .map(|list| list.into_iter().map(|body| &note[body]).collect::<Vec<_>>());
+        assert_eq!((&*is_folded, &*holds_one), (folded, answers), "{note}");
     }
 }
 
@@ -4711,6 +4568,46 @@ fn test_embed_section_extraction() {
 }
 
 #[gpui::test]
+async fn preview_and_saving_recognize_the_same_notes(cx: &mut TestAppContext) {
+    init_test(cx);
+    let languages = Arc::new(language::LanguageRegistry::test(cx.executor()));
+    languages.add(language::markdown_lang());
+    for (name, note) in [
+        ("a.md", true),
+        ("a.MD", true),
+        ("a.Md", true),
+        ("a.markdown", true),
+        ("a.Markdown", true),
+        ("a.qmd", true),
+        ("a.QMD", true),
+        ("a.QmD", true),
+        ("a.mdx", false),
+        ("a.study", false),
+        ("a", false),
+        (".md", false),
+    ] {
+        let path = Path::new(name);
+        let ending = path.extension().and_then(|ending| ending.to_str());
+        assert_eq!(ending.is_some_and(is_note_extension), note, "{name}");
+        assert_eq!(suzuri_kept::is_markdown(path), note, "{name}");
+        assert_eq!(
+            suzuri_kept::is_note(path),
+            note || name == "a.study",
+            "{name}"
+        );
+        if note {
+            let file: Arc<dyn language::File> = Arc::new(language::TestFile {
+                path: util::rel_path::rel_path(name).into(),
+                root_name: "vault".into(),
+                local_root: None,
+            });
+            let found = cx.update(|cx| languages.language_for_file(&file, None, cx));
+            assert!(found.is_some(), "{name} opens as plain text");
+        }
+    }
+}
+
+#[gpui::test]
 async fn test_resolve_embed_target(cx: &mut TestAppContext) {
     init_test(cx);
     use project::Fs as _;
@@ -4733,6 +4630,9 @@ async fn test_resolve_embed_target(cx: &mut TestAppContext) {
         "/vault/archive/Index.md",
         "/vault/Index.qmd",
         "/vault/notes/Analysis.qmd",
+        "/vault/notes/Results.markdown",
+        "/vault/Summary.md",
+        "/vault/notes/Summary.MD",
     ] {
         fs.insert_file(path, Vec::new()).await;
     }
@@ -4767,6 +4667,14 @@ async fn test_resolve_embed_target(cx: &mut TestAppContext) {
     assert_eq!(
         resolve(None, "notes/Method.md", cx),
         Some(PathBuf::from("/vault/notes/Method.md"))
+    );
+    assert_eq!(
+        resolve(None, "notes/Results.markdown", cx),
+        Some(PathBuf::from("/vault/notes/Results.markdown"))
+    );
+    assert_eq!(
+        resolve(None, "notes/Summary.MD", cx),
+        Some(PathBuf::from("/vault/notes/Summary.MD"))
     );
     // Quarto documents are notes too. A bare name still prefers the `.md`
     // note, whose path matches it in full; spelling out `.qmd` picks the
@@ -4841,6 +4749,31 @@ async fn test_clicking_a_callout_title_toggles_it(cx: &mut TestAppContext) {
 
     click_debug_element(&mut cx, "mdlp-callout-title-Folded");
     assert_eq!(callout_collapse_states(&mut cx), vec![true]);
+}
+
+/// What is written above a callout does not turn it back to how its own mark has it.
+#[gpui::test]
+async fn test_a_callout_stays_as_it_was_clicked(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    for (mark, is_folded) in [('-', false), ('+', true)] {
+        cx.set_state(&format!("ˇPlain line.\n\n> [!note]{mark} Title\n> Body.\n"));
+        cx.executor().run_until_parked();
+        click_debug_element(&mut cx, "mdlp-callout-title-Title");
+        assert_eq!(callout_collapse_states(&mut cx), [is_folded]);
+        for (place, words) in [("Plain", "New. "), ("\n>", "\nNew.\n"), (">", "New.\n\n")] {
+            cx.update_editor(|editor, _, cx| {
+                let at = editor.text(cx).find(place).expect("it is there");
+                let at = MultiBufferOffset(at);
+                editor.edit([(at..at, words)], cx);
+            });
+            cx.executor().run_until_parked();
+            assert_eq!(
+                callout_collapse_states(&mut cx),
+                [is_folded],
+                "{words:?} before {place:?}"
+            );
+        }
+    }
 }
 
 #[gpui::test]
@@ -11058,8 +10991,8 @@ async fn test_embed_reuses_body_editor_until_target_changes(cx: &mut TestAppCont
     let (editor, fs, cx) = markdown_vault_test_context(
         cx,
         &[
-            ("Note.md", "Opening line.\n\n![[Method]]\n"),
-            ("Method.md", "First version $x^2$.\n"),
+            ("Note.md", "Opening line.\n\n![[Part.MD]]\n"),
+            ("Part.MD", "First version $x^2$.\n"),
         ],
         "Note.md",
     )
@@ -11087,7 +11020,7 @@ async fn test_embed_reuses_body_editor_until_target_changes(cx: &mut TestAppCont
 
     // Editing the embedded file on disk builds a fresh body with the new text.
     fs.save(
-        "/vault/Method.md".as_ref(),
+        "/vault/Part.MD".as_ref(),
         &"Second version $y^2$.\n".into(),
         Default::default(),
     )

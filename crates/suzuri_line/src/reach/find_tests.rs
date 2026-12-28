@@ -325,5 +325,7 @@ fn study_keys_an_explicit_link_can_choose_the_quarto_note() {
     ]);
     let found = named_note("Wall.qmd", Path::new(HERE), &course).expect("a Quarto note");
     assert_eq!(found.path.as_ref(), Path::new("/course/Heat/Wall.qmd"));
-    assert_eq!(name_of("Heat/Wall.qmd"), "Wall");
+    for name in ["Heat/Wall.qmd", "Heat/Wall.MD", "Heat/Wall.markdown"] {
+        assert_eq!(name_of(name), "Wall", "{name}");
+    }
 }

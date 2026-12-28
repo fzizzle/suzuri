@@ -295,6 +295,27 @@ async fn a_second_file_is_made_and_a_broken_one_left_alone(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+async fn no_list_is_made_beside_a_file_that_is_no_note(cx: &mut TestAppContext) {
+    let mut desk = Desk::open_named(cx, "Swing.mdx", NOTE, NAMES).await;
+    let claude = StandIn::new(&mut desk);
+    // One that is there is read, and added to.
+    desk.have_answered(&claude);
+    desk.keys("enter");
+    assert_eq!(desk.is_kept(), (false, true));
+    desk.keys("escape");
+
+    desk.fs
+        .remove_file(second_file(), Default::default())
+        .await
+        .expect("it goes");
+    // Without the list's names it is another question.
+    desk.have_answered(&claude);
+    desk.keys("enter");
+    assert!(desk.is_shown("asked-notice"));
+    assert_eq!(desk.second_file().await, None);
+}
+
+#[gpui::test]
 async fn a_kept_answer_goes_with_its_row(cx: &mut TestAppContext) {
     let kept = |list: &str, row: &str| {
         let entry = json!({"sign": r"\ddot{\theta}", "row": row, "says": "Kept.", "by": "agent", "on": "2026-12-25"});

@@ -911,9 +911,7 @@ async fn check_draft(cx: &mut TestAppContext, place: Place) {
                 desk.one_key("escape");
                 desk.settle(300);
                 ask(&mut desk);
-                // Ask me later retains the draft on this line until W8.
-                let expected = if place == Question { "jzx" } else { "" };
-                assert_eq!(desk.see().field.unwrap().0, expected);
+                assert_eq!(desk.see().field.unwrap().0, "");
             }
             Blur => {
                 blur(&mut desk);

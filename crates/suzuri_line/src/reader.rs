@@ -18,9 +18,10 @@ use gpui::{
     App, AppContext as _, AsyncApp, BackgroundExecutor, Context, Entity, Global, Priority,
     Subscription, Task, WeakEntity,
 };
-use markdown_live_preview::{answers_in_source, folded_on_page, note_editors};
+use markdown_live_preview::{callout_bodies, folded_on_page, in_both, note_editors};
 use project::Project;
 use serde::{Deserialize, Serialize, de::IgnoredAny};
+pub use suzuri_note_text::is_markdown as is_note;
 use util::ResultExt as _;
 use workspace::Workspace;
 use worktree::{Snapshot, Worktree};
@@ -28,7 +29,7 @@ use worktree::{Snapshot, Worktree};
 use crate::{
     course::Course,
     files::{Entry, Files},
-    note::{Note, in_both},
+    note::Note,
     reply::Known,
     words::OtherWords,
 };
@@ -164,16 +165,6 @@ pub fn path_of(editor: &Entity<Editor>, cx: &App) -> Option<Arc<Path>> {
     is_note(&path).then(|| path.into())
 }
 
-pub fn is_note(path: &Path) -> bool {
-    path.extension()
-        .and_then(|ending| ending.to_str())
-        .is_some_and(|ending| {
-            ["md", "markdown", "qmd"]
-                .iter()
-                .any(|known| ending.eq_ignore_ascii_case(known))
-        })
-}
-
 impl CourseReader {
     fn new(project: &Entity<Project>, cx: &mut Context<Self>) -> Self {
         let subscription = cx.subscribe(project, |this, _, event, cx| {
@@ -217,32 +208,36 @@ impl CourseReader {
     /// note is not in it, and one that is open in some view is. What no view has drawn is as its
     /// own marks say.
     pub fn course_now(&mut self, cx: &App) -> Course {
-        let mut pages = HashMap::<Arc<Path>, (Entity<Editor>, Vec<Range<usize>>)>::default();
+        let mut pages = HashMap::<Arc<Path>, (String, Vec<Range<usize>>)>::default();
         for page in note_editors(cx) {
             if let Some(path) = path_of(&page, cx)
-                && let Some(note) = self.course.note(&path)
-                && !answers_in_source(&note.text).is_empty()
                 && let Some(folded) = folded_on_page(page.read(cx), cx)
             {
+                let text = page.read(cx).text(cx);
                 pages
                     .entry(path)
-                    .and_modify(|(_, in_all)| *in_all = in_both(in_all, &folded))
-                    .or_insert((page, folded));
+                    .and_modify(|(first, in_all)| {
+                        // Another window can have other words. Where those are folded says nothing
+                        // of these.
+                        if *first == text {
+                            *in_all = in_both(in_all, &folded);
+                        }
+                    })
+                    .or_insert((text, folded));
             }
         }
         let mut course = self.course.clone();
         let before = std::mem::take(&mut self.on_pages);
-        for (path, (page, folded)) in pages {
+        for (path, (text, folded)) in pages {
             let Some(read) = self.course.note(&path) else {
                 continue;
             };
-            let text = page.read(cx).text(cx);
-            let kept = in_both(&folded, &answers_in_source(&text));
+            let kept = in_both(&folded, &callout_bodies(&text).answers);
             let mut known = before.iter().filter(|note| note.path == path).chain([read]);
             let known = known.find(|note| note.kept == kept && *note.text == *text);
             let note = known.cloned().unwrap_or_else(|| {
                 let folder = read.folder.clone();
-                Arc::new(Note::read_folded(path, folder, text.into(), &folded))
+                Arc::new(Note::read_without(path, folder, text.into(), kept))
             });
             course.put(note.clone());
             self.on_pages.push(note);

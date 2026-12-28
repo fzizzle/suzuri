@@ -21,7 +21,7 @@ use theme::ActiveTheme as _;
 
 use super::{behaviour, is_reading, place};
 use crate::{
-    LivePreviewAddon,
+    LivePreviewAddon, is_a_click,
     page::{Page, RowLinePlace, Thing},
     page_layer::{
         self, LayerElements, LayerOwner, PageLayer, RowLine, has_page_layer, is_partly_off_page,
@@ -35,7 +35,6 @@ const GAP: Pixels = px(8.);
 /// Where the page has no room for more.
 const LEAST_GAP: Pixels = px(3.);
 /// How far the pointer may slip in a click.
-const SLIP: Pixels = px(4.);
 /// A pointer that rests shows its row for this long.
 const RESTS: Duration = Duration::from_secs(3);
 /// A row that was chosen out of sight has so many frames to come into sight.
@@ -431,7 +430,7 @@ fn listen(editor: &WeakEntity<Editor>, window: &mut Window) {
     window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
         if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
             released
-                .update(cx, |editor, cx| release(editor, event.position, window, cx))
+                .update(cx, |editor, cx| release(editor, event, window, cx))
                 .ok();
         }
     });
@@ -476,8 +475,7 @@ fn press(editor: &Entity<Editor>, event: &MouseDownEvent, window: &mut Window, c
         && event.button == MouseButton::Left
         && !event.modifiers.modified()
         && !page_layer::any_takes_click(editor.read(cx), at, cx);
-    // An answer may still hold the row here and close on this very press.
-    // Check again on release, after every layer has heard the press.
+    // An answer may still hold the row here and close at this very click.
     let is_ours = is_click && page_layer::row_line(editor.read(cx), cx) != RowLine::Hidden;
     editor.update(cx, |editor, cx| {
         set_pointer(editor, is_on_page.then_some(at), cx);
@@ -501,27 +499,37 @@ fn press(editor: &Entity<Editor>, event: &MouseDownEvent, window: &mut Window, c
 
 fn release(
     editor: &mut Editor,
-    position: Point<Pixels>,
+    event: &MouseUpEvent,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) {
     let Some(press) = state(editor).and_then(|state| state.press.take()) else {
         return;
     };
-    if page_layer::row_line(editor, cx) != RowLine::Free {
-        return;
-    }
-    let slipped = position - press.at;
-    if slipped.x.abs().max(slipped.y.abs()) > SLIP {
-        let_go_of_row(editor, cx);
-    } else if press.is_first {
-        match press.row {
-            Some(row) => choose(editor, row, Way::Glides, window, cx),
-            None => {
-                let_go_of_row(editor, cx);
+    let position = event.position;
+    let clicked = is_a_click(MouseButton::Left, press.at, event);
+    // An answer that holds the row closes at this same click: after every layer has heard it.
+    cx.defer_in(window, move |editor, window, cx| {
+        if page_layer::row_line(editor, cx) != RowLine::Free {
+            return;
+        }
+        if !clicked {
+            let_go_of_row(editor, cx);
+        } else if press.is_first {
+            match press.row {
+                Some(row) => {
+                    if row_at(editor, position, cx).is_some_and(|now| {
+                        row.is_same(&now, &editor.buffer().read(cx).snapshot(cx))
+                    }) {
+                        choose(editor, row, Way::Glides, window, cx);
+                    }
+                }
+                None => {
+                    let_go_of_row(editor, cx);
+                }
             }
         }
-    }
+    });
 }
 
 fn row_at(editor: &Editor, position: Point<Pixels>, cx: &Context<Editor>) -> Option<Thing> {

@@ -108,7 +108,7 @@ fn make(wanted: Wanted, window: &mut Window, cx: &mut Context<Workspace>) {
             mut is_covered,
         } = wanted;
         let printed = text.clone();
-        let second_file = path.with_extension("study");
+        let second_file = suzuri_note_text::study_list_beside(&path);
         let key = path.to_str().map(str::to_string);
         let (sheet, exercise, is_covered) = cx
             .background_spawn(async move {

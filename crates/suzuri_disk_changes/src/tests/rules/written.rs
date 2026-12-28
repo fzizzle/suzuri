@@ -386,6 +386,25 @@ fn what_is_typed_is_in_the_file_at_the_first_save(cx: &mut TestAppContext) {
 fn what_is_typed_is_in_the_file_and_no_other_file_sooner(cx: &mut TestAppContext) {
     let mut table = Table::new(cx, KNOWN);
 
+    let mut steps = vec![Start(Start::Both)];
+    steps.extend(typing(12));
+    let all = text(&LETTERS[..12], Kind::Note);
+    steps.extend([
+        Front(all),
+        Crash,
+        File("note.md", text(&LETTERS[..AFTER_SIX], Kind::Note)),
+        Start(Start::Nothing),
+        Front(all),
+        Wait(AT_REST),
+        File("note.md", all),
+    ]);
+    table.row(
+        "killed after six seconds with the folder and the note open".into(),
+        json!({ "note.md": NOTE }),
+        Saves::ByItself,
+        &steps,
+    );
+
     // A file that is no note waits for a pause, as in Zed.
     let mut steps = vec![Start(Start::Folder), Open("data.rs"), Press(keys::TOP)];
     steps.extend(typing(LETTERS.len()));

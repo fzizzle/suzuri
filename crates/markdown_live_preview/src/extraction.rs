@@ -28,11 +28,8 @@ use multi_buffer::{
     Anchor, MultiBufferOffset, MultiBufferRow, MultiBufferSnapshot, ToOffset as _, ToPoint as _,
 };
 use std::{borrow::Cow, ops::Range, path::Path};
+pub(super) use suzuri_note_text::is_quarto as is_quarto_path;
 use text::Point;
-
-pub(super) fn is_quarto_path(path: &Path) -> bool {
-    path.extension().and_then(|extension| extension.to_str()) == Some(QUARTO_EXTENSION)
-}
 
 pub(super) fn is_quarto_editor(editor: &Editor, cx: &App) -> bool {
     if let Some(addon) = editor.addon::<LivePreviewAddon>() {
@@ -51,8 +48,6 @@ pub(super) fn is_quarto_editor(editor: &Editor, cx: &App) -> bool {
         // By its name: the path in the project of a note opened by itself is empty.
         .is_some_and(|file| is_quarto_path(Path::new(file.file_name(cx))))
 }
-
-pub(super) const QUARTO_EXTENSION: &str = "qmd";
 
 // --- Marker extraction ---
 

@@ -223,7 +223,7 @@ pub(crate) async fn settle(
         Ok(_) => Ok(asked.is_some()),
         Err(error) => {
             if let Some(asked) = &asked {
-                store.did_not_ask(fs, asked, note).await?;
+                store.did_not_ask(fs, asked).await?;
             }
             Err(error)
         }

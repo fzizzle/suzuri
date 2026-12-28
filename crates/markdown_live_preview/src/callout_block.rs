@@ -1,8 +1,8 @@
 //! A callout or quote as it is drawn, with a body that is an editor of its own.
 
 use crate::{
-    LivePreviewAddon, attach_live_preview,
-    callout_text::{CalloutKind, folded_by_mark, quote_line_prefix_len},
+    LivePreviewAddon, PageClick as _, attach_live_preview,
+    callout_text::{CalloutKind, callout_bodies, parse_callout_header, quote_line_prefix_len},
     callout_title::{self, CalloutTitle},
     clicked_in_sight, column, frame_wait, frames_page, is_enabled, leave_formula_cursor,
     markers::BlockRenderKind,
@@ -268,10 +268,7 @@ pub(super) fn render_callout_block(
                             .gap(title_gap)
                             .items_center()
                             .when(collapsible, |this| {
-                                this.on_mouse_down(MouseButton::Left, |_, window, _| {
-                                    window.prevent_default()
-                                })
-                                .on_click(move |_, _, cx| {
+                                this.on_page_click(move |_, _, cx| {
                                     toggle_callout(&toggle_editor, &toggle_range, collapsed, cx);
                                 })
                             })
@@ -965,7 +962,9 @@ fn set_callout_collapsed(
         addon
             .callout_collapse
             .retain(|(existing, _)| existing.start.to_offset(&snapshot) != start);
-        addon.callout_collapse.push((range.clone(), collapsed));
+        // It goes along with what is written right above it.
+        let range = snapshot.anchor_after(start)..range.end;
+        addon.callout_collapse.push((range, collapsed));
     }
     recompute(editor, cx);
 }
@@ -1025,7 +1024,10 @@ fn folded_rows(editor: &Editor, cx: &App) -> Option<Vec<Range<u32>>> {
                 .text_for_range(Point::new(start, 0)..end)
                 .collect::<String>();
             let row = |at: usize| start + source[..at].lines().count() as u32;
-            let inside = folded_by_mark(&source, 2).into_iter();
+            // The first is its own then, which the reader has opened.
+            let begins_folded = matches!(parse_callout_header(&source), Some((.., Some(true))));
+            let bodies = callout_bodies(&source).folded.into_iter();
+            let inside = bodies.skip(usize::from(begins_folded));
             folded.extend(inside.map(|body| row(body.start)..row(body.end)));
         }
     }

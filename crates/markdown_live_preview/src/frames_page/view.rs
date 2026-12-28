@@ -40,6 +40,7 @@ use super::{
     wish::PageWish,
 };
 use crate::{
+    PageClick as _,
     callout_block::{note_editor, range_in_note},
     note_menu::WaysOn,
     reading::{
@@ -139,6 +140,7 @@ pub(crate) struct DiagramView {
     /// The reader has moved it or stopped it.
     pub(super) is_handled: bool,
     pub(super) drag: Option<Drag>,
+    pressed: Option<(Part, Point<Pixels>)>,
     pub(super) shown: Option<Shown>,
     /// How wide the drawing was when it was last painted.
     width: Pixels,
@@ -222,6 +224,7 @@ impl DiagramView {
             sight: Sight::default(),
             is_handled: false,
             drag: None,
+            pressed: None,
             shown: None,
             width: Pixels::ZERO,
             column: None,
@@ -312,6 +315,7 @@ impl DiagramView {
             Some(Chosen { setting, ..chosen })
         });
         self.drag = None;
+        self.pressed = None;
         if diagram.setting_count() < 2 {
             self.playing = None;
         }
@@ -574,34 +578,24 @@ impl DiagramView {
         window.prevent_default();
         cx.stop_propagation();
         self.drag = None;
+        self.pressed = None;
         match event.button {
             MouseButton::Left => {}
             MouseButton::Right => return self.open_menu(event.position, window, cx),
             _ => return,
         }
         self.take_focus(window, cx);
-        let part = self
-            .shown
-            .as_ref()
-            .map(|shown| shown.slider.part_at(event.position));
-        if part == Some(Part::Mark) {
-            self.toggle_playing(window, cx);
-            return;
-        }
-        if part == Some(Part::Speed) {
-            let below = self
-                .shown
-                .as_ref()
-                .and_then(|shown| shown.slider.below_speed());
-            self.open_speed_menu(below.unwrap_or(event.position), window, cx);
-            return;
-        }
-        if event.click_count > 1 {
-            self.go_back_to_start(cx);
+        let Some(shown) = &self.shown else { return };
+        let part = shown.slider.part_at(event.position);
+        if matches!(part, Part::Mark | Part::Speed) || event.click_count > 1 {
+            // Pressing the word again dismisses the menu that's already open.
+            if part != Part::Speed || !self.speeds.is_menu_open() {
+                self.pressed = Some((part, event.position));
+            }
             return;
         }
         match part {
-            Some(Part::Picture) => {
+            Part::Picture => {
                 self.drag = Some(Drag {
                     picture: Some((event.position.x, self.position(cx))),
                     is_live: false,
@@ -610,7 +604,7 @@ impl DiagramView {
                     self.take_by_hand(cx);
                 }
             }
-            Some(Part::Track) => {
+            Part::Track => {
                 self.take_by_hand(cx);
                 self.drag = Some(Drag {
                     picture: None,
@@ -620,7 +614,38 @@ impl DiagramView {
                     self.glide_to_place(position, GLIDE, cx);
                 }
             }
-            Some(Part::Mark | Part::Text | Part::Speed) | None => {}
+            Part::Mark | Part::Text | Part::Speed => {}
+        }
+    }
+
+    fn release(
+        &mut self,
+        up: &MouseUpEvent,
+        hitbox: &Hitbox,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((part, at)) = self.pressed.take() else {
+            return;
+        };
+        cx.stop_propagation();
+        let Some(shown) = &self.shown else { return };
+        if !hitbox.is_hovered(window)
+            || !crate::let_go::is_a_click(MouseButton::Left, at, up)
+            || shown.slider.part_at(up.position) != part
+        {
+            return;
+        }
+        match part {
+            Part::Mark => self.toggle_playing(window, cx),
+            Part::Speed => self.open_speed_menu(
+                shown.slider.below_speed().unwrap_or(up.position),
+                window,
+                cx,
+            ),
+            _ => {
+                self.go_back_to_start(cx);
+            }
         }
     }
 
@@ -896,6 +921,7 @@ impl DiagramView {
         // diagram by now.
         window.on_mouse_event({
             let view = view.clone();
+            let hitbox = hitbox.clone();
             move |event: &MouseMoveEvent, phase, window, cx| {
                 if phase != DispatchPhase::Capture {
                     return;
@@ -914,11 +940,13 @@ impl DiagramView {
         });
         window.on_mouse_event({
             let view = view.clone();
-            move |event: &MouseUpEvent, phase, _, cx| {
-                if phase == DispatchPhase::Capture
-                    && event.button == MouseButton::Left
-                    && view.read(cx).drag.is_some()
-                {
+            move |event: &MouseUpEvent, phase, window, cx| {
+                if phase != DispatchPhase::Capture {
+                    return;
+                }
+                if view.read(cx).pressed.is_some() {
+                    view.update(cx, |view, cx| view.release(event, &hitbox, window, cx));
+                } else if event.button == MouseButton::Left && view.read(cx).drag.is_some() {
                     view.update(cx, |view, cx| view.let_go(cx));
                 }
             }
@@ -938,11 +966,7 @@ impl DiagramView {
             .truncate()
             .text_color(color)
             .cursor_pointer()
-            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                window.prevent_default();
-                cx.stop_propagation();
-            })
-            .on_click(cx.listener(|this, _, _, cx| this.open(cx)))
+            .on_page_click(cx.listener(|this, _, _, cx| this.open(cx)))
             .child(self.name())
     }
 }

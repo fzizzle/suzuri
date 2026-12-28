@@ -4,7 +4,7 @@
 
 use std::{borrow::Cow, collections::BTreeMap, ops::Range, path::Path, sync::Arc};
 
-use markdown_live_preview::{answers_in_source, folded_in_source};
+use markdown_live_preview::{callout_bodies, in_both};
 
 use crate::{
     signs::{Formula, Reading},
@@ -80,31 +80,21 @@ pub fn is_hidden<'a>(
         .any(|body| body.start < range.end && range.start < body.end)
 }
 
-/// What is in one of `these` and in one of `those`.
-pub fn in_both(these: &[Range<usize>], those: &[Range<usize>]) -> Vec<Range<usize>> {
-    let both = these.iter().flat_map(|this| {
-        those
-            .iter()
-            .map(|that| this.start.max(that.start)..this.end.min(that.end))
-    });
-    both.filter(|both| !both.is_empty()).collect()
-}
-
 impl Note {
     /// `folder` is where the note is in the folder that is open.
     pub fn read(path: Arc<Path>, folder: String, text: Arc<str>) -> Self {
-        let folded = folded_in_source(&text);
-        Self::read_folded(path, folder, text, &folded)
+        let bodies = callout_bodies(&text);
+        let kept = in_both(&bodies.folded, &bodies.answers);
+        Self::read_without(path, folder, text, kept)
     }
 
-    /// The note while its page keeps the ranges of `folded` closed.
-    pub fn read_folded(
+    /// The note while its page keeps these hints and answers folded.
+    pub fn read_without(
         path: Arc<Path>,
         folder: String,
         text: Arc<str>,
-        folded: &[Range<usize>],
+        kept: Vec<Range<usize>>,
     ) -> Self {
-        let kept = in_both(folded, &answers_in_source(&text));
         let name = path
             .file_stem()
             .map(|name| name.to_string_lossy().into_owned())

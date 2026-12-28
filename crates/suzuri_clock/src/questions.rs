@@ -8,9 +8,12 @@
 use std::ops::Range;
 
 use collections::HashSet;
-use markdown_live_preview::question_text::{
-    self, asks, fence_marker, heading, holds_answer, holds_hint, is_question_heading,
-    names_solution, part_name, unquoted,
+use markdown_live_preview::{
+    callout_bodies, in_both,
+    question_text::{
+        self, asks, fence_marker, heading, holds_answer, is_question_heading, names_solution,
+        part_name, unquoted,
+    },
 };
 
 use crate::sentences::{Below, Reader, heads_givens, opens_answer, sentences};
@@ -195,9 +198,7 @@ impl Line<'_> {
             return names_solution(title).then_some(self.start);
         }
         if let Some((kind, title)) = text.strip_prefix("[!").and_then(|it| it.split_once(']')) {
-            let is_question = kind.trim().eq_ignore_ascii_case("question");
-            let is_folded = title.starts_with('-') && !is_question && !holds_hint(kind, title);
-            return (is_folded || holds_answer(kind, title)).then_some(self.start);
+            return holds_answer(kind, title).then_some(self.start);
         }
         if text.starts_with("<details") || opens_answer(text) {
             return Some(self.start);
@@ -431,6 +432,25 @@ pub fn find(text: &str) -> Vec<ExamQuestion> {
         })
         .collect();
     note.find_answers_at_the_end(&found, &mut questions);
+
+    // A hint or an answer that is folded goes with its title. That the box of a question itself is
+    // folded says nothing of what is in it.
+    let title_of = |body: &Range<usize>| {
+        let title = note.lines_in(&(0..body.start)).last();
+        title.map_or(0, |line| line.start)
+    };
+    let mut bodies = callout_bodies(text);
+    for bodies in [&mut bodies.folded, &mut bodies.answers] {
+        bodies.retain(|body| found.iter().all(|it| it.range.start != title_of(body)));
+    }
+    let mut kept = in_both(&bodies.folded, &bodies.answers);
+    for body in &mut kept {
+        body.start = title_of(body);
+    }
+    for question in questions.iter_mut().flatten() {
+        let shown = question.shown.iter();
+        question.shown = shown.flat_map(|part| note.without(part, &kept)).collect();
+    }
 
     let is_alone = questions.len() == 1;
     let mut questions: Vec<ExamQuestion> = questions.into_iter().flatten().collect();

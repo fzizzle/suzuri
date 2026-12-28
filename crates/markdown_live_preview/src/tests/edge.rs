@@ -577,22 +577,35 @@ async fn test_a_name_leads_to_the_top_and_leaves_no_blank_foot(cx: &mut TestAppC
 
     let line_height = 700. / visible(&mut vault);
     let mut tops = Vec::new();
-    for name in ["Doors", "Flues", "Roofs", "Fires", "Doors"] {
+    // Where a name stands, once the edge has been brought.
+    let brought = |vault: &mut Vault, name: &str| {
         for x in [600., 1275.] {
             let at = point(px(x), px(350.));
             vault.cx.simulate_mouse_move(at, None, Modifiers::none());
-            frames(&mut vault);
+            frames(vault);
         }
-        frames(&mut vault);
+        frames(vault);
         let names =
-            active(&mut vault).read_with(vault.cx, |editor, _| crate::reading::test_names(editor));
+            active(vault).read_with(vault.cx, |editor, _| crate::reading::test_names(editor));
         let (_, place) = names
             .into_iter()
             .find(|(title, _)| title.contains(name))
             .expect("the chapter has a name");
         vault.cx.simulate_mouse_move(place, None, Modifiers::none());
-        frames(&mut vault);
-        vault.cx.simulate_click(place, Modifiers::none());
+        frames(vault);
+        place
+    };
+    for name in ["Doors", "Flues", "Roofs", "Fires", "Doors"] {
+        let place = brought(&mut vault, name);
+        let (left, none) = (gpui::MouseButton::Left, Modifiers::none());
+        let before = scrolled(&mut vault);
+        vault.cx.simulate_mouse_down(place, left, none);
+        let to = place + point(px(3.), px(3.));
+        vault.cx.simulate_mouse_up(to, left, none);
+        rest(&mut vault);
+        assert_eq!(scrolled(&mut vault), before, "a drag leads to no {name}");
+        let place = brought(&mut vault, name);
+        vault.cx.simulate_click(place, none);
         rest(&mut vault);
         assert!(
             foot(&mut vault) < px(line_height as f32 * 2.),

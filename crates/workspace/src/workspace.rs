@@ -15181,7 +15181,7 @@ mod tests {
         let fs = FakeFs::new(cx.executor());
         fs.insert_tree("/root", json!({ "one": "" })).await;
 
-        let project = Project::test(fs, ["root".as_ref()], cx).await;
+        let project = Project::test(fs, ["/root".as_ref()], cx).await; // SUZURI
         let (workspace, cx) =
             cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
 
@@ -15408,7 +15408,7 @@ mod tests {
         let fs = FakeFs::new(cx.executor());
         fs.insert_tree("/root", json!({ "one": "" })).await;
 
-        let project = Project::test(fs, ["root".as_ref()], cx).await;
+        let project = Project::test(fs, ["/root".as_ref()], cx).await; // SUZURI
         let (workspace, cx) =
             cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
 

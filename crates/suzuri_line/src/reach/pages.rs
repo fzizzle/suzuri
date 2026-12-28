@@ -483,7 +483,7 @@ mod tests {
         assert!(open[0].source.starts_with("> [!hint]+ Try\n> Answer."));
         assert!(open.last().unwrap().source.ends_with("> …"));
         assert!(open.last().unwrap().excerpt.open_bottom);
-        let folded = markdown_live_preview::folded_in_source(&note);
+        let folded = markdown_live_preview::callout_bodies(&note).folded;
         let closed = below(&note, &blocks, &folded, 0, |_| false);
         assert_eq!(closed.len(), 1);
         assert_eq!(&*closed[0].source, "> [!hint]- Try");

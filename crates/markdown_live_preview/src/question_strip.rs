@@ -24,7 +24,7 @@ use crate::{
     links::replace_wikilinks,
     markers::BlockRenderKind,
     note_style::MarkdownLivePreviewSettings,
-    page,
+    on_a_click, page,
     page_layer::{self, TextColumn, text_column},
     reading::{self, page::Look},
     recompute,
@@ -901,7 +901,7 @@ fn draw(
         .text_color(color)
         .cursor_pointer()
         .block_mouse_except_scroll()
-        .on_click(on_click)
+        .on_click(on_a_click(on_click))
         .child(draw_words(words, look, &font, font_size, color, space, window, cx).w(column.width))
         .into_any_element()
 }
@@ -1264,7 +1264,7 @@ pub fn holds_answer(kind: &str, title: &str) -> bool {
 }
 
 /// The same for a hint.
-pub fn holds_hint(kind: &str, title: &str) -> bool {
+pub(crate) fn holds_hint(kind: &str, title: &str) -> bool {
     let title = fold(title);
     let mut words = title.split(|character: char| !character.is_alphanumeric());
     is_of_kind(kind, &["hint"]) || words.any(|word| matches!(word, "hint" | "hints"))

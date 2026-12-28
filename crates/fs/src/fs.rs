@@ -2433,19 +2433,26 @@ impl FakeFs {
         self.state.lock().read_only_path = Some(normalize_path(path));
     }
 
-    fn write_unless_full(&self, path: &Path, content: &[u8]) -> io::Result<()> {
-        if self
-            .state
-            .lock()
-            .read_only_path
-            .as_ref()
-            .is_some_and(|root| path.starts_with(root))
+    fn check_writable(&self, path: &Path) -> io::Result<()> {
+        let state = self.state.lock();
+        if let Some(root) = &state.read_only_path
+            && path.starts_with(root)
         {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
+        Ok(())
+    }
+
+    fn check_write(&self, path: &Path) -> io::Result<()> {
+        self.check_writable(path)?;
         if self.state.lock().is_full {
             return Err(io::ErrorKind::StorageFull.into());
         }
+        Ok(())
+    }
+
+    fn write_unless_full(&self, path: &Path, content: &[u8]) -> io::Result<()> {
+        self.check_write(path)?;
         self.write_file_internal(path, content.to_vec(), false)
             .map_err(not_found)
     }
@@ -3709,15 +3716,7 @@ impl Fs for FakeFs {
     }
 
     async fn remove_file(&self, path: &Path, options: RemoveOptions) -> Result<()> {
-        if self
-            .state
-            .lock()
-            .read_only_path
-            .as_ref()
-            .is_some_and(|root| path.starts_with(root))
-        {
-            return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
-        }
+        self.check_writable(path)?;
         self.remove_file_inner(path, options).await.map(|_| ())
     }
 
@@ -3781,9 +3780,7 @@ impl Fs for FakeFs {
             self.create_dir(path).await?;
         }
         // SUZURI
-        if self.state.lock().is_full {
-            return Err(io::Error::from(io::ErrorKind::StorageFull).into());
-        }
+        self.check_write(&path)?;
         self.write_file_internal(path, data.into_bytes(), true)?;
         Ok(())
     }
