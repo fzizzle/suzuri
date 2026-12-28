@@ -237,10 +237,7 @@ pub(super) fn render_callout_block(
         let toggle_editor = editor.clone();
         let toggle_range = range.clone();
 
-        // Leave the spare part of a row below the body. An opening far down the
-        // box must not move its title or any of the lines before the opening.
-        v_flex()
-            .h_full()
+        column::with_even_room()
             .relative()
             .child(drawn_title.kept_by(&editor, block_cx.block_id))
             .pl(gutter_width)
@@ -327,9 +324,8 @@ pub(super) fn render_quote_block(
             body.render(width, block_cx.window, block_cx.app)
         });
 
-        v_flex()
+        column::with_even_room()
             .debug_selector(|| "mdlp-prose-block".into())
-            .h_full()
             .pl(gutter_width)
             .w(max_width)
             .cursor(reading::widget_cursor(&editor, block_cx.app))
@@ -713,6 +709,21 @@ impl gpui::Element for CalloutBodyElement {
         cx: &mut App,
     ) -> (gpui::LayoutId, Self::RequestLayoutState) {
         editor::BlockSpace::prepare_body(&self.editor, self.width, window, cx);
+        // Whole rows in writing share their spare pixels above and below
+        // the box. Complete a temporary opening to a whole row at the foot,
+        // so that it cannot change the space above any of the text.
+        if !reading::is_reading(self.editor.read(cx))
+            && let Some((_, rows)) = self.editor.read(cx).opening(cx)
+            && rows.fract() > 0.
+        {
+            let line = self.editor.update(cx, |body, cx| {
+                body.style(cx).text.line_height_in_pixels(window.rem_size())
+            });
+            self.child = div()
+                .pb(line * (rows.ceil() - rows))
+                .child(self.editor.clone())
+                .into_any_element();
+        }
         let layout = self.child.request_layout(window, cx);
         if let Some(outer) = self.outer.upgrade()
             && outer.read(cx).is_measuring_ahead()
