@@ -17,30 +17,34 @@ fn is_markdown(grammar: &Grammar) -> bool {
 /// Where the letters go, from `from` to the end of the text. A row can be in a quote.
 pub(crate) fn places(grammar: &Grammar, text: &Rope, from: usize) -> Vec<usize> {
     let mut places = Vec::new();
-    let mut chunks = text.chunks_in_range(from..text.len());
-    if !is_markdown(grammar) || !chunks.any(|chunk| chunk.contains('|')) {
+    if !is_markdown(grammar) {
         return places;
     }
-    let (mut first, mut last, mut has_words) = (None, from, false);
-    let bytes = text.bytes_in_range(from..text.len()).flatten().copied();
-    for (at, byte) in (from..).zip(bytes.chain([b'\n'])) {
-        match byte {
-            b'\n' => {
-                if let Some(first) = first.take()
-                    && !has_words
-                    && last > first
-                {
-                    places.push(first + 1);
-                }
-                has_words = false;
+    // Only the lines with a bar are read: from one bar to the next that is on a later line.
+    let (mut at, mut read_to) = (from, from);
+    for chunk in text.chunks_in_range(from..text.len()) {
+        for (bar, _) in chunk.match_indices('|') {
+            if at + bar < read_to {
+                continue;
             }
-            b'|' => (_, last) = (first.get_or_insert(at), at),
-            b' ' | b'\t' | b'\r' => {}
-            b'>' if first.is_none() => {}
-            _ => has_words = true,
+            let row = text.offset_to_point(at + bar).row;
+            let start = text.point_to_offset(Point::new(row, 0)).max(from);
+            read_to = text.point_to_offset(Point::new(row, text.line_len(row)));
+            let line = text.chunks_in_range(start..read_to).collect::<String>();
+            places.extend(place_in_empty_row(&line).map(|place| start + place));
         }
+        at += chunk.len();
     }
     places
+}
+
+/// Where a letter can stand in this line, if it is a table row without a word.
+fn place_in_empty_row(line: &str) -> Option<usize> {
+    let line = line.trim_end();
+    let (before, cells) = line.split_at(line.find('|')?);
+    let is_empty = before.chars().all(|sign| matches!(sign, ' ' | '\t' | '>'))
+        && cells.chars().all(|sign| matches!(sign, ' ' | '\t' | '|'));
+    (is_empty && cells.len() > 1).then_some(before.len() + 1)
 }
 
 /// What the parser gets of `chunk`, which begins at `at`.
