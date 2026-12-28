@@ -19305,6 +19305,7 @@ dependencies = [
  "rand 0.9.4",
  "search",
  "serde_json",
+ "serde_yaml_ng",
  "settings",
  "strum 0.28.0",
  "suzuri_asked",
