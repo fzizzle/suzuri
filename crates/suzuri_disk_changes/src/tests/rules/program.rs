@@ -228,15 +228,72 @@ impl App {
             .expect("it is deleted");
     }
 
+    /// Another folder in the window in front, beside the project that is there.
+    pub(super) fn open_second_project(&mut self) {
+        let made = self
+            .fs
+            .insert_tree(path!("/more"), json!({ "deep.md": "The soil gives.\n" }));
+        self.disk.foreground_executor.block_test(made);
+        self.front().update(|window, cx| {
+            let root = window.root::<MultiWorkspace>().flatten().expect("a window");
+            root.update(cx, |root, cx| {
+                let folder = vec![PathBuf::from(path!("/more"))];
+                root.open_project(folder, workspace::OpenMode::Activate, window, cx)
+                    .detach_and_log_err(cx);
+            });
+        });
+        self.settle();
+        let deep = [PathBuf::from(path!("/more/deep.md"))];
+        let running = self.running.as_ref().expect("the program is running");
+        let opened = running.cx.update(|cx| {
+            workspace::open_paths(&deep, AppState::global(cx), OpenOptions::default(), cx)
+        });
+        self.settle();
+        opened.now_or_never().expect("at once").expect("it opens");
+    }
+
+    /// The pages of all the projects, even the ones behind the project in front.
+    pub(super) fn all_pages(&self) -> Vec<(String, String)> {
+        let running = self.running.as_ref().expect("the program is running");
+        running.cx.read(|cx| {
+            let mut pages = Vec::new();
+            for window in windows(cx) {
+                for project in window.read(cx).expect("an open window").workspaces() {
+                    for item in project.read(cx).items(cx) {
+                        if let Some(editor) = item.downcast::<Editor>() {
+                            pages.push((file_name(item.as_ref(), cx), editor.read(cx).text(cx)));
+                        }
+                    }
+                }
+            }
+            pages
+        })
+    }
+
+    pub(super) fn disconnect(&mut self) {
+        self.front().update(|window, cx| {
+            let project = workspace_of(window, cx).read(cx).project().clone();
+            project.update(cx, |project, cx| {
+                project.mark_as_collab_for_testing();
+                project.disconnected_from_host(cx);
+            });
+        });
+        self.settle();
+    }
+
     /// As the Quit command does. It can stop at a question, and goes on once that is answered.
     pub(super) fn quit(&mut self) {
         let running = self.running.as_mut().expect("the program is running");
-        assert!(running.quitting.is_none(), "it is quitting already");
-        running.quitting = Some(running.cx.update(|cx| {
+        let quit = running.cx.update(|cx| {
             let mut windows = windows(cx);
             windows.sort_by_key(|window| window.is_active(cx) == Some(false));
             cx.spawn(async move |cx| workspace::prepare_windows_to_quit(&windows, cx).await)
-        }));
+        });
+        if running.quitting.is_some() {
+            quit.detach();
+        } else {
+            running.quitting = Some(quit);
+        }
         self.settle();
     }
 
