@@ -1810,7 +1810,7 @@ mod tests {
         program.rest_of_a_clip(2_000);
         program.sound(960, 1_000);
         assert_eq!(program.reply(), Reply::SpeechStarted { utterance: 3 });
-        for _ in 0..3 {
+        for _ in 0..2 {
             go_on.send(()).unwrap();
         }
         assert_eq!(program.understood().text, "8000");
@@ -1819,7 +1819,12 @@ mod tests {
             sounds.recv().unwrap(),
             [(4_000, 960), (ROOM, 256), (2_000, 960)]
         );
+        // The third clip proved that the listener had finished the second.
+        // Finishing it must give exactly that clip, never the outdated pause.
         program.finish_hearing();
+        assert_eq!(sounds.recv_timeout(PATIENCE).unwrap(), [(1_000, 960)]);
+        go_on.send(()).unwrap();
+        assert_eq!(program.understood(), heard(3, "1000", PIECE_MS, false));
         assert!(sounds.try_recv().is_err());
     }
 
