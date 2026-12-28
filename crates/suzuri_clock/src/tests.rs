@@ -8,7 +8,7 @@ use gpui::{
 };
 use language::{Language, LanguageConfig};
 use markdown_live_preview::{
-    covered_from,
+    covered_from, folded_on_page,
     reading::{ToggleReadingMode, is_reading},
 };
 use pretty_assertions::assert_eq;
@@ -4523,4 +4523,61 @@ async fn copy_only_the_exam_page_after_selecting_cells(cx: &mut TestAppContext) 
         .and_then(|i| i.text())
         .expect("clipboard");
     assert!(!after.contains("827"), "{after}");
+}
+
+/// What a folded box behind a question has in it stays off the page if it answers, whatever the box
+/// is called. If it does not, the box shows its title alone, as in the note.
+#[gpui::test]
+async fn a_folded_box_is_never_open_by_itself_in_an_exam(cx: &mut TestAppContext) {
+    let boxes = [
+        ("> [!note]- Result\n> It is 3 N.", false),
+        ("> [!note]- Result\n> $F = 3$ N.", false),
+        ("> [!note]- Result\n> $$F = 3$$", false),
+        ("> [!note]- Result\n> 3 N", false),
+        ("> [!note]- Result\n> ![[moment.svg]]", false),
+        ("> [!note]- Result\n> | F | 3 N |\n> | --- | --- |", false),
+        ("> [!note]- Result\n> - $F = 3$ N\n> - $M = 4$ Nm", false),
+        ("> [!note]- Result\n> - force: 3 N\n> - moment: 4 Nm", false),
+        ("> [!example]- Steps\n> 1. Balance.\n> 2. Halve it.", false),
+        ("> [!tip]- Lösung\n> Es sind 3 N.", false),
+        ("> [!note]- Units\n> Take $g = 9.81$.", true),
+        ("> [!note]-\n> Take $g = 9.81$.", true),
+        (
+            "> [!note]- Units\n> Take $g = 9.81$.\n>\n> And steel.",
+            true,
+        ),
+        ("> [!note]- Data\n> Given: the bar is 2 m long.", true),
+    ];
+    let notes = boxes.map(|(callout, _)| {
+        format!("## Question 1\n\nFind the force $F$.\n\n{callout}\n\nIt is 4 N.\n")
+    });
+    let names = (0..notes.len()).map(|at| format!("{at}.md"));
+    let names = names.collect::<Vec<_>>();
+    let files = names
+        .iter()
+        .zip(&notes)
+        .map(|(name, text)| (&**name, &**text));
+    let files = files.collect::<Vec<_>>();
+    let (desk, cx) = Desk::new(&files, cx).await;
+    for ((name, text), (callout, is_given)) in files.iter().zip(boxes) {
+        let (title, body) = callout.split_once('\n').expect("a title and a body");
+        let title = title.split_once("]- ").map_or("Note", |(_, title)| title);
+        let title = format!("mdlp-callout-title-{title}").leak();
+        let note = desk.read(name, cx).await;
+        begin(cx);
+        assert!(!page(&note, cx).contains("4 N"), "{callout}");
+        let folded = note.read_with(cx, |note, cx| folded_on_page(note, cx).expect("a page"));
+        let folded = folded.into_iter().map(|range| text[range].trim_end());
+        let folded = folded.collect::<Vec<_>>();
+        let expected = if is_given { vec![body] } else { Vec::new() };
+        assert_eq!(
+            (is_drawn(title, cx), folded),
+            (is_given, expected),
+            "{callout}"
+        );
+        for _ in 0..3 {
+            tap("escape", cx);
+        }
+        desk.close(note, cx);
+    }
 }
