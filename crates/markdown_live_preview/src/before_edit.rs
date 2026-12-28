@@ -690,7 +690,7 @@ pub(super) fn in_formula(
     let lines: String = snapshot
         .text_for_range(Point::new(first, 0)..end.to_point(snapshot))
         .collect();
-    if !crate::unclosed_dollars(&lines).is_empty() {
+    if !crate::display_lines::unclosed_displays(&lines).is_empty() {
         return true;
     }
     let line = lines.rsplit('\n').next().unwrap_or_default();
@@ -700,11 +700,12 @@ pub(super) fn in_formula(
             .iter()
             .any(|(span, _)| span.contains(&column))
     };
-    // The last dollar of an inline formula comes after the interval. Ask the same
-    // reader what it would see if that dollar were typed next.
+    // The interval may be typed before the sign that closes the inline formula.
     inside(line)
         || interval_end.is_some_and(|sign| {
             let (before, after) = line.split_at(column);
-            before.contains('$') && inside(&format!("{before}{sign}${after}"))
+            ["$", r"\)"]
+                .into_iter()
+                .any(|close| inside(&format!("{before}{sign}{close}{after}")))
         })
 }

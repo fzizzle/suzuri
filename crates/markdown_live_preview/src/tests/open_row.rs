@@ -2255,6 +2255,9 @@ async fn what_is_typed_in_full_stands_as_typed_and_the_help_still_helps(cx: &mut
             r"\left\langle x \right\}\right\rangle",
         ),
         // Backspace takes away only a closer the row supplied.
+        ("a + {ˇ}", "⌫", "a + }"),
+        ("", "a + {⌫b", "a + b"),
+        ("", r"\frac{⌫", r"\frac{}"),
         ("", r"\left(⌫(x\right)", r"\left(x\right)"),
         (r"\left(ˇ\right)", "⌫", r"\left\right)"),
         // A closing sign is deleted and typed again.
@@ -2367,25 +2370,29 @@ async fn brackets_typed_in_full_stand_once_in_every_view(cx: &mut TestAppContext
         cx.update_multibuffer(|buffer, cx| {
             buffer.set_group_interval(Duration::from_secs(60), cx);
         });
-        for (keys, formula) in [
-            ("f((⌫x)", "f(x)"),
-            ("a + [⌫b", "a + b"),
-            (r"\left(⌫[x]", r"\left[x]"),
-            ("[0, 1)⌫]", "[0, 1]"),
-            ("]0, 1[⌫]", "]0, 1]"),
-            ("0 < x < L", "0 < x < L"),
-            (r"For $x \in [0, 1)$", r"For $x \in [0, 1)$"),
-            (r"For $x \in ]0, 1[$", r"For $x \in ]0, 1[$"),
+        for (place, keys, formula) in [
+            ("", "f((⌫x)", "f(x)"),
+            ("", "a + [⌫b", "a + b"),
+            ("", r"\left(⌫[x]", r"\left[x]"),
+            ("", "[0, 1)⌫]", "[0, 1]"),
+            ("", "]0, 1[⌫]", "]0, 1]"),
+            ("", "0 < x < L", "0 < x < L"),
+            ("ˇ", r"For $x \in [0, 1)$", r"For $x \in [0, 1)$"),
+            ("ˇ", r"For $x \in ]0, 1[$", r"For $x \in ]0, 1[$"),
+            ("ˇ", r"\([0, 1)\)", r"\([0, 1)\)"),
+            ("ˇ", r"\(]0, 1[\)", r"\(]0, 1[\)"),
+            ("\\[\nˇ\n\\]", "[0, 1)", "[0, 1)"),
+            ("ˇ", "\\[\n[0, 1)\n\\]", "\\[\n[0, 1)\n\\]"),
         ] {
             for pause in [false, true] {
-                let expected = if keys.contains('$') {
-                    cx.set_state("ˇ");
-                    format!("{formula}ˇ")
-                } else {
+                let expected = if place.is_empty() {
                     open_at("top\n\n$$\nqˇ\n$$\n\nbelow\n", &mut cx);
                     act(Backspace, &mut cx);
                     assert_eq!(now(&mut cx).is_some(), row, "{view} before {keys}");
                     format!("top\n\n$$\n{formula}ˇ\n$$\n\nbelow\n")
+                } else {
+                    cx.set_state(place);
+                    place.replace('ˇ', &format!("{formula}ˇ"))
                 };
                 cx.update_editor(|editor, _, cx| editor.finalize_last_transaction(cx));
                 let mut undo = vec![text(&mut cx)];
@@ -2431,6 +2438,8 @@ async fn brackets_typed_in_full_stand_once_in_every_view(cx: &mut TestAppContext
         ("A $x=ˇ + 1$.", "]0, 1[", "A $x=]0, 1[ˇ + 1$."),
         ("A $x$ and ˇ", "[0, 1)", "A $x$ and [0, 1)ˇ]"),
         (r"A \$x=ˇ", "[0, 1)", r"A \$x=[0, 1)ˇ]"),
+        (r"A \\(x=ˇ", "[0, 1)", r"A \\(x=[0, 1)ˇ]"),
+        (r"A \(x\) and ˇ", "[0, 1)", r"A \(x\) and [0, 1)ˇ]"),
         ("A `$x=ˇ + 1$`.", "[0, 1)", "A `$x=[0, 1)ˇ] + 1$`."),
         ("ˇ", "[label](url) [", "[label](url) [ˇ]"),
         ("ˇ", "f(xˆ2) + (", "f(x^2) + (ˇ)"),
