@@ -276,8 +276,14 @@ pub(super) fn render_callout_block(
                             .gap(title_gap)
                             .items_center()
                             .when(collapsible, |this| {
-                                this.on_page_click(move |_, _, cx| {
-                                    toggle_callout(&toggle_editor, &toggle_range, collapsed, cx);
+                                this.on_page_click(move |_, window, cx| {
+                                    toggle_callout(
+                                        &toggle_editor,
+                                        &toggle_range,
+                                        collapsed,
+                                        window,
+                                        cx,
+                                    );
                                 })
                             })
                             .child(title_element)
@@ -850,12 +856,25 @@ pub(super) fn toggle_callout(
     editor: &WeakEntity<Editor>,
     range: &Range<Anchor>,
     collapsed: bool,
+    window: &Window,
     cx: &mut App,
 ) {
-    note_editor(editor, cx)
+    let (parent, title) = range_in_note(editor, range.start..range.start, cx);
+    let nested = editor.entity_id() != parent.entity_id();
+    parent
         .update(cx, |note, cx| {
-            // A title in a nested box takes over the whole note as well.
             note.release_page();
+            // The scroll anchor counts rows of the whole box. A change to
+            // the part below the title must not change its place in them.
+            if nested {
+                note.remember_body_line(
+                    title.start,
+                    (editor.entity_id(), range.start),
+                    None,
+                    window,
+                    cx,
+                );
+            }
             leave_formula_cursor(note, cx);
         })
         .log_err();

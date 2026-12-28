@@ -92,6 +92,7 @@ pub(super) fn render_markdown_block(
             block_cx.margins.gutter.full_width() + block_cx.em_width * indent_columns as f32;
         let max_width = crate::column::prose_width(block_cx);
         let source_click_editor = editor.clone();
+        let zoom_editor = editor.clone();
         div()
             .debug_selector(|| "mdlp-prose-block".into())
             .pl(gutter_width)
@@ -103,6 +104,11 @@ pub(super) fn render_markdown_block(
             )
             .child(
                 MarkdownElement::new(markdown.clone(), style)
+                    .on_mermaid_zoom(move |_, cx| {
+                        crate::callout_block::note_editor(&zoom_editor, cx)
+                            .update(cx, |note, _| note.release_page())
+                            .log_err();
+                    })
                     .image_resolver(move |destination, _cx| {
                         resolve_image_source(
                             destination,

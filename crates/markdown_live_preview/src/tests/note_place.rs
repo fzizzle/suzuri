@@ -483,6 +483,58 @@ async fn the_hint_i_open_takes_over_from_the_line_below_it(cx: &mut TestAppConte
     }
 }
 
+#[gpui::test]
+async fn the_words_in_a_box_after_a_page_turn_survive_a_change_of_width(cx: &mut TestAppContext) {
+    let words = "and more words that require another row only in the narrower window";
+    let boxed = callout("Long box", 0..60).replace("of the *box*", words);
+    let note = format!(
+        "{}{boxed}\n{}",
+        long_note(),
+        long_note().replace("para", "tail")
+    );
+    for reading in [false, true] {
+        let mut cx = cx.clone();
+        let mut vault = open(&mut cx, &[("Note.md", &note)]).await;
+        if reading {
+            switch(&mut vault);
+        }
+        show(&mut vault, "line030", 90.);
+        vault
+            .cx
+            .dispatch_action(editor::actions::MovePageDown::default());
+        settle(&mut vault);
+        let first = first_visible(&mut vault);
+        assert!(
+            first.starts_with("line") && first.as_str() > "line030",
+            "{first}"
+        );
+        let y = y_of(&mut vault, &first);
+        for width in [520., 800.] {
+            vault.cx.simulate_resize(gpui::size(px(width), px(600.)));
+            settle(&mut vault);
+            assert_at(&mut vault, &first, y);
+        }
+    }
+}
+
+#[gpui::test]
+async fn zooming_a_diagram_takes_over_from_a_match_below_it(cx: &mut TestAppContext) {
+    let note = long_note().replace(
+        "para040 ",
+        "```mermaid\nflowchart LR\n  Load --> Stress\n```\n\npara040 ",
+    );
+    let mut vault = open(cx, &[("Note.md", &note)]).await;
+    switch(&mut vault);
+    super::reading_hits::go_to(&mut vault, "para042");
+    let diagram = |vault: &mut Vault| super::book::place_of(vault, "Load --> Stress");
+    let before = diagram(&mut vault);
+    zoom_mermaid(vault.cx, before.center());
+    settle(&mut vault);
+    let after = diagram(&mut vault);
+    assert!(after.size.height > before.size.height);
+    assert_eq!(after.top(), before.top());
+}
+
 /// Leave the screen in the middle of a box. What comes in above the visible text
 /// changes its position inside the box. Even on reopening it must stand still.
 #[gpui::test]

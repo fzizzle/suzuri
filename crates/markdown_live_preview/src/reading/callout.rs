@@ -106,8 +106,8 @@ pub(crate) fn render(
                     .into_any_element(),
             ))
             .cursor_pointer()
-            .on_page_click(move |_, _, cx| {
-                toggle_callout(&editor, &range, folding.is_folded, cx);
+            .on_page_click(move |_, window, cx| {
+                toggle_callout(&editor, &range, folding.is_folded, window, cx);
             })
         });
 

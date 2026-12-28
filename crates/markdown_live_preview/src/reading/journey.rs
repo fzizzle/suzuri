@@ -529,7 +529,7 @@ fn set_out(
         home: None,
         movement,
     });
-    editor.hold_measured::<Journey>(to.line, cx, move |editor, page, cx| {
+    editor.hold_measured::<Spot>(to.line, cx, move |editor, page, cx| {
         let reading = &editor.addon::<LivePreviewAddon>()?.reading;
         if reading.movements != movement {
             return None;

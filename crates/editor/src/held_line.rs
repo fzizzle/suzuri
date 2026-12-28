@@ -169,13 +169,33 @@ impl Editor {
         &mut self,
         text: Anchor,
         body: (EntityId, Anchor),
-        y: Pixels,
-        cx: &App,
+        drawn_y: Option<Pixels>,
+        window: &Window,
+        cx: &mut App,
     ) {
         if !self.has_scroll_goal() {
             let Some(drawn) = &self.last_position_map else {
                 return;
             };
+            // Use the same coordinates here and on the next change of
+            // heights. A hitbox can start above the words it contains.
+            let map = &drawn.snapshot;
+            let y = self.addons.values().find_map(|addon| {
+                let span = addon.measured_text(
+                    self,
+                    text,
+                    Some(body),
+                    map,
+                    drawn.line_height,
+                    window,
+                    cx,
+                )?;
+                let below = span.start - map.visual_y_for_row(drawn.scroll_position.y);
+                Some(drawn.text_hitbox.bounds.top() + drawn.line_height * below as f32)
+            });
+            // A cached height can outlive its editor. Naming the line
+            // in the actual drawing asks P2 to restore the map for it.
+            let Some(y) = y.or(drawn_y) else { return };
             let rows = drawn.snapshot.rows_id();
             let edits = self.buffer.read(cx).snapshot(cx).edit_count();
             self.scroll_manager.hold = Some(Hold {
@@ -210,10 +230,24 @@ impl Editor {
         self.scroll_manager.hold = None;
     }
 
+    pub fn held_by<T: 'static>(&self) -> bool {
+        matches!(
+            self.scroll_manager.hold.as_ref().map(|hold| &hold.goal),
+            Some(Goal::Measured(owner, _)) if *owner == TypeId::of::<T>()
+        )
+    }
+
     pub fn release_hold<T: 'static>(&mut self) {
-        self.scroll_manager.hold.take_if(
-            |hold| matches!(hold.goal, Goal::Measured(owner, _) if owner == TypeId::of::<T>()),
-        );
+        if self.held_by::<T>() {
+            self.release_page();
+        }
+    }
+
+    pub fn remembers_body_line(&self) -> bool {
+        self.scroll_manager
+            .hold
+            .as_ref()
+            .is_some_and(|hold| matches!(hold.goal, Goal::Inside { .. }))
     }
 
     fn hold(&mut self, text: Anchor, goal: Goal, cx: &mut Context<Self>) {

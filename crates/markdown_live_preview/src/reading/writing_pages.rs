@@ -291,7 +291,7 @@ fn show(
 /// pinned there has the first lines of the page to itself.
 fn go_to(editor: &mut Editor, top: Top, _window: &mut Window, cx: &mut Context<Editor>) {
     let (Top::InSight(spot) | Top::AtEdge(spot)) = top;
-    editor.hold_measured::<Top>(spot.line, cx, move |editor, page, cx| {
+    editor.hold_measured::<Spot>(spot.line, cx, move |editor, page, cx| {
         let y = spot.y(page.map);
         let covered = match top {
             Top::InSight(_) => {

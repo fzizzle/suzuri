@@ -389,7 +389,7 @@ async fn test_a_title_is_drawn_in_full_on_its_first_frame(cx: &mut TestAppContex
                     .range
                     .clone()
             });
-            toggle_callout(&editor.downgrade(), &range, collapsed, cx);
+            toggle_callout(&editor.downgrade(), &range, collapsed, window, cx);
             window.refresh();
             window.draw(cx).clear(cx);
         });

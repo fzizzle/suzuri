@@ -11,7 +11,7 @@ use gpui::{App, Context, Entity, EntityId, Pixels, WeakEntity, Window, WindowId,
 use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
 use text::{Bias, Point};
 
-use super::{book, is_reading, page::Look};
+use super::{book, is_reading, journey::Spot, page::Look};
 use crate::{
     LivePreviewAddon,
     blocks::AppliedBlock,
@@ -154,31 +154,6 @@ pub(crate) fn screen_y(
         y.end = y.end.min(y.start + line_height(editor, window, cx));
     }
     Some(y)
-}
-
-/// The same for the text of a widget, by the editor that draws it: where its line starts.
-pub(super) fn screen_y_in(
-    body: &WeakEntity<Editor>,
-    position: Anchor,
-    window: &Window,
-    cx: &mut App,
-) -> Option<Pixels> {
-    let y = body.update(cx, |body, cx| screen_y(body, position, window, cx));
-    Some(y.ok()??.start)
-}
-
-/// The first line below `top` that `body` draws.
-pub(super) fn first_text_in(
-    body: &WeakEntity<Editor>,
-    top: Pixels,
-    window: &Window,
-    cx: &mut App,
-) -> Option<Anchor> {
-    let screen = top - px(1.)..window.viewport_size().height;
-    let place = body.update(cx, |body, cx| {
-        first_text_within(body, &screen, Wanted::Anything, window, cx)
-    });
-    Some(place.ok()??.text)
 }
 
 /// Where the row of a table or a formula or the line of code is that has the text at `position`. `None` for the
@@ -683,12 +658,16 @@ pub(super) fn position_in(
 /// No layout or movement is requested here.
 pub(crate) fn remember_top(editor: &Entity<Editor>, window: &Window, cx: &mut App) -> Option<()> {
     let note = editor.read(cx);
-    if note.has_scroll_goal() {
+    let addon = note.addon::<LivePreviewAddon>()?;
+    // A turn knows how many rows of a tall box to pass. Once there,
+    // keep the actual words, even if they wrap at a different width.
+    if note.has_scroll_goal()
+        && (!note.held_by::<Spot>() || addon.reading.edge.travel.purpose().is_some())
+    {
         return None;
     }
     let bounds = note.last_bounds()?;
     let top = bounds.top() + question_strip::covered(note);
-    let addon = note.addon::<LivePreviewAddon>()?;
     let is_at_top = |body: &&WeakEntity<Editor>| {
         let bounds = body
             .upgrade()
@@ -705,21 +684,30 @@ pub(crate) fn remember_top(editor: &Entity<Editor>, window: &Window, cx: &mut Ap
     // A name in the outer note identifies an embed, not a row within
     // it. Keep the text in the embedded file, including its own boxes.
     let mut body = None;
+    let mut embedded = false;
     for drawn in innermost {
         body = Some(drawn.clone());
         if crate::callout_block::callout_parent(drawn, cx)
             .is_some_and(|parent| matches!(parent.mapping, BodyMapping::Embed))
         {
+            embedded = true;
             break;
         }
     }
     let body = body?;
-    let text = first_text_in(&body, top, window, cx)?;
-    // As it is asked for next time: a text can start lower than the widget that has it.
-    let y = screen_y_in(&body, text, window, cx)?;
+    let screen = top - px(1.)..window.viewport_size().height;
+    let Place { text, y, .. } = body
+        .update(cx, |body, cx| {
+            first_text_within(body, &screen, Wanted::Anything, window, cx)
+        })
+        .ok()??;
     let (_, range) = crate::callout_block::range_in_note(&body, text..text, cx);
     editor.update(cx, |editor, cx| {
-        editor.remember_body_line(range.start, (body.entity_id(), text), y, cx);
+        editor.release_hold::<Spot>();
+        // An embed has no source line in the outer buffer. Until its map
+        // is ready, the edge of its card cannot tell us where the words go.
+        let drawn = (!embedded).then_some(y);
+        editor.remember_body_line(range.start, (body.entity_id(), text), drawn, window, cx);
     });
     Some(())
 }
