@@ -85,13 +85,29 @@ impl Talking {
 
     // The talk may move to another view while gathering. A reload in either
     // view can change the file without changing a single word.
-    fn can_send(&mut self, from: Option<Entity<Editor>>, cx: &mut Context<Self>) -> bool {
+    fn can_send(
+        &mut self,
+        from: Option<Entity<Editor>>,
+        asking: Option<&Question>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(running) = &self.running else {
             return false;
         };
         let key = &running.followed.following.read(cx).key;
         let changed = |note: Entity<Editor>| !key.is_same(&NoteKey::of(note.read(cx), cx), cx);
         if running.note.upgrade().is_none_or(changed) || from.is_some_and(changed) {
+            let waiting = running
+                .session
+                .waiting
+                .as_ref()
+                .map(|(_, question)| question);
+            if let Some(question) = asking.or(waiting).filter(|question| !question.typed) {
+                let key = key.clone();
+                self.view.update(cx, |view, cx| {
+                    view.keep_unanswered(key, question.text.clone(), cx)
+                });
+            }
             self.handle(Input::End, cx);
             return false;
         }
@@ -119,7 +135,7 @@ impl Talking {
             let (context, opening) = cx.background_spawn(open).await;
             this.update(cx, |this, cx| {
                 let active = this.running.as_ref().map(|talk| talk.session.number);
-                if active != Some(number) || !this.can_send(note.upgrade(), cx) {
+                if active != Some(number) || !this.can_send(note.upgrade(), None, cx) {
                     return;
                 }
                 let Some(running) = &mut this.running else {
@@ -174,7 +190,7 @@ impl Talking {
     }
 
     pub(super) fn ask(&mut self, turn: TurnId, question: Question, cx: &mut Context<Self>) {
-        if !self.can_send(None, cx) {
+        if !self.can_send(None, Some(&question), cx) {
             return;
         }
         let Some(running) = &mut self.running else {

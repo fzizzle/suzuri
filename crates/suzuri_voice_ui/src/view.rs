@@ -361,7 +361,7 @@ impl TalkView {
                 // The talk asks what is not answered yet once more, with this after it.
                 question = format!("{} {question}", before.question);
             } else {
-                self.keep_unanswered(before, cx);
+                self.keep_unanswered(before.note, before.question, cx);
             }
         }
         self.sent = Some(Sent { note, question });
@@ -374,15 +374,15 @@ impl TalkView {
     /// What was sent gets no answer, and stands in the field when that opens.
     pub(crate) fn give_question_back(&mut self, cx: &mut Context<Self>) {
         if let Some(sent) = self.sent.take() {
-            self.keep_unanswered(sent, cx);
+            self.keep_unanswered(sent.note, sent.question, cx);
             cx.notify();
         }
     }
 
     /// What has been begun in the field since comes first.
-    fn keep_unanswered(&mut self, sent: Sent, cx: &App) {
-        if self.drafts.of(&sent.note, cx).is_empty() {
-            self.drafts.set(sent.note, sent.question, cx);
+    pub(crate) fn keep_unanswered(&mut self, note: NoteKey, question: String, cx: &App) {
+        if self.drafts.of(&note, cx).is_empty() {
+            self.drafts.set(note, question, cx);
         }
     }
 
