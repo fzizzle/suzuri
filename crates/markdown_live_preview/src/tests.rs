@@ -984,6 +984,63 @@ fn a_quoted_property_name_is_found_in_one_walk() {
 }
 
 #[gpui::test]
+async fn test_frontmatter_mass_edit_keeps_plain_text(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state(indoc::indoc! {"
+        ---
+        mass: 3 kg
+        ---
+
+        body ˇtext
+    "});
+    cx.executor().run_until_parked();
+
+    let frontmatter_range = cx.update_editor(|editor, _, cx| {
+        extract_markers(editor, cx)
+            .unwrap()
+            .blocks
+            .iter()
+            .find_map(|block| match &block.kind {
+                BlockRenderKind::Frontmatter => Some(block.range.clone()),
+                _ => None,
+            })
+            .expect("frontmatter")
+    });
+    let editor = cx.editor.clone();
+
+    // Clicking a value mounts a single-line editor seeded with the raw value.
+    let weak = editor.downgrade();
+    let edit_range = frontmatter_range.clone();
+    cx.update(|window, cx| start_property_edit(weak, edit_range, Some("mass".into()), window, cx));
+    let property_editor = cx.update_editor(|editor, _, _| {
+        editor
+            .addon::<LivePreviewAddon>()
+            .and_then(LivePreviewAddon::open_property)
+            .map(|active| active.editor.clone())
+            .expect("active property editor")
+    });
+    cx.update(|window, cx| {
+        property_editor.update(cx, |editor, cx| {
+            assert_eq!(editor.text(cx), "3 kg");
+            editor.set_text("5 kg", window, cx);
+        });
+    });
+
+    // Committing writes the new value back into the frontmatter line.
+    cx.update_editor(|editor, _, cx| {
+        assert_eq!(
+            crate::field_source::leave(editor, crate::field_source::Exit::Move, cx)
+                .and_then(|left| left.key),
+            None
+        );
+    });
+    cx.executor().run_until_parked();
+    let text = cx.update_editor(|editor, _, cx| editor.text(cx));
+    assert_eq!(text, "---\nmass: 5 kg\n---\n\nbody text\n");
+
+}
+
+#[gpui::test]
 async fn test_frontmatter_property_edit_round_trip(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;
     cx.set_state(indoc::indoc! {"
