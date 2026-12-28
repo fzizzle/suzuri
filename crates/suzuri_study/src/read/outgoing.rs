@@ -1076,6 +1076,11 @@ After. %%secret%%";
         let expected = "Read , then go 24/12/2025 at 5 km/h.\nNext line.";
         assert_eq!(for_talk(note), expected);
         assert_eq!(asked(note), expected);
+        for path in ["/srv/my notes/barrel.pdf", "C:/my notes/barrel.pdf"] {
+            let note = format!("Read {path}, then continue.");
+            assert_eq!(for_talk(&note), "Read , then continue.");
+            assert_eq!(asked(&note), "Read , then continue.");
+        }
         for text in [
             "At 5 km/h then notes/barrel.pdf, continue.",
             "On 24/12/2025 then notes/barrel.pdf, continue.",
