@@ -122,6 +122,21 @@ impl Desk {
         self.cx.debug_bounds(selector).is_some()
     }
 
+    /// If another note has the new name already, that one gets the old name.
+    async fn renames(&mut self, from: &Path, to: &Path) {
+        let between = from.with_file_name("between.md");
+        let moves = if self.fs.is_file(to).await {
+            vec![(from, &*between), (to, from), (&between, to)]
+        } else {
+            vec![(from, to)]
+        };
+        for (from, to) in moves {
+            let renamed = self.fs.rename(from, to, Default::default()).await;
+            renamed.unwrap();
+            self.settle(6000);
+        }
+    }
+
     fn closes(mut self) {
         self.cx.update(|window, _| window.remove_window());
         self.cx.run_until_parked();
@@ -152,8 +167,7 @@ async fn a_question_goes_with_its_note(cx: &mut TestAppContext) {
         let mut desk = open_note(NOTE, cx, Desk::settle).await;
         let fs = desk.fs.clone();
         let file = |name: &str| Path::new(path!("/notes")).join(name);
-        let [from, to, between, again] =
-            ["note.md", new, "between.md", "deeper/again.md"].map(file);
+        let [from, to, again] = ["note.md", new, "deeper/again.md"].map(file);
         fs.create_dir(&file("deeper")).await.unwrap();
         fs.insert_file(file("other.md"), NOTE.into()).await;
         desk.settle(500);
@@ -166,15 +180,7 @@ async fn a_question_goes_with_its_note(cx: &mut TestAppContext) {
         if way == "closed, then renamed" {
             desk.presses("ctrl-w");
         }
-        let moves = if new == "other.md" {
-            vec![(&from, &between), (&to, &from), (&between, &to)]
-        } else {
-            vec![(&from, &to)]
-        };
-        for (from, to) in moves {
-            fs.rename(from, to, Default::default()).await.unwrap();
-            desk.settle(6000);
-        }
+        desk.renames(&from, &to).await;
         now_due(&questions(&mut desk), older_at.map(file).as_deref()).await;
         desk.closes();
         if new != "other.md" {
@@ -193,8 +199,7 @@ async fn a_question_goes_with_its_note(cx: &mut TestAppContext) {
             assert!(!desk.shows(LOST), "{name}, {way}");
             if name == new {
                 now_due(&questions(&mut desk), None).await;
-                fs.rename(&to, &again, Default::default()).await.unwrap();
-                desk.settle(6000);
+                desk.renames(&to, &again).await;
             }
             desk.closes();
         }
@@ -203,35 +208,31 @@ async fn a_question_goes_with_its_note(cx: &mut TestAppContext) {
 
 /// An older version wrote down only under which name it was asked. Another note can have had that
 /// name before. The line says which of them it is about, and none is asked about a line that it
-/// does not have.
+/// does not have. One with a similar line is asked too, but only keeps the question if it is put off
+/// there again.
 #[gpui::test]
 async fn an_old_question_goes_to_the_note_with_its_line(cx: &mut TestAppContext) {
     save_after_delay(cx);
-    for new in ["renamed.md", "other.md"] {
-        let mut desk = open_note(NOTE, cx, Desk::settle).await;
+    let similar = "First.\n\nSouth. Perhaps.\n\nEnd.\n";
+    for (new, text, is_put_off) in [
+        ("renamed.md", NOTE, false),
+        ("other.md", NOTE, false),
+        ("renamed.md", similar, false),
+        ("other.md", similar, false),
+        ("renamed.md", similar, true),
+    ] {
+        let mut desk = open_note(text, cx, Desk::settle).await;
         let (fs, database) = (desk.fs.clone(), questions(&mut desk));
-        let file = |name: &str| Path::new(path!("/notes")).join(name);
-        let [first, new_path, between] = ["note.md", new, "between.md"].map(file);
+        let [first, new_path] = ["note.md", new].map(|name| Path::new(path!("/notes")).join(name));
         if new == "other.md" {
             fs.insert_file(&new_path, OTHER.into()).await;
             desk.settle(500);
-            fs.rename(&new_path, &between, Default::default())
-                .await
-                .unwrap();
+        }
+        desk.renames(&first, &new_path).await;
+        if new != "other.md" {
+            fs.insert_file(&first, OTHER.into()).await;
             desk.settle(6000);
         }
-        fs.rename(&first, &new_path, Default::default())
-            .await
-            .unwrap();
-        desk.settle(6000);
-        if new == "other.md" {
-            fs.rename(&between, &first, Default::default())
-                .await
-                .unwrap();
-        } else {
-            fs.insert_file(&first, OTHER.into()).await;
-        }
-        desk.settle(6000);
         desk.closes();
         let mut desk = Desk::reopen(fs.clone(), path!("/notes"), "note.md", cx).await;
         desk.settle(500);
@@ -241,13 +242,21 @@ async fn an_old_question_goes_to_the_note_with_its_line(cx: &mut TestAppContext)
         desk.closes();
         now_due(&database, Some(&first)).await;
 
-        let is_asked: [(&str, &[&str]); 2] = [(new, &[]), ("note.md", &["Why south?"])];
-        for (name, questions) in is_asked {
-            let mut desk = Desk::reopen(fs.clone(), path!("/notes"), name, cx).await;
-            desk.settle(500);
-            assert_eq!(asked(&database), questions, "{name}, the first is {new}");
-            desk.closes();
+        let mut desk = Desk::reopen(fs.clone(), path!("/notes"), new, cx).await;
+        desk.settle(500);
+        let is_asked = desk.shows("mdlp-question-strip");
+        assert_eq!(is_asked, text == similar, "{text:?} is {new}");
+        if is_put_off {
+            assert_eq!(desk.ask_at(AFTER), "Why south?");
+            desk.presses("enter");
         }
+        desk.closes();
+        now_due(&database, None).await;
+        let mut desk = Desk::reopen(fs.clone(), path!("/notes"), "note.md", cx).await;
+        desk.settle(500);
+        let is_asked = desk.shows("mdlp-question-strip");
+        assert_eq!(is_asked, !is_put_off, "{text:?} is {new}");
+        desk.closes();
         now_due(&database, Some(&first)).await;
         fs.insert_file(&first, "North.\n\nWest.\n".into()).await;
         let mut desk = Desk::reopen(fs.clone(), path!("/notes"), "note.md", cx).await;
@@ -255,6 +264,63 @@ async fn an_old_question_goes_to_the_note_with_its_line(cx: &mut TestAppContext)
         assert_eq!(asked(&database), [""; 0], "the line is gone");
         desk.closes();
     }
+}
+
+/// An older version did not follow the line when it was edited. The note that began under the name
+/// and still has it is asked all the same.
+#[gpui::test]
+async fn an_old_question_is_asked_after_its_line_was_edited(cx: &mut TestAppContext) {
+    save_after_delay(cx);
+    let mut wrong = Vec::new();
+    let line = "The pump gives 3 bar at the inlet.";
+    let (corrected, rewritten) = ("The pump gives 3 bars at the inlet.", "Look at the figure.");
+    for (new, asked_at, now, is_asked) in [
+        ("note.md", "note.md", corrected, true),
+        ("note.md", "note.md", rewritten, true),
+        ("note.md", "note.md", "", true),
+        ("renamed.md", "note.md", corrected, true),
+        ("renamed.md", "note.md", rewritten, false),
+        ("renamed.md", "note.md", "", false),
+        ("renamed.md", "renamed.md", corrected, true),
+        ("other.md", "note.md", corrected, true),
+        ("other.md", "note.md", rewritten, false),
+        ("other.md", "other.md", corrected, true),
+        ("other.md", "other.md", rewritten, false),
+    ] {
+        let mut desk = open_note(&NOTE.replace("After it.", line), cx, Desk::settle).await;
+        let (fs, database) = (desk.fs.clone(), questions(&mut desk));
+        let file = |name: &str| Path::new(path!("/notes")).join(name);
+        let [first, new_path] = ["note.md", new].map(file);
+        desk.ask_at(AFTER);
+        desk.types("Why there?");
+        desk.presses("enter");
+        write(&desk.editor, line, now, &mut desk.cx);
+        desk.settle(6000);
+        if new == "other.md" {
+            fs.insert_file(&new_path, OTHER.into()).await;
+            let mut other = Desk::reopen(fs.clone(), path!("/notes"), new, cx).await;
+            other.settle(500);
+            other.closes();
+        }
+        if new != "note.md" {
+            desk.renames(&first, &new_path).await;
+        }
+        desk.closes();
+        if new == "renamed.md" {
+            fs.insert_file(&first, OTHER.into()).await;
+        }
+        now_due(&database, Some(&file(asked_at))).await;
+        for name in ["note.md", new] {
+            let mut desk = Desk::reopen(fs.clone(), path!("/notes"), name, cx).await;
+            desk.settle(500);
+            let found = !asked(&database).is_empty();
+            if found != (is_asked && name == new) {
+                wrong.push((name, new, asked_at, now));
+            }
+            desk.closes();
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
 }
 
 /// Also to one that an older version was asked through the link, as long as the line is there.

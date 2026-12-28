@@ -9,7 +9,7 @@ use db::{
 use gpui::App;
 use suzuri_kept::NoteHome;
 
-use super::{AskedLine, LineMark, places};
+use super::{AskedLine, LineMark, places, row_now};
 
 /// A domain of its own, since a migration appended to one of Zed's would
 /// collide with Zed's next one.
@@ -60,9 +60,10 @@ type Mark = (String, String, String, u32);
 /// gets decided here alone.
 ///
 /// While nobody can tell which note it is there is no `home`, and only the row `own` of the box that
-/// asks. A row has no home if it was written then, or by an older version. It can only be about a
-/// note that has its line now: the one that began under its path, or else the one that is there now.
-/// Once found it gets the home.
+/// asks. A row has no home if it was written then, or by an older version. The note that began under
+/// its path and is still there has it. Otherwise it is about a note that has its line now: the one
+/// that began there, or the one that is there now if its line is more alike. Once found it gets the
+/// home, unless the line only looks alike and the note is elsewhere.
 pub(crate) fn asked_lines(
     database: &Connection,
     home: Option<&NoteHome>,
@@ -88,14 +89,22 @@ pub(crate) fn asked_lines(
             heading,
             row,
         };
-        let has_line = |text: &str| places(text).any(|place| place.line == mark.line);
+        // Whether the line is there as it was, or only one like it.
+        let found_in = |text: &str| {
+            let is_same = places(text).any(|place| place.line == mark.line);
+            (is_same || row_now(text, &mark).is_some()).then_some(is_same)
+        };
+        let is_there = path == abs_path;
         let is_about = |home: &&NoteHome| {
             let began_there = NoteHome::first(Path::new(&path)).folder == home.folder;
-            let is_there = path == abs_path && !home.first_text.as_deref().is_some_and(has_line);
-            has_line(text) && (began_there || is_there)
+            let in_first = || home.first_text.as_deref().and_then(found_in);
+            began_there && (is_there || found_in(text).is_some())
+                || is_there && found_in(text) > in_first()
         };
         let found = home.filter(|home| row_home.is_none() && is_about(home));
-        if let Some(home) = found {
+        if let Some(home) = found
+            && (is_there || found_in(text) == Some(true))
+        {
             claim((&*home.folder, id))?;
         }
         let home = row_home.or(found.map(|home| home.folder.clone()));
