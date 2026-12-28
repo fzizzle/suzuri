@@ -8,8 +8,9 @@ use gpui::{
 };
 use language::{Language, LanguageConfig};
 use markdown_live_preview::{
-    covered_from, folded_on_page,
+    covered_from, folded_on_page, formulas_on_page,
     reading::{ToggleReadingMode, is_reading},
+    text_on_page,
 };
 use pretty_assertions::assert_eq;
 use project::Project;
@@ -942,21 +943,98 @@ async fn test_escape_gives_the_page_back(cx: &mut TestAppContext) {
     assert!(!is_drawn(PROMPT, cx) && !takes_exam(&note, cx));
     assert_eq!(view(&note, cx), before);
 
-    // Inside a tall box the start of the box belongs above the page.
+    // Inside a tall box the start of the box belongs above the page. A click into its text
+    // chooses a row, and that is not a selection when the exam gives the page back.
     let note = desk.read("box.md", cx).await;
+    let words = boxed.find("Words of the box.").expect("the box");
+    let (start, end) = note.read_with(cx, |note, cx| {
+        let snapshot = note.buffer().read(cx).snapshot(cx);
+        (
+            snapshot.anchor_after(multi_buffer::MultiBufferOffset(words)),
+            snapshot.anchor_after(multi_buffer::MultiBufferOffset(words + 17)),
+        )
+    });
+    let on_text = cx.update(|_, cx| text_on_page(&note, &(start..end), cx));
+    let bounds = on_text
+        .first()
+        .expect("the box text is on the page")
+        .words
+        .bounds;
+    let click = point(bounds.left() + px(12.), bounds.center().y);
+    cx.simulate_click(click, gpui::Modifiers::default());
+    for _ in 0..3 {
+        draw(cx);
+    }
+    let chosen_after_click = chosen_row_range(&note, cx);
+    assert!(
+        chosen_after_click.is_some(),
+        "the click at {click:?} in {bounds:?} chose no row"
+    );
+    wait(Duration::from_secs(1), cx);
     note.update_in(cx, |note, window, cx| {
         note.set_scroll_position(point(0., 30.3), window, cx);
     });
     draw(cx);
-    let before = view(&note, cx).2.y;
-    assert!((before - 30.3).abs() < 0.01);
+    let before = view(&note, cx);
+    assert!((before.2.y - 30.3).abs() < 0.01);
+    let chosen = chosen_row_range(&note, cx);
+    assert!(
+        chosen.is_some(),
+        "the scroll let go of the row chosen by the click at {click:?}"
+    );
+    // TEMP FACTS
+    let region = cx.debug_bounds("mdlp-callout-Box").expect("the box");
+    let mut log = vec![format!(
+        "BEFORE cursor={} row={:?} fills={:?}",
+        before.1,
+        chosen,
+        fills_in(region, cx)
+    )];
     begin(cx);
     assert!(takes_exam(&note, cx));
+    log.push(format!(
+        "DURING cursor={} row={:?} fills={:?}",
+        view(&note, cx).1,
+        chosen_row_range(&note, cx),
+        fills_in(region, cx)
+    ));
     tap("escape", cx);
     tap("escape", cx);
     assert!(!takes_exam(&note, cx));
-    let after = view(&note, cx).2.y;
-    assert!((after - before).abs() < 0.01, "{before} to {after}");
+    wait(Duration::from_secs(1), cx);
+    log.push(format!(
+        "AFTER cursor={} row={:?} fills={:?}",
+        view(&note, cx).1,
+        chosen_row_range(&note, cx),
+        fills_in(region, cx)
+    ));
+    panic!("{}", log.join("\n"));
+    assert_eq!(view(&note, cx), before);
+    assert_eq!(chosen_row_range(&note, cx), chosen);
+}
+
+fn chosen_row_range(
+    note: &Entity<Editor>,
+    cx: &mut VisualTestContext,
+) -> Option<Range<multi_buffer::Anchor>> {
+    note.read_with(cx, |note, _| {
+        markdown_live_preview::reading::chosen_row(note).map(|row| row.range.clone())
+    })
+}
+
+fn fills_in(region: gpui::Bounds<gpui::Pixels>, cx: &mut VisualTestContext) -> Vec<String> {
+    let scale = cx.update(|window, _| window.scale_factor());
+    cx.update(|window, _| window.painted_quads())
+        .iter()
+        .filter(|quad| {
+            let at = point(
+                px(quad.bounds.origin.x.as_f32() / scale),
+                px(quad.bounds.origin.y.as_f32() / scale),
+            );
+            region.contains(&at)
+        })
+        .map(|quad| format!("{:?}@{:?}", quad.background, quad.bounds))
+        .collect()
 }
 
 /// Has the window write, from another note than the one with the exam, and comes back to that.
@@ -1476,6 +1554,46 @@ async fn test_the_foot_cuts_no_row_and_tells_of_more(cx: &mut TestAppContext) {
         draw(cx);
     }
     assert!(!is_drawn(MORE, cx), "a short question");
+}
+
+/// No formula is cut by the foot: where the page ends, a formula is either wholly above it or
+/// wholly below it.
+#[gpui::test]
+async fn test_no_formula_is_cut_by_the_foot(cx: &mut TestAppContext) {
+    let given = "The pump is long, and so is what is given for it.\n\n".repeat(6);
+    let text = format!(
+        "# A pump\n\n## Question 1\n\n{given}Find the speed from these laws:\n\n\
+         $$\nA \\frac{{dh}}{{dt}} = -a\\,v\n$$\n\n\
+         $$\nA \\frac{{dh}}{{dt}} = -a\\,\\sqrt{{2 g h}}\n$$\n\n\
+         **Answer.** It is namely low.\n"
+    );
+    let (desk, cx) = Desk::new(&[("note.md", &text)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    let mut seen = 0;
+    let mut cut = Vec::new();
+    for width in [700., 1280.] {
+        for height in 330..400 {
+            cx.simulate_resize(size(px(width), px(height as f32)));
+            begin(cx);
+            for _ in 0..4 {
+                draw(cx);
+            }
+            let end = end_of_page(cx);
+            let foot = cx.debug_bounds(FOOT).expect("the foot").top();
+            for formula in cx.update(|_, cx| markdown_live_preview::formulas_on_page(&note, cx)) {
+                seen += 1;
+                let picture = formula.picture;
+                if picture.top() < end - px(1.) && picture.bottom() > end + px(1.) {
+                    cut.push(format!(
+                        "{width} x {height}: {picture:?} is cut at {end:?} (foot {foot:?})"
+                    ));
+                }
+            }
+            tap("escape", cx);
+        }
+    }
+    assert!(seen > 0, "no formula was on the page in the sweep");
+    assert!(cut.is_empty(), "{}", cut.join("\n"));
 }
 
 /// Whatever is said at the foot, the last formula of a question is on the page or something says
