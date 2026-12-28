@@ -15321,6 +15321,8 @@ mod tests {
         assert!(cx.has_pending_prompt());
         cx.simulate_prompt_answer("Save");
         cx.executor().run_until_parked();
+        cx.simulate_prompt_answer("Cancel"); // SUZURI: the fork asks once more.
+        cx.executor().run_until_parked();
 
         assert!(!workspace.read_with(cx, |workspace, _| workspace.removing));
         let remaining_windows = cx.update(|_window, cx| cx.windows().len());
