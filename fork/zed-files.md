@@ -283,6 +283,12 @@ Files: `crates/gpui/src/scene/held_page.rs`, `crates/gpui/src/scene.rs` (module 
 
 ## grammars
 
+### Less than in a note
+
+Typing `<` in `0 < x < L` leaves the inequality as written. Typing it over a selection still puts `<` and `>` around it. The test is `brackets_typed_in_full_stand_once_in_every_view`.
+
+Files: `crates/grammars/src/markdown/config.toml`
+
 ### No LaTeX colors between the dollars of a note
 
 The inline grammar of Markdown takes far more for a formula than the live preview draws, so that "$120 and $85" was colored as LaTeX. The fork does not inject LaTeX there. Zed's test of that injection stays on `FAIL_ANYWAY` in `script/suzuri-check`
