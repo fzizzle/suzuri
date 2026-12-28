@@ -2,7 +2,7 @@
 //! and the questions that differed, until the note has opened at each of them once.
 
 use anyhow::Result;
-use collections::HashSet;
+use collections::{HashMap, HashSet};
 use db::{
     AppDatabase, query,
     sqlez::{domain::Domain, thread_safe_connection::ThreadSafeConnection},
@@ -30,8 +30,8 @@ pub(crate) struct ExamUnderWay {
     /// Which one it is, counted from nothing, where its line cannot be found again.
     pub question: i64,
     pub asked: Option<LineMark>,
-    /// How many of the answers have been on the page, or one more where questions came between
-    /// them. Zero while the questions are asked, -1 when time ran out before comparison.
+    /// Zero while the questions are asked, -1 when time ran out before comparison, and more at the
+    /// answers. Older versions take all questions up to that one as seen, which they need not be.
     pub answers: i64,
     /// What was on the page with its answer. Empty while the answer is held back.
     pub shown: Option<String>,
@@ -180,8 +180,9 @@ impl ExamsDb {
     }
 
     /// Puts these in place of what is kept about the questions on the rows `compared` of the note,
-    /// and leaves what is kept about others. In one go, since the student can change their mind
-    /// faster than it is written.
+    /// and leaves what is kept about others. A mark that this exam made before keeps its day, and
+    /// `due_at` is for the new ones. In one go, since the student can change their mind faster than
+    /// it is written.
     pub(crate) async fn replace_differed(
         &self,
         abs_path: String,
@@ -198,16 +199,17 @@ impl ExamsDb {
                 "SELECT 1 FROM suzuri_exam_under_way WHERE abs_path = ? AND exam_id IS ?",
             )?((abs_path.clone(), exam_id))?;
             let owns_note = owns_note.is_some();
-            type Kept = (i64, String, String, String, u32, Option<Uuid>);
+            type Kept = (i64, String, String, String, u32, i64, Option<Uuid>);
             let kept = connection.select_bound::<String, Kept>(
-                "SELECT id, line, previous_line, heading, row, exam_id
+                "SELECT id, line, previous_line, heading, row, due_at, exam_id
                 FROM suzuri_exam_differed
                 WHERE abs_path = ?",
             )?(abs_path.clone())?;
             let mut forget =
                 connection.exec_bound::<i64>("DELETE FROM suzuri_exam_differed WHERE id = ?")?;
             let mut marked_by_others = HashSet::default();
-            for (id, line, before, heading, row, marked_by) in kept {
+            let mut days = HashMap::default();
+            for (id, line, before, heading, row, day, marked_by) in kept {
                 let asked = LineMark {
                     line,
                     before,
@@ -216,7 +218,12 @@ impl ExamsDb {
                 };
                 let row = asked.find(&text).filter(|row| compared.contains(row));
                 match row {
-                    Some(_) if owns_note || marked_by == exam_id => forget(id)?,
+                    Some(row) if owns_note || marked_by == exam_id => {
+                        forget(id)?;
+                        if marked_by == exam_id {
+                            days.insert(row, day);
+                        }
+                    }
                     Some(row) => {
                         marked_by_others.insert(row);
                     }
@@ -236,13 +243,14 @@ impl ExamsDb {
             };
             for asked in differed.into_iter().filter(is_new) {
                 let abs_path = abs_path.clone();
+                let day = days.get(&asked.row).copied();
                 insert((
                     abs_path,
                     asked.line,
                     asked.before,
                     asked.heading,
                     asked.row,
-                    due_at,
+                    day.unwrap_or(due_at),
                     exam_id,
                 ))?;
             }

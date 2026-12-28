@@ -800,6 +800,8 @@ fn mark_different(editor: &mut Editor, cx: &mut Context<Editor>) {
     if exam.question().is_none_or(|it| it.answer.is_empty()) {
         return;
     }
+    // An answer can be written after its question came on the page.
+    exam.compared.insert(exam.current);
     let is_marked = exam.differed.insert(exam.current);
     if !is_marked {
         exam.differed.remove(&exam.current);
@@ -913,7 +915,8 @@ fn keep_differed(editor: &Editor, cx: &App) {
         Some(row_named_at(question, &snapshot))
     };
     let compared = exam.compared.iter().filter_map(row).collect();
-    let differed = exam.differed.iter().filter_map(row);
+    // The marks of the others are kept as they are.
+    let differed = exam.differed.intersection(&exam.compared).filter_map(row);
     let differed = differed
         .filter_map(|row| LineMark::at(&text, row))
         .collect();
@@ -1219,25 +1222,20 @@ fn resume(
         reached.stage = Stage::Over;
     }
     if shows_answers {
-        let answers = (under_way.answers as usize + reached.current).saturating_sub(number);
         reached.stage = Stage::Answers;
-        reached.compared = (0..answers.min(questions.len()))
-            .filter(|index| {
-                questions
-                    .get(*index)
-                    .is_some_and(|it| !it.answer.is_empty())
-            })
-            .collect();
+        let question = questions.get(reached.current);
+        let has_answer = question.is_some_and(|it| !it.answer.is_empty());
         // Where another question stands now, nobody has asked for its answer yet.
         // A numbered heading can stay the same while its question changes.
         // Saving this place must not count as having seen the replacement.
         let changed = under_way.shown.as_ref().is_some_and(|shown| {
             shown.is_empty() || words_asked(&text, &questions).get(reached.current) != Some(shown)
         });
-        reached.is_held_back =
-            changed || found == Some(None) || !reached.compared.contains(&reached.current);
-        if reached.is_held_back {
-            reached.compared.remove(&reached.current);
+        reached.is_held_back = changed || found == Some(None) || !has_answer;
+        // Any other can have been skipped. It counts once the reader comes to it again, and until
+        // then what is kept about it stays.
+        if !reached.is_held_back {
+            reached.compared.insert(reached.current);
         }
         // What was marked in this exam. What is kept from another is about answers to come.
         reached.differed = kept
@@ -1247,7 +1245,6 @@ fn resume(
                     && (under_way.id.is_some() || differed.due_at > under_way.started_at)
             })
             .filter_map(|differed| index_of(&differed.asked))
-            .filter(|index| reached.compared.contains(index))
             .collect();
     }
     reached.resuming = Some(under_way);
