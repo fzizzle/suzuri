@@ -40,13 +40,17 @@ pub(crate) fn copy(rows: Vec<Vec<String>>, cx: &mut App) {
     cx.write_to_clipboard(ClipboardItem::new_string_with_json_metadata(text, copied));
 }
 
-// At a text cursor only a rectangle of tabs and lines looks like a spreadsheet.
+// At a text cursor only a rectangle of tabs and lines looks like a spreadsheet. Lines whose tabs
+// all come first are indented words.
 fn spreadsheet(text: &str) -> bool {
-    let mut lines = text.lines();
-    let tabs = lines.next().unwrap_or_default().matches('\t').count();
+    let lines = text.lines().collect::<Vec<_>>();
+    let tabs = lines.first().unwrap_or(&"").matches('\t').count();
     tabs > 0
-        && lines.clone().next().is_some()
-        && lines.all(|line| line.matches('\t').count() == tabs)
+        && lines.len() > 1
+        && lines.iter().all(|line| line.matches('\t').count() == tabs)
+        && lines
+            .iter()
+            .any(|line| line.trim_start_matches([' ', '\t']).contains('\t'))
 }
 
 /// A single cell is pasted as the words in it.

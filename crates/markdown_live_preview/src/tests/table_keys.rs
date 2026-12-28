@@ -101,6 +101,16 @@ async fn test_typing_over_selected_cells_replaces_them(cx: &mut TestAppContext) 
     vault.cx.dispatch_action(Paste);
     draw(&mut vault);
     assert_eq!(note_text(&mut vault), replaced("two words"));
+
+    // A selection takes the lines as cells, even when they look like indented words.
+    set_note(&mut vault, NOTE);
+    drag_over_cells(&mut vault);
+    copy_text(&mut vault, "\tone\n\ttwo");
+    act(&mut vault, Paste);
+    let cells = NOTE
+        .replace("| 1 | 2 |", "|  | one |")
+        .replace("| 3 | 4 |", "|  | two |");
+    assert_eq!(note_text(&mut vault), cells);
 }
 
 fn copy_text(vault: &mut Vault, text: &str) {
@@ -192,6 +202,23 @@ async fn a_copied_row_or_column_is_pasted_as_cells(cx: &mut TestAppContext) {
     act(&mut vault, Paste);
     let note = "top\n\n| a | a |\n| - | - |\n| 1 | 1 |\n| 3 | 3 |\n\nend\n";
     assert_eq!(note_text(&mut vault), note);
+}
+
+/// Cells copied in the app keep their rows, even when their text looks like indented lines.
+#[gpui::test]
+async fn copied_cells_that_look_like_indented_lines_stay_cells(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    let source = "top\n\n| a | b |\n| - | - |\n|  | foo |\n|  | bar |\n\nend\n";
+    set_note(&mut vault, source);
+    drag_over_cells(&mut vault);
+    act(&mut vault, Copy);
+    assert_eq!(copied_text(&mut vault), "\tfoo\n\tbar");
+    click(&mut vault, "mdlp-cell-h-0");
+    act(&mut vault, Paste);
+    let pasted = "top\n\n|  | foo |\n| - | - |\n|  | bar |\n|  | bar |\n\nend\n";
+    assert_eq!(note_text(&mut vault), pasted);
+    act(&mut vault, Undo);
+    assert_eq!(note_text(&mut vault), source);
 }
 
 #[gpui::test]
