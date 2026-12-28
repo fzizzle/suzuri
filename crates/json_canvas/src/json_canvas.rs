@@ -36,7 +36,7 @@ use ui::{
 use unicode_normalization::UnicodeNormalization as _;
 use util::ResultExt as _;
 use workspace::item::{Item, ItemEvent, TabContentParams};
-use workspace::{Pane, SplitDirection, Workspace, WorkspaceId};
+use workspace::{ItemNavHistory, Pane, SplitDirection, Workspace, WorkspaceId};
 
 use canvas_model::{Canvas, CanvasColor, EdgeCurve, Node, NodeKind, Side, side_direction};
 
@@ -195,6 +195,7 @@ pub struct CanvasView {
     /// dropped once loaded and its edits would never arrive.
     note_buffers: HashMap<String, (Entity<Buffer>, Subscription)>,
     _buffer_subscription: Subscription,
+    nav_history: Option<ItemNavHistory>,
 }
 
 pub enum CanvasViewEvent {}
@@ -233,6 +234,7 @@ impl CanvasView {
             drag: None,
             note_buffers: HashMap::new(),
             _buffer_subscription: buffer_subscription,
+            nav_history: None,
         };
         this.reload(cx);
         this
@@ -1228,6 +1230,21 @@ impl Item for CanvasView {
 
     fn buffer_kind(&self, _cx: &App) -> workspace::item::ItemBufferKind {
         workspace::item::ItemBufferKind::Singleton
+    }
+
+    fn set_nav_history(
+        &mut self,
+        history: ItemNavHistory,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        self.nav_history = Some(history);
+    }
+
+    fn deactivated(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(nav_history) = self.nav_history.as_mut() {
+            nav_history.push::<()>(None, None, cx);
+        }
     }
 }
 

@@ -33,7 +33,7 @@ use ui::{
 };
 use util::ResultExt as _;
 use workspace::item::{Item, ItemEvent, TabContentParams};
-use workspace::{Pane, SplitDirection, Workspace};
+use workspace::{ItemNavHistory, Pane, SplitDirection, Workspace};
 
 use link_index::{
     DOT_RADIUS, LABEL_HEIGHT, LABEL_WIDTH, LinkGraph, LinkReference, Neighbourhood, NoteCatalog,
@@ -187,6 +187,7 @@ pub struct GraphView {
     typing_task: Task<()>,
     center_subscription: Subscription,
     _subscriptions: Vec<Subscription>,
+    nav_history: Option<ItemNavHistory>,
 }
 
 pub enum GraphViewEvent {}
@@ -252,6 +253,7 @@ impl GraphView {
             typing_task: Task::ready(()),
             center_subscription,
             _subscriptions: subscriptions,
+            nav_history: None,
         };
         this.refresh_index(Duration::ZERO, cx);
         this
@@ -925,6 +927,21 @@ impl Item for GraphView {
             )
             .into(),
         )
+    }
+
+    fn set_nav_history(
+        &mut self,
+        history: ItemNavHistory,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        self.nav_history = Some(history);
+    }
+
+    fn deactivated(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(nav_history) = self.nav_history.as_mut() {
+            nav_history.push::<()>(None, None, cx);
+        }
     }
 }
 

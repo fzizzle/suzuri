@@ -61,9 +61,11 @@ fn press(desk: &mut Desk, key: &str) {
 }
 
 fn enter_reading(desk: &mut Desk, editor: &Entity<Editor>, label: &str) {
-    desk.frame();
-    desk.cx.dispatch_action(ToggleReadingMode);
-    desk.frame();
+    desk.pause(600);
+    if !editor.read_with(&desk.cx, |editor, _| is_reading(editor)) {
+        desk.cx.dispatch_action(ToggleReadingMode);
+        desk.pause(600);
+    }
     assert!(
         editor.read_with(&desk.cx, |editor, _| is_reading(editor)),
         "{label} should be in reading mode"
@@ -97,6 +99,7 @@ async fn back_and_forward_visit_suzuri_page_tabs(cx: &mut TestAppContext) {
         .await;
 
         let mut desk = Desk::undrawn(fs, &folder, "NoteA.md", cx).await;
+        desk.cx.update(|window, _| window.activate_window());
         let note_a = desk.editor.clone();
         let (note_pane, worktree_id) = desk.workspace.read_with(&desk.cx, |workspace, cx| {
             let pane = workspace.active_pane().clone();
