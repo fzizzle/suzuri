@@ -45,6 +45,44 @@ async fn open_older(fs: &FakeFs, folder: &str, desk: &mut Desk) -> Option<Entity
     others(desk).pop()
 }
 
+/// Stands for the helper that suggests links. It reads the files itself, whatever is covered.
+fn start_helper(desk: &Desk) -> impl Sized + use<> {
+    let project = |workspace: &workspace::Workspace, _: &gpui::App| workspace.project().clone();
+    let project = desk.workspace.read_with(&desk.cx, project);
+    let languages = project.read_with(&desk.cx, |project, _| project.languages().clone());
+    let capabilities = lsp::ServerCapabilities {
+        completion_provider: Some(Default::default()),
+        hover_provider: Some(lsp::HoverProviderCapability::Simple(true)),
+        ..Default::default()
+    };
+    let initializer = |server: &mut lsp::FakeLanguageServer| {
+        server.set_request_handler::<lsp::request::Completion, _, _>(|_, _| async {
+            let headings = ["1 The almond", "2 The quince"];
+            let items = headings.map(|heading| lsp::CompletionItem {
+                label: heading.into(),
+                insert_text: Some(heading.into()),
+                ..Default::default()
+            });
+            Ok(Some(lsp::CompletionResponse::Array(items.into())))
+        });
+        server.set_request_handler::<lsp::request::HoverRequest, _, _>(|_, _| async {
+            let words = lsp::MarkedString::String("Here is the quasar.".into());
+            let contents = lsp::HoverContents::Scalar(words);
+            Ok(Some(lsp::Hover {
+                contents,
+                range: None,
+            }))
+        });
+    };
+    let adapter = language::FakeLspAdapter {
+        capabilities,
+        initializer: Some(Box::new(initializer)),
+        ..Default::default()
+    };
+    // It ends with what is returned.
+    languages.register_fake_lsp("Markdown", adapter)
+}
+
 /// The words of the lines that can be seen where `is_there` says.
 fn painted_where(desk: &mut Desk, is_there: impl Fn(Bounds<Pixels>) -> bool) -> String {
     let lines = painted(desk).into_iter();
@@ -300,6 +338,7 @@ pub(super) async fn read(
             | Place::PathLaid
             | Place::ReplacedLaid
             | Place::OlderLaid
+            | Place::FinderLaid
     );
     // An exam and paper reach this window from one opened before. A sheet lies on its own view.
     let is_from_afar = is_laid_later && matches!(cover, Cover::Exam | Cover::Paper);
@@ -350,7 +389,8 @@ pub(super) async fn read(
         | Place::FoundThroughLink
         | Place::FoundAgain
         | Place::FoundInOlder
-        | Place::Finder => {
+        | Place::Finder
+        | Place::FinderLaid => {
             if place == Place::FoundInOlder {
                 let older = open_older(&fs, &folder, &mut desk).await;
                 assert!(older.is_some(), "an older version");
@@ -358,7 +398,7 @@ pub(super) async fn read(
             }
             let (open, asked) = match place {
                 Place::Found => ("ctrl-f", "quasar"),
-                Place::Finder => ("ctrl-alt-f", "the"),
+                Place::Finder | Place::FinderLaid => ("ctrl-alt-f", "the"),
                 _ => ("ctrl-shift-f", "the"),
             };
             if place == Place::FoundAgain {
@@ -370,7 +410,7 @@ pub(super) async fn read(
             let before = painted_where(&mut desk, |_| true);
             text(asked, &mut desk);
             // In the pop-up it would open the first one.
-            if place != Place::Finder {
+            if !matches!(place, Place::Finder | Place::FinderLaid) {
                 keys("enter", &mut desk);
             }
             desk.pause(1200);
@@ -381,9 +421,14 @@ pub(super) async fn read(
                 desk.cx.simulate_click(only_open, Default::default());
                 desk.pause(1200);
             }
+            if place == Place::FinderLaid {
+                lay_now(&mut desk, &mut window);
+            }
             // That a covered word is there is not to be told either.
             let told = match place {
-                Place::Finder | Place::FoundInOlder => listed(&before, &mut desk),
+                Place::Finder | Place::FinderLaid | Place::FoundInOlder => {
+                    listed(&before, &mut desk)
+                }
                 _ => appeared(&before, &mut desk),
             };
             if place != Place::Found {
@@ -716,6 +761,59 @@ pub(super) async fn read(
             } else {
                 painted_where(&mut desk, is_there)
             }
+        }
+        Place::Suggested | Place::Hovered => {
+            let _helper = start_helper(&desk);
+            let host = beside("host.md", &mut desk).await;
+            host.update_in(&mut desk.cx, |host, window, cx| {
+                host.move_to_end(&Default::default(), window, cx);
+                host.insert("\n[[note#", window, cx);
+            });
+            desk.pause(1200);
+            let before = painted_where(&mut desk, |_| true);
+            match place {
+                Place::Suggested => {
+                    act(editor::actions::ShowCompletions, &mut desk);
+                }
+                _ => act(editor::actions::Hover, &mut desk),
+            }
+            desk.pause(1200);
+            let is_open = host.read_with(&desk.cx, |host, _| {
+                host.context_menu_visible() || host.hover_state.visible()
+            });
+            if is_open {
+                listed(&before, &mut desk)
+            } else {
+                SHUT.into()
+            }
+        }
+        Place::TitleUnsaved => {
+            act(workspace::NewFile, &mut desk);
+            let unsaved = others(&mut desk).pop().expect("the new note");
+            unsaved.update_in(&mut desk.cx, |unsaved, window, cx| {
+                let buffer = unsaved.buffer().read(cx).as_singleton().expect("a text");
+                buffer.update(cx, |buffer, cx| {
+                    buffer.set_language(Some(language::markdown_lang()), cx)
+                });
+                // A tab names 24 letters of it.
+                let rows = r"$$\begin{split}a\\quince\end{split}$$";
+                unsaved.insert(&format!("{rows}\n\nThen more.\n"), window, cx);
+            });
+            desk.pause(1200);
+            if cover == Cover::Sheet {
+                unsaved.update_in(&mut desk.cx, |unsaved, window, cx| {
+                    let text = unsaved.buffer().read(cx).snapshot(cx);
+                    let first = text.anchor_before(MultiBufferOffset(0));
+                    lay_sheet(unsaved, first, window, cx);
+                    let text = text.text();
+                    let covered = markdown_live_preview::covered_in_view(unsaved, cx);
+                    let mut words = covered.iter().map(|range| &text[range.clone()]);
+                    assert!(words.any(|words| words.contains("quince")), "{covered:?}");
+                });
+                desk.pause(1200);
+            }
+            let page = page(&unsaved, &mut desk);
+            painted_where(&mut desk, |line| line.bottom() <= page.top())
         }
         Place::Older | Place::OlderRenamed | Place::OlderLaid => {
             let older = open_older(&fs, &folder, &mut desk).await;

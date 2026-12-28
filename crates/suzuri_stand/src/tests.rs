@@ -1957,6 +1957,28 @@ async fn the_stand_goes_with_the_reader_where_they_were(cx: &mut TestAppContext)
         }
     }
 
+    // A sheet lies on its own view only, also when that has other words.
+    open_stand(cx);
+    other.update_in(&mut there, |editor, window, cx| {
+        editor.insert("Mine. ", window, cx);
+    });
+    draw(&mut there);
+    other.update_in(&mut there, |editor, window, cx| {
+        let text = editor.buffer().read(cx).snapshot(cx);
+        let from = text.text().find("### Step 2").expect("a step");
+        lay_sheet(
+            editor,
+            text.anchor_before(MultiBufferOffset(from)),
+            window,
+            cx,
+        );
+    });
+    draw(&mut there);
+    draw(cx);
+    assert!(covered(&other, &mut there).is_some());
+    assert!(is_open(cx), "a sheet in another window");
+    key("escape", cx);
+
     open_stand(cx);
     key("ctrl-end", cx);
     let new = "It is new.\n\n";

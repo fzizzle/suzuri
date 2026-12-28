@@ -947,6 +947,51 @@ async fn the_line_hears_of_a_cover_in_a_window_opened_later(cx: &mut TestAppCont
     assert!(desk.found(cx).contains(&"Beach".to_string()));
 }
 
+/// Nor does Enter go there, when it was pressed before the answer came.
+#[gpui::test]
+async fn a_search_under_way_gives_nothing_from_before_a_cover(cx: &mut TestAppContext) {
+    let (desk, cx) = covering_desk(false, cx).await;
+    let first = desk.open_note(cx).await;
+    let path = path!("/course/Beach.md");
+    add(&desk, path, &WORKBOOK.replace("walrus", "ocelot"), cx).await;
+    assert_eq!(ask(&desk, "ocelot", cx), ["Beach"]);
+    let other = second_view(&desk, &first, path, Way::OtherWindow, cx)
+        .await
+        .upgrade()
+        .expect("other window");
+    let line = desk.line(cx).expect("the line is open");
+    for is_confirmed in [false, true] {
+        for typed in ["", "ocelot"] {
+            line.update_in(cx, |line, window, cx| {
+                let input = line.input.clone();
+                input.update(cx, |input, cx| input.set_text(typed, window, cx));
+            });
+        }
+        line.update_in(cx, |line, window, cx| {
+            assert!(line.is_asking, "the answer is not there yet");
+            if is_confirmed {
+                line.confirm_in(Opens::Here, window, cx);
+            }
+        });
+        other.update_in(cx, |note, window, cx| {
+            let text = note.buffer().read(cx).snapshot(cx);
+            let from = text.text().find("It is $2").expect("the first step");
+            lay_sheet(
+                note,
+                text.anchor_before(MultiBufferOffset(from)),
+                window,
+                cx,
+            );
+        });
+        wait(1500, cx);
+        let found = desk.found(cx);
+        assert!(!found.contains(&"Beach".to_string()), "{found:?}");
+        other.update_in(cx, |note, window, cx| uncover_below(note, window, cx));
+        wait(900, cx);
+        assert_eq!(desk.found(cx), ["Beach"]);
+    }
+}
+
 /// A window on the note alone has its own copy of the text, and is the same note all the same.
 #[gpui::test]
 async fn a_sheet_in_a_window_of_another_folder_counts_for_the_headings(cx: &mut TestAppContext) {

@@ -924,7 +924,7 @@ impl TheLine {
         self.said = None;
         self.row_glides.clear();
         self.set_rows(Vec::new(), cx);
-        cx.defer_in(window, Self::ask);
+        self.ask(window, cx);
     }
 
     // --- Keys ---

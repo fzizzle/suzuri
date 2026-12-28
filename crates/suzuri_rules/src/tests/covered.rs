@@ -76,10 +76,12 @@ enum Place {
     Tab, Preview, Embed, Older, ColumnBefore, ColumnAfter, WindowBefore, WindowAfter, Linked,
     Renamed, PrintOffered, MenuAfter, CopyLatex, CellCopy, Dragged, Outline, Replaced,
     FoundNext, SelectedAll, Finder, Canvas, OutlineWindow, ReplacedEverywhere,
-    FoundInOlder, OlderRenamed,
+    FoundInOlder, OlderRenamed, Suggested, Hovered,
     // These are open, or selected, when the cover is laid.
     LineLaid, LookLaid, MenuLaid, RowLaid, FoundLaid, OutlineLaid, PathLaid,
-    ReplacedLaid, OlderLaid,
+    ReplacedLaid, OlderLaid, FinderLaid,
+    // The first line has a formula, and the sheet lies between its rows.
+    TitleUnsaved,
     // The cover was laid and is lifted again.
     FoundAgain,
 }
@@ -92,14 +94,21 @@ fn may_show(cover: Cover, place: Place) -> &'static [&'static str] {
     use Place as P;
     match (cover, place) {
         // A second note has the word that a list of results can still give.
-        (C::None, P::FoundEverywhere | P::FoundThroughLink | P::Finder | P::Embed) => &WORDS,
+        #[rustfmt::skip]
+        (C::None, P::FoundEverywhere | P::FoundThroughLink | P::Finder | P::FinderLaid | P::Embed) => &WORDS,
         (C::None, P::ReplacedEverywhere | P::ReplacedLaid) | (_, P::FoundAgain) => &WORDS,
         (C::GoodNight, P::Embed) => &WORDS,
         // A note with a cover is left out of results and quotations, all of it.
-        (_, P::FoundEverywhere | P::FoundThroughLink | P::Finder | P::Embed) => &["papaya"],
+        #[rustfmt::skip]
+        (_, P::FoundEverywhere | P::FoundThroughLink | P::Finder | P::FinderLaid | P::Embed) => &["papaya"],
         // So is an older version of it. Only what is open is searched there.
         (C::None, P::FoundInOlder) => ALL,
         (_, P::FoundInOlder) => NOTHING,
+        // What the helper for links says of the note in another one.
+        (C::None, P::Suggested) => &["almond", "quince"],
+        (C::None, P::Hovered) => &["quasar"],
+        (C::None, P::TitleUnsaved) => &["quince"],
+        (_, P::Suggested | P::Hovered | P::TitleUnsaved) => NOTHING,
         // Nor is it written in.
         (_, P::ReplacedEverywhere | P::ReplacedLaid) => &["papaya"],
         (C::Sheet | C::Exam | C::Paper, P::Canvas) => NOTHING,
@@ -166,6 +175,8 @@ fn has_cell(cover: Cover, place: Place) -> bool {
         (C::Sheet, P::Stand) => false,
         // There the key of the look uncovers the next step.
         (C::Paper, P::Look) => false,
+        // An exam or paper covers what comes after a question.
+        (C::Exam | C::Paper, P::TitleUnsaved) => false,
         // A page that is only read selects no word in all its places.
         (C::Exam | C::Paper, P::SelectedAll) => false,
         // The first key or click ends the night.
@@ -177,7 +188,8 @@ fn has_cell(cover: Cover, place: Place) -> bool {
                 | P::RowLaid | P::FoundLaid | P::OutlineLaid | P::Replaced | P::FoundNext
                 | P::PathLaid | P::SelectedAll | P::Finder | P::OutlineWindow
                 | P::ReplacedEverywhere | P::ReplacedLaid | P::FoundAgain | P::FoundInOlder
-                | P::OlderRenamed | P::OlderLaid),
+                | P::OlderRenamed | P::OlderLaid | P::Suggested | P::Hovered | P::FinderLaid
+                | P::TitleUnsaved),
         _ => true,
     }
 }
@@ -185,7 +197,16 @@ fn has_cell(cover: Cover, place: Place) -> bool {
 /// Cells that are not as they should be, and what shows there: each row is a mend still to be made
 /// (run 52268675249). A mend takes its cells out of this list, or the test fails.
 #[rustfmt::skip]
-const RED: &[(&[Cover], &[Place], &str)] = &[];
+const RED: &[(&[Cover], &[Place], &str)] = &[
+    // The helper for links reads the files itself, and nobody asks the list about its answers.
+    (&[Cover::Sheet, Cover::Exam, Cover::Paper], &[Place::Suggested], "almond quince"),
+    (&[Cover::Sheet, Cover::Exam, Cover::Paper], &[Place::Hovered], "quasar"),
+    // The pop-up asks the list when it searches, and does not look again when a cover is laid.
+    (&[Cover::Sheet, Cover::Exam, Cover::Paper], &[Place::FinderLaid],
+        "almond mango papaya quasar quince walnut"),
+    // The title is made of the first line of the text, and nobody asks the list about it.
+    (&[Cover::Sheet], &[Place::TitleUnsaved], "quince"),
+];
 
 /// The words of the note in `shown`, as often as they are there, and what else a cell can say.
 fn words_in(shown: &str) -> Vec<&'static str> {
