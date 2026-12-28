@@ -280,6 +280,23 @@ fn is_checkbox(text: &str) -> bool {
     matches!(text, "true" | "false")
 }
 
+pub(super) fn value_at(
+    snapshot: &MultiBufferSnapshot,
+    range: &Range<Anchor>,
+    at: MultiBufferOffset,
+) -> Option<String> {
+    let (start, source) = card_source(snapshot, range)?;
+    let at = at.0.checked_sub(start)?;
+    parse_frontmatter_properties(&source)
+        .into_iter()
+        .find(|property| {
+            matches!(&property.value, FrontmatterValue::Scalar(text) if !is_checkbox(text))
+                && property.value_span.start <= at
+                && at <= property.value_span.end
+        })
+        .map(|property| property.key)
+}
+
 /// Compare with the start of the field in the current text. A new name
 /// starts before its own value, so Backtab skips that whole line.
 fn adjacent_value(
@@ -329,9 +346,7 @@ pub(super) fn start_property_edit(
         let at = Point::new(frontmatter_range.end.to_point(&snapshot).row, 0).to_offset(&snapshot);
         (PropertyEditTarget::NewKey, at..at)
     };
-    let source = main_editor.update(cx, |editor, cx| {
-        field_source::FieldSource::open(editor, &snapshot, span, cx)
-    });
+    let source = field_source::FieldSource::new(&snapshot, span);
     let property_editor = cx.new(|cx| {
         let mut editor = Editor::single_line(window, cx);
         // The words stay where they are while the field is open.
@@ -351,7 +366,7 @@ pub(super) fn start_property_edit(
     });
 
     property_editor.update(cx, |editor, cx| {
-        subscriptions.extend(cell_steps::register(&weak_editor, editor, cx));
+        subscriptions.extend(cell_steps::register(&weak_editor, editor));
         let weak = weak_editor.clone();
         let range = frontmatter_range.clone();
         let finish = move |how, window: &mut Window, cx: &mut App| {

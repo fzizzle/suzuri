@@ -104,9 +104,6 @@ pub(crate) fn prepare_edit(
         take_widgets_off(editor, &reach, cx);
         return;
     };
-    if command.as_any().is::<editor::actions::Newline>() {
-        leave_finished_link(editor, window, cx);
-    }
     let reach = Reach::Rows(rows_in_reach_of_selections(editor, cx));
     show_hidden_text(editor, &reach, false, cx);
     let command = command.as_any();
@@ -611,18 +608,25 @@ fn restore_page_after_command(editor: &mut Editor, cx: &mut Context<Editor>) {
     });
 }
 
-/// Enter at the end of a link just typed starts the next line outside it.
-/// Leave hand-written closers and ordinary brackets to the editor.
-fn leave_finished_link(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
-    if editor.selections.pending_anchor().is_some() {
-        return;
+/// Enter in source, outside the closing signs of a link or display formula.
+pub(super) fn newline_after_pair(
+    editor: &mut Editor,
+    snapshot: &MultiBufferSnapshot,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> bool {
+    if editor.read_only(cx)
+        || editor.selections.pending_anchor().is_some()
+        || !still_page::selections_open_source(editor)
+        || !markdown_writing::is_markdown(editor, cx)
+    {
+        return false;
     }
-    let snapshot = editor.buffer().read(cx).snapshot(cx);
     let mut selections = editor
         .selections
         .disjoint_anchors()
         .iter()
-        .map(|selection| selection.map(|anchor| anchor.to_offset(&snapshot)))
+        .map(|selection| selection.map(|anchor| anchor.to_offset(snapshot)))
         .collect::<Vec<_>>();
     let mut moved = false;
     for selection in &mut selections {
@@ -630,27 +634,62 @@ fn leave_finished_link(editor: &mut Editor, window: &mut Window, cx: &mut Contex
             continue;
         }
         let at = selection.head();
-        let Some(inside) = editor.auto_close_start(selection.id, at, &snapshot) else {
+        let Some(inside) = editor.auto_close_start(selection.id, at, snapshot) else {
             continue;
         };
-        if inside.0 < 2 || inside >= at {
-            continue;
-        }
-        let row = at.to_point(&snapshot).row;
-        let end = Point::new(row, snapshot.line_len(MultiBufferRow(row))).to_offset(&snapshot);
-        let wiki = end == at + 2usize
+        let row = at.to_point(snapshot).row;
+        let end = Point::new(row, snapshot.line_len(MultiBufferRow(row))).to_offset(snapshot);
+        let has_label = inside.0 >= 2 && inside < at;
+        let wiki = has_label
+            && end == at + 2usize
             && snapshot.contains_str_at(inside - 2, "[[")
             && snapshot.contains_str_at(at, "]]")
-            && editor.auto_close_start(selection.id, at + 1usize, &snapshot) == Some(inside - 1);
-        let link = end == at + 1usize
+            && editor.auto_close_start(selection.id, at + 1usize, snapshot) == Some(inside - 1);
+        let link = has_label
+            && end == at + 1usize
             && snapshot.contains_str_at(inside - 2, "](")
             && snapshot.contains_str_at(at, ")");
-        if wiki || link {
+        if crate::open_row::after_closers(editor, snapshot, selection.id, at, end) == end
+            && (wiki || link || in_display_formula(at, end, snapshot))
+        {
             selection.collapse_to(end, language::SelectionGoal::None);
             moved = true;
         }
     }
     if moved {
-        editor.change_selections(Default::default(), window, cx, |s| s.select(selections));
+        editor.finalize_last_transaction(cx);
+        editor.transact(window, cx, |editor, window, cx| {
+            editor.change_selections(Default::default(), window, cx, |s| s.select(selections));
+            if !markdown_writing::newline(editor, window, cx) {
+                editor.newline(&editor::actions::Newline, window, cx);
+            }
+        });
+        editor.finalize_last_transaction(cx);
     }
+    moved
+}
+
+fn in_display_formula(
+    at: MultiBufferOffset,
+    end: MultiBufferOffset,
+    snapshot: &MultiBufferSnapshot,
+) -> bool {
+    let mut node = snapshot.syntax_ancestor(at..at).map(|(node, _)| node);
+    while let Some(here) = node {
+        if matches!(
+            here.kind(),
+            "fenced_code_block" | "indented_code_block" | "html_block" | "code_span"
+        ) {
+            return false;
+        }
+        node = here.parent();
+    }
+    let mut first = at.to_point(snapshot).row;
+    while first > 0 && snapshot.line_len(MultiBufferRow(first - 1)) > 0 {
+        first -= 1;
+    }
+    let lines: String = snapshot
+        .text_for_range(Point::new(first, 0)..end.to_point(snapshot))
+        .collect();
+    !crate::unclosed_dollars(&lines).is_empty()
 }

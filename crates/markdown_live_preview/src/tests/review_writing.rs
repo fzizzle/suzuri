@@ -588,6 +588,12 @@ async fn enter_after_a_non_link_and_a_multibyte_letter(cx: &mut TestAppContext) 
 async fn only_new_norms_are_spelled_out(cx: &mut TestAppContext) {
     let source = table(r"  $\\|x\\|$ and $||b||$   ");
     let mut vault = open(cx, &source).await;
+    // The test buffer normally separates every keystroke. Type both norms in one step.
+    vault.editor.update(vault.cx, |editor, cx| {
+        editor.buffer().update(cx, |buffer, cx| {
+            buffer.set_group_interval(std::time::Duration::from_secs(5), cx)
+        });
+    });
     cell(&mut vault);
     key(&mut vault, "end");
     key(&mut vault, r" $||a||$ and $\|b\|$");
@@ -596,6 +602,8 @@ async fn only_new_norms_are_spelled_out(cx: &mut TestAppContext) {
     assert_eq!(save_and_read(&mut vault).await, expected);
     key(&mut vault, "undo");
     assert_eq!(save_and_read(&mut vault).await, source);
+    key(&mut vault, "redo");
+    assert_eq!(save_and_read(&mut vault).await, expected);
 }
 
 #[gpui::test]
