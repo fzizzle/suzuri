@@ -100,6 +100,87 @@ async fn a_draft_from_after_going_back_asks_nothing(cx: &mut TestAppContext) {
     comes_back_undisturbed(&mine, &fs, &workspace, &editor, &cx).await;
 }
 
+/// The version before wrote a draft down under the note's own name, and nothing of where its link led.
+const AS_THE_VERSION_BEFORE: &str =
+    "UPDATE editors SET file_read = NULL, buffer_path = CAST(path AS TEXT)";
+
+/// Makes `note.md` a link to another file with this text.
+async fn link_note_to(name: &str, text: &str, fs: &FakeFs) {
+    let target = Path::new(path!("/notes")).join(name);
+    fs.insert_file(&target, text.as_bytes().to_vec()).await;
+    fs.remove_file(PATH.as_ref(), Default::default())
+        .await
+        .unwrap();
+    fs.insert_symlink(PATH, target).await;
+}
+
+#[gpui::test]
+async fn a_draft_of_the_version_before_in_a_linked_note_asks_nothing(cx: &mut TestAppContext) {
+    let fs = notes(cx, NOTE).await;
+    link_note_to("real.md", NOTE, &fs).await;
+    let (workspace, editor, mut cx) =
+        open_window(fs.clone(), path!("/notes").as_ref(), "note.md", cx).await;
+    write(&editor, "First.", "Mine.", &mut cx);
+    let (workspace, editor, cx) = restart(
+        workspace,
+        editor,
+        fs.clone(),
+        &mut cx,
+        async |_: &FakeFs, cx: &VisualTestContext| in_rows(AS_THE_VERSION_BEFORE, cx).await,
+    )
+    .await;
+    let mine = NOTE.replace("First.", "Mine.");
+    comes_back_undisturbed(&mine, &fs, &workspace, &editor, &cx).await;
+}
+
+#[gpui::test]
+async fn a_draft_of_the_version_before_asks_where_the_link_leads_elsewhere(
+    cx: &mut TestAppContext,
+) {
+    let fs = notes(cx, NOTE).await;
+    link_note_to("real.md", NOTE, &fs).await;
+    let (workspace, editor, mut cx) =
+        open_window(fs.clone(), path!("/notes").as_ref(), "note.md", cx).await;
+    write(&editor, "First.", "Mine.", &mut cx);
+    let (workspace, editor, cx) = restart(
+        workspace,
+        editor,
+        fs.clone(),
+        &mut cx,
+        async |fs: &FakeFs, cx: &VisualTestContext| {
+            in_rows(AS_THE_VERSION_BEFORE, cx).await;
+            link_note_to("other.md", &in_winter(), fs).await;
+        },
+    )
+    .await;
+    wait(SETTLED, &cx);
+    assert!(is_told(&workspace, &editor, &cx));
+    assert!(page(&editor, &cx).contains("Mine."));
+    assert_eq!(file(&fs).await, in_winter());
+}
+
+/// A tab of the version before can take the row of a note behind a link, and leaves what it does
+/// not know.
+#[gpui::test]
+async fn a_link_that_another_note_left_in_the_row_is_not_taken(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    write(&editor, "First.", "Mine.", &mut cx);
+    let (workspace, editor, cx) = restart(
+        workspace,
+        editor,
+        fs.clone(),
+        &mut cx,
+        async |_: &FakeFs, cx: &VisualTestContext| {
+            let other = path!("/notes/other.md");
+            let left = format!("UPDATE editors SET file_read = CAST('{other}' AS BLOB)");
+            in_rows(&left, cx).await;
+        },
+    )
+    .await;
+    let mine = NOTE.replace("First.", "Mine.");
+    comes_back_undisturbed(&mine, &fs, &workspace, &editor, &cx).await;
+}
+
 /// A sync can write the same text again.
 #[gpui::test]
 async fn a_draft_asks_nothing_when_its_file_only_got_another_time(cx: &mut TestAppContext) {
