@@ -1,0 +1,27 @@
+name: Suzuri Ubuntu packages
+description: Install missing system libraries from the runner image's package cache when available.
+runs:
+  using: composite
+  steps:
+    - id: image
+      shell: bash
+      run: echo "version=${ImageVersion:?}" >> "$GITHUB_OUTPUT"
+    - name: Restore Ubuntu packages
+      id: apt
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: |
+          ${{ runner.temp }}/suzuri-apt/*.deb
+          ${{ runner.temp }}/suzuri-apt/SHA256SUMS
+        key: suzuri-apt-${{ runner.arch }}-${{ steps.image.outputs.version }}-${{ hashFiles('script/suzuri-ubuntu') }}
+    - name: Install system libraries
+      shell: bash
+      run: script/suzuri-ubuntu
+    - name: Save Ubuntu packages
+      if: steps.apt.outputs.cache-hit != 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: |
+          ${{ runner.temp }}/suzuri-apt/*.deb
+          ${{ runner.temp }}/suzuri-apt/SHA256SUMS
+        key: ${{ steps.apt.outputs.cache-primary-key }}
