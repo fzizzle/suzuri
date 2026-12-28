@@ -9,7 +9,7 @@ use suzuri_study::parts::{Parts, states_problem};
 
 use crate::{
     needs::{Need, NeedContent, NeedKey, caption_of, name_of},
-    results::{finds, inline_formulas, sentence_at},
+    results::{by_sentence, finds, inline_formulas},
     statements::{
         Left, Statement, bare, is_a_place, is_number, is_same_value, is_whole, numerals, signs,
         statements,
@@ -247,31 +247,31 @@ impl<'a> Facts<'a> {
     }
 
     fn read_words(&mut self, text: &str, piece: &Piece, home: &Home, is_doubtful: bool) {
-        // The last sentence that has said where it holds.
-        let mut placed: Option<&str> = None;
-        for (range, latex) in inline_formulas(text) {
-            let sentence = sentence_at(text, &range);
-            let is_above = matches!(home, Home::Above(_));
+        let is_above = matches!(home, Home::Above(_));
+        let formulas = inline_formulas(text);
+        for (sentence, formulas) in by_sentence(text, &formulas) {
             let is_asked = is_above && asks(sentence);
-            for statement in statements(&latex) {
-                let value = statement.result().map_or("", |(_, value)| value);
-                let left = Left::new(&statement.sides[0]);
-                // "At $t = 0$ it has $u = u_0$" says nothing of `u` elsewhere.
-                let is_there = placed.is_some_and(|placed| std::ptr::eq(placed, sentence));
-                let is_where = says_where(&text[..range.start], &left, value);
-                if is_where && statement.sides.len() > 1 {
-                    placed = Some(sentence);
+            let mut is_there = false;
+            for (range, latex) in formulas {
+                for statement in statements(latex) {
+                    let value = statement.result().map_or("", |(_, value)| value);
+                    let left = Left::new(&statement.sides[0]);
+                    // "At $t = 0$ it has $u = u_0$" says nothing of `u` elsewhere.
+                    if says_where(&text[..range.start], &left, value) {
+                        is_there |= statement.sides.len() > 1;
+                        continue;
+                    }
+                    let holds_there = is_above && is_there || holds_only_there(&text[range.end..]);
+                    if holds_there && !is_amount(value) {
+                        continue;
+                    }
+                    let unit = match is_number(value) && !value.contains('\\') {
+                        true => unit_after(&text[range.end..]),
+                        false => "",
+                    };
+                    let doubtful = is_doubtful || is_asked;
+                    self.add(&statement, piece, home, Said::Words, unit, doubtful);
                 }
-                let holds_there = is_above && is_there || holds_only_there(&text[range.end..]);
-                if is_where || holds_there && !is_amount(value) {
-                    continue;
-                }
-                let unit = match is_number(value) && !value.contains('\\') {
-                    true => unit_after(&text[range.end..]),
-                    false => "",
-                };
-                let doubtful = is_doubtful || is_asked;
-                self.add(&statement, piece, home, Said::Words, unit, doubtful);
             }
         }
     }

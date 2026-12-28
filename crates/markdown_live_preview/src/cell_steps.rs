@@ -135,6 +135,7 @@ pub(super) fn change_note(
     change: impl FnOnce(&mut Change),
 ) -> Result<text::TransactionId, Refusal> {
     if let Some(reason) = refusal(editor, asks, cx) {
+        field_source::explain(editor, reason, cx);
         return Err(reason);
     }
     field_source::leave(editor, field_source::Exit::Move, cx).ok_or(Refusal::Changed)?;
@@ -160,8 +161,10 @@ pub(super) fn change_note(
         buffer.finalize_last_transaction(cx);
         buffer.last_transaction_id(cx)
     });
-    remember(editor, step, cx);
-    step.ok_or(Refusal::Changed)
+    let step = step.ok_or(Refusal::Changed)?;
+    crate::sheet::wrote_here(editor);
+    remember(editor, Some(step), cx);
+    Ok(step)
 }
 
 /// Where a step of the note is to be seen.

@@ -299,25 +299,14 @@ pub(crate) fn count_words(text: &str) -> usize {
 /// each with where it starts. After display math that is the rest of its line.
 fn prose_lines(text: &str) -> Vec<(usize, &str)> {
     let mut prose = Vec::new();
-    let mut frontmatter: Option<&str> = None;
     let mut open_fence: Option<String> = None;
     let mut in_display_math = false;
-    let mut next_start = 0;
-    for line in text.split_inclusive('\n') {
+    let body_start = suzuri_note_text::properties(text).map_or(0, |range| range.end);
+    let mut next_start = body_start;
+    for line in text[body_start..].split_inclusive('\n') {
         let start = next_start;
         next_start += line.len();
         let trimmed = line.trim();
-        if start == 0 && matches!(line.trim_end(), "---" | "+++") {
-            frontmatter = Some(trimmed);
-            continue;
-        }
-        if let Some(opener) = frontmatter {
-            let line = line.trim_end();
-            if line == opener || (opener == "---" && line == "...") {
-                frontmatter = None;
-            }
-            continue;
-        }
         if let Some(marker) = &open_fence {
             let closes = marker
                 .chars()

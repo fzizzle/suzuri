@@ -1,6 +1,7 @@
 //! The page stays where I was. Whatever I do or another program does, the first frame shows the text
 //! that I look at where the last frame shows it, and the page comes to rest. What is opened, typed in
-//! and left again moves nothing around it, as long as the text has no more lines than before.
+//! and left again moves nothing around it, as long as the text has no more lines than before. The
+//! page scrolls only for a cursor whose line is not whole in sight, and only as far as shows it.
 //!
 //! The rows are the everyday notes with what happens to a note, and each way in which the page once
 //! moved (`page_stays/once.rs`). After each step a row prints what its frames took: see
@@ -32,10 +33,10 @@ struct StillMoves {
 }
 
 const NEW_PICTURE: &str = "a picture nobody has seen has no height before it is read";
-const BEHIND_A_WIDGET: &str =
-    "the cursor goes behind what is left, and the page scrolls to show it";
 const LATE_BOX: &str = "P4: the height of a box is known only once its text is parsed";
-const COVERED: &str = "F7 closes what is open at the cursor";
+const COVERED: &str = "P3: F7 closes what is open at the cursor, and the line of the cursor moves";
+/// Behind what is left the cursor gets three lines of air to the edge of the window.
+const AIR: &str = "P3: the page scrolls 69 pixels more than the 262 that show the line";
 
 const STILL_MOVES: &[StillMoves] = &[
     StillMoves {
@@ -46,42 +47,29 @@ const STILL_MOVES: &[StillMoves] = &[
     StillMoves {
         row: "properties.md: writing",
         steps: &[0],
-        why: BEHIND_A_WIDGET,
+        why: "P3: the page scrolls 84 pixels, and the line was in sight. P2: 46 of them are for \
+              properties that are measured two rows too high",
     },
     StillMoves {
         row: "properties.md: a value",
         steps: &[4],
-        why: BEHIND_A_WIDGET,
+        why: "P3: the page scrolls 38 pixels, and the line was in sight",
     },
     StillMoves {
         row: "properties.md: a value given up",
         steps: &[4],
-        why: BEHIND_A_WIDGET,
+        why: "P3: the page scrolls 84 pixels, and the line was in sight. P2: 46 of them are for \
+              properties that are measured two rows too high",
     },
     StillMoves {
         row: "tables.md: a cell",
         steps: &[4],
-        why: BEHIND_A_WIDGET,
+        why: AIR,
     },
     StillMoves {
         row: "tables.md: a cell given up",
         steps: &[4],
-        why: BEHIND_A_WIDGET,
-    },
-    StillMoves {
-        row: "long.md: writing",
-        steps: &[2, 3],
-        why: COVERED,
-    },
-    StillMoves {
-        row: "properties.md: writing",
-        steps: &[2, 3],
-        why: COVERED,
-    },
-    StillMoves {
-        row: "windows.md: writing",
-        steps: &[2, 3],
-        why: COVERED,
+        why: AIR,
     },
     StillMoves {
         row: "pictures.md, further down: writing",
@@ -91,17 +79,19 @@ const STILL_MOVES: &[StillMoves] = &[
     StillMoves {
         row: "pictures.md, further down: writing",
         steps: &[5],
-        why: "a letter right under a table",
+        why: "meant: right under a table a letter gets a paragraph of its own, an empty line on \
+              either side",
     },
     StillMoves {
         row: "long.md: a row of a formula",
         steps: &[4],
-        why: BEHIND_A_WIDGET,
+        why: "P3: the page scrolls 17.5 pixels, and the line was in sight",
     },
     StillMoves {
         row: "windows.md: a cell given up",
         steps: &[4],
-        why: "the table has its old height for one more frame, not known why",
+        why: "P2: a table that is made anew is measured a row too high in its first frame, not known \
+              why",
     },
     StillMoves {
         row: once::LATE_PARSE,
@@ -152,7 +142,7 @@ const STILL_MOVES: &[StillMoves] = &[
     StillMoves {
         row: "the scroll to what undo gave back",
         steps: &[1],
-        why: "within the second and a half after the first frames, not known why",
+        why: "P3: the page has 23 pixels less at its foot by then, so `bring_into_sight` scrolls again",
     },
 ];
 
@@ -482,6 +472,7 @@ mod the_page_stays_where_i_was {
     fn where_it_once_moved() {
         let mut rows = once::rows(once::SHORT);
         rows.push(once::undone_after_another_program());
+        rows.push(once::stand_over_a_long_sentence());
         check_all(rows);
     }
 

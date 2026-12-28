@@ -884,3 +884,28 @@ fn the_next_result_stays_hidden_even_in_the_same_equation() {
         "{read:?}"
     );
 }
+
+#[test]
+fn text_between_two_rules_shows_on_the_stand() {
+    let note = indoc! {r"
+        ---
+        title: Rod
+        ---
+
+        ## Question
+
+        Find the force.
+
+        ---
+        ### Step 1: Cut
+
+        $$
+        N = P
+        $$
+
+        ---
+    "};
+    assert_eq!(titles(note), [["Cut"]]);
+    let steps = &exercises(note)[0].steps;
+    assert_eq!(texts(&steps[0].worked), ["N = P"]);
+}

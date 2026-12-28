@@ -422,6 +422,23 @@ pub(crate) fn open_for_cell(
                 return;
             }
             let has_table_lines = !is_body && refusal(editor, Asks::Control, cx).is_none();
+            let resume = addon
+                .open_cell()
+                .filter(|open| {
+                    has_table_lines
+                        && matches!(place.part, PartOfTable::Cell(_))
+                        && open.cell_range.start.to_offset(&snapshot)
+                            == cell.start.to_offset(&snapshot)
+                })
+                .map(|open| {
+                    let field = open.editor.read(cx);
+                    let text = field.buffer().read(cx).snapshot(cx);
+                    let selection = field.selections.newest_anchor();
+                    (
+                        open.cell_range.clone(),
+                        selection.tail().to_offset(&text)..selection.head().to_offset(&text),
+                    )
+                });
             let (chosen_words, moved_cursor) = if has_table_lines {
                 let Some(closed) = close_cell(editor, &place, window, cx) else {
                     return;
@@ -518,10 +535,60 @@ pub(crate) fn open_for_cell(
                 };
                 ways_on.lines(menu)
             });
+            if let Some((cell, selection)) = resume {
+                on_escape(editor, &menu, cx, move |note, window, cx| {
+                    let weak = note.downgrade();
+                    if !table_is_current(&weak, edits, cx) {
+                        return;
+                    }
+                    crate::cells::start_cell_edit(weak, cell.clone(), None, window, cx);
+                    if let Some(field) = crate::cells::active_cell_editor(note.read(cx)) {
+                        field.update(cx, |field, cx| {
+                            field.change_selections(Default::default(), window, cx, |selections| {
+                                selections.select_ranges([selection.clone()]);
+                            })
+                        });
+                    }
+                });
+            }
             editor.deploy_mouse_context_menu(event.position, menu, window, cx);
             cx.notify();
         })
         .log_err();
+}
+
+/// Escape gives the keys back. Choosing a command or clicking outside
+/// the menu has its own destination.
+fn on_escape(
+    editor: &mut Editor,
+    menu: &Entity<ContextMenu>,
+    cx: &mut Context<Editor>,
+    resume: impl Fn(&Entity<Editor>, &mut Window, &mut App) + 'static,
+) {
+    let focus = menu.focus_handle(cx);
+    let resume = std::rc::Rc::new(resume);
+    let listener = editor.register_action_renderer(move |_, window, cx| {
+        let note = cx.weak_entity();
+        let focus = focus.clone();
+        let resume = resume.clone();
+        window.on_action(
+            std::any::TypeId::of::<menu::Cancel>(),
+            move |_, phase, window, cx| {
+                if phase == gpui::DispatchPhase::Capture && focus.is_focused(window) {
+                    let resume = resume.clone();
+                    let note = note.clone();
+                    window.defer(cx, move |window, cx| {
+                        if let Some(note) = note.upgrade() {
+                            resume(&note, window, cx);
+                        }
+                    });
+                }
+            },
+        );
+    });
+    menu.update(cx, |_, cx| {
+        cx.on_release(move |_, _| drop(listener)).detach()
+    });
 }
 
 /// The menu takes the keys from the open cell, so what is in it is written first. Returns the words

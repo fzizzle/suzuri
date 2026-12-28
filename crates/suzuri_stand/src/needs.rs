@@ -19,7 +19,7 @@ use suzuri_study::{Place, Shown, Study, entries_of, read};
 use crate::{
     before::{Facts, Given, Needed},
     results::{
-        Found, finds, formula_tells, inline_formulas, passes, results, sentence_at, table_tells,
+        Found, by_sentence, finds, formula_tells, inline_formulas, passes, results, table_tells,
         tells,
     },
     statements::{Left, signs, starts_with_a_sign},
@@ -331,9 +331,12 @@ impl<'a> Answers<'a> {
             _ => None,
         });
         texts.any(|text| {
-            let mut formulas = inline_formulas(text).into_iter();
-            formulas.any(|(range, latex)| {
-                signs(&latex).iter().any(|other| other == sign) && !asks(sentence_at(text, &range))
+            let formulas = inline_formulas(text);
+            by_sentence(text, &formulas).any(|(sentence, formulas)| {
+                formulas
+                    .iter()
+                    .any(|(_, latex)| signs(latex).iter().any(|other| other == sign))
+                    && !asks(sentence)
             })
         })
     }

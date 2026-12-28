@@ -155,9 +155,9 @@ fn omissions(
         })
         .peekable();
     let mut at = 0;
-    if let Some(end) = end_of_properties(text) {
-        changes.push((0..end, String::new()));
-        at = end;
+    if let Some(range) = suzuri_note_text::properties(text) {
+        changes.push((0..range.end, String::new()));
+        at = range.end;
     }
     while let Some(character) = text[at..].chars().next() {
         // What a comment or a formula hides begins no code after it.
@@ -400,21 +400,6 @@ fn length_to(rest: &str, from: usize, close: &str) -> usize {
     rest[from..]
         .find(close)
         .map_or(rest.len(), |end| from + end + close.len())
-}
-
-fn end_of_properties(text: &str) -> Option<usize> {
-    let first = text.trim_start_matches('\u{feff}');
-    let body = first
-        .strip_prefix("---\n")
-        .or_else(|| first.strip_prefix("---\r\n"))?;
-    let mut at = text.len() - body.len();
-    for line in body.split_inclusive('\n') {
-        at += line.len();
-        if line.trim_end() == "---" {
-            return Some(at);
-        }
-    }
-    None
 }
 
 /// Up to the next blank line.

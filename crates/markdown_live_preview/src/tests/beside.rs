@@ -1,7 +1,7 @@
 //! A click beside what is drawn in place of text puts the cursor on the line it is next to, and
 //! neither button ever writes over all of it.
 
-use super::column::{bounds, draw, open, resize, show_gutter};
+use super::column::{bounds, draw, open, resize, show_gutter, toggle_reading};
 use super::note_files::Vault;
 use super::*;
 use gpui::{Bounds, MouseButton, Point, point, px};
@@ -81,6 +81,7 @@ fn margin_beside(vault: &mut Vault, side: Side, part: f32) -> Point<Pixels> {
 #[gpui::test]
 async fn test_a_letter_typed_after_a_click_beside_a_widget(cx: &mut TestAppContext) {
     let mut vault = open(cx, "").await;
+    let mut wrong = Vec::new();
     for (widget, side, part, expected) in [
         (
             TABLE,
@@ -111,18 +112,106 @@ async fn test_a_letter_typed_after_a_click_beside_a_widget(cx: &mut TestAppConte
         ("> one\n> two", Right, 0.95, "> one\n> twox"),
         ("$$\na = b\n$$", Right, 0.5, "$$\na = bx\n$$"),
         ("---", Right, 0.5, "---x"),
+        ("> > a\n> >\n> > b", Left, 0.5, "> > a\n> >x\n> > b"),
+        ("> > a\n> >\n> > b", Right, 0.5, "> > a\n> >x\n> > b"),
+        ("> a\n> >\n> b", Left, 0.5, "> a\n> >x\n> b"),
+        // A callout in a box has its title before the letter's place on the left.
+        (
+            "> > [!note] Title\n> > one",
+            Left,
+            0.05,
+            "> > [!note] xTitle\n> > one",
+        ),
+        // A folded callout in a box is its title alone.
+        (
+            "> > [!note]- Title\n> > one\n> > two",
+            Left,
+            0.5,
+            "> > [!note]- xTitle\n> > one\n> > two",
+        ),
+        (
+            "> > [!note]- Title\n> > one\n> > two",
+            Right,
+            0.5,
+            "> > [!note]- Titlex\n> > one\n> > two",
+        ),
+        // In the room that is left over above a quote.
+        ("> # Head\n> two", Left, 0.001, "> x# Head\n> two"),
     ] {
         set_note(&mut vault, &format!("top\n\n{widget}\n\nend\n"));
         let at = margin_beside(&mut vault, side, part);
         vault.cx.simulate_click(at, Modifiers::none());
         draw(&mut vault);
         type_text(&mut vault, "x");
-        assert_eq!(
-            note_text(&mut vault),
-            format!("top\n\n{expected}\n\nend\n"),
-            "{side:?} of {widget:?} at {part}"
-        );
+        let after = note_text(&mut vault);
+        if after != format!("top\n\n{expected}\n\nend\n") {
+            wrong.push(format!("{side:?} of {widget:?} at {part}: {after:?}"));
+        }
     }
+
+    // In the room that a quote leaves around its text, left of it.
+    set_note(&mut vault, "top\n\n> one\n> two\n\nend\n");
+    let quote = super::callout_body_editors(&vault.editor, vault.cx).remove(0);
+    let text = quote.read_with(vault.cx, |editor, _| {
+        editor.drawn_text().expect("the quote is drawn").bounds()
+    });
+    let at = point(text.left() - px(4.), text.bottom() - px(2.));
+    vault.cx.simulate_click(at, Modifiers::none());
+    draw(&mut vault);
+    type_text(&mut vault, "x");
+    let after = note_text(&mut vault);
+    if after != "top\n\n> one\n> xtwo\n\nend\n" {
+        wrong.push(format!("4 px left of a quote's text: {after:?}"));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The letter typed next goes between the two `$$`, high or low beside the formula, so that it
+/// stays a formula.
+#[gpui::test]
+async fn test_a_formula_stands_after_a_press_beside_it(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    let mut wrong = Vec::new();
+    for (head, mark) in [("", ""), ("", "> "), ("> [!note] Title\n", "> ")] {
+        for lines in [&["a = b"][..], &["a = b", "c = d"]] {
+            let rows: Vec<&str> = ["$$"]
+                .into_iter()
+                .chain(lines.iter().copied())
+                .chain(["$$"])
+                .collect();
+            let formula = format!("{head}{mark}{}", rows.join(&format!("\n{mark}")));
+            let note = format!("top\n\n{formula}\n\nend\n");
+            let first = lines[0];
+            let last = lines[lines.len() - 1];
+            // On the page the formula takes a press left of it, and opens at its first line.
+            let low_left = if mark.is_empty() { first } else { last };
+            for (side, part, line, typed) in [
+                (Left, 0.05, first, format!("x{first}")),
+                (Left, 0.95, low_left, format!("x{low_left}")),
+                (Right, 0.05, first, format!("{first}x")),
+                (Right, 0.95, last, format!("{last}x")),
+            ] {
+                set_note(&mut vault, &note);
+                let (whole, _) = drawn(&mut vault);
+                let page = vault.editor.read_with(vault.cx, |editor, _| {
+                    *editor.last_bounds().expect("the note is drawn")
+                });
+                let x = match side {
+                    Left => page.left() + px(20.),
+                    Right => page.right() - px(40.),
+                };
+                let at = point(x, whole.top() + whole.size.height * part);
+                vault.cx.simulate_click(at, Modifiers::none());
+                draw(&mut vault);
+                type_text(&mut vault, "x");
+                let after = note_text(&mut vault);
+                if after != note.replacen(line, &typed, 1) {
+                    wrong.push(format!("{side:?} of {formula:?} at {part}: {after:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[gpui::test]
@@ -392,9 +481,13 @@ async fn typing_after_home_begins_just_below_the_properties(cx: &mut TestAppCont
 enum Holder {
     Page,
     Quote,
+    QuoteInQuote,
     Callout,
     CalloutInQuote,
     Embed,
+    CalloutInEmbed,
+    /// A quote in the reading view, where nothing is written.
+    ReadQuote,
 }
 
 /// A drawing, and what it is when a letter `z` went to the start or the end of the line that the
@@ -453,6 +546,8 @@ enum Press {
     Margin(Side),
     /// Right beside what is drawn.
     Near(Side),
+    /// The right button in the margin of the page, and its menu closed again.
+    Menu(Side),
     On,
     Below,
     /// From on it, or from beside it, to the first line of the note.
@@ -463,11 +558,13 @@ enum Press {
     MiddleBeside,
 }
 
-const PRESSES: [Press; 11] = [
+const PRESSES: [Press; 13] = [
     Press::Margin(Left),
     Press::Margin(Right),
     Press::Near(Left),
     Press::Near(Right),
+    Press::Menu(Left),
+    Press::Menu(Right),
     Press::On,
     Press::Below,
     Press::DragOut,
@@ -484,10 +581,11 @@ fn lines_in(holder: Holder, drawing: &str, index: usize) -> String {
     };
     match holder {
         Holder::Page => drawing.to_string(),
-        Holder::Quote => quoted("> "),
+        Holder::Quote | Holder::ReadQuote => quoted("> "),
+        Holder::QuoteInQuote => quoted("> > "),
         Holder::Callout => format!("> [!note] Title\n{}", quoted("> ")),
         Holder::CalloutInQuote => format!("> > [!note] Title\n{}", quoted("> > ")),
-        Holder::Embed => format!("![[other{index}#Part]]"),
+        Holder::Embed | Holder::CalloutInEmbed => format!("![[other{index}#Part]]"),
     }
 }
 
@@ -536,7 +634,14 @@ pub(super) fn drag(vault: &mut Vault, from: Point<Pixels>, to: Point<Pixels>) {
 /// Each press on and beside each drawing: the app lives, and a letter typed after a press stands
 /// once, on the line that a press beside the drawing was beside.
 async fn press_by_each_drawing(holder: Holder, cx: &mut TestAppContext) {
-    let parts = DRAWINGS.map(|drawing| format!("# Part\n\n{}\n", drawing.source));
+    let is_embed = matches!(holder, Holder::Embed | Holder::CalloutInEmbed);
+    let parts = DRAWINGS.map(|drawing| {
+        let part = match holder {
+            Holder::CalloutInEmbed => lines_in(Holder::Callout, drawing.source, 0),
+            _ => drawing.source.to_string(),
+        };
+        format!("# Part\n\n{part}\n")
+    });
     let files = [
         ("Note.md", ""),
         ("other0.md", parts[0].as_str()),
@@ -561,6 +666,11 @@ async fn press_by_each_drawing(holder: Holder, cx: &mut TestAppContext) {
             if is_diagram && matches!(press, Press::Near(_)) {
                 continue;
             }
+            // On the page and beside an embed only the left button is aimed at a line.
+            let is_not_aimed = holder == Holder::Page || is_embed;
+            if is_not_aimed && matches!(press, Press::Menu(_)) {
+                continue;
+            }
             let head = if is_properties { "" } else { "Text.\n\n" };
             let note = if matches!(press, Press::Below) && !is_properties {
                 format!("{head}{widget}")
@@ -571,6 +681,9 @@ async fn press_by_each_drawing(holder: Holder, cx: &mut TestAppContext) {
             eprintln!("{holder:?}, {press:?}: {note:?}");
             set_note(&mut vault, &note);
             draw(&mut vault);
+            if holder == Holder::ReadQuote {
+                toggle_reading(&mut vault);
+            }
             let (whole, ink) = drawn(&mut vault);
             let page = vault.editor.read_with(vault.cx, |editor, _| {
                 *editor.last_bounds().expect("the note is drawn")
@@ -579,8 +692,8 @@ async fn press_by_each_drawing(holder: Holder, cx: &mut TestAppContext) {
             let y = ink.top() + ink.size.height * if is_table { 0.8 } else { 0.5 };
             let on = point(ink.center().x, y);
             let at = match press {
-                Press::Margin(Left) => point(page.left() + px(20.), y),
-                Press::Margin(Right) => point(page.right() - px(40.), y),
+                Press::Margin(Left) | Press::Menu(Left) => point(page.left() + px(20.), y),
+                Press::Margin(Right) | Press::Menu(Right) => point(page.right() - px(40.), y),
                 Press::Near(Left) => point(ink.left() - px(40.), y),
                 Press::Near(Right) | Press::MiddleBeside | Press::DragFromBeside => {
                     point(ink.right() + px(40.), y)
@@ -606,6 +719,14 @@ async fn press_by_each_drawing(holder: Holder, cx: &mut TestAppContext) {
                     });
                     middle_click(&mut vault, at);
                 }
+                Press::Menu(_) => {
+                    let button = MouseButton::Right;
+                    vault.cx.simulate_mouse_down(at, button, Modifiers::none());
+                    vault.cx.simulate_mouse_up(at, button, Modifiers::none());
+                    draw(&mut vault);
+                    vault.cx.dispatch_action(menu::Cancel);
+                    draw(&mut vault);
+                }
                 _ => {
                     vault.cx.simulate_click(at, Modifiers::none());
                     draw(&mut vault);
@@ -615,26 +736,28 @@ async fn press_by_each_drawing(holder: Holder, cx: &mut TestAppContext) {
                 type_text(&mut vault, "z");
             }
             let after = note_text(&mut vault);
+            if holder == Holder::ReadQuote {
+                toggle_reading(&mut vault);
+                if after != note {
+                    wrong.push(format!("{press:?} of {note:?}: {after:?}"));
+                }
+                continue;
+            }
 
             let side = match press {
-                Press::Margin(side) | Press::Near(side) => Some(side),
+                Press::Margin(side) | Press::Near(side) | Press::Menu(side) => Some(side),
                 _ => None,
             };
             let line_beside = match side {
                 None => None,
                 // Nothing is written in an embed: the letter stands beside its line in the note.
-                Some(side) if holder == Holder::Embed => Some(match (press, side) {
-                    (Press::Margin(Right), _) => format!("{widget}z"),
+                Some(side) if is_embed => Some(match (press, side) {
+                    (Press::Margin(Right) | Press::Menu(Right), _) => format!("{widget}z"),
                     _ => format!("z{widget}"),
                 }),
                 Some(side) if holder == Holder::Page => {
                     Some(drawing.on_page[side as usize].to_string())
                 }
-                // A known fault: in the margin of the page a quote or a callout takes a press
-                // itself, and goes to the start of the whole drawing, not to the line beside it.
-                // Until `place_beside` in `callout_block.rs` asks the page, these rows only say
-                // that the app lives and that the letter stands once.
-                Some(_) if matches!(press, Press::Margin(_)) => None,
                 Some(side) => drawing
                     .in_box
                     .map(|in_box| lines_in(holder, in_box[side as usize], index)),
@@ -675,6 +798,11 @@ async fn test_a_press_by_a_drawing_in_a_quote(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_a_press_by_a_drawing_in_a_quote_in_a_quote(cx: &mut TestAppContext) {
+    press_by_each_drawing(Holder::QuoteInQuote, cx).await;
+}
+
+#[gpui::test]
 async fn test_a_press_by_a_drawing_in_a_callout(cx: &mut TestAppContext) {
     press_by_each_drawing(Holder::Callout, cx).await;
 }
@@ -687,4 +815,14 @@ async fn test_a_press_by_a_drawing_in_a_callout_in_a_quote(cx: &mut TestAppConte
 #[gpui::test]
 async fn test_a_press_by_a_drawing_in_an_embed(cx: &mut TestAppContext) {
     press_by_each_drawing(Holder::Embed, cx).await;
+}
+
+#[gpui::test]
+async fn test_a_press_by_a_drawing_in_a_callout_in_an_embed(cx: &mut TestAppContext) {
+    press_by_each_drawing(Holder::CalloutInEmbed, cx).await;
+}
+
+#[gpui::test]
+async fn test_a_press_by_a_drawing_that_is_read(cx: &mut TestAppContext) {
+    press_by_each_drawing(Holder::ReadQuote, cx).await;
 }

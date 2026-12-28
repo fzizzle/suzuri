@@ -649,17 +649,12 @@ fn sheet_link(link: &str) -> Option<(String, Option<usize>)> {
 
 /// One line of the properties at the top of a note.
 fn property(note: &str, name: &str) -> Option<String> {
-    let mut lines = note.lines();
-    if lines.next()?.trim() != "---" {
-        return None;
-    }
-    lines
-        .take_while(|line| !matches!(line.trim(), "---" | "..."))
-        .find_map(|line| {
-            let (key, value) = line.split_once(':')?;
-            let value = value.trim().trim_matches(['"', '\'']).trim();
-            (key.trim().eq_ignore_ascii_case(name) && !value.is_empty()).then(|| value.to_string())
-        })
+    let range = suzuri_note_text::properties(note)?;
+    note[range].lines().find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        let value = value.trim().trim_matches(['"', '\'']).trim();
+        (key.trim().eq_ignore_ascii_case(name) && !value.is_empty()).then(|| value.to_string())
+    })
 }
 
 /// Without the comments that a reader does not see.

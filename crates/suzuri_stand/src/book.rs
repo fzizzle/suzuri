@@ -60,10 +60,11 @@ fn section(book: &str, heading: &str) -> Option<Range<usize>> {
             .flat_map(char::to_lowercase)
             .collect::<String>()
     };
+    let blanked = suzuri_note_text::blank_properties(book);
     let mut headings = Vec::new();
     let mut title = None;
-    let options = Options::ENABLE_MATH | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
-    for (event, range) in Parser::new_ext(book, options).into_offset_iter() {
+    let options = Options::ENABLE_MATH;
+    for (event, range) in Parser::new_ext(&blanked, options).into_offset_iter() {
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
                 title = Some(String::new());
@@ -93,4 +94,17 @@ fn section(book: &str, heading: &str) -> Option<Range<usize>> {
         .find(|(next, _, _)| next <= level)
         .map_or(book.len(), |(_, next, _)| next.start);
     Some(range.end..end)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::section;
+
+    #[test]
+    fn text_between_two_rules_shows_in_formula_book() {
+        let book = "---\ntitle: Book\n# Ignored\n---\n\n# Intro\n\n---\n## Hooke\n\n![[hooke.png]]\n\n---\n";
+        assert_eq!(section(book, "Ignored"), None);
+        let range = section(book, "Hooke").expect("heading between two rules must be found");
+        assert!(book[range].contains("![[hooke.png]]"));
+    }
 }
