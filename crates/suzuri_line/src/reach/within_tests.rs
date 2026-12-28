@@ -800,7 +800,18 @@ impl Desk<'_> {
         let mut drawn = words.to_vec();
         drawn.retain(|words| {
             let at = self.text.find(words).expect("the note has these words");
-            let start = self.text[..at].rfind('\n').map_or(0, |end| end + 1);
+            let start = self.reach.read_with(self.cx, |reach, _| {
+                let page = reach.note.as_ref()?;
+                let run = page
+                    .above
+                    .iter()
+                    .chain(&page.below)
+                    .find(|run| run.range.contains(&at) && run.source.contains(*words))?;
+                Some(run.range.start)
+            });
+            let Some(start) = start else {
+                return false;
+            };
             let name = format!("within-reach-piece-{start}");
             self.cx.debug_bounds(name.leak()).is_some()
         });
@@ -918,6 +929,69 @@ impl Desk<'_> {
         });
         self.wait(300);
     }
+}
+
+#[gpui::test]
+async fn covering_part_of_a_run_while_the_sheet_is_up_retires_its_body(cx: &mut TestAppContext) {
+    let note = "# Exercise 3\n\nThe sheet is [[Kilns.pdf#page=2|sheet 4]].\n\nThe line itself.\n\nHere.\n\nThe answer is 42.\n";
+    let mut desk = Desk::new(note, &all_files(), 1280., cx).await;
+    assert!(desk.hold_for_the_sheet());
+    let old = desk.reach.read_with(desk.cx, |reach, _| {
+        let copy = reach.note.as_ref().unwrap();
+        assert_eq!(&*copy.below[0].source, "Here.\n\nThe answer is 42.");
+        assert!(copy.below[0].body.get().unwrap().is_some());
+        Rc::downgrade(copy)
+    });
+    let start = note.find("Here.").unwrap();
+    desk.note.update_in(desk.cx, |editor, window, cx| {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let at = snapshot.anchor_before(MultiBufferOffset(start));
+        markdown_live_preview::cover_below(editor, at, window, cx);
+    });
+    assert!(old.upgrade().is_none());
+    assert!(desk.on_the_copy(&["The answer"]).is_empty());
+    desk.let_go();
+}
+
+#[gpui::test]
+async fn the_old_copy_goes_with_its_visibility(cx: &mut TestAppContext) {
+    let mut stale = Vec::new();
+    for change in ["fold", "cover", "exam", "paper"] {
+        let mut test = cx.clone();
+        let mut desk = Desk::new(FOLDS_NOTE, &all_files(), 1280., &mut test).await;
+        if change == "fold" {
+            desk.press_title("mdlp-callout-title-Hint above");
+        }
+        desk.rest_at("The line itself");
+        let old = desk.reach.read_with(desk.cx, |reach, _| {
+            Rc::downgrade(reach.note.as_ref().expect("copy of the note"))
+        });
+        if change == "fold" {
+            let at = desk.bounds("mdlp-callout-title-Hint above").center();
+            desk.cx.simulate_click(at, Modifiers::none());
+        } else {
+            let start = FOLDS_NOTE.find("> [!hint]- Hint below").unwrap();
+            desk.note.update_in(desk.cx, |note, window, cx| {
+                let snapshot = note.buffer().read(cx).snapshot(cx);
+                let rest = snapshot.anchor_before(MultiBufferOffset(start))
+                    ..snapshot.anchor_after(snapshot.len());
+                match change {
+                    "cover" => markdown_live_preview::cover_below(note, rest.start, window, cx),
+                    "exam" => markdown_live_preview::hide_on_page(note, vec![rest], window, cx),
+                    _ => set_page_layer(
+                        note,
+                        LayerOwner::Paper,
+                        Some(Rc::new(Covers(vec![rest]))),
+                        cx,
+                    ),
+                }
+            });
+        }
+        if old.upgrade().is_some() {
+            stale.push(change);
+        }
+    }
+    assert!(stale.is_empty(), "old copy still alive after {stale:?}");
 }
 
 #[gpui::test]
@@ -1060,6 +1134,29 @@ async fn test_the_covered_rows_of_the_line_stay_covered(cx: &mut TestAppContext)
         }
     });
     assert_eq!(drawn, first.whole.drawings);
+}
+
+#[gpui::test]
+async fn the_book_keeps_numbers_under_their_heading_on_both_visits(cx: &mut TestAppContext) {
+    let book = BOOK.replace(
+        "Where the body stands still",
+        "| Wall | Area | Heat |\n| --- | ---: | ---: |\n| Stone | 18 | 240 |\n| Wool | 4 | 35 |\n\n> [!note] Heat and area\n> Each row belongs to one wall.\n\nWhere the body stands still",
+    );
+    let mut files = all_files();
+    files[1].1 = book.into_bytes();
+    let mut desk = Desk::new(NOTE, &files, 1280., cx).await;
+    desk.rest_at(BALANCE);
+    desk.hold();
+    for visit in 0..2 {
+        desk.turn_to(Thing::Book);
+        let heat = desk.bounds("mdlp-cell-h-2");
+        let value = desk.bounds("mdlp-cell-1-2");
+        assert!((heat.left() - value.left()).abs() < px(1.), "visit {visit}");
+        assert!(value.bottom() <= desk.bounds("mdlp-callout-title-Heat and area").top());
+        desk.press("tab");
+        desk.wait(700);
+    }
+    desk.let_go();
 }
 
 /// A hint of the formula book keeps what it says to itself.

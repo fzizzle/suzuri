@@ -650,7 +650,10 @@ impl CalloutBodyEditor {
 }
 
 /// A stretch of a page with its own layout, independent of the window's reading mode.
-pub struct PageExcerpt(pub(crate) Entity<Editor>);
+pub struct PageExcerpt {
+    pub(crate) editor: Entity<Editor>,
+    measured: Arc<parking_lot::Mutex<Option<gpui::Size<Pixels>>>>,
+}
 
 impl PageExcerpt {
     /// Call during layout of the preceding page, before the excerpt comes into view.
@@ -669,17 +672,46 @@ impl PageExcerpt {
         editor.update(cx, |editor, cx| {
             crate::show_version_of(editor, path.to_owned(), cx)
         });
-        editor::BlockSpace::prepare_body(&editor, width, window, cx);
-        Some(Self(editor))
+        let size = Arc::new(parking_lot::Mutex::new(None));
+        let known = size.clone();
+        cx.observe(&editor, move |_, _| *known.lock() = None)
+            .detach();
+        let body = Self {
+            editor,
+            measured: size,
+        };
+        body.height(width, window, cx);
+        Some(body)
+    }
+
+    /// Keep a settled measurement through the slide. A rewrap or a picture arriving
+    /// invalidates it through the editor, including the limits of the book's scroll.
+    pub fn height(&self, width: Pixels, window: &mut Window, cx: &mut App) -> Pixels {
+        if let Some(size) = *self.measured.lock()
+            && size.width == width
+        {
+            return size.height;
+        }
+        editor::BlockSpace::prepare_body(&self.editor, width, window, cx);
+        let available = gpui::size(width.into(), gpui::AvailableSpace::MinContent);
+        let size = div()
+            .w(width)
+            .child(self.editor.clone())
+            .into_any_element()
+            .layout_as_root(available, window, cx);
+        if crate::heights::is_settled(self.editor.read(cx), cx) {
+            *self.measured.lock() = Some(size);
+        }
+        size.height
     }
 
     pub fn draw(&self, width: Pixels, window: &mut Window, cx: &mut App) -> Div {
-        page::finish_frame(&self.0, cx);
-        editor::BlockSpace::prepare_body(&self.0, width, window, cx);
+        page::finish_frame(&self.editor, cx);
+        self.height(width, window, cx);
         div()
             .relative()
             .w(width)
-            .child(self.0.clone())
+            .child(self.editor.clone())
             .child(div().absolute().inset_0().occlude())
     }
 }

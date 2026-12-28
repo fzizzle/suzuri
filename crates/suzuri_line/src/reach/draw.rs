@@ -17,7 +17,9 @@ use gpui::{
     IntoElement as _, ParentElement as _, Pixels, Point, SharedString, Size, Styled as _, Window,
     div, point, px, size,
 };
-use markdown_live_preview::{FormulaText, PieceInk, TextColumn, picture_source, text_column};
+use markdown_live_preview::{
+    FormulaText, PageExcerpt, PieceInk, TextColumn, picture_source, text_column,
+};
 use theme::ActiveTheme as _;
 use ui::prelude::FluentBuilder as _;
 
@@ -224,7 +226,39 @@ pub fn draw(
     };
     let book_scrolled = scrolls[0];
 
+    let prepared = reach
+        .book
+        .clone()
+        .filter(|_| reach.held.contains(&Thing::Book));
+    let needs_shelf =
+        !scene.measures.is_narrow && (prepared.is_some() || reach.held.contains(&Thing::Sheet));
     let hidden = hidden_in_view(&editor, cx);
+    let path = crate::reader::path_of(&editor, cx)?;
+    let mut prepare = |piece: &Piece, path: &std::path::Path, width| {
+        piece.body.get_or_init(|| {
+            PageExcerpt::prepare(&editor, path, piece.source.clone(), width, window, cx)
+        });
+    };
+    if needs_shelf {
+        for piece in note
+            .above
+            .iter()
+            .chain(&note.below)
+            .filter(|piece| !is_hidden(&hidden, &piece.range))
+        {
+            prepare(piece, &path, scene.measures.note_width);
+        }
+    }
+    if let Some(book) = prepared {
+        for piece in book
+            .above
+            .iter()
+            .filter(|piece| !scene.measures.is_narrow || piece.is_lit)
+            .chain(&book.below)
+        {
+            prepare(piece, &book.path, scene.measures.page_width);
+        }
+    }
     let question = question.filter(|question| !is_hidden(&hidden, &question.range));
     let mut all = div().relative().size_full().overflow_hidden();
     let pose = scene.pose(&note, own.as_ref(), &line, window, cx);
@@ -558,8 +592,8 @@ impl Scene {
         note: &NotePage,
         hidden: &[Range<usize>],
         pose: &Pose,
-        window: &Window,
-        cx: &App,
+        window: &mut Window,
+        cx: &mut App,
     ) -> Div {
         let measures = self.measures;
         let side = pose.side;
@@ -583,7 +617,7 @@ impl Scene {
                     .absolute()
                     .left(measures.note_left())
                     .bottom(measures.page.height - side.top)
-                    .child(self.stack(&above, (None, of_line), gap, column, window, cx)),
+                    .child(Self::excerpts(&above, gap, column, window, cx)),
             )
             .children(band.map(|band| {
                 band.absolute()
@@ -596,7 +630,7 @@ impl Scene {
                     .absolute()
                     .left(measures.note_left())
                     .top(side.top + under)
-                    .child(self.stack(&below, (of_line, None), px(0.), column, window, cx)),
+                    .child(Self::excerpts(&below, px(0.), column, window, cx)),
             )
             .children(self.fades(self.colors.paper, [true; 2]))
     }

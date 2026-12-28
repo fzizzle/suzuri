@@ -8,13 +8,13 @@ use gpui::{
 };
 use markdown_live_preview::{
     TextColumn,
-    reading::{CalloutLook, callout_look, measures},
+    reading::{callout_look, measures},
 };
 use ui::prelude::FluentBuilder as _;
 
 use super::{DIMMED, FADE, Scene};
 use crate::reach::{
-    pages::{Callout, Piece, PieceKind},
+    pages::{Callout, Piece},
     typeset::{Row, Typeset},
 };
 
@@ -93,142 +93,28 @@ impl Scene {
         (Some(band), height)
     }
 
-    /// Blocks of a page under each other, with the space of the note between them, and each callout
-    /// on its ground. `around` are the callouts that the line before them and the one after them
-    /// stand in, and `under` is the space to that one.
-    pub(super) fn stack(
-        &self,
+    pub(super) fn excerpts(
         pieces: &[&Piece],
-        around: (Option<&Callout>, Option<&Callout>),
         under: Pixels,
         column: TextColumn,
-        window: &Window,
-        cx: &App,
+        window: &mut Window,
+        cx: &mut App,
     ) -> Div {
-        let measures = self.measures_of_text(cx);
-        let text_size = column.text_size(cx);
-        let count = pieces.len();
-        let mut stack = div().w(column.width).flex().flex_col();
-        let mut first = 0;
-        for group in pieces.chunk_by(|one, other| one.callout == other.callout) {
-            let is_last = first + group.len() == count;
-            let is_first = first == 0;
-            first += group.len();
-            let space_under = if is_last { under } else { px(0.) };
-            let Some(callout) = group.first().and_then(|piece| piece.callout.as_ref()) else {
-                stack = stack
-                    .children(group.iter().map(|piece| {
-                        let above = text_size * space_above(piece);
-                        self.block(piece, None, column, window, cx).pt(above)
-                    }))
-                    .when(is_last, |this| this.pb(space_under));
-                continue;
-            };
-            let look = callout_look(&callout.kind, cx);
-            let comes_from = is_first && around.0 == Some(callout);
-            let goes_on = is_last && around.1 == Some(callout);
-            let inset = measures.callout_inset();
-            let mut inner = column;
-            inner.width = column.width - inset * 2.;
-            let first_gap = group.first().map_or(0., |piece| space_above(piece));
-            let ground = div()
-                .flex_none()
-                .px(inset)
-                .bg(look.fill)
-                .map(|this| match comes_from {
-                    true => this,
-                    false => this
-                        .mt(text_size * first_gap)
-                        .pt(measures.callout_edge())
-                        .rounded_t(measures.callout_corner()),
-                })
-                .map(|this| match goes_on {
-                    true => this.pb(space_under),
-                    false => this
-                        .pb(under_callout(&measures))
-                        .rounded_b(measures.callout_corner()),
-                })
-                .children(group.iter().enumerate().map(|(index, piece)| {
-                    let above = if index == 0 && !comes_from {
-                        px(0.)
-                    } else {
-                        text_size * space_above(piece)
-                    };
-                    self.block(piece, Some(callout), inner, window, cx)
-                        .pt(above)
-                }));
-            stack = stack
-                .child(ground)
-                .when(is_last && !goes_on, |this| this.pb(space_under));
-        }
-        stack
-    }
-
-    fn block(
-        &self,
-        piece: &Piece,
-        callout: Option<&Callout>,
-        column: TextColumn,
-        window: &Window,
-        cx: &App,
-    ) -> Div {
-        let measures = self.measures_of_text(cx);
-        let title = callout.filter(|_| piece.kind == PieceKind::Title);
-        let drawn = if let Some(callout) = title {
-            let CalloutLook { color, icon, .. } = callout_look(&callout.kind, cx);
-            let (size, gap) = (measures.callout_icon(), measures.callout_icon_to_title());
-            let mut column = column;
-            column.width -= size + gap;
-            div()
-                .flex()
-                .items_start()
-                .gap(gap)
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .h(column.line_height(cx))
-                        .child(icon.flex_none().size(size).text_color(color)),
-                )
-                .child(div().min_w_0().child(piece.piece.render(
-                    column,
-                    self.ink(color),
-                    window,
-                    cx,
-                )))
-                .into_any_element()
-        } else {
-            let ink = self.ink(self.colors.text);
-            piece.piece.render(column, ink, window, cx)
-        };
-        let drawn = match &piece.kind {
-            PieceKind::Heading(level, Some(number)) => {
-                let (size, line_height) = column.heading_size(*level, cx);
-                div()
-                    .flex()
-                    .items_start()
-                    .gap(size * 0.45)
-                    .child(
-                        div()
-                            .flex_none()
-                            .font(column.font(cx))
-                            .text_size(size)
-                            .line_height(line_height)
-                            .text_color(self.colors.muted)
-                            .child(number.clone()),
-                    )
-                    .child(div().min_w_0().child(drawn))
-                    .into_any_element()
-            }
-            _ => drawn,
-        };
-        let start = piece.range.start;
         div()
-            .debug_selector(move || format!("within-reach-piece-{start}"))
-            .flex_none()
-            .when(!piece.is_lit, |this| this.opacity(DIMMED))
-            .child(drawn)
+            .w(column.width)
+            .flex()
+            .flex_col()
+            .pb(under)
+            .children(pieces.iter().filter_map(|piece| {
+                let body = piece.body.get()?.as_ref()?;
+                let start = piece.range.start;
+                Some(
+                    body.draw(column.width, window, cx)
+                        .debug_selector(move || format!("within-reach-piece-{start}"))
+                        .flex_none()
+                        .when(!piece.is_lit, |this| this.opacity(DIMMED)),
+                )
+            }))
     }
 
     // --- A formula that may be broken ---
@@ -312,14 +198,4 @@ impl Scene {
 /// From the last line of a callout to its edge.
 fn under_callout(measures: &measures::Measures) -> Pixels {
     measures.between_paragraphs() + measures.callout_edge()
-}
-
-/// In sizes of the text.
-fn space_above(piece: &Piece) -> f32 {
-    match piece.kind {
-        PieceKind::Heading(1 | 2, _) => 1.7,
-        PieceKind::Heading(..) => 1.4,
-        PieceKind::Item => 0.25,
-        PieceKind::Formula | PieceKind::Title | PieceKind::Text => 1.,
-    }
 }

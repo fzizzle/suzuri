@@ -10,7 +10,7 @@ use markdown_live_preview::paint_figure;
 
 use super::{Area, EDGE, Laid, Scene, height_of, width_of};
 use crate::reach::{
-    pages::{BookPage, Line},
+    pages::{BookPage, Line, Piece},
     typeset::Typeset,
     within::Scrolled,
 };
@@ -71,21 +71,15 @@ impl Scene {
         let above = above.collect::<Vec<_>>();
         let below = book.below.iter().collect::<Vec<_>>();
         let gap = column.text_size(cx) * if over > px(0.) { 0.5 } else { 0.8 };
-        let draw_above = |window: &Window, cx: &App| {
-            self.stack(&above, (None, of_place), gap, column, window, cx)
-                .into_any_element()
+        let mut height = |pieces: &[&Piece]| {
+            pieces
+                .iter()
+                .filter_map(|piece| piece.body.get()?.as_ref())
+                .map(|body| body.height(column.width, window, cx))
+                .sum::<Pixels>()
         };
-        let draw_below = |window: &Window, cx: &App| {
-            self.stack(&below, (of_place, None), px(0.), column, window, cx)
-                .into_any_element()
-        };
-        let above_height = height_of(draw_above(window, cx), column.width, window, cx);
-        // It is only needed to know where the page ends, and stays the same.
-        let below_height = match scrolled.below {
-            Some((width, height)) if width == column.width => height,
-            _ => height_of(draw_below(window, cx), column.width, window, cx),
-        };
-        scrolled.below = Some((column.width, below_height));
+        let above_height = height(&above) + gap;
+        let below_height = height(&below);
         let (band, under) = self.band(of_place, &below, place.height, cx);
 
         let page = area.size.height;
@@ -125,7 +119,7 @@ impl Scene {
                     .absolute()
                     .left(left)
                     .top(top - above_height)
-                    .child(draw_above(window, cx)),
+                    .child(Self::excerpts(&above, gap, column, window, cx)),
             )
             .children(band.map(|band| band.absolute().left(left).top(top).w(column.width)))
             .child(
@@ -141,7 +135,7 @@ impl Scene {
                     .absolute()
                     .left(left)
                     .top(top + under)
-                    .child(draw_below(window, cx)),
+                    .child(Self::excerpts(&below, px(0.), column, window, cx)),
             )
             .children(self.fades(self.colors.paper, [at > first, at < last]))
             .child(whence)

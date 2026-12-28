@@ -1450,7 +1450,7 @@ async fn a_page_beside_the_note_has_its_own_width_and_takes_no_presses(cx: &mut 
         set_page_layer(editor, LayerOwner::Voice, Some(layer.clone()), cx)
     });
     draw(&mut cx);
-    let body = &layer.excerpt.get().unwrap().0;
+    let body = &layer.excerpt.get().unwrap().editor;
     cx.cx.update(|_, cx| {
         body.update(cx, |editor, cx| {
             let map = editor.display_snapshot(cx);

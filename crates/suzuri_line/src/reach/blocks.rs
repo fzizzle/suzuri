@@ -429,16 +429,6 @@ impl Block {
         let (kind, title) = self.text.strip_prefix("[!")?.split_once(']')?;
         Some((kind.trim(), title.trim_start_matches(['+', '-']).trim()))
     }
-
-    /// Whether it is an item of a list, or a row of a table. `source` is where it is written.
-    pub fn is_item(&self, source: &str) -> bool {
-        let text = unquoted(source).1.trim_start();
-        match self.kind {
-            Kind::Text => without_item_mark(text).is_some(),
-            Kind::Other => text.starts_with('|'),
-            _ => false,
-        }
-    }
 }
 
 #[cfg(test)]

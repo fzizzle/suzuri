@@ -21,7 +21,7 @@ use gpui::{
 };
 use markdown_live_preview::{
     FormulaOnPage, FoundPiece, LinkedFile, PieceFormulas, find_linked_file, find_picture_of,
-    folded_on_page, formulas_on_page,
+    formulas_on_page,
 };
 use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _};
 use theme::ActiveTheme as _;
@@ -82,8 +82,6 @@ pub(super) struct Scrolled {
     /// From where to where it can go, and where it begins, as it was drawn last.
     pub(super) limits: (f32, f32),
     pub(super) start: f32,
-    /// How high what follows the place is, in a page of this width.
-    pub(super) below: Option<(Pixels, Pixels)>,
 }
 
 impl Scrolled {
@@ -106,7 +104,7 @@ struct Prepared {
     course: Course,
     /// The line as the page had it, if it is a formula.
     drawn: Option<FormulaOnPage>,
-    folded: Vec<Range<usize>>,
+    hidden: Vec<Range<usize>>,
 }
 
 /// The source that the page draws a formula from instead of the note's own.
@@ -136,7 +134,7 @@ pub struct WithinReach {
     pub(super) book: Option<Rc<BookPage>>,
     sheet: Option<Rc<Sheet>>,
     /// What was ready when the key went down.
-    held: Vec<Thing>,
+    pub(super) held: Vec<Thing>,
     pub(super) shown: Option<Thing>,
     pub(super) moves: Moves,
     /// Of the book and of the sheet. Drawing finds out how far they can go.
@@ -147,7 +145,7 @@ pub struct WithinReach {
     preparing: Option<Task<()>>,
     /// The sheet that is being drawn. It is finished also when another line is asked for.
     drawing: Option<(SheetKey, Shared<Task<Option<Rc<Sheet>>>>)>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl WithinReach {
@@ -164,6 +162,16 @@ impl WithinReach {
                     if matches!(event, EditorEvent::BufferEdited) {
                         this.revision += 1;
                         this.is_current = false;
+                        this.clear(cx);
+                    }
+                }),
+                cx.observe(editor, |this, editor, cx| {
+                    if this
+                        .prepared
+                        .as_ref()
+                        .is_some_and(|p| p.hidden != hidden_in_view(&editor, cx))
+                    {
+                        this.revision += 1;
                         this.clear(cx);
                     }
                 }),
@@ -225,8 +233,8 @@ impl WithinReach {
             page,
             ink: ink(cx),
             course: self.reader.update(cx, |reader, cx| reader.course_now(cx)),
-            folded: (self.editor.upgrade())
-                .and_then(|editor| folded_on_page(editor.read(cx), cx))
+            hidden: (self.editor.upgrade())
+                .map(|editor| hidden_in_view(&editor, cx))
                 .unwrap_or_default(),
         };
         let is_same_line = offset.map(|offset| self.block_at(offset))
@@ -237,7 +245,7 @@ impl WithinReach {
                 .map(|offset| self.block_at(offset));
         let is_same = |before: &Prepared| {
             before.page == page
-                && before.folded == prepared.folded
+                && before.hidden == prepared.hidden
                 && before.ink == prepared.ink
                 && before.course.is_same(&prepared.course)
                 && before.drawn.as_ref().and_then(redrawn)
@@ -569,7 +577,7 @@ impl WithinReach {
             course: prepared.course.clone(),
             read: self.read.clone(),
             drawn: prepared.drawn.clone(),
-            folded: prepared.folded.clone(),
+            hidden: prepared.hidden.clone(),
             path,
         })
     }
@@ -688,7 +696,7 @@ struct Beginning {
     course: Course,
     read: Option<Arc<ReadNote>>,
     drawn: Option<FormulaOnPage>,
-    folded: Vec<Range<usize>>,
+    hidden: Vec<Range<usize>>,
 }
 
 struct Found {
@@ -727,10 +735,10 @@ async fn read_line(read: Arc<ReadNote>, line: usize, from: Beginning) -> Option<
         return None;
     }
     let question = wishes.question.as_ref();
-    let (drawn, folded) = (from.drawn.as_ref(), &from.folded);
+    let (drawn, hidden) = (from.drawn.as_ref(), &from.hidden);
     Some(Found {
         range: blocks.all.get(line)?.range.clone(),
-        note: NotePage::new(&read.text, blocks, &read.study, line, drawn, folded)?,
+        note: NotePage::new(&read.text, blocks, &read.study, line, drawn, hidden)?,
         question_name: read.reach.question_name(line),
         question: question.and_then(|question| {
             Some(Question {
