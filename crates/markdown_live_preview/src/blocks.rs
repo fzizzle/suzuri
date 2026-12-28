@@ -742,6 +742,7 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         let embed = match &marker.kind {
             BlockRenderKind::Embed { target, section } if target.is_empty() => {
                 Some(sections::own_section_state(
+                    section.as_deref(),
                     section
                         .as_ref()
                         .and_then(|section| markers.own_sections.get(section)),
