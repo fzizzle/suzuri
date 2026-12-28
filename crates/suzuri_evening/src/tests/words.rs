@@ -299,7 +299,8 @@ async fn what_is_open_hears_escape_before_the_words(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn the_words_make_way_and_come_back(cx: &mut TestAppContext) {
-    let (desk, cx) = Desk::new(cx).await;
+    let source = format!("{NOTE}\n{}", "Read the scale.\n\n".repeat(60));
+    let (desk, cx) = Desk::with_note(&source, cx).await;
     desk.keep_words(cx);
     desk.close(cx).await;
     let note = desk.open(path!("/notes/Intervals.md"), cx).await;
@@ -331,13 +332,25 @@ async fn the_words_make_way_and_come_back(cx: &mut TestAppContext) {
     frames(cx);
     assert!(has_room(&note, cx));
 
-    // And for another good night, that is not said in the end.
-    cx.dispatch_action(GoodNight);
-    frames(cx);
-    cx.simulate_keystrokes("escape");
-    frames(cx);
-    assert!(desk.evening(cx).is_none());
-    assert!(has_room(&note, cx));
+    // And for another good night, that is not said in the end, here or where they are out of sight.
+    let before = opening(cx);
+    for row in [4, 80] {
+        note.update_in(cx, |note, window, cx| {
+            note.change_selections(Default::default(), window, cx, |selections| {
+                selections.select_ranges([Point::new(row, 2)..Point::new(row, 2)])
+            });
+        });
+        frames(cx);
+        cx.dispatch_action(GoodNight);
+        frames(cx);
+        cx.simulate_input("Check each reading.");
+        frames(cx);
+        assert!(has_room(&note, cx));
+        cx.simulate_keystrokes("escape");
+        frames(cx);
+        assert!(desk.evening(cx).is_none());
+        assert_eq!(opening(cx), before, "from row {row}");
+    }
 }
 
 #[gpui::test]

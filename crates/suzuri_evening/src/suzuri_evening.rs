@@ -195,7 +195,7 @@ impl Evening {
             input
         });
         let words_before = note.update(cx, |note, _| morning::resting(note));
-        let room = words_before.as_ref().map(|words| words.room.clone());
+        let room = words_before.as_ref().map(|words| words.room.for_others());
         let paper = Rc::new(Paper::new(&note, line, room.unwrap_or_default()));
         note.update(cx, |note, cx| {
             set_page_layer(note, LayerOwner::Evening, Some(paper.clone()), cx);
@@ -495,9 +495,7 @@ impl ModalView for Evening {
             }
             // What was there before is there again.
             let before = self.words_before.take().filter(|_| !is_said);
-            if before.is_none() {
-                self.paper.room.close(note, cx);
-            }
+            self.paper.room.close(note, cx);
             morning::put_back(note, before, cx);
         });
         DismissDecision::Dismiss(true)

@@ -20,6 +20,7 @@ use crate::{
 #[derive(Clone, Default)]
 pub struct LentRoom(Rc<RefCell<Option<Lent>>>);
 
+#[derive(Clone)]
 struct Lent {
     /// The editor that draws the line, which in a callout is not that of the note.
     drawn_in: WeakEntity<Editor>,
@@ -33,6 +34,11 @@ struct Lent {
 impl LentRoom {
     pub fn is_open(&self) -> bool {
         self.0.borrow().is_some()
+    }
+
+    /// The same room for other words, which can take it to another line.
+    pub fn for_others(&self) -> Self {
+        Self(Rc::new(RefCell::new(self.0.borrow().clone())))
     }
 
     /// Whether something else has the room in the page now, as a question asked again under a
@@ -112,18 +118,15 @@ impl LentRoom {
 
     /// The page is as it was before, unless somebody else has opened it since.
     pub fn close(&self, note: &mut Editor, cx: &mut Context<Editor>) {
-        let Some(lent) = self.0.take() else {
-            return;
-        };
-        let close = |editor: &mut Editor, cx: &mut Context<Editor>| {
-            if editor.opening(cx) == Some(lent.ours) {
-                editor.set_opening(lent.before, cx);
-            }
-        };
-        if lent.drawn_in.entity_id() == cx.entity_id() {
-            close(note, cx);
-        } else {
-            lent.drawn_in.update(cx, close).ok();
+        if let Some(lent) = self.0.take() {
+            lent.change(note, Some(lent.ours), lent.before, cx);
+        }
+    }
+
+    /// The room is where it was before others took it, who have closed it since.
+    pub fn open_again(&self, note: &mut Editor, cx: &mut Context<Editor>) {
+        if let Some(lent) = &*self.0.borrow() {
+            lent.change(note, lent.before, Some(lent.ours), cx);
         }
     }
 
@@ -192,6 +195,26 @@ impl LentRoom {
 }
 
 impl Lent {
+    /// Not where the page is open for somebody else.
+    fn change(
+        &self,
+        note: &mut Editor,
+        from: Option<(Anchor, Pixels)>,
+        to: Option<(Anchor, Pixels)>,
+        cx: &mut Context<Editor>,
+    ) {
+        let change = |editor: &mut Editor, cx: &mut Context<Editor>| {
+            if editor.opening(cx) == from {
+                editor.set_opening(to, cx);
+            }
+        };
+        if self.drawn_in.entity_id() == cx.entity_id() {
+            change(note, cx);
+        } else {
+            self.drawn_in.update(cx, change).ok();
+        }
+    }
+
     /// From the top of the line to the end of the room.
     fn height(
         &self,

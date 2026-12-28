@@ -143,12 +143,12 @@ pub(super) fn resting(note: &Editor) -> Option<Resting> {
 }
 
 pub(super) fn put_back(note: &mut Editor, resting: Option<Resting>, cx: &mut Context<Editor>) {
-    let layer = resting
-        .filter(|resting| resting.life.state.get() != State::Done)
-        .map(|resting| resting as Rc<dyn PageLayer>);
-    if layer.is_none() {
-        note.unregister_addon::<OnPage>();
+    let resting = resting.filter(|resting| resting.life.state.get() != State::Done);
+    match &resting {
+        Some(resting) => resting.room.open_again(note, cx),
+        None => note.unregister_addon::<OnPage>(),
     }
+    let layer = resting.map(|resting| resting as Rc<dyn PageLayer>);
     set_page_layer(note, LayerOwner::Evening, layer, cx);
 }
 
