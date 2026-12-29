@@ -306,6 +306,68 @@ async fn test_the_list_of_files_answers_as_a_click_does(cx: &mut TestAppContext)
     assert_eq!(followed, expected);
 }
 
+/// A folder of pictures moves into another folder and back. The first click on a picture by name
+/// after it returns opens the picture beside the note, not one of the same name in the other
+/// folder.
+#[gpui::test]
+async fn test_a_picture_is_found_by_name_right_after_its_folder_moves_back(
+    cx: &mut TestAppContext,
+) {
+    let mut vault = Vault::open(
+        cx,
+        &[
+            ("one/Week/Reader.md", "Reader\n"),
+            ("one/Flow/Notes.md", "of one\n"),
+            ("one/img/pic.png", "of one"),
+            ("two/Flow/Notes.md", "of two\n"),
+            ("two/img/pic.png", "of two"),
+            ("two/sub/keep.txt", "x"),
+        ],
+        "one/Week/Reader.md",
+        "",
+    )
+    .await;
+    let folder = vault.folder.clone();
+    assert_eq!(
+        vault.linked(file("img/pic.png")).await,
+        Some(folder.join("one/img/pic.png"))
+    );
+
+    move_vault_folder(&mut vault, "one/img", "two/sub/img").await;
+    assert_eq!(
+        vault.linked(file("sub/img/pic.png")).await,
+        Some(folder.join("two/sub/img/pic.png"))
+    );
+
+    move_vault_folder(&mut vault, "two/sub/img", "one/img").await;
+    assert_eq!(
+        vault.linked(file("img/pic.png")).await,
+        Some(folder.join("one/img/pic.png"))
+    );
+}
+
+async fn move_vault_folder(vault: &mut Vault<'_>, from: &str, to: &str) {
+    std::fs::rename(vault.folder.join(from), vault.folder.join(to))
+        .expect("the folder moves on disk");
+    let project = vault
+        .workspace
+        .read_with(vault.cx, |workspace, _| workspace.project().clone());
+    let worktree = project.read_with(vault.cx, |project, cx| {
+        project.visible_worktrees(cx).next().unwrap().read(cx).id()
+    });
+    let entry = project.read_with(vault.cx, |project, cx| {
+        project
+            .entry_for_path(&(worktree, util::rel_path::rel_path(from)).into(), cx)
+            .expect("the folder is in the worktree")
+            .id
+    });
+    let moved = project.update(vault.cx, |project, cx| {
+        project.rename_entry(entry, (worktree, util::rel_path::rel_path(to)).into(), cx)
+    });
+    moved.await.expect("the folder moves in the project");
+    vault.cx.run_until_parked();
+}
+
 #[gpui::test]
 async fn test_an_image_in_another_folder_is_found_by_name(cx: &mut TestAppContext) {
     let mut vault = Vault::open(

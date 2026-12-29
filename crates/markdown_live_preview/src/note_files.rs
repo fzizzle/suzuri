@@ -109,6 +109,9 @@ struct IndexedRoot {
     scanned_at: Instant,
     /// Name keys of files added or removed since the last scan began.
     changed: HashSet<String>,
+    /// Name keys whose change the scan now under way answers. The list from
+    /// before that scan cannot be used for them.
+    scanning: HashSet<String>,
     /// The editors that asked for each name key.
     users: HashMap<String, HashSet<WeakEntity<Editor>>>,
     project_subscriptions: HashMap<EntityId, Subscription>,
@@ -167,14 +170,18 @@ pub(crate) fn find_file(
             }
         });
     let first_scan = indexed.files.is_none();
-    let outdated = indexed.changed.contains(&name)
-        || found.is_none() && now.duration_since(indexed.scanned_at) >= RESCAN_INTERVAL;
+    let changed = indexed.changed.contains(&name);
+    let scanning = indexed.scanning.contains(&name);
+    let outdated =
+        changed || found.is_none() && now.duration_since(indexed.scanned_at) >= RESCAN_INTERVAL;
     if indexed.scan.is_none() && (first_scan || outdated) {
         start_scan(root, cx);
     }
+    if first_scan || changed || scanning {
+        return Lookup::Searching;
+    }
     match found {
         Some(path) => Lookup::Found(path),
-        None if first_scan => Lookup::Searching,
         None => Lookup::Missing,
     }
 }
@@ -222,6 +229,7 @@ impl IndexedRoot {
             scan: None,
             scanned_at: now,
             changed: HashSet::default(),
+            scanning: HashSet::default(),
             users: HashMap::default(),
             project_subscriptions: HashMap::default(),
         }
@@ -276,7 +284,7 @@ fn start_scan(root: Root, cx: &mut App) {
             indexes.scans += 1;
         }
         if let Some(indexed) = indexes.roots.get_mut(&root) {
-            indexed.changed.clear();
+            indexed.scanning = std::mem::take(&mut indexed.changed);
             indexed.scan = Some(scan);
         }
     });
@@ -338,6 +346,7 @@ fn finish_scan(root: &Root, files: FilesByName, cx: &mut App) {
     };
     indexed.files = Some(files);
     indexed.scan = None;
+    indexed.scanning.clear();
     indexed.scanned_at = now;
     // Each editor asks again for the names it still shows.
     let editors = std::mem::take(&mut indexed.users)
