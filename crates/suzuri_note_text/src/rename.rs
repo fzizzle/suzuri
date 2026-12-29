@@ -318,6 +318,25 @@ impl<'a> Renaming<'a> {
         }
     }
 
+    /// Whether the path in a link leads to `file` as it stands: from the folder of the note, or
+    /// from a folder that names are looked up under.
+    fn names_place(&self, target: &str, note: &Path, file: &Path) -> bool {
+        let key = |path: &Path| name_key(&path.to_string_lossy());
+        let ending = file.extension().and_then(|ending| ending.to_str());
+        let shorter = ending
+            .is_some_and(is_note_ending)
+            .then(|| key(&file.with_extension("")));
+        let mut folders = note
+            .parent()
+            .into_iter()
+            .chain(self.roots.iter().map(PathBuf::as_path))
+            .chain([self.searched.as_path()]);
+        folders.any(|folder| {
+            let named = key(&normalize_path(&folder.join(target.trim())));
+            named == key(file) || Some(named) == shorter
+        })
+    }
+
     pub fn moves(&self) -> &[Move] {
         &self.moves
     }
@@ -442,17 +461,27 @@ impl<'a> Renaming<'a> {
             };
             (click.is_none() || after_click == click) && line_keeps
         };
-        if keeps(target) {
+        // The path that was found is spelled, though the file behind it is what counts.
+        let found = before.click.as_ref().or(before.line.as_ref());
+        // A folder in a link says where the file is. Found by its name alone afterwards, the file
+        // would lose the link to the next one of that name.
+        let goes_astray = target.contains('/')
+            && found.is_some_and(|file| {
+                self.names_place(target, path, file)
+                    && !self.names_place(target, path_after, &after_moves(&self.moves, file))
+            });
+        if keeps(target) && !goes_astray {
             return Ok(None);
         }
         let no_way = || Refusal::Link(target.to_string());
-        // The path that was found is spelled, though the file behind it is what counts.
-        let found = before.click.as_ref().or(before.line.as_ref());
-        let found = found.ok_or_else(no_way)?;
-        let found = after_moves(&self.moves, found);
+        let found = after_moves(&self.moves, found.ok_or_else(no_way)?);
         let angled = text[..destination.range.start].ends_with('<');
         let spellings = self.spellings(target, destination.written, &found, path_after);
         let Some(spelling) = spellings.iter().find(|spelling| keeps(spelling)).cloned() else {
+            // What still leads right is left, rather than the rename refused.
+            if keeps(target) {
+                return Ok(None);
+            }
             let knows_none = !spellings.iter().any(|spelling| is_followed_after(spelling));
             return Err(match before.line {
                 Some(book) if knows_none => Refusal::Book(book),
@@ -1011,11 +1040,18 @@ pub(crate) mod tests {
             ),
             // And moved back, as by an undo, the words are what they were.
             (
-                &["sub/One.md", "sub/Flow/Notes.md", "R.md"],
-                "sub",
-                "",
-                "[[sub/One]] ![[sub/Flow/Notes]] [t](sub/One.md)",
-                "[[One]] ![[Flow/Notes]] [t](One.md)",
+                &["sub/One.md", "R.md"],
+                "sub/One.md",
+                "One.md",
+                "[[sub/One]] [t](sub/One.md)",
+                "[[One]] [t](One.md)",
+            ),
+            (
+                &["sub/Flow/Notes.md", "R.md"],
+                "sub/Flow",
+                "Flow",
+                "![[sub/Flow/Notes]]",
+                "![[Flow/Notes]]",
             ),
             (
                 &["Heat/Notes.md", "R.md"],
