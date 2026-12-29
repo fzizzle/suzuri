@@ -626,33 +626,19 @@ fn length_of_marked_path(rest: &str, first: &str, before: Option<char>) -> Optio
         return None;
     }
     let valid = |c: char| c.is_alphanumeric() || matches!(c, '/' | '\\' | '_' | '-' | '.');
-    if let Some(quote @ ('"' | '\'')) = before
-        && let Some(end) = rest.split('\n').next()?.find(quote)
-    {
-        let path = &rest[..end];
-        if path.contains(' ')
-            && path
-                .chars()
-                .all(|c| valid(c) || matches!(c, ' ' | ':' | '$' | '~' | '?' | '#' | '=' | '&'))
-            && !path.split(' ').skip(1).any(|part| {
-                part.starts_with(['/', '\\', '~', '$'])
-                    || part.starts_with("./")
-                    || part.starts_with("../")
-                    || part.as_bytes().get(1) == Some(&b':')
-            })
-            && is_file(path)
-        {
-            return Some(end);
-        }
-    }
+    let quoted = before
+        .filter(|c| matches!(c, '"' | '\''))
+        .and_then(|quote| rest.split('\n').next()?.find(quote));
     let mut end = first.len();
     loop {
-        let next = rest.get(end..)?.strip_prefix(' ')?;
+        let limit = quoted.unwrap_or(rest.len());
+        let next = rest.get(end..limit)?.strip_prefix(' ')?;
         let (written, token) = address_word(next);
         if token.is_empty()
             || token.starts_with(['/', '\\', '~', '$'])
             || token.starts_with("./")
             || token.starts_with("../")
+            || token.as_bytes().get(1) == Some(&b':')
             || !token.split(['?', '#']).next()?.chars().all(valid)
         {
             return None;
@@ -661,7 +647,8 @@ fn length_of_marked_path(rest: &str, first: &str, before: Option<char>) -> Optio
         if is_file(token) {
             return Some(end);
         }
-        if written != token || !token.contains(['/', '\\']) {
+        // Within a quote, the marked path takes words up to its first complete file.
+        if written != token || (quoted.is_none() && !token.contains(['/', '\\'])) {
             return None;
         }
     }
@@ -1122,6 +1109,7 @@ After. %%secret%%";
     #[test]
     fn spaced_path_quoted_sentences() {
         let cases = [
+            ("\"./Folder/my mass/length notes/a.pdf\"", "\"\""),
             ("\"./Folder/a.pdf Private notes/b.pdf\"", "\" Private \""),
             (
                 "\"./Folder/my notes/a.pdf Private notes/b.pdf\"",
