@@ -818,6 +818,70 @@ fn changed_link(table: &mut Table) {
         has_text(&app, "other.md", OTHER)?;
         has_text(&app, "note.md", &mine)
     });
+    table.row(
+        "the file of a link goes away over a second and returns",
+        |cx| {
+            let mut app = folder(after_a_delay(), cx);
+            app.other_program(Change::Link("link.md", "note.md"));
+            app.start(Start::Folder);
+            app.open("link.md");
+            type_mine(&mut app)?;
+            app.other_program(Change::Delete("note.md"));
+            app.wait(Duration::from_millis(1200));
+            app.other_program(Change::Write("note.md", NOTE));
+            app.wait(SETTLED);
+            not_asked(&mut app)?;
+            ensure!(!app.shows("suzuri-answer-Save As"));
+            has_page(&mut app, "link.md", &mine)?;
+            let later = format!("{MINE}{LATER}{NOTE}");
+            type_on(&mut app, LATER, &later)?;
+            app.wait(SETTLED);
+            has_text(&app, "note.md", &later)?;
+            not_asked(&mut app)?;
+            nothing_kept(&mut app)
+        },
+    );
+    table.row(
+        "the file of a link returns with another note's words",
+        |cx| {
+            let mut app = folder(after_a_delay(), cx);
+            app.other_program(Change::Link("link.md", "note.md"));
+            app.start(Start::Folder);
+            app.open("link.md");
+            type_mine(&mut app)?;
+            app.other_program(Change::Delete("note.md"));
+            app.wait(Duration::from_millis(1200));
+            app.other_program(Change::Write("note.md", THEIRS));
+            app.wait(SETTLED);
+            app.press(keys::SAVE);
+            app.wait(SETTLED);
+            let both = format!("{mine}\n{THEIRS}");
+            has_text(&app, "note.md", &both)?;
+            has_page(&mut app, "link.md", &both)
+        },
+    );
+    table.row(
+        "the file of a link goes away and the link leads elsewhere",
+        |cx| {
+            let mut app = folder(after_a_delay(), cx);
+            app.other_program(Change::Link("link.md", "note.md"));
+            app.start(Start::Folder);
+            app.open("link.md");
+            type_mine(&mut app)?;
+            app.other_program(Change::Delete("note.md"));
+            app.wait(Duration::from_millis(1200));
+            app.other_program(Change::Write("note.md", NOTE));
+            app.other_program(Change::Link("link.md", "other.md"));
+            app.wait(SETTLED);
+            ensure!(app.shows("suzuri-answer-Save As"));
+            app.press(keys::SAVE);
+            app.wait(SETTLED);
+            has_text(&app, "other.md", OTHER)?;
+            has_text(&app, "note.md", NOTE)?;
+            has_page(&mut app, "link.md", &mine)?;
+            asked(&mut app, "also changed somewhere else")
+        },
+    );
     table.row("news of the rename comes after the save", |cx| {
         let mut app = folder(after_a_delay(), cx);
         app.other_program(Change::Link("link.md", "note.md"));
