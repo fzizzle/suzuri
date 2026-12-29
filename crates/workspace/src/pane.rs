@@ -1974,10 +1974,13 @@ impl Pane {
 
     // SUZURI: The one answer to whether closing this would lose something: unsaved words, or the
     // only copy of a note that was deleted elsewhere. The tab, the pane and the window ask it.
-    // A disconnected buffer is read-only, so `is_dirty` no longer tells us.
     pub(crate) fn would_be_lost(&self, item: &dyn ItemHandle, cx: &App) -> bool {
+        self.has_unsaved_words(item, cx) || self.deleted_elsewhere(item, cx)
+    }
+
+    // A disconnected buffer is read-only, so `is_dirty` no longer tells us.
+    fn has_unsaved_words(&self, item: &dyn ItemHandle, cx: &App) -> bool {
         item.is_dirty(cx)
-            || self.deleted_elsewhere(item, cx)
             || (self
                 .project
                 .upgrade()
@@ -1999,9 +2002,9 @@ impl Pane {
     // we can close this one without fear of losing data.
     pub fn skip_save_on_close(item: &dyn ItemHandle, workspace: &Workspace, cx: &App) -> bool {
         // SUZURI: A buffer that lost its connection is read-only, so `is_dirty` no longer says.
-        if let Some(buffer) = item.read_only_toggle_buffer(cx)
-            && (buffer.read(cx).is_dirty()
-                || buffer.read(cx).read_only() && buffer.read(cx).has_unsaved_edits())
+        if workspace.project().read(cx).is_disconnected(cx)
+            && let Some(buffer) = item.read_only_toggle_buffer(cx)
+            && buffer.read(cx).has_unsaved_edits()
         {
             return workspace.items(cx).any(|open_item| {
                 open_item.item_id() != item.item_id()
@@ -2753,7 +2756,10 @@ impl Pane {
                                 // Don't save this file - reload from disk to discard changes
                                 let is_reloaded = can_save && is_singleton;
                                 // SUZURI: begin. Reloading would erase the keys after the question.
-                                if cx.update(|_, cx| item.is_dirty(cx) && !asked.has(item, cx))? {
+                                if cx.update(|_, cx| {
+                                    pane.read(cx).has_unsaved_words(item, cx)
+                                        && !asked.has(item, cx)
+                                })? {
                                     return Ok(false);
                                 }
                                 cx.update(|_window, cx| item.give_up_unsaved(is_reloaded, cx))?;

@@ -1805,6 +1805,43 @@ fn after_a_drop(table: &mut Table) {
     });
 
     table.row(
+        "the connection drops while Window asks to save, Don't Save",
+        |cx| {
+            let mut app = two_notes_without_drafts(cx);
+            type_mine(&mut app)?;
+            app.press(keys::WINDOW);
+            asked(&mut app, "note.md")?;
+            app.disconnect();
+            app.answer("Don't Save");
+            has_gone(&mut app)?;
+            has_text(&app, "note.md", NOTE)
+        },
+    );
+
+    for way in [Way::Tab, Way::Window] {
+        table.row(
+            format!("typed while {way:?} asks, then the connection drops, Don't Save"),
+            |cx| {
+                let mut app = if way == Way::Window {
+                    two_notes_without_drafts(cx)
+                } else {
+                    two_notes(AutosaveSetting::Off, cx)
+                };
+                type_mine(&mut app)?;
+                way.go(&mut app);
+                asked(&mut app, "note.md")?;
+                let latest = format!("{MINE}{LATER}{NOTE}");
+                type_on(&mut app, LATER, &latest)?;
+                app.disconnect();
+                app.answer("Don't Save");
+                has_tabs(&mut app, &["other.md", "note.md"])?;
+                has_page(&mut app, "note.md", &latest)?;
+                files_as_before(&app)
+            },
+        );
+    }
+
+    table.row(
         "the same note in two tabs, the connection drops, Tab",
         |cx| {
             let mut app = two_notes(AutosaveSetting::Off, cx);
