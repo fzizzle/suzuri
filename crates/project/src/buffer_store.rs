@@ -735,9 +735,18 @@ impl LocalBufferStore {
             });
         }
         for page in this.buffers() {
-            if page.read(cx).link_changed
-                && let Some(check) = suzuri_note::check_note_link(&page, cx)
-            {
+            let buffer = page.read(cx);
+            let link_changed = buffer.link_changed;
+            let link_lost = buffer.read_link_target.is_some()
+                && File::from_dyn(buffer.file()).is_some_and(|file| file.disk_state().is_deleted());
+            let check = if link_changed {
+                suzuri_note::check_note_link(&page, cx)
+            } else if link_lost {
+                suzuri_note::check_missing_note_link(&page, cx)
+            } else {
+                None
+            };
+            if let Some(check) = check {
                 check.detach();
             }
         }
