@@ -134,6 +134,11 @@ pub fn finds_formulas(note: &str, book: &str) -> bool {
         })
 }
 
+/// Whether the file at `path` is a formula book by its name.
+pub fn is_book_file(path: &Path) -> bool {
+    is_book(name_of(&path.to_string_lossy()))
+}
+
 /// Of these notes, the book that a formula of the note at `here` is looked up in, where the note
 /// names none.
 pub fn book_near_path(here: &Path, notes: &[&Path]) -> Option<PathBuf> {
@@ -574,6 +579,12 @@ fn read_beside(file: &str, blocks: &Blocks) -> Vec<(usize, Beside)> {
 
 /// The names that a note about formulas goes by.
 fn is_book(name: &str) -> bool {
+    // "FormulaBook" in one word, or parted by a space, a hyphen or an underscore, with whatever
+    // stands before and after it.
+    let joined = name.to_lowercase().replace([' ', '-', '_'], "");
+    if joined.contains("formulabook") {
+        return true;
+    }
     const BOOKS: [&str; 6] = [
         "formula book",
         "formula sheet",
@@ -586,22 +597,154 @@ fn is_book(name: &str) -> bool {
     BOOKS.iter().any(|book| name.contains(&format!(" {book} ")))
 }
 
-/// The formula book of the folder a note is in, or of the nearest one above that has one. A folder
-/// with two has none that is the right one.
+/// The words of a name, parted at every sign that is no letter or digit.
+fn words_in(name: &str) -> Vec<String> {
+    let words = name.split(|sign: char| !sign.is_alphanumeric());
+    let words = words.filter(|word| !word.is_empty());
+    words.map(str::to_lowercase).collect()
+}
+
+/// Whether a word names a kind of work, with a number or without, and so no subject.
+fn is_kind_of_work(word: &str) -> bool {
+    const KINDS: [&str; 11] = [
+        "td", "tp", "cm", "ds", "cc", "week", "exercise", "w", "l", "ex", "lab",
+    ];
+    let kind = word.trim_end_matches(|sign: char| sign.is_ascii_digit());
+    KINDS.contains(&kind.to_lowercase().as_str())
+}
+
+/// Whether a word is a letter and a number, as "v2" or "S1".
+fn is_numbered_letter(word: &str) -> bool {
+    let mut signs = word.chars();
+    signs.next().is_some_and(char::is_alphabetic)
+        && !signs.as_str().is_empty()
+        && signs.all(|sign| sign.is_ascii_digit())
+}
+
+/// The words of a book's name that say what it is the book of, as `FLM` in "FLM_FormulaBook":
+/// those that are left without the ones that make it a book, the small ones, numbers, versions and
+/// kinds of work.
+fn subject_of(name: &str) -> Vec<String> {
+    const OF_A_BOOK: [&str; 7] = [
+        "formula",
+        "formulas",
+        "book",
+        "sheet",
+        "formulary",
+        "formulaire",
+        "formules",
+    ];
+    const SMALL: [&str; 12] = [
+        "and", "de", "des", "du", "et", "final", "la", "le", "les", "my", "of", "the",
+    ];
+    let words = words_in(name);
+    let after_the_book = words
+        .iter()
+        .rposition(|word| word.contains("formulabook") || OF_A_BOOK.contains(&word.as_str()))
+        .map_or(words.len(), |at| at + 1);
+    let mut subject = Vec::new();
+    for (at, word) in words.iter().enumerate() {
+        let word = word.replace("formulabook", "");
+        // "v2" is always a version. "S1" after the book words is one where another word says the
+        // subject, which "S08_FormulaBook" and "FormulaBook_M1" do not.
+        let is_numbered = is_numbered_letter(&word);
+        let is_version =
+            is_numbered && (word.starts_with('v') || at >= after_the_book && !subject.is_empty());
+        let is_number = word.chars().all(|sign| sign.is_ascii_digit());
+        let says_nothing = OF_A_BOOK.contains(&word.as_str())
+            || SMALL.contains(&word.as_str())
+            || is_kind_of_work(&word)
+            || is_number;
+        if !says_nothing && !is_version {
+            subject.push(word);
+        }
+    }
+    subject
+}
+
+/// The code that a note's name begins with, or that follows the kinds of work it begins with, as
+/// `FLM` in "FLM_Week1" and "TD3_FLM" and `S08` in "S08-3", and whether the name alone says that it
+/// is the note's subject. Before a space it does where a number or a kind of work follows: "FLM 3"
+/// and "FLM Week 1", but not "DC circuits". At the end of a name it does also where a "_" or "-"
+/// stands after a kind of work before it: "TD3_FLM", "TD 3 - FLM".
+fn code_of(name: &str) -> Option<(String, bool)> {
+    const SIGNS: [char; 3] = [' ', '_', '-'];
+    // Each word, and whether the sign after it is one that ties it to the next.
+    let mut parts = name.split_inclusive(SIGNS).map(|part| {
+        let word = part.trim_end_matches(SIGNS);
+        (word, part[word.len()..].contains(['_', '-']))
+    });
+    let is_number = |word: &str| word.chars().all(|sign| sign.is_ascii_digit());
+    let (mut is_after_a_kind, mut is_tied_to_a_kind) = (false, false);
+    let (code, mut is_tied) = parts.find(|&(word, is_tied)| {
+        let is_before = is_kind_of_work(word) || is_after_a_kind && is_number(word);
+        is_after_a_kind |= is_before;
+        is_tied_to_a_kind |= is_before && is_tied;
+        !is_before
+    })?;
+    let is_capitals = (2..=6).contains(&code.chars().count())
+        && code.starts_with(char::is_uppercase)
+        && code
+            .chars()
+            .all(|sign| sign.is_uppercase() || sign.is_ascii_digit());
+    if !is_capitals {
+        return None;
+    }
+    let next = parts.find_map(|(word, is_tied_on)| {
+        let next = words_in(word).into_iter().next();
+        is_tied |= next.is_none() && is_tied_on;
+        next
+    });
+    let says_subject = is_tied_to_a_kind && next.is_none()
+        || next.is_some_and(|word| is_tied || is_number(&word) || is_kind_of_work(&word));
+    Some((code.to_lowercase(), says_subject))
+}
+
+/// The formula book for a note: that of its folder, or of the nearest one above that has one. A
+/// note with the code of a subject takes the books of that code and those that name no subject.
+/// Without one, a note that shares a word with a book takes no book of another subject. Of the
+/// books of a folder the one that shares the most words is it, and of two that are as good none is.
 fn book_among<T: Copy>(
     here: &Path,
     notes: impl Iterator<Item = T>,
     path: fn(&T) -> &Path,
 ) -> Option<T> {
     let books = notes
-        .filter(|note| is_book(name_of(&path(note).to_string_lossy())))
+        .filter(|note| is_book_file(path(note)))
+        .filter(|note| {
+            path(note)
+                .parent()
+                .is_some_and(|folder| here.starts_with(folder))
+        })
+        .map(|book| {
+            let subject = subject_of(name_of(&path(&book).to_string_lossy()));
+            (book, subject)
+        })
         .collect::<Vec<_>>();
+    let here_name = here.to_string_lossy();
+    let name = name_of(&here_name);
+    let words = words_in(name);
+    // A code that the name does not make clear counts once a book in reach has it.
+    let code = code_of(name).filter(|(code, says_subject)| {
+        *says_subject || books.iter().any(|(_, subject)| subject.contains(code))
+    });
+    let shared = |subject: &[String]| subject.iter().filter(|word| words.contains(word)).count();
+    let is_a_word_shared = books.iter().any(|(_, subject)| shared(subject) > 0);
+    let is_its_own = |subject: &[String]| {
+        subject.is_empty()
+            || match &code {
+                Some((code, _)) => subject.contains(code),
+                None => !is_a_word_shared || shared(subject) > 0,
+            }
+    };
     here.ancestors().skip(1).find_map(|folder| {
-        let mut near = books
+        let near = books
             .iter()
-            .filter(|book| path(book).parent() == Some(folder));
-        let book = *near.next()?;
-        Some(near.next().is_none().then_some(book))
+            .filter(|(book, subject)| path(book).parent() == Some(folder) && is_its_own(subject));
+        let most = near.clone().map(|(_, subject)| shared(subject)).max()?;
+        let mut best = near.filter(|(_, subject)| shared(subject) == most);
+        let (book, _) = best.next()?;
+        Some(best.next().is_none().then_some(*book))
     })?
 }
 

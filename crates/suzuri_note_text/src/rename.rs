@@ -2,8 +2,8 @@
 //! afterwards. Nothing here reads or writes: the files are given as they are.
 
 use std::{
-    cell::RefCell,
-    collections::{HashMap, HashSet},
+    cell::{OnceCell, RefCell},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     ops::Range,
     path::{Component, Path, PathBuf},
     rc::Rc,
@@ -55,7 +55,9 @@ pub struct LineRules<'a> {
     /// Whether the Line finds a formula of a note of these words in the book at a path, where the
     /// note names no book.
     pub finds_formulas: &'a dyn Fn(&str, &Path) -> bool,
-    /// Of these notes, the book near a note.
+    /// Whether a file is a book by its name.
+    pub is_book_file: &'a dyn Fn(&Path) -> bool,
+    /// Of these books, the one near a note.
     pub book_near: &'a dyn Fn(&Path, &[&Path]) -> Option<PathBuf>,
 }
 
@@ -65,7 +67,7 @@ pub enum Refusal {
     /// No spelling keeps this link.
     Link(String),
     /// The Line would no longer look formulas up in this book.
-    Book(PathBuf),
+    OtherBook(PathBuf, PathBuf),
 }
 
 /// The files before and after the moves, and what a link can find in them.
@@ -80,6 +82,9 @@ pub struct Renaming<'a> {
     /// Whether the disk has a file at a path.
     on_disk: &'a dyn Fn(&Path) -> bool,
     rules: LineRules<'a>,
+    /// What the reader is to be asked about books: the book a note finds its formulas in, the one
+    /// it would find them in instead, and the note.
+    asked: RefCell<BTreeSet<(PathBuf, Option<PathBuf>, PathBuf)>>,
 }
 
 struct World {
@@ -88,8 +93,8 @@ struct World {
     names: NoteNames,
     /// What a search by name finds under each folder that was asked about.
     under: RefCell<HashMap<PathBuf, Rc<Files>>>,
-    /// The book near a note of each folder that was asked about.
-    near: RefCell<HashMap<PathBuf, Option<PathBuf>>>,
+    /// The notes that are books by their names, once one was asked for.
+    books: OnceCell<Vec<PathBuf>>,
     /// The files that are listed.
     present: HashSet<PathBuf>,
     /// The files that are links, and what each leads to.
@@ -109,7 +114,7 @@ impl World {
             .collect();
         Self {
             names: NoteNames::new(&files.notes),
-            near: RefCell::default(),
+            books: OnceCell::new(),
             under: RefCell::default(),
             files,
             present,
@@ -305,7 +310,8 @@ impl World {
         let line = link
             .for_line
             .then(|| {
-                let notes = notes().map(|(_, full)| full);
+                // Opened folders that lie in one another list a file twice.
+                let notes = notes().map(|(_, full)| full).collect::<BTreeSet<_>>();
                 named_by_line(link.target, note, notes, |full| full.as_path()).cloned()
             })
             .flatten()
@@ -352,6 +358,7 @@ impl<'a> Renaming<'a> {
         Self {
             before: World::new(files, links),
             after,
+            asked: RefCell::default(),
             moves,
             roots,
             searched,
@@ -396,29 +403,67 @@ impl<'a> Renaming<'a> {
     }
 
     /// A formula of a note that names no book is looked up in one near it. Where the Line finds one
-    /// of them there now, that is to be the same book afterwards. A book that is found only
-    /// afterwards takes nothing from the note.
+    /// of them there now, the same book is to answer afterwards, or the reader is asked. Another
+    /// book takes over only for a note that is renamed itself, and only once the reader has said
+    /// so. A book that is found only afterwards takes nothing from the note.
     pub fn near_book(&self, text: &str, path: &Path) -> Result<(), Refusal> {
         let near = |world: &World, note: &Path| {
-            // It is the same for every note of a folder.
-            let folder = note.parent().unwrap_or(note).to_path_buf();
-            let mut known = world.near.borrow_mut();
-            let book = known.entry(folder).or_insert_with(|| {
-                let notes = world.files.notes.iter().map(|(_, full)| full.as_path());
-                (self.rules.book_near)(note, &notes.collect::<Vec<_>>())
+            let books = world.books.get_or_init(|| {
+                let notes = world.files.notes.iter().map(|(_, full)| full);
+                let books = notes.filter(|note| (self.rules.is_book_file)(note));
+                // Opened folders that lie in one another list a file twice.
+                books
+                    .cloned()
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect()
             });
+            let books = books.iter().map(PathBuf::as_path).collect::<Vec<_>>();
             // A book is not looked up for its own formulas.
-            book.clone().filter(|book| book != note)
+            (self.rules.book_near)(note, &books).filter(|book| book != note)
         };
         let Some(book) = near(&self.before, path) else {
             return Ok(());
         };
-        let now = near(&self.after, &after_moves(&self.moves, path));
-        if now != Some(after_moves(&self.moves, &book)) && (self.rules.finds_formulas)(text, &book)
-        {
-            return Err(Refusal::Book(book));
+        let path_after = after_moves(&self.moves, path);
+        let now = near(&self.after, &path_after);
+        if now == Some(after_moves(&self.moves, &book)) {
+            return Ok(());
+        }
+        let had = (self.rules.finds_formulas)(text, &book);
+        // The texts of the notes are known by the paths they have now.
+        let gets = now.as_ref().is_some_and(|other| {
+            let before = self.moves.iter().find_map(|moved| {
+                let rest = other.strip_prefix(&moved.to).ok()?;
+                Some(moved.from.components().chain(rest.components()).collect())
+            });
+            let before: PathBuf = before.unwrap_or_else(|| other.clone());
+            (self.rules.finds_formulas)(text, &before)
+        });
+        let is_renamed = path_after != path;
+        match now {
+            Some(other) if is_renamed && (had || gets) => self.ask(path, book, Some(other)),
+            Some(other) if had && gets => return Err(Refusal::OtherBook(book, other)),
+            _ if had => self.ask(path, book, None),
+            _ => {}
         }
         Ok(())
+    }
+
+    fn ask(&self, note: &Path, book: PathBuf, other: Option<PathBuf>) {
+        let change = (book, other, note.to_path_buf());
+        self.asked.borrow_mut().insert(change);
+    }
+
+    /// The notes whose formulas would be looked up elsewhere or nowhere, by the book they are
+    /// found in now and the one that would take over.
+    pub fn book_changes(&self) -> BTreeMap<(PathBuf, Option<PathBuf>), Vec<PathBuf>> {
+        let mut changes = BTreeMap::<_, Vec<PathBuf>>::new();
+        for (book, other, note) in self.asked.borrow().iter() {
+            let change = (book.clone(), other.clone());
+            changes.entry(change).or_default().push(note.clone());
+        }
+        changes
     }
 
     /// The edits that keep every link of the note at `path` (as it is now) leading where it led.
@@ -603,11 +648,25 @@ impl<'a> Renaming<'a> {
             if is_led {
                 return Ok(None);
             }
+            // The Line knows no book by any name that the link can have now. The link that a
+            // click follows is still written, and the reader is asked about the rest.
             let knows_none = !spellings.iter().any(|spelling| is_followed_after(spelling));
-            return Err(match before.line {
-                Some(book) if knows_none => Refusal::Book(book),
-                _ => no_way(),
-            });
+            let book = before.line.clone().filter(|_| knows_none);
+            let book = book.ok_or_else(no_way)?;
+            let keeps_click = |spelling: &str| {
+                let after = answers(&self.after, path_after, spelling, false).click;
+                click.is_none() || after.map(|file| self.after.real(file)) == click
+            };
+            let spelling = if keeps_click(target) && !goes_astray {
+                None
+            } else {
+                let spelling = spellings.iter().find(|spelling| {
+                    is_as_sure(spelling, &found) && holds(spelling) && keeps_click(spelling)
+                });
+                Some(spelling.ok_or_else(no_way)?)
+            };
+            self.ask(path, book, None);
+            return Ok(spelling.map(|spelling| (spelling.clone(), as_written(spelling))));
         };
         let written = as_written(&spelling);
         Ok(Some((spelling, written)))
@@ -896,6 +955,7 @@ pub(crate) mod tests {
     /// of the nearest folder that has one.
     pub(crate) const RULES: LineRules<'static> = LineRules {
         names_a_book: BOOKS,
+        is_book_file: &|path| BOOKS("", &path.to_string_lossy()),
         finds_formulas: &|note, book| note.contains("$a = b$") && !book.ends_with("Formulary.md"),
         book_near: &|here, notes| {
             here.ancestors().skip(1).find_map(|folder| {
@@ -1485,32 +1545,61 @@ pub(crate) mod tests {
     #[test]
     fn a_book_that_is_in_use_stays_one() {
         let files = &["Formula book.md", "sub/Notes.md", "sub/R.md", "Heat/R.md"];
-        let lost = Err(Refusal::Book("/v/Formula book.md".into()));
-        for (from, to, text, wanted) in [
-            // By its new name the Line does not know it, and a link needs it to.
+        let in_use = PathBuf::from("/v/Formula book.md");
+        let asked = |renaming: &Renaming| {
+            let changes = renaming.book_changes().into_keys();
+            changes.map(|(book, _)| book).collect::<Vec<_>>()
+        };
+        for (from, to, text, wanted, is_asked) in [
+            // By its new name the Line does not know it. The link follows, and the reader is asked.
             (
                 "Formula book.md",
                 "Heat.md",
                 "[[Formula book#Heat]]",
-                lost.clone(),
+                "[[Heat#Heat]]",
+                true,
             ),
             // Nothing looks into it.
-            ("Formula book.md", "Heat.md", "none", Ok("none".to_string())),
+            ("Formula book.md", "Heat.md", "none", "none", false),
             // Named by the note itself, it is followed by any name.
             (
                 "Formula book.md",
                 "Laws.md",
                 "---\nbook: Formula book\n---\n[[Formula book#Heat]]",
-                Ok("---\nbook: Laws\n---\n[[Laws#Heat]]".to_string()),
+                "---\nbook: Laws\n---\n[[Laws#Heat]]",
+                false,
             ),
         ] {
             let renaming = renaming(files, &["/v"], from, to);
-            assert_eq!(after(&renaming, "Heat/R.md", text), wanted, "{to}: {text}");
+            let written = after(&renaming, "Heat/R.md", text);
+            assert_eq!(written, Ok(wanted.to_string()), "{to}: {text}");
+            let lost = is_asked.then(|| in_use.clone());
+            let lost = lost.into_iter().collect::<Vec<_>>();
+            assert_eq!(asked(&renaming), lost, "{to}: {text}");
         }
+        let note = Path::new("/v/sub/R.md");
+        // A book that two opened folders both list is one book, not two that tie.
+        let twice = &["Formula book.md", "Formula book.md", "sub/R.md"];
+        let gone = renaming(twice, &["/v"], "Formula book.md", "Heat.md");
+        assert_eq!(gone.near_book("$a = b$", note), Ok(()));
+        assert_eq!(asked(&gone), [in_use.clone()]);
+        // No other book answers for the one that is one no longer.
+        let gone = renaming(files, &["/v"], "Formula book.md", "Heat.md");
+        assert_eq!(gone.near_book("$a = b$", note), Ok(()));
+        assert_eq!(asked(&gone), [in_use.clone()]);
         // A nearer book would take over the formulas of a note without a word.
         let nearer = renaming(files, &["/v"], "sub/Notes.md", "sub/Formulas.md");
-        let note = Path::new("/v/sub/R.md");
-        assert_eq!(nearer.near_book("$a = b$", note), lost.map(drop));
+        let other = Refusal::OtherBook(in_use.clone(), "/v/sub/Formulas.md".into());
+        assert_eq!(nearer.near_book("$a = b$", note), Err(other));
+        // A note that is moved itself may take the other book, once the reader says so.
+        let files = &["Formula book.md", "Heat/Formulas.md", "sub/R.md"];
+        let moved = renaming(files, &["/v"], "sub/R.md", "Heat/R.md");
+        assert_eq!(moved.near_book("$x = y$", note), Ok(()));
+        assert!(moved.book_changes().is_empty());
+        assert_eq!(moved.near_book("$a = b$", note), Ok(()));
+        let change = (in_use.clone(), Some("/v/Heat/Formulas.md".into()));
+        let changes = BTreeMap::from([(change, vec![note.to_path_buf()])]);
+        assert_eq!(moved.book_changes(), changes);
         // The book has none of the formulas of this one.
         assert_eq!(nearer.near_book("$x = y$", note), Ok(()));
         assert_eq!(
@@ -1528,6 +1617,22 @@ pub(crate) mod tests {
         let second = renaming(files, &["/v"], "Heat/R.md", "Formulas.md");
         let book = Path::new("/v/Formula book.md");
         assert_eq!(second.near_book("$a = b$", book), Ok(()));
+    }
+
+    /// A folder and one that lies in it are both opened, so that a file is listed twice.
+    #[test]
+    fn a_file_that_is_listed_twice_is_one_file() {
+        let files = &["sub/Flow/Notes.md", "sub/R.md"];
+        let note = Path::new("/v/sub/R.md");
+        let book = [PathBuf::from("/v/sub/Thermal/Notes.md")];
+        for roots in [["/v/sub", "/v"], ["/v", "/v/sub"]] {
+            let renaming = renaming(files, &roots, "sub/Flow", "sub/Thermal");
+            let written = after(&renaming, "sub/R.md", "---\nbook: Flow/Notes\n---\n").unwrap();
+            // However it is spelled, the line names the book in its new place.
+            let named = written.lines().find_map(|line| line.strip_prefix("book: "));
+            let found = named_by_line(named.unwrap(), note, &book, |book| book.as_path());
+            assert_eq!(found, Some(&book[0]), "{roots:?}: {written}");
+        }
     }
 
     /// `L.md` is a link to `Old.md`.
