@@ -354,13 +354,17 @@ fn a_rename_can_ask_what_the_line_takes_for_a_book() {
         assert_eq!(names_a_book(note, link), is_one, "{note}{link}");
     }
 
-    let book = "# Heat\n\n$$\na = b\n$$\n";
+    // A formula of two letters says too little to be found by.
+    let book = "# Heat\n\n$$\nq = -\\lambda \\frac{dT}{dx}\n$$\n";
     for (note, finds) in [
-        ("$$\na = b\n$$\n", true),
-        ("So $a = b$ here.\n", true),
-        ("$$\nx = y\n$$\n", false),
+        ("$$\nq = -\\lambda \\frac{dT}{dx}\n$$\n", true),
+        ("So $q = -\\lambda \\frac{dT}{dx}$ here.\n", true),
+        ("$$\nF = m a + \\mu N\n$$\n", false),
         ("Words.\n", false),
-        ("---\nbook: Laws\n---\n$$\na = b\n$$\n", false),
+        (
+            "---\nbook: Laws\n---\n$$\nq = -\\lambda \\frac{dT}{dx}\n$$\n",
+            false,
+        ),
     ] {
         assert_eq!(finds_formulas(note, book), finds, "{note}");
     }
