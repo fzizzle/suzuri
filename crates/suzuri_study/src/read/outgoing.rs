@@ -1123,6 +1123,18 @@ After. %%secret%%";
     fn spaced_path_quoted_names() {
         let cases = [
             (
+                "Read \"./My Folder/old~ lecture notes/a.pdf\", then go.",
+                "Read \"\", then go.",
+            ),
+            (
+                "Read \"./My Folder/old$draft lecture notes/a.pdf\", then go.",
+                "Read \"\", then go.",
+            ),
+            (
+                "Read \"./My Folder/part:two lecture notes/a.pdf\", then go.",
+                "Read \"\", then go.",
+            ),
+            (
                 "Read \"./My Folder/R&D notes/a.pdf\", then go.",
                 "Read \"\", then go.",
             ),
