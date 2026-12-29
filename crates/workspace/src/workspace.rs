@@ -4286,9 +4286,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Task<Result<bool>> {
         let disconnected = self.project.read(cx).is_disconnected(cx);
-        if disconnected && quit.is_none() {
-            return Task::ready(Ok(true));
-        }
         // SUZURI: begin. One answer per text, even when it is open in two panes.
         let is_closing = save_intent == SaveIntent::Close;
         let mut closing = quit.as_ref().map(|q| q.checked.take()).unwrap_or_default();
@@ -4298,7 +4295,7 @@ impl Workspace {
             .flat_map(|pane| pane.read(cx).items().map(move |item| (pane, item.as_ref())))
             .filter_map(|(pane, item)| {
                 let needed = if is_closing {
-                    pane.read(cx).at_risk(item, disconnected, cx) && closing.note(item, cx)
+                    pane.read(cx).would_be_lost(item, cx) && closing.note(item, cx)
                 } else {
                     item.is_dirty(cx)
                 };
@@ -4445,17 +4442,24 @@ impl Workspace {
                 let mut result = if disconnected {
                     Err(lost_connection())
                 } else {
-                    let defer = quit.map(|_| &discard);
                     let from = pane.clone();
-                    Pane::save_or_discard(project.clone(), from, &*item, item_intent, defer, cx)
-                        .await
+                    Pane::save_or_discard(
+                        project.clone(),
+                        from,
+                        &*item,
+                        item_intent,
+                        &discard,
+                        quit.is_some(),
+                        cx,
+                    )
+                    .await
                 };
                 // A disconnect during the question makes an unsaved page look clean.
-                if quit.is_some()
+                if (quit.is_some() || is_closing)
                     && matches!(result, Ok(true))
                     && !discard.get()
                     && project.read_with(cx, |project, cx| {
-                        project.is_disconnected(cx) && pane.read(cx).at_risk(&*item, true, cx)
+                        project.is_disconnected(cx) && pane.read(cx).would_be_lost(&*item, cx)
                     })
                 {
                     result = Err(lost_connection());
