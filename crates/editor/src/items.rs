@@ -3190,6 +3190,8 @@ fn paste_markdown(
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) {
+    use multi_buffer::ToOffset as _;
+
     // SUZURI: The file is saved before this; the words and the link are one change.
     let marked = {
         let selection = editor.selections.newest_anchor();
