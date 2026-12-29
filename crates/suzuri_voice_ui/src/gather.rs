@@ -183,7 +183,7 @@ pub fn gather(editor: &Entity<Editor>, cx: &mut App) -> Task<NoteSource> {
             Some(fs) => {
                 let edits = cx.update(|cx| unsaved_notes(cx));
                 // A link must not restore a note that a sheet hides.
-                let mut skip = cx.update(|cx| covered_files(cx));
+                let mut skip = cx.update(|cx| covered_names(cx));
                 skip.extend(own_path);
                 cx.background_spawn(async move { read_notes(linked, skip, fs, edits).await })
                     .await
@@ -234,10 +234,38 @@ fn unsaved_notes(cx: &App) -> Vec<(PathBuf, language::BufferSnapshot)> {
         .collect()
 }
 
+/// The remembered files of the covered notes and the names of their open pages.
+/// The remembered file stays the only key for unsaved words.
+pub(crate) fn covered_names(cx: &App) -> HashSet<PathBuf> {
+    let mut names = covered_files(cx);
+    if names.is_empty() {
+        return names;
+    }
+    let covered = names.clone();
+    for editor in note_editors(cx) {
+        let editor = editor.read(cx);
+        let Some(key) = NoteKey::of(editor, cx).file(cx) else {
+            continue;
+        };
+        if !covered.contains(&key) {
+            continue;
+        }
+        let Some(buffer) = editor.buffer().read(cx).as_singleton() else {
+            continue;
+        };
+        let buffer = buffer.read(cx);
+        let Some(file) = buffer.file().and_then(|file| file.as_local()) else {
+            continue;
+        };
+        names.insert(file.abs_path(cx));
+    }
+    names
+}
+
 /// In the order given, each once and without the open note.
 async fn read_notes(
     paths: Vec<PathBuf>,
-    mut seen: HashSet<PathBuf>,
+    names: HashSet<PathBuf>,
     fs: Arc<dyn Fs>,
     edits: Vec<(PathBuf, language::BufferSnapshot)>,
 ) -> Vec<OtherNote> {
@@ -250,15 +278,31 @@ async fn read_notes(
             .or_insert(Some(snapshot));
     }
     let case_sensitive = fs.is_case_sensitive().await;
-    let mut notes = Vec::new();
+    // Resolve the names that were asked for before the names of the covers.
+    let mut requested = Vec::new();
     for path in paths {
-        let Some(real_path) = fs.canonicalize(&path).await.log_err() else {
+        let raw_key = NoteKey::path_key(path.clone(), case_sensitive);
+        let resolved = fs.canonicalize(&path).await.log_err();
+        requested.push((path, raw_key, resolved));
+    }
+    let mut seen = HashSet::default();
+    for name in names {
+        let raw_key = NoteKey::path_key(name.clone(), case_sensitive);
+        seen.insert(raw_key);
+        if let Ok(real) = fs.canonicalize(&name).await {
+            seen.insert(NoteKey::path_key(real, case_sensitive));
+        }
+    }
+    let mut notes = Vec::new();
+    for (path, raw_key, resolved) in requested {
+        let Some(real_path) = resolved else {
             continue;
         };
         let key = NoteKey::path_key(real_path.clone(), case_sensitive);
-        if !seen.insert(key.clone()) || is_drawing(&path) {
+        if seen.contains(&raw_key) || seen.contains(&key) || is_drawing(&path) {
             continue;
         }
+        seen.insert(key.clone());
         let is_wanted = fs
             .metadata(&real_path)
             .await
