@@ -23,6 +23,7 @@ use gpui::{
     KeyDownEvent, KeyUpEvent, Keystroke, Pixels, SharedString, Subscription, Task, WeakEntity,
     Window, actions, point, px,
 };
+use markdown_live_preview::reading::give_selections_back;
 use markdown_live_preview::{
     FootHeight, LayerElements, LayerOwner, LineMark, NoteCovers, PageLayer, TextColumn,
     covered_from, drawn_end, foot_below_line, hide_on_page, hint_words, is_live_preview_enabled,
@@ -377,7 +378,7 @@ impl Place {
     }
 
     fn restore(self, editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
-        markdown_live_preview::reading::give_selections_back(editor, &self.selections, window, cx);
+        give_selections_back(editor, &self.selections, window, cx);
         match self.first_line {
             Some(place) => editor.hold_page_at(Some(place), false, cx),
             None => {

@@ -17,6 +17,7 @@ use gpui::{
     Point, Subscription, Task, WeakEntity, Window,
 };
 use language::Selection;
+use markdown_live_preview::reading::give_selections_back;
 use markdown_live_preview::{
     LayerElements, LayerOwner, LinkedFile, MeantBy, NoteCovers, PageLayer, RowLine, Thing,
     bounds_of, covered_from, find_linked_file, is_note_partly_off_page, leave_note_field,
@@ -1117,13 +1118,7 @@ impl Stand {
         self.editor
             .update(cx, |editor, cx| {
                 if editor.selections.disjoint_anchors_arc() != self.selections {
-                    let selections = self.selections.to_vec();
-                    markdown_live_preview::reading::give_selections_back(
-                        editor,
-                        &selections,
-                        window,
-                        cx,
-                    );
+                    give_selections_back(editor, &self.selections, window, cx);
                 }
             })
             .log_err();

@@ -110,12 +110,8 @@ impl Desk {
 /// What the reader had of the note while the way was done.
 #[derive(Default)]
 struct Arrival {
-    /// Marked before the exam or the stand.
-    before: Vec<Range<usize>>,
     /// Marked right after the last Escape, while the note is read.
     read: Option<Vec<Range<usize>>>,
-    /// Marked right after going back to writing, before any pause.
-    writing: Option<Vec<Range<usize>>>,
     /// What did not happen.
     missed: Vec<&'static str>,
     /// How many Escapes it took to end the exam or to put the stand away.
@@ -182,12 +178,10 @@ async fn arrive(
             };
             desk.cx.simulate_click(at, Modifiers::default());
             desk.settle(300);
-            arrival.before = text_and_selections(&desk.editor.clone(), &mut desk.cx).1;
         }
         "an exam ended" | "the stand put away" => {
             desk.select(&[place..place]);
             desk.settle(300);
-            arrival.before = text_and_selections(&desk.editor.clone(), &mut desk.cx).1;
         }
         _ => {}
     }
@@ -298,28 +292,11 @@ async fn arrive(
             {
                 desk.does(ToggleReadingMode);
             }
-            arrival.writing = Some(text_and_selections(&desk.editor.clone(), &mut desk.cx).1);
         }
         _ => unreachable!(),
     }
     desk.pause(2000);
     arrival
-}
-
-/// The words of a text, without the letter that was typed.
-fn words_of(text: &str) -> String {
-    text.replace(LETTER, "").split_whitespace().collect()
-}
-
-/// The first words of the note that the text has not got.
-fn missing(note: &str, written: &str) -> String {
-    let (note, written) = (words_of(note), words_of(written));
-    let at = note
-        .chars()
-        .zip(written.chars())
-        .take_while(|(a, b)| a == b)
-        .count();
-    note.chars().skip(at).take(30).collect()
 }
 
 /// The text under each range.
@@ -335,7 +312,6 @@ async fn one_letter_after_an_arrival_takes_nothing_away(cx: &mut TestAppContext)
     init(false, cx);
     cx.update(outline_panel::init);
     let mut wrong = Vec::new();
-    let mut report = Vec::new();
     for (kind, block) in KINDS {
         let is_folded = *kind == FOLDED;
         let note = note_with(block);
@@ -400,7 +376,7 @@ async fn one_letter_after_an_arrival_takes_nothing_away(cx: &mut TestAppContext)
                     LETTER,
                 ),
             };
-            let mut checks = vec![
+            let checks = [
                 (
                     "nothing is marked",
                     marked.len() == 1 && marked[0].is_empty(),
@@ -409,8 +385,8 @@ async fn one_letter_after_an_arrival_takes_nothing_away(cx: &mut TestAppContext)
                 ("the note is as it was", text == note),
                 ("all its words are there", is_whole),
                 ("the key has written", is_done),
+                ("I see it", desk.paints(seen)),
             ];
-            checks.push(("I see it", desk.paints(seen)));
             let not = checks
                 .iter()
                 .filter(|(_, holds)| !holds)
@@ -424,30 +400,13 @@ async fn one_letter_after_an_arrival_takes_nothing_away(cx: &mut TestAppContext)
                 ));
             }
             if ENDS.contains(way) {
-                let before = shown(&note, &arrival.before);
                 let read = arrival
                     .read
                     .as_ref()
                     .map_or_else(Vec::new, |ranges| shown(&note, ranges));
-                let writing = arrival
-                    .writing
-                    .as_ref()
-                    .map_or_else(Vec::new, |ranges| shown(&text, ranges));
                 if read.iter().any(|mark| !mark.is_empty()) {
                     wrong.push(format!("{kind}, {way}: marked while I read: {read:?}"));
                 }
-                let label = if words(&written) == words(&note) {
-                    "nothing gone".to_string()
-                } else if *key == "backspace" {
-                    "one character gone with the key".to_string()
-                } else {
-                    format!("words go: {:?}", missing(&note, &written))
-                };
-                report.push(format!(
-                    "{kind}, {way}, {key:?}, {} Escapes: before {before:?}; read {read:?}; \
-                     writing {writing:?}; {label}",
-                    arrival.presses
-                ));
                 // Ctrl+Z after the letter gives the folded part back.
                 if is_folded && key.is_empty() {
                     desk.one_key("ctrl-z");
@@ -461,12 +420,7 @@ async fn one_letter_after_an_arrival_takes_nothing_away(cx: &mut TestAppContext)
             desk.closes();
         }
     }
-    assert!(
-        wrong.is_empty(),
-        "{}\n{}",
-        wrong.join("\n"),
-        report.join("\n")
-    );
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// A folded part is moved and copied as the one line that it is, also when the cursor is in it, and

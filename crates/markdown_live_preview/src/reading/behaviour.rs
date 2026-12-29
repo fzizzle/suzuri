@@ -545,8 +545,9 @@ pub(crate) fn body_selected(body: &Entity<Editor>, window: &mut Window, cx: &mut
     .ok();
 }
 
-/// Gives back kept selections as they were, from tail to head. `select_anchors` would widen a cursor
-/// inside a closed box, a formula or a table to the whole block, as [`put_cursor`] says.
+/// Gives back kept selections as they were, from tail to head. `select_anchors` widens a cursor in a
+/// closed box, a formula, a table or a folded part to the whole block; in a folded part the next
+/// letter then took words away. See [`put_cursor`].
 pub fn give_selections_back(
     editor: &mut Editor,
     kept: &[Selection<Anchor>],
