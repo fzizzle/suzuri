@@ -16,10 +16,16 @@ use gpui::{
 };
 use multi_buffer::{Anchor, MultiBuffer, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _};
 use std::{ops::Range, sync::Arc};
-use ui::{Checkbox, ToggleState, prelude::*};
+use ui::{Checkbox, ToggleState, ToggleStyle, prelude::*};
 use util::ResultExt as _;
 
 const TEXT_SIZE: Rems = rems(0.85);
+
+pub(super) fn invalidate_height(editor: &mut Editor) {
+    crate::heights::invalidate(editor, |block| {
+        matches!(block.kind, crate::markers::BlockRenderKind::Frontmatter)
+    });
+}
 
 pub(super) struct ActivePropertyEdit {
     pub(super) frontmatter_range: Range<Anchor>,
@@ -533,6 +539,7 @@ pub(super) fn start_property_edit(
                 _subscriptions: subscriptions,
             }));
         }
+        invalidate_height(editor);
         cx.notify();
     });
 }
@@ -613,6 +620,9 @@ pub(super) fn render_frontmatter_block(
     Arc::new(move |block_cx| {
         let colors = block_cx.app.theme().colors().clone();
         let room = TextRoom::of(0, block_cx);
+        let key_width = rems(9.)
+            .to_pixels(block_cx.window.rem_size())
+            .min(room.width * 0.4);
         let is_read = reading::is_read(&editor, block_cx.app);
 
         // The single-line editor mounted in the row being edited, if any.
@@ -763,6 +773,7 @@ pub(super) fn render_frontmatter_block(
                                 ToggleState::Unselected
                             },
                         )
+                        .style(ToggleStyle::Custom(colors.text_muted))
                         .on_click_ext(move |_, click, _, cx| {
                             cx.stop_propagation();
                             if !ended_where_it_began(click) {
@@ -824,7 +835,9 @@ pub(super) fn render_frontmatter_block(
                     ))
                     .child(
                         div()
-                            .w(rems(9.))
+                            .w(key_width)
+                            .flex_shrink_0()
+                            .min_w_0()
                             .px_2()
                             .py_1()
                             .border_l_1()
@@ -914,7 +927,7 @@ pub(super) fn render_frontmatter_block(
                         h_flex()
                             .relative()
                             .items_start()
-                            .child(table.flex_grow(1.))
+                            .child(table.flex_grow(1.).min_w_0())
                             // In the margin, so that the table ends where the
                             // text does.
                             .when(!is_read, |this| {

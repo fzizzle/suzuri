@@ -185,6 +185,7 @@ pub(super) fn leave(editor: &mut Editor, how: Exit, cx: &mut Context<Editor>) ->
             let key = (property.target == PropertyEditTarget::NewKey && !cancel)
                 .then(|| name(&property.editor.read(cx).text(cx)))
                 .filter(|key| !key.is_empty());
+            crate::property_card::invalidate_height(editor);
             (property.source, key)
         }
     };
