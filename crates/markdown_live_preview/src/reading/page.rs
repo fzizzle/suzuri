@@ -192,7 +192,7 @@ pub(crate) fn background(editor: &WeakEntity<Editor>, cx: &App) -> Hsla {
 
 /// The least contrast between a thin line and the page under it for the line to be seen. A line
 /// below it cannot be told from the page on a dark or a light paper.
-pub(crate) const LINE_CONTRAST: f32 = 1.215;
+pub(crate) const LINE_CONTRAST: f32 = 1.23;
 
 /// The colour of a table's thin lines. Some themes hide theirs, and then a table is a heap of
 /// words. On the fill of a callout those of the page would hide as well.

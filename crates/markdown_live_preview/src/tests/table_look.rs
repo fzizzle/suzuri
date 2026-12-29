@@ -1,7 +1,7 @@
 //! How a table looks: the weight of its header cells and the lines of its grid.
 
 use super::*;
-use crate::reading::{ToggleReadingMode, page::LINE_CONTRAST};
+use crate::reading::{ToggleReadingMode, callout_fill, page::LINE_CONTRAST};
 use gpui::{
     Bounds, Font, FontId, FontMetrics, FontRun, FontWeight, GlyphId, Hsla, LineLayout,
     NoopTextSystem, Pixels, PlatformTextSystem, RenderGlyphParams, Size, TextRenderingMode, px,
@@ -270,29 +270,21 @@ fn table_line(cx: &mut EditorTestContext) -> Hsla {
     quad.border_color
 }
 
+/// Whether a line of this colour can be told from the page under it.
+fn seen(line: Hsla, page: Hsla) -> bool {
+    calculate_contrast_ratio(page.blend(line), page) >= LINE_CONTRAST
+}
+
 #[gpui::test]
 async fn test_table_lines_are_seen_in_builtin_themes(cx: &mut TestAppContext) {
     let mut cx = all_themes_context(cx).await;
     cx.cx.simulate_resize(gpui::size(px(900.), px(700.)));
     cx.set_state(NOTE);
     draw(&mut cx);
-    for (name, writing) in [
-        ("One Dark", Line::Variant),
-        ("One Light", Line::Variant),
-        ("Ayu Dark", Line::Variant),
-        ("Ayu Light", Line::Variant),
-        ("Ayu Mirage", Line::Variant),
-        ("Gruvbox Dark", Line::Variant),
-        ("Gruvbox Dark Hard", Line::Variant),
-        ("Gruvbox Dark Soft", Line::Variant),
-        ("Gruvbox Light", Line::Variant),
-        ("Gruvbox Light Hard", Line::Variant),
-        ("Gruvbox Light Soft", Line::Variant),
-        // Its variant is too faint to be seen in the writing view, so it takes its border.
-        ("Suzuri Light", Line::Border),
-        ("Suzuri Dark", Line::Variant),
-    ] {
-        set_theme(&mut cx, name);
+    let names = cx.update(|_, cx| theme::ThemeRegistry::global(cx).list_names());
+    assert!(names.len() >= 2, "only {} built-in themes", names.len());
+    for name in names {
+        set_theme(&mut cx, &name);
         let (page, border, variant, muted) = cx.update(|_, cx| {
             let colors = cx.theme().colors();
             (
@@ -302,35 +294,125 @@ async fn test_table_lines_are_seen_in_builtin_themes(cx: &mut TestAppContext) {
                 colors.text_muted,
             )
         });
-        let fallback = muted.opacity(0.25);
         assert!(
-            calculate_contrast_ratio(page.blend(fallback), page) >= LINE_CONTRAST,
+            seen(muted.opacity(0.25), page),
             "{name}: the fallback line is not seen"
         );
 
         draw(&mut cx);
         let line = table_line(&mut cx);
-        assert_eq!(
-            line,
-            chosen(writing, border, variant, muted),
-            "{name}, writing did not pick the expected line"
-        );
-        assert!(
-            calculate_contrast_ratio(page.blend(line), page) >= LINE_CONTRAST,
-            "{name}, writing line is faint"
-        );
+        assert!(seen(line, page), "{name}, writing line is faint");
+        if seen(variant, page) {
+            assert_eq!(line, variant, "{name}, writing did not take its own line");
+        }
 
         cx.dispatch_action(ToggleReadingMode);
         draw(&mut cx);
         let line = table_line(&mut cx);
-        assert_eq!(line, border, "{name}, reading changed its line colour");
-        assert!(
-            calculate_contrast_ratio(page.blend(line), page) >= LINE_CONTRAST,
-            "{name}, reading line is faint"
-        );
+        assert!(seen(line, page), "{name}, reading line is faint");
+        if seen(border, page) {
+            assert_eq!(line, border, "{name}, reading did not take its own line");
+        }
         cx.dispatch_action(ToggleReadingMode);
         draw(&mut cx);
     }
+}
+
+const BOX_NOTE: &str =
+    "ˇTop\n\n> [!note] Box\n> | Name | Value |\n> | --- | --- |\n> | Name | 1 |\n\nEnd\n";
+
+/// A box has a fill in the reading view and none in the writing view, where the page shows.
+#[gpui::test]
+async fn test_table_lines_in_a_box_are_seen_in_builtin_themes(cx: &mut TestAppContext) {
+    let mut cx = all_themes_context(cx).await;
+    cx.cx.simulate_resize(gpui::size(px(900.), px(700.)));
+    cx.set_state(BOX_NOTE);
+    draw(&mut cx);
+    let names = cx.update(|_, cx| theme::ThemeRegistry::global(cx).list_names());
+    for name in names {
+        set_theme(&mut cx, &name);
+        draw(&mut cx);
+        let (page, fill) = cx.update(|_, cx| {
+            (
+                cx.theme().colors().editor_background,
+                callout_fill("note", cx),
+            )
+        });
+        for reading_view in [false, true] {
+            if reading_view {
+                cx.dispatch_action(ToggleReadingMode);
+            }
+            draw(&mut cx);
+            let under = if reading_view { page.blend(fill) } else { page };
+            let line = table_line(&mut cx);
+            let view = if reading_view { "reading" } else { "writing" };
+            assert!(
+                seen(line, under),
+                "{name}, {view}: a line in a box is faint"
+            );
+            if reading_view {
+                cx.dispatch_action(ToggleReadingMode);
+            }
+        }
+        draw(&mut cx);
+    }
+}
+
+const EMBED_NOTE: &str = "ˇTop\n\n![[Other]]\n\nEnd\n";
+
+/// The frame of an embed is seen on the page in both views, and it is the theme's border where
+/// that is seen.
+#[gpui::test]
+async fn test_embed_frames_are_seen_in_builtin_themes(cx: &mut TestAppContext) {
+    let mut cx = all_themes_context(cx).await;
+    cx.cx.simulate_resize(gpui::size(px(900.), px(700.)));
+    cx.set_state(EMBED_NOTE);
+    draw(&mut cx);
+    let names = cx.update(|_, cx| theme::ThemeRegistry::global(cx).list_names());
+    for name in names {
+        set_theme(&mut cx, &name);
+        let (page, border) = cx.update(|_, cx| {
+            let colors = cx.theme().colors();
+            (colors.editor_background, colors.border)
+        });
+        for reading_view in [false, true] {
+            if reading_view {
+                cx.dispatch_action(ToggleReadingMode);
+            }
+            draw(&mut cx);
+            let frame = embed_frame(&mut cx);
+            let view = if reading_view { "reading" } else { "writing" };
+            assert!(seen(frame, page), "{name}, {view}: an embed frame is faint");
+            if seen(border, page) {
+                assert_eq!(frame, border, "{name}, {view}: the frame is not the border");
+            }
+            if reading_view {
+                cx.dispatch_action(ToggleReadingMode);
+            }
+        }
+        draw(&mut cx);
+    }
+}
+
+/// The colour of the frame around the embed's header: the painted quad that holds it.
+fn embed_frame(cx: &mut EditorTestContext) -> Hsla {
+    let header = cx
+        .cx
+        .debug_bounds("mdlp-embed-header-Other")
+        .expect("the embed header is drawn");
+    let (quads, scale) = cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
+    let header = header.scale(scale);
+    quads
+        .iter()
+        .find(|quad| {
+            quad.border_widths.top > gpui::ScaledPixels(0.)
+                && quad.bounds.origin.x <= header.origin.x
+                && quad.bounds.origin.y <= header.origin.y
+                && quad.bounds.right() >= header.right()
+                && quad.bounds.bottom() >= header.bottom()
+        })
+        .expect("the embed's frame is painted")
+        .border_color
 }
 
 #[derive(Clone, Copy)]
@@ -380,6 +462,26 @@ async fn test_table_lines_follow_the_page_they_lie_on(cx: &mut TestAppContext) {
             "#2a2b38ff",
             "#b1b3b5ff",
             Line::Border,
+            Line::Border,
+        ),
+        // Contrast 1.222 with the page: too faint to be seen, so the clear border is taken.
+        (
+            "variant at 1.222",
+            "#1c1d28ff",
+            "#464b57ff",
+            "#1c256dff",
+            "#b1b3b5ff",
+            Line::Border,
+            Line::Border,
+        ),
+        // Contrast 1.235 with the page: the variant is seen, so it is taken in writing.
+        (
+            "variant at 1.235",
+            "#1c1d28ff",
+            "#464b57ff",
+            "#1f2374ff",
+            "#b1b3b5ff",
+            Line::Variant,
             Line::Border,
         ),
     ] {
