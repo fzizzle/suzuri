@@ -1559,6 +1559,10 @@ svg { --ink: #e4e3ec; --page: #121314; fill: none; stroke: var(--ink); }
                 "callout",
                 "> [!note] Title\n> First paragraph.\n>\n> Second paragraph.\n>\n> Third paragraph.\n",
             ),
+            (
+                "metadata",
+                "---\nheader-includes: |\n  ```{=typst}\n  #text[UniqueHeaderMarker]\n  ```\n---\n\n> First paragraph.\n>\n> Second paragraph.\n>\n> Third paragraph.\n",
+            ),
         ] {
             let processed = crate::preprocess::preprocess(
                 note,
@@ -1596,19 +1600,34 @@ svg { --ink: #e4e3ec; --page: #121314; fill: none; stroke: var(--ink); }
                 glyphs.iter().any(|glyph| glyph.character.contains('F')),
                 "{name} lost text"
             );
-            let text_left = glyphs
+            let text = glyphs
+                .iter()
+                .map(|glyph| glyph.character.as_str())
+                .collect::<String>();
+            if !text.contains("Third paragraph")
+                || (name == "metadata" && !text.contains("UniqueHeaderMarker"))
+            {
+                missing.push(format!("{name} lost text: {text}"));
+            }
+            let quote_top = glyphs
+                .iter()
+                .find(|glyph| glyph.character.contains('F'))
+                .expect("quote text")
+                .y;
+            let quote_glyphs: Vec<_> = glyphs.iter().filter(|glyph| glyph.y >= quote_top).collect();
+            let text_left = quote_glyphs
                 .iter()
                 .map(|glyph| glyph.x)
                 .fold(f32::INFINITY, f32::min)
                 * 800.0
                 / page.width;
-            let text_top = glyphs
+            let text_top = quote_glyphs
                 .iter()
                 .map(|glyph| glyph.y)
                 .fold(f32::INFINITY, f32::min)
                 * 800.0
                 / page.width;
-            let text_bottom = glyphs
+            let text_bottom = quote_glyphs
                 .iter()
                 .map(|glyph| glyph.y + glyph.font_size)
                 .fold(0.0, f32::max)
@@ -1638,6 +1657,55 @@ svg { --ink: #e4e3ec; --page: #121314; fill: none; stroke: var(--ink); }
             }
         }
         assert!(missing.is_empty(), "{}", missing.join("\n"));
+    }
+
+    #[test]
+    fn attributed_typst_quote_keeps_its_body_and_attribution() {
+        let (Some(pandoc), Some(typst)) = (tool("pandoc"), tool("typst")) else {
+            return;
+        };
+        let directory = tempfile::tempdir().expect("note directory");
+        let vault = crate::ProjectVault::for_directory(directory.path());
+        let note = "```{=typst}\n#quote(block: true, attribution: [Unique Attribution])[Unique Body]\n```\n";
+        let processed = crate::preprocess::preprocess(
+            note,
+            Some(directory.path()),
+            &vault,
+            &Default::default(),
+        );
+        let output = directory.path().join("attribution.pdf");
+        let conversion = Conversion {
+            format: Format::Pdf,
+            source: processed.text,
+            drawings: processed.drawings,
+            pictures: processed.pictures,
+            svg_renderer: test_svg_renderer(),
+            output: output.clone(),
+            resource_directory: directory.path().to_path_buf(),
+            bibliography: None,
+            csl: None,
+            pdf_engine: "typst".to_string(),
+        };
+        smol::block_on(convert(
+            conversion,
+            Tools {
+                pandoc,
+                pdf_engine: Some(typst),
+            },
+            |_| true,
+        ))
+        .expect("PDF typeset");
+        let pdf = std::fs::read(output).expect("read PDF");
+        let pages = pdf_viewer::page_glyphs(&pdf, 0..1).expect("read PDF text");
+        let text = pages.pages[0]
+            .glyphs
+            .iter()
+            .map(|glyph| glyph.character.as_str())
+            .collect::<String>();
+        assert!(
+            text.contains("Unique Body") && text.contains("Unique Attribution"),
+            "lost quote text: {text}"
+        );
     }
 
     #[test]

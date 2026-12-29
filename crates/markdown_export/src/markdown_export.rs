@@ -1164,6 +1164,7 @@ mod tests {
         files_beside_the_note(&week);
         std::fs::write(root.join("Other.Markdown"), "A separate note.").expect("a note");
         std::fs::write(root.join("Part.MD"), "The last step.").expect("a note");
+        std::fs::write(root.join("Method.md"), "# A\nPresent.\n").expect("a note");
         let quarto = root.join("Code.QMD");
         std::fs::write(
             &quarto,
@@ -1253,6 +1254,11 @@ print(answer)
                     "Missing#Absent",
                 ][..],
                 "Missing#Absent (This note has no such section.)",
+            ),
+            (
+                "![[Method#A#^gone]]\n",
+                &["Method#A#^gone (This note has no such block.)"][..],
+                "This note has no such section.",
             ),
             (
                 "![[#Absent]]\n",
