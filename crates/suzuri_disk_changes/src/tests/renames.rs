@@ -512,6 +512,40 @@ async fn test_a_move_in_one_opened_folder_leaves_the_links_of_another(cx: &mut T
     }
 }
 
+/// A note that is renamed for another subject is asked about once, and may change its book. What it
+/// names itself stays, and a note without a formula in either has nothing to ask.
+#[gpui::test]
+async fn test_a_note_may_be_renamed_for_another_subject(cx: &mut TestAppContext) {
+    let formula = "$$\nq = -\\lambda \\frac{dT}{dx}\n$$\n";
+    let book = format!("# Heat\n\n{formula}");
+    let chosen = format!("---\nbook: ML_FormulaBook\n---\n{formula}");
+    let files = json!({
+        "Reader.md": "x\n",
+        "FLM_FormulaBook.md": book,
+        "ML_FormulaBook.md": book,
+        "ML_Week1.md": formula,
+        "ML_Week2.md": chosen,
+        "ML_Week3.md": "words\n",
+    });
+    let (folder, _kept, workspace, mut cx) = open_vault(files, cx).await;
+    let cx = &mut cx;
+
+    for (from, to) in [
+        ("ML_Week2.md", "FLM_Week2.md"),
+        ("ML_Week3.md", "FLM_Week3.md"),
+    ] {
+        assert_eq!(rename_file(&workspace, (from, to), &[], cx).await, None);
+    }
+    let renamed = ("ML_Week1.md", "FLM_Week1.md");
+    let refused = rename_file(&workspace, renamed, &["Don't rename"], cx).await;
+    assert_eq!(refused.as_deref(), Some("Nothing was renamed."));
+    assert!(folder.path().join("ML_Week1.md").is_file());
+    let asked = rename_file(&workspace, renamed, &["Rename anyway"], cx).await;
+    assert_eq!(asked, None);
+    let week = fs::read_to_string(folder.path().join("FLM_Week1.md")).unwrap();
+    assert_eq!(week, formula);
+}
+
 /// A mark at the start of a file and a lone return are not on its page.
 #[gpui::test]
 async fn test_links_follow_in_files_of_other_forms(cx: &mut TestAppContext) {

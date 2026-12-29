@@ -604,8 +604,25 @@ fn words_in(name: &str) -> Vec<String> {
     words.map(str::to_lowercase).collect()
 }
 
+/// Whether a word names a kind of work, with a number or without, and so no subject.
+fn is_kind_of_work(word: &str) -> bool {
+    const KINDS: [&str; 11] = [
+        "td", "tp", "cm", "ds", "cc", "week", "exercise", "w", "l", "ex", "lab",
+    ];
+    let kind = word.trim_end_matches(|sign: char| sign.is_ascii_digit());
+    KINDS.contains(&kind.to_lowercase().as_str())
+}
+
+/// Whether a word is a letter and a number, as "v2" or "S1".
+fn is_numbered_letter(word: &str) -> bool {
+    let mut signs = word.chars();
+    signs.next().is_some_and(char::is_alphabetic)
+        && !signs.as_str().is_empty()
+        && signs.all(|sign| sign.is_ascii_digit())
+}
+
 /// The words of a book's name that say what it is the book of, as `FLM` in "FLM_FormulaBook":
-/// those that are left without the ones that make it a book, the small ones, and plain numbers.
+/// those that are left without the ones that make it a book, the small ones, numbers and versions.
 fn subject_of(name: &str) -> Vec<String> {
     const OF_A_BOOK: [&str; 7] = [
         "formula",
@@ -627,14 +644,11 @@ fn subject_of(name: &str) -> Vec<String> {
     let mut subject = Vec::new();
     for (at, word) in words.iter().enumerate() {
         let word = word.replace("formulabook", "");
-        // "v2" or "S1" after the book words is a version, where another word says the subject.
-        // "S08_FormulaBook" and "FormulaBook_M1" have no other.
-        let mut signs = word.chars();
-        let is_version = at >= after_the_book
-            && !subject.is_empty()
-            && signs.next().is_some_and(char::is_alphabetic)
-            && !signs.as_str().is_empty()
-            && signs.all(|sign| sign.is_ascii_digit());
+        // "v2" is always a version. "S1" after the book words is one where another word says the
+        // subject, which "S08_FormulaBook" and "FormulaBook_M1" do not.
+        let is_numbered = is_numbered_letter(&word);
+        let is_version =
+            is_numbered && (word.starts_with('v') || at >= after_the_book && !subject.is_empty());
         let is_number = word.chars().all(|sign| sign.is_ascii_digit());
         let says_nothing =
             OF_A_BOOK.contains(&word.as_str()) || SMALL.contains(&word.as_str()) || is_number;
@@ -645,49 +659,38 @@ fn subject_of(name: &str) -> Vec<String> {
     subject
 }
 
-/// Whether a word is written as the code of a subject: `FLM`, `ML`, `S08`.
-fn is_code(word: &str) -> bool {
-    (2..=6).contains(&word.chars().count())
-        && word.starts_with(char::is_uppercase)
-        && word
-            .chars()
-            .all(|sign| sign.is_uppercase() || sign.is_ascii_digit())
-}
-
-/// The code of a subject that begins a note's name, as `FLM` in "FLM_Week1", but not in "FLM_3".
-/// Before a space, as in "FLM Week 1", a word counts only where books go by codes too: "DC
-/// circuits" beside a book of physics begins with none.
-fn code_of(name: &str, books_go_by_codes: bool) -> Option<String> {
+/// The code that a note's name begins with, as `FLM` in "FLM_Week1" and `S08` in "S08-3", and
+/// whether the name alone says that it is the note's subject. Before a space it does where a kind
+/// of work follows: "FLM Week 1", but not "DC circuits".
+fn code_of(name: &str) -> Option<(String, bool)> {
     let (code, rest) = name.split_at(name.find([' ', '_', '-'])?);
+    let is_capitals = (2..=6).contains(&code.chars().count())
+        && code.starts_with(char::is_uppercase)
+        && code
+            .chars()
+            .all(|sign| sign.is_uppercase() || sign.is_ascii_digit());
+    if !is_capitals || is_kind_of_work(code) {
+        return None;
+    }
     let after_signs = rest.trim_start_matches([' ', '_', '-']);
-    let is_spaced = !rest[..rest.len() - after_signs.len()].contains(['_', '-']);
-    // Whether these name a kind of work or a subject is not settled. Before a space, or with a
-    // number on them, they are read as no code.
-    let kind = code.trim_end_matches(|sign: char| sign.is_ascii_digit());
-    let is_kind_of_work = ["TD", "TP", "CM", "DS", "CC"].contains(&kind);
-    let is_new_form = is_spaced || kind != code;
+    let has_sign = rest[..rest.len() - after_signs.len()].contains(['_', '-']);
     let mut words = words_in(after_signs).into_iter().peekable();
     words.next_if(|word| word.len() == 4 && word.chars().all(|sign| sign.is_ascii_digit()));
-    let goes_on = words
-        .peek()
-        .is_some_and(|word| !word.starts_with(|sign: char| sign.is_ascii_digit()));
-    let is_one = is_code(code)
-        && goes_on
-        && !(is_new_form && is_kind_of_work)
-        && !(is_spaced && !books_go_by_codes);
-    is_one.then(|| code.to_lowercase())
+    let says_subject = words
+        .next()
+        .is_some_and(|word| has_sign || is_kind_of_work(&word));
+    Some((code.to_lowercase(), says_subject))
 }
 
 /// The formula book for a note: that of its folder, or of the nearest one above that has one. A
-/// note with a subject, by a code or by a word that it shares with a book, takes no book of another
-/// subject. Where a book in reach is named for its code, the code alone says which are its own.
-/// Of the books of a folder the one that shares the most is it, and of two that are as good none is.
+/// note with the code of a subject takes the books of that code and those that name no subject.
+/// Without one, a note that shares a word with a book takes no book of another subject. Of the
+/// books of a folder the one that shares the most words is it, and of two that are as good none is.
 fn book_among<T: Copy>(
     here: &Path,
     notes: impl Iterator<Item = T>,
     path: fn(&T) -> &Path,
 ) -> Option<T> {
-    let mut books_go_by_codes = false;
     let books = notes
         .filter(|note| is_book_file(path(note)))
         .filter(|note| {
@@ -696,32 +699,33 @@ fn book_among<T: Copy>(
                 .is_some_and(|folder| here.starts_with(folder))
         })
         .map(|book| {
-            let name = path(&book).to_string_lossy();
-            let name = name_of(&name);
-            let subject = subject_of(name);
-            books_go_by_codes |= name
-                .split(|sign: char| !sign.is_alphanumeric())
-                .any(|word| is_code(word) && subject.contains(&word.to_lowercase()));
+            let subject = subject_of(name_of(&path(&book).to_string_lossy()));
             (book, subject)
         })
         .collect::<Vec<_>>();
     let here_name = here.to_string_lossy();
     let name = name_of(&here_name);
     let words = words_in(name);
-    let code = code_of(name, books_go_by_codes);
-    let code_of_a_book = code
-        .as_ref()
-        .filter(|code| books.iter().any(|(_, subject)| subject.contains(code)));
-    let shared = |subject: &[String]| match code_of_a_book {
-        Some(code) => usize::from(subject.contains(code)),
-        None => subject.iter().filter(|word| words.contains(word)).count(),
+    // A code that the name does not make clear counts once a book in reach has it.
+    let code = code_of(name).filter(|(code, says_subject)| {
+        *says_subject || books.iter().any(|(_, subject)| subject.contains(code))
+    });
+    let shared = |subject: &[String]| {
+        let of_a_subject = subject.iter().filter(|word| !is_kind_of_work(word));
+        of_a_subject.filter(|word| words.contains(word)).count()
     };
-    let has_subject = code.is_some() || books.iter().any(|(_, subject)| shared(subject) > 0);
+    let is_a_word_shared = books.iter().any(|(_, subject)| shared(subject) > 0);
+    let is_its_own = |subject: &[String]| {
+        subject.is_empty()
+            || match &code {
+                Some((code, _)) => subject.contains(code),
+                None => !is_a_word_shared || shared(subject) > 0,
+            }
+    };
     here.ancestors().skip(1).find_map(|folder| {
-        let near = books.iter().filter(|(book, subject)| {
-            let is_its_own = !has_subject || subject.is_empty() || shared(subject) > 0;
-            path(book).parent() == Some(folder) && is_its_own
-        });
+        let near = books
+            .iter()
+            .filter(|(book, subject)| path(book).parent() == Some(folder) && is_its_own(subject));
         let most = near.clone().map(|(_, subject)| shared(subject)).max()?;
         let mut best = near.filter(|(_, subject)| shared(subject) == most);
         let (book, _) = best.next()?;

@@ -220,12 +220,19 @@ pub fn decide(
         }
     }
 
-    for (book, notes) in renaming.formulas_lost() {
-        let who = match &notes[..] {
-            [note] => format!("“{}” would no longer find its", known_as(note)),
-            notes => format!("{} notes would no longer find their", notes.len()),
+    for ((book, other), notes) in renaming.book_changes() {
+        let (who, its) = match &notes[..] {
+            [note] => (format!("“{}”", known_as(note)), "its"),
+            notes => (format!("{} notes", notes.len()), "their"),
         };
-        let sentence = format!("{who} formulas in “{}”.", known_as(&book));
+        let book = known_as(&book);
+        let sentence = match other {
+            Some(other) => format!(
+                "{who} would look up {its} formulas in “{}” instead of “{book}”.",
+                known_as(&other)
+            ),
+            None => format!("{who} would no longer find {its} formulas in “{book}”."),
+        };
         decision.warnings.push(sentence);
     }
 
