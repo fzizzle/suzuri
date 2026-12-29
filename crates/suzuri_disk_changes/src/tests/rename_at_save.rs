@@ -878,20 +878,30 @@ async fn a_folder_link_redirected_during_the_write(cx: &mut TestAppContext) {
                 after == before
             );
             eprintln!("LINK_WRITE {report}");
-            let correct_next = if redirect {
-                next.as_ref()
-                    .is_err_and(|e| e.to_string().contains("leads to another file"))
-            } else {
-                next.as_ref().ok() == Some(&one) && dirty == more && !conflict && !changed
-            };
+            // A clean page may follow the changed link, but the displayed note and
+            // the next save destination must then move together. An edit cannot follow.
+            let followed = redirect
+                && !more
+                && text == ANOTHER
+                && !dirty
+                && !conflict
+                && !changed
+                && target.as_ref() == Some(&two)
+                && next.as_ref().ok() == Some(&two);
+            let stayed = text == expected
+                && target.as_ref() == Some(&one)
+                && if redirect {
+                    next.as_ref()
+                        .is_err_and(|e| e.to_string().contains("leads to another file"))
+                } else {
+                    next.as_ref().ok() == Some(&one) && dirty == more && !conflict && !changed
+                };
             if saved.is_err()
-                || !correct_next
+                || !(followed || stayed)
                 || edits != more
                 || (more && !dirty)
-                || target.as_ref() != Some(&one)
                 || &resolved != if redirect { &two } else { &one }
-                || text != expected
-                || following != expected
+                || following != text
                 || before.0 != written.as_bytes()
                 || before.1 != ANOTHER.as_bytes()
                 || after != before
