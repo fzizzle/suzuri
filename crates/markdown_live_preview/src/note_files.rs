@@ -645,7 +645,10 @@ fn note_names(target: &str) -> Vec<String> {
     if has_extension {
         vec![target.to_string()]
     } else {
-        vec![format!("{target}.md"), format!("{target}.qmd")]
+        suzuri_note_text::NOTE_ENDINGS
+            .iter()
+            .map(|ending| format!("{target}.{ending}"))
+            .collect()
     }
 }
 

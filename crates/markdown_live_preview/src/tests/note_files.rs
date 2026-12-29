@@ -537,6 +537,33 @@ async fn test_a_note_opened_alone_finds_its_neighbours(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+async fn test_a_note_opened_alone_finds_markdown_neighbours(cx: &mut TestAppContext) {
+    let mut vault = Vault::open_folder(
+        cx,
+        &[
+            ("week/Note.md", "See [[Other]] and [[Both]]\n"),
+            ("week/Other.markdown", "beside\n"),
+            ("week/Both.md", "first\n"),
+            ("week/Both.qmd", "second\n"),
+            ("week/Both.markdown", "third\n"),
+        ],
+        "week/Note.md",
+        "week/Note.md",
+        false,
+    )
+    .await;
+    for (name, path) in [
+        ("Other", "week/Other.markdown"),
+        ("Both", "week/Both.md"),
+        ("Both.qmd", "week/Both.qmd"),
+        ("Both.markdown", "week/Both.markdown"),
+    ] {
+        let expected = vault.folder.join(path);
+        assert_eq!(vault.linked(note(name)).await, Some(expected), "{name}");
+    }
+}
+
+#[gpui::test]
 async fn test_closing_the_last_note_drops_the_index(cx: &mut TestAppContext) {
     let vault = Vault::open(
         cx,
