@@ -565,9 +565,7 @@ fn length_of_address(rest: &str, before: Option<char>) -> Option<usize> {
         return None;
     }
     let (first, word) = address_word(rest);
-    if first == word
-        && let Some(length) = length_of_marked_path(rest, first, before)
-    {
+    if let Some(length) = length_of_marked_path(rest, first, word, before) {
         return Some(length);
     }
     let scheme = word.find(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '+' | '-' | '.'));
@@ -605,7 +603,12 @@ fn address_word(rest: &str) -> (&str, &str) {
 }
 
 /// A marked path may continue through spaces, but not through unrelated words.
-fn length_of_marked_path(rest: &str, first: &str, before: Option<char>) -> Option<usize> {
+fn length_of_marked_path(
+    rest: &str,
+    first: &str,
+    word: &str,
+    before: Option<char>,
+) -> Option<usize> {
     let marked = ["./", "../", "~/", "$HOME/"]
         .iter()
         .any(|prefix| first.starts_with(*prefix))
@@ -625,10 +628,14 @@ fn length_of_marked_path(rest: &str, first: &str, before: Option<char>) -> Optio
     {
         return None;
     }
-    let valid = |c: char| c.is_alphanumeric() || matches!(c, '/' | '\\' | '_' | '-' | '.');
     let quoted = before
         .filter(|c| matches!(c, '"' | '\''))
         .and_then(|quote| rest.split('\n').next()?.find(quote));
+    let title = quoted.is_some() && first.rsplit(['/', '\\']).next() == Some("Dr.");
+    if first != word && !title {
+        return None;
+    }
+    let valid = |c: char| c.is_alphanumeric() || matches!(c, '/' | '\\' | '_' | '-' | '.');
     let mut end = first.len();
     loop {
         let limit = quoted.unwrap_or(rest.len());
@@ -654,6 +661,9 @@ fn length_of_marked_path(rest: &str, first: &str, before: Option<char>) -> Optio
         }
         if is_file(token) {
             return Some(end + 1 + token.len());
+        }
+        if title && token.contains('/') {
+            return None;
         }
         // Within a quote, the marked path takes words up to its first complete file.
         let abbreviation = quoted.is_some()
@@ -1118,6 +1128,145 @@ After. %%secret%%";
         assert_eq!(for_talk("It is in /srv/b/c now."), "It is in  now.");
         let call = "`image = plt.imread('a/b/plot.png')`, `f(x, name='plot.png')`";
         assert_eq!(asked(call), "`image = plt.imread('')`, `f(x, name='')`");
+    }
+
+    #[test]
+    fn spaced_path_first_abbreviation_and_colon() {
+        let cases = [
+            ("\"./Dr. See a.pdf?page=/2\"", "\"\""),
+            ("\"./Dr. See a.pdf#page/2\"", "\"\""),
+            ("\"./Dr. See a.pdf\"", "\"\""),
+            ("\"./Dr. Nova notes/a.pdf?page=/2\"", "\"\""),
+            (
+                "Read \"./Dr. Delta exam/a.pdf\", then go.",
+                "Read \"\", then go.",
+            ),
+            (
+                r"Read 'C:\Dr. Delta exam\a.pdf', then go.",
+                "Read '', then go.",
+            ),
+            (
+                "Run `open(\"./Dr. Delta exam/a.pdf\")` now.",
+                "Run `open(\"\")` now.",
+            ),
+            (
+                "Read \"./Dr. Delta exam/a.pdf then notes/b.pdf\", go.",
+                "Read \" then \", go.",
+            ),
+            (
+                "Read \"./My Folder/Week 12: Heat loss/a.pdf\", then go.",
+                "Read \" Folder/Week 12: Heat \", then go.",
+            ),
+            (
+                "Read \"./My Folder/Week 3: Heat loss/a.pdf\", then go.",
+                "Read \" Folder/Week 3: Heat \", then go.",
+            ),
+            (
+                "Read \"~/Dr. Nova notes/b.pdf\", then go.",
+                "Read \"\", then go.",
+            ),
+            (
+                "Read \"./Go. Use notes/a.pdf\", go.",
+                "Read \". Use \", go.",
+            ),
+            (
+                "Read \"./Dr. Delta mass/length notes/a.pdf\", go.",
+                "Read \". Delta mass/length \", go.",
+            ),
+            (
+                "Read \"./Dr. mass/length notes/a.pdf\", go.",
+                "Read \". mass/length \", go.",
+            ),
+            ("Read \"./Dr. Delta exam/a.pdf, go.", "Read \". Delta , go."),
+            ("Read ./Dr. Delta exam/a.pdf, go.", "Read . Delta , go."),
+            (
+                "\"./My Folder/Week 12: use mass/length notes/a.pdf\"",
+                "\" Folder/Week 12: use mass/length \"",
+            ),
+            (
+                "\"./Dr. Delta mass/length 3.pdf\"",
+                "\". Delta mass/length \"",
+            ),
+            (
+                "\"./Dr. Use mass/length notes/a.pdf\"",
+                "\". Use mass/length \"",
+            ),
+            ("\"./Dr. Add mass/length 3.pdf\"", "\". Add mass/length \""),
+            (
+                "\"./Dr. Delta says mass/length notes/a.pdf\"",
+                "\". Delta says mass/length \"",
+            ),
+            ("\"./Dr. Delta mass/length\"", "\". Delta mass/length\""),
+            (
+                "\"./Dr. Delta.pdf says mass/length notes/a.pdf\"",
+                "\" says mass/length \"",
+            ),
+            ("Read Dr. Delta today.", "Read Dr. Delta today."),
+            (
+                "He said \"Week 12: Heat loss\", then go.",
+                "He said \"Week 12: Heat loss\", then go.",
+            ),
+            (
+                "Read ./notes: use mass/length notes/a.pdf, go.",
+                "Read : use mass/length , go.",
+            ),
+            (
+                "Use mass/length notes/a.pdf, then go.",
+                "Use mass/length , then go.",
+            ),
+            (
+                "Read \"./one.pdf. Use mass/length notes/a.pdf\", go.",
+                "Read \". Use mass/length \", go.",
+            ),
+            (
+                "Read \"./one.pdf: use mass/length notes/a.pdf\", go.",
+                "Read \": use mass/length \", go.",
+            ),
+            (
+                "Read \"./notes. Use mass/length notes/a.pdf\", go.",
+                "Read \". Use mass/length \", go.",
+            ),
+            (
+                "Read \"./notes: use mass/length notes/a.pdf\", go.",
+                "Read \": use mass/length \", go.",
+            ),
+            (
+                "Read ./notes. Use mass/length notes/a.pdf, go.",
+                "Read . Use mass/length , go.",
+            ),
+            ("Read \"./notes then go.", "Read \" then go."),
+            ("Read \"./notes\nnext/a.pdf\" end.", "Read \"\n\" end."),
+        ];
+        let check = |input: String, expected: String| {
+            let source = input.clone();
+            assert_eq!(for_talk(&source), expected, "for_talk: {input:?}");
+            assert_eq!(asked(&source), expected, "asked: {input:?}");
+            assert_eq!(source, input);
+        };
+        for (input, expected) in cases {
+            check(input.into(), expected.into());
+        }
+        for (suffix, inner) in [
+            ("Delta/a.pdf", ""),
+            ("Delta exam/a.pdf", ""),
+            ("Delta & Co/a.pdf", ""),
+            ("J. Delta exam/a.pdf", ""),
+            ("Delta exam/2027/a.pdf", ""),
+            ("Delta.pdf", ""),
+            ("Delta exam.pdf", ""),
+            ("Delta exam/TD 3.pdf", ". Delta exam/TD "),
+            ("Delta/TD 3.pdf", ". Delta/TD "),
+            ("Delta exam/my notes/a.pdf", ". Delta exam/my "),
+            ("Delta/final exam/a.pdf", ". Delta/final "),
+            (
+                "Delta exam/2027 final/TD 3.pdf",
+                ". Delta exam/2027 final/TD ",
+            ),
+        ] {
+            check(format!("\"./Dr. {suffix}\""), format!("\"{inner}\""));
+            let windows = suffix.replace('/', "\\");
+            check(format!("\"C:\\Dr. {windows}\""), "\"\"".into());
+        }
     }
 
     #[test]
