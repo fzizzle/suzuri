@@ -3176,7 +3176,6 @@ pub fn paste_clipboard_image(
     } else {
         std::path::Path::new(&attachments_folder).join(file_name)
     };
-    // SUZURI: A picture that cannot be saved here is `NotMine`, so the regular paste saves it beside the note.
     let link_target = markdown_link_target(&relative);
     paste_markdown(editor, format!("![]({link_target})\n"), window, cx);
     ImagePaste::Pasted
@@ -3192,14 +3191,21 @@ fn paste_markdown(
     cx: &mut Context<Editor>,
 ) {
     // SUZURI: The file is saved before this; the words and the link are one change.
-    let display_map = editor.display_snapshot(cx);
-    let range = editor
-        .selections
-        .newest::<MultiBufferOffset>(&display_map)
-        .range();
-    let marked = range.start != range.end;
-    editor.finalize_last_transaction(cx);
+    let marked = {
+        let selection = editor.selections.newest_anchor();
+        selection.start != selection.end
+    };
+    // Only marked words get a step of their own. A caret's line that `room.make` wrote before
+    // the paste stays in the same step, as it did before.
+    if marked {
+        editor.finalize_last_transaction(cx);
+    }
     editor.transact(window, cx, |this, window, cx| {
+        // The range is read from the anchors inside the change: the drawings are off the page
+        // by now, so a caret beside one stays a caret.
+        let snapshot = this.buffer().read(cx).snapshot(cx);
+        let selection = this.selections.newest_anchor();
+        let range = selection.start.to_offset(&snapshot)..selection.end.to_offset(&snapshot);
         let end = insert_dropped_markdown(this, range, markdown, cx);
         if marked {
             this.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
