@@ -327,7 +327,7 @@ async fn fresh_line(
     };
     let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
     let worktree = project.read_with(cx, |project, cx| {
-        project.visible_worktrees(cx).next().unwrap().clone()
+        project.visible_worktrees(cx).next().unwrap()
     });
     let full = worktree.read_with(cx, |worktree, _| worktree.absolutize(rel_path(note)));
     let files = cx.update(|_, cx| markdown_live_preview::link_files(&project, full.parent(), cx));
