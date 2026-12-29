@@ -618,3 +618,410 @@ async fn test_a_rename_that_was_cut_short_is_finished_or_told(cx: &mut TestAppCo
         assert!(root.join(list).is_file(), "{moves:?} {writes:?}: {list}");
     }
 }
+
+/// The bytes of the picture that moves with its folder. The bytes of the later
+/// picture at the old place are different, so the displayed file is told apart
+/// by what it holds and not only by its path.
+const MOVED_SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\" fill=\"#112233\"/></svg>\n";
+const LATER_SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\" fill=\"#bb4400\"/></svg>\n";
+
+fn open_pictures_init(cx: &mut TestAppContext) {
+    init_test(cx);
+    cx.update(|cx| {
+        markdown_live_preview::init(cx);
+        assets::Assets.load_test_fonts(cx);
+        SettingsStore::update_global(cx, |store, cx| {
+            let settings = r#"{
+                "git": { "git_gutter": "hide" },
+                "gutter": {
+                    "line_numbers": false,
+                    "folds": false,
+                    "runnables": false,
+                    "breakpoints": false,
+                    "bookmarks": false
+                }
+            }"#;
+            store.set_user_settings(settings, cx).result().unwrap();
+        });
+    });
+}
+
+/// A real vault on disk with live preview drawing its notes, open on one note.
+async fn open_picture_vault(
+    files: serde_json::Value,
+    roots: &[&str],
+    note: &str,
+    cx: &mut TestAppContext,
+) -> (
+    TempTree,
+    TempTree,
+    Entity<Workspace>,
+    Entity<Editor>,
+    VisualTestContext,
+) {
+    open_pictures_init(cx);
+    cx.executor().allow_parking();
+    let folder = TempTree::new(files);
+    let kept = keep_elsewhere(cx);
+    cx.update(|cx| crate::rename_links::init(kept.path().join("unfinished.json"), cx));
+    let fs = RealFs::new(None, cx.executor());
+    let root_paths: Vec<PathBuf> = roots
+        .iter()
+        .map(|root| {
+            if root.is_empty() {
+                folder.path().to_path_buf()
+            } else {
+                folder.path().join(root)
+            }
+        })
+        .collect();
+    let project = Project::test(fs, root_paths.iter().map(PathBuf::as_path), cx).await;
+    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    let workspace = window
+        .read_with(&cx, |multi_workspace, _| {
+            multi_workspace.workspace().clone()
+        })
+        .unwrap();
+    let editor = workspace
+        .update_in(&mut cx, |workspace, window, cx| {
+            workspace.open_abs_path(folder.path().join(note), Default::default(), window, cx)
+        })
+        .await
+        .expect("failed to open the note")
+        .downcast::<Editor>()
+        .expect("a note opens in an editor");
+    let mut languages = Vec::new();
+    for (name, grammar) in [
+        ("markdown", tree_sitter_md::LANGUAGE.into()),
+        ("markdown-inline", tree_sitter_md::INLINE_LANGUAGE.into()),
+    ] {
+        let language = language::Language::new(grammars::load_config(name), Some(grammar))
+            .with_queries(grammars::load_queries(name))
+            .expect("the queries of Markdown");
+        languages.push(Arc::new(language));
+    }
+    editor.update(&mut cx, |editor, cx| {
+        let buffer = editor
+            .buffer()
+            .read(cx)
+            .as_singleton()
+            .expect("the note is one buffer");
+        buffer.update(cx, |buffer, cx| {
+            let registry = buffer.language_registry().expect("a language registry");
+            languages
+                .iter()
+                .for_each(|language| registry.add(language.clone()));
+            buffer.set_language(languages.first().cloned(), cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.simulate_resize(gpui::size(gpui::px(1320.), gpui::px(800.)));
+    (folder, kept, workspace, editor, cx)
+}
+
+/// The project path of an absolute path, under the most specific opened folder
+/// that holds it.
+fn project_path_for(project: &Project, abs: &Path, cx: &App) -> project::ProjectPath {
+    let worktree = project
+        .visible_worktrees(cx)
+        .filter(|worktree| {
+            let tree = worktree.read(cx);
+            let root: &Path = &tree.abs_path();
+            abs.starts_with(root)
+        })
+        .max_by_key(|worktree| worktree.read(cx).abs_path().components().count())
+        .expect("an opened folder holds this path");
+    let tree = worktree.read(cx);
+    let root: &Path = &tree.abs_path();
+    let inside = abs.strip_prefix(root).expect("inside the opened folder");
+    let inside = inside.to_string_lossy();
+    project::ProjectPath {
+        worktree_id: tree.id(),
+        path: rel_path(inside.as_ref()).into(),
+    }
+}
+
+/// Moves a folder with the app's own rename entry point, on the real disk.
+async fn move_folder_with_app(
+    workspace: &Entity<Workspace>,
+    folder: &Path,
+    from: &str,
+    to: &str,
+    cx: &mut VisualTestContext,
+) {
+    let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+    let from_abs = folder.join(from);
+    let to_abs = folder.join(to);
+    let (entry, to_path) = project.update(cx, |project, cx| {
+        let from_path = project_path_for(project, &from_abs, cx);
+        let to_path = project_path_for(project, &to_abs, cx);
+        let entry = project
+            .entry_for_path(&from_path, cx)
+            .expect("the folder to move is listed")
+            .id;
+        (entry, to_path)
+    });
+    project
+        .update(cx, |project, cx| project.rename_entry(entry, to_path, cx))
+        .await
+        .expect("the folder moves");
+    cx.run_until_parked();
+}
+
+/// Makes a real file where the moved folder used to be, with other bytes, and
+/// lets the project see it appear.
+async fn put_later_picture(
+    workspace: &Entity<Workspace>,
+    folder: &Path,
+    relative: &str,
+    bytes: &str,
+    cx: &mut VisualTestContext,
+) {
+    let abs = folder.join(relative);
+    let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+    let path = project.read_with(cx, |project, cx| project_path_for(project, &abs, cx));
+    project
+        .update(cx, |project, cx| project.create_entry(path, false, cx))
+        .await
+        .expect("the old folder can be made again");
+    fs::write(&abs, bytes).expect("the later picture is written to disk");
+    cx.run_until_parked();
+}
+
+fn draw_pictures(cx: &mut VisualTestContext) {
+    for _ in 0..4 {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+    cx.run_until_parked();
+}
+
+/// The files that the displayed picture blocks were last given, after the page
+/// has been drawn again and any scan it asked for has finished.
+fn displayed_pictures(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Vec<PathBuf> {
+    draw_pictures(cx);
+    let editor = editor.clone();
+    let mut shown: Vec<PathBuf> = cx.update(|_, cx| {
+        markdown_live_preview::figures_on_page(&editor, cx)
+            .into_iter()
+            .map(|figure| figure.file.to_path_buf())
+            .collect()
+    });
+    shown.sort();
+    shown
+}
+
+fn bytes_at(paths: &[PathBuf]) -> Vec<Vec<u8>> {
+    paths
+        .iter()
+        .map(|path| {
+            fs::read(path).unwrap_or_else(|error| format!("unreadable: {error}").into_bytes())
+        })
+        .collect()
+}
+
+fn shown_bytes(bytes: &[Vec<u8>]) -> String {
+    bytes
+        .iter()
+        .map(|bytes| format!("{:?}", String::from_utf8_lossy(bytes)))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn note_on_disk(folder: &Path, note: &str) -> String {
+    fs::read_to_string(folder.join(note)).unwrap_or_else(|error| format!("unreadable: {error}"))
+}
+
+/// A picture embed whose file moves with its folder still shows that moved
+/// file after a different picture is put at the old place. The hole is checked
+/// as shown on the page, with its bytes, beside the note on disk and on the page.
+async fn check_moved_picture_embed(
+    files: serde_json::Value,
+    roots: &[&str],
+    note: &str,
+    old_picture: &str,
+    moved_picture: &str,
+    later_picture: &str,
+    cx: &mut TestAppContext,
+) {
+    let (folder, _kept, workspace, editor, mut cx) =
+        open_picture_vault(files, roots, note, cx).await;
+    let before_disk = note_on_disk(folder.path(), note);
+    let before_page = page(&editor, &cx);
+    let before_shown = displayed_pictures(&editor, &mut cx);
+    let before_bytes = bytes_at(&before_shown);
+    let before_expected = std::fs::canonicalize(folder.path().join(old_picture))
+        .expect("the first picture is on disk");
+
+    move_folder_with_app(&workspace, folder.path(), "sub/Flow", "Flow", &mut cx).await;
+    let moved_disk = note_on_disk(folder.path(), note);
+    let moved_page = page(&editor, &cx);
+    let moved_shown = displayed_pictures(&editor, &mut cx);
+    let moved_bytes_shown = bytes_at(&moved_shown);
+    let moved_expected = std::fs::canonicalize(folder.path().join(moved_picture))
+        .expect("the moved picture is on disk");
+    let moved_disk_bytes =
+        fs::read(folder.path().join(moved_picture)).expect("the moved picture can be read");
+    let old_place_gone = !folder.path().join(old_picture).exists();
+
+    put_later_picture(&workspace, folder.path(), later_picture, LATER_SVG, &mut cx).await;
+    let later_disk = note_on_disk(folder.path(), note);
+    let later_page = page(&editor, &cx);
+    let later_shown = displayed_pictures(&editor, &mut cx);
+    let later_bytes_shown = bytes_at(&later_shown);
+    let later_disk_bytes =
+        fs::read(folder.path().join(later_picture)).expect("the later picture can be read");
+    let mut candidates = markdown_live_preview::files_by_name(folder.path().to_path_buf())
+        .remove(&suzuri_note_text::name_key("pic.svg"))
+        .unwrap_or_default();
+    candidates.sort();
+    let report = format!(
+        "\n  before: disk {before_disk:?}, page {before_page:?}, shown {:?}, bytes {}",
+        before_shown,
+        shown_bytes(&before_bytes),
+    ) + &format!(
+        "\n  after move: old place gone {old_place_gone}, moved disk bytes {:?}, disk {moved_disk:?}, page {moved_page:?}, shown {:?}, bytes {}",
+        String::from_utf8_lossy(&moved_disk_bytes),
+        moved_shown,
+        shown_bytes(&moved_bytes_shown),
+    ) + &format!(
+        "\n  after real duplicate: duplicate disk bytes {:?}, disk {later_disk:?}, page {later_page:?}, shown {:?}, bytes {}",
+        String::from_utf8_lossy(&later_disk_bytes),
+        later_shown,
+        shown_bytes(&later_bytes_shown),
+    ) + &format!("\n  pictures on disk now: {candidates:?}");
+
+    assert_eq!(
+        before_page, before_disk,
+        "the open note and its file agree before the move{report}"
+    );
+    assert_eq!(
+        before_shown,
+        vec![before_expected],
+        "the picture shown before the move is not the first picture{report}"
+    );
+    assert_eq!(
+        before_bytes,
+        vec![MOVED_SVG.as_bytes().to_vec()],
+        "the picture shown before the move does not have the first picture's bytes{report}"
+    );
+    assert_eq!(
+        moved_disk_bytes,
+        MOVED_SVG.as_bytes().to_vec(),
+        "the moved picture on disk does not have the first picture's bytes{report}"
+    );
+    assert_eq!(
+        later_disk_bytes,
+        LATER_SVG.as_bytes().to_vec(),
+        "the later picture on disk does not have the second picture's bytes{report}"
+    );
+    assert_eq!(
+        moved_page, moved_disk,
+        "the open note and its file agree after the move{report}"
+    );
+    assert_eq!(
+        moved_shown,
+        vec![moved_expected.clone()],
+        "the moved picture embed does not show the moved picture before any duplicate{report}"
+    );
+    assert_eq!(
+        later_page, later_disk,
+        "the open note and its file agree after the duplicate{report}"
+    );
+    assert_eq!(
+        later_shown,
+        vec![moved_expected],
+        "a later picture at the old place took the moved picture embed{report}"
+    );
+    assert_eq!(
+        bytes_at(&later_shown),
+        vec![MOVED_SVG.as_bytes().to_vec()],
+        "the placed picture in the moved embed is not the moved picture's bytes{report}"
+    );
+}
+
+fn files_with(link: &str, vault_mark: bool) -> serde_json::Value {
+    let mut files = json!({
+        "sub": {
+            "R.md": format!("Intro\n\n![[{link}]]\n\nEnd\n"),
+            "Flow": { "pic.svg": MOVED_SVG },
+        },
+    });
+    if vault_mark {
+        files
+            .as_object_mut()
+            .unwrap()
+            .insert(".obsidian".into(), json!({}));
+    }
+    files
+}
+
+#[gpui::test]
+async fn test_a_later_picture_at_the_old_place_takes_no_moved_picture_embed(
+    cx: &mut TestAppContext,
+) {
+    let files = files_with("pic.svg", false);
+    check_moved_picture_embed(
+        files,
+        &[""],
+        "sub/R.md",
+        "sub/Flow/pic.svg",
+        "Flow/pic.svg",
+        "sub/Flow/pic.svg",
+        cx,
+    )
+    .await;
+}
+
+#[gpui::test]
+async fn test_a_later_picture_at_the_old_place_takes_no_moved_picture_embed_in_nested_roots(
+    cx: &mut TestAppContext,
+) {
+    let files = files_with("pic.svg", true);
+    check_moved_picture_embed(
+        files,
+        &["", "sub"],
+        "sub/R.md",
+        "sub/Flow/pic.svg",
+        "Flow/pic.svg",
+        "sub/Flow/pic.svg",
+        cx,
+    )
+    .await;
+}
+
+#[gpui::test]
+async fn test_a_moved_picture_embed_stays_in_a_nested_root_without_a_vault_mark(
+    cx: &mut TestAppContext,
+) {
+    let files = files_with("pic.svg", false);
+    check_moved_picture_embed(
+        files,
+        &["", "sub"],
+        "sub/R.md",
+        "sub/Flow/pic.svg",
+        "Flow/pic.svg",
+        "sub/Flow/pic.svg",
+        cx,
+    )
+    .await;
+}
+
+#[gpui::test]
+async fn test_a_folder_link_to_a_moved_picture_keeps_its_picture(cx: &mut TestAppContext) {
+    let files = files_with("Flow/pic.svg", false);
+    check_moved_picture_embed(
+        files,
+        &[""],
+        "sub/R.md",
+        "sub/Flow/pic.svg",
+        "Flow/pic.svg",
+        "sub/Flow/pic.svg",
+        cx,
+    )
+    .await;
+}
