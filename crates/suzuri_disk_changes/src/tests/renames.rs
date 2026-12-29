@@ -291,6 +291,36 @@ async fn test_folders_moved_one_after_another_keep_their_links(cx: &mut TestAppC
     move_two_folders(true, cx).await;
 }
 
+/// A link with a folder in it, after the folder was moved and moved back, and then another note of
+/// the name is made. Without the moves the new note takes nothing.
+#[gpui::test]
+async fn test_a_folder_moved_and_moved_back_leaves_no_loose_link(cx: &mut TestAppContext) {
+    let start = "[[Flow/Notes]]\n";
+    let files = json!({
+        "Flow": { "Notes.md": "flow\n" },
+        "Heat": { "Notes.md": "heat\n" },
+        "Algebra": {},
+        "sub": {},
+        "Reader.md": start,
+    });
+    let (folder, _kept, workspace, mut cx) = open_vault(files, cx).await;
+    let cx = &mut cx;
+    drag(&workspace, &["Flow"], "sub", cx).await;
+    let refused = rename_file(&workspace, ("sub/Flow", "Flow"), &[], cx).await;
+    assert_eq!(refused, None);
+    let reader = fs::read_to_string(folder.path().join("Reader.md")).unwrap();
+    assert_eq!(reader, start);
+    let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+    let made = project.update(cx, |project, cx| {
+        let worktree = project.visible_worktrees(cx).next().unwrap().read(cx).id();
+        project.create_entry((worktree, rel_path("Algebra/Notes.md")), false, cx)
+    });
+    made.await.unwrap();
+    cx.run_until_parked();
+    let found = clicked(&workspace, folder.path(), "Reader.md", cx).await;
+    assert_eq!(found, ["Flow/Notes.md"]);
+}
+
 /// A mark at the start of a file and a lone return are not on its page.
 #[gpui::test]
 async fn test_links_follow_in_files_of_other_forms(cx: &mut TestAppContext) {
