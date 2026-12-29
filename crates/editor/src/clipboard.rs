@@ -1,6 +1,24 @@
 use super::*;
 use util::rel_path::RelPath;
 
+/// SUZURI: Where a picture saved beside the note belongs, and the words that were there when
+/// Paste was pressed.
+struct PicturePasteTarget {
+    start: Anchor,
+    end: Anchor,
+    expected: String,
+}
+
+/// SUZURI: What a picture pasted before its file was saved beside the note must remember: where
+/// it belongs and what the reader had chosen then.
+struct PicturePaste {
+    targets: Vec<PicturePasteTarget>,
+    marked: bool,
+    selections: Arc<[Selection<Anchor>]>,
+    newest: Selection<Anchor>,
+    transaction: Option<TransactionId>,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct ClipboardSelection {
     /// The number of bytes in this selection.
@@ -300,6 +318,62 @@ impl Editor {
                             snapshot.entry_for_path(path).is_some()
                         })?;
 
+                    // SUZURI: begin. Saving beside the note can take a wait, and the note can
+                    // change meanwhile. Keep where the paste was asked for: the words marked then,
+                    // as the reader saw them, with room for text typed at their edges afterwards.
+                    let paste = {
+                        let display_map = self.display_snapshot(cx);
+                        let note_snapshot = self.buffer().read(cx).snapshot(cx);
+                        let anchors = self.selections.all_anchors(&display_map);
+                        let mut targets = Vec::with_capacity(anchors.len());
+                        let mut marked = false;
+                        for selection in anchors.iter() {
+                            let raw_start = selection.start.to_offset(&note_snapshot);
+                            let raw_end = selection.end.to_offset(&note_snapshot);
+                            if raw_start != raw_end {
+                                marked = true;
+                            }
+                            // A caret keeps its anchor's place: a fold must not widen it into a
+                            // range. Marked words are read as the reader sees them, so a closed
+                            // fold they reach into goes with them.
+                            let shown = if raw_start == raw_end {
+                                raw_start..raw_end
+                            } else {
+                                resolve_selections_wrapping_blocks::<MultiBufferOffset, _>(
+                                    std::iter::once(selection),
+                                    &display_map,
+                                )
+                                .next()
+                                .map(|shown| shown.start..shown.end)
+                                .unwrap_or(raw_start..raw_end)
+                            };
+                            let (start, end) = if shown.is_empty() {
+                                let at = note_snapshot.anchor_before(shown.start);
+                                (at, at)
+                            } else {
+                                // Text typed later at an edge stays outside the replaced words.
+                                (
+                                    note_snapshot.anchor_after(shown.start),
+                                    note_snapshot.anchor_before(shown.end),
+                                )
+                            };
+                            let expected = note_snapshot.text_for_range(shown).collect::<String>();
+                            targets.push(PicturePasteTarget {
+                                start,
+                                end,
+                                expected,
+                            });
+                        }
+                        PicturePaste {
+                            targets,
+                            marked,
+                            selections: self.selections.disjoint_anchors_arc(),
+                            newest: self.selections.newest_anchor().clone(),
+                            transaction: self.buffer().read(cx).last_transaction_id(cx),
+                        }
+                    };
+                    // SUZURI: end
+
                     let create_task = worktree.update(cx, |worktree, cx| {
                         worktree.create_entry(file_path, false, Some(image.bytes.clone()), cx)
                     });
@@ -307,7 +381,7 @@ impl Editor {
                     cx.spawn_in(window, async move |editor, cx| {
                         create_task.await?;
                         editor.update_in(cx, |editor, window, cx| {
-                            editor.insert_image_snippet(&filename, window, cx)
+                            editor.insert_image_snippet(&filename, paste, window, cx)
                         })
                     })
                     .detach_and_log_err(cx);
@@ -342,25 +416,66 @@ impl Editor {
         }
     }
 
+    /// SUZURI: begin. Writes the link where the paste was asked for. Later text and a newer
+    /// selection stay as the reader made them; the picture is one Undo of its own when the reader
+    /// has moved on or words were marked.
     fn insert_image_snippet(
         &mut self,
         filename: &str,
+        paste: PicturePaste,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(snippet) = Snippet::parse(&format!("![$1]({filename})$0")).log_err() else {
-            return;
-        };
-        let display_map = self.display_snapshot(cx);
-        let insertion_ranges: Vec<Range<MultiBufferOffset>> = self
-            .selections
-            .all::<MultiBufferOffset>(&display_map)
-            .into_iter()
-            .map(|selection| selection.start..selection.end)
+        let PicturePaste {
+            targets,
+            marked,
+            selections: selections_before,
+            newest: newest_before,
+            transaction: transaction_before,
+        } = paste;
+        let note_snapshot = self.buffer().read(cx).snapshot(cx);
+        let insertion_ranges: Vec<Range<MultiBufferOffset>> = targets
+            .iter()
+            .map(|target| {
+                let start = target.start.to_offset(&note_snapshot);
+                let end = target.end.to_offset(&note_snapshot);
+                // Only take out the words that were there; anything written there since stays.
+                if start <= end
+                    && note_snapshot.text_for_range(start..end).collect::<String>()
+                        == target.expected
+                {
+                    start..end
+                } else {
+                    start..start
+                }
+            })
             .collect();
-        self.insert_snippet(&insertion_ranges, snippet, window, cx)
-            .log_err();
+        let selection_unchanged = self.selections.newest_anchor() == &newest_before
+            && self.selections.disjoint_anchors_arc() == selections_before;
+        let transaction_changed =
+            self.buffer().read(cx).last_transaction_id(cx) != transaction_before;
+        if marked || transaction_changed || !selection_unchanged {
+            self.finalize_last_transaction(cx);
+        }
+        self.transact(window, cx, |this, window, cx| {
+            if selection_unchanged {
+                if let Some(snippet) = Snippet::parse(&format!("![$1]({filename})$0")).log_err() {
+                    this.insert_snippet(&insertion_ranges, snippet, window, cx)
+                        .log_err();
+                }
+            } else {
+                let text: Arc<str> = format!("![]({filename})").into();
+                let edits = insertion_ranges
+                    .iter()
+                    .cloned()
+                    .map(|range| (range, text.clone()));
+                this.buffer.update(cx, |buffer, cx| {
+                    buffer.edit(edits, None, cx);
+                });
+            }
+        });
     }
+    // SUZURI: end
 
     pub(super) fn cut_common(
         &mut self,
