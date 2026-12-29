@@ -154,7 +154,6 @@ pub(crate) fn statements(latex: &str) -> Vec<Statement> {
         let is_in_row = braces == 0 && blocks == 0;
         let is_flat = is_in_row && brackets == 0;
         if is_flat
-            && !crate::fault::is(2)
             && reader.sides.len() == 1
             && matches!(token, r"\approx" | r"\simeq" | "≈")
             && reader.takes_equals()
