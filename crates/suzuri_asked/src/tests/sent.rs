@@ -8,7 +8,7 @@ use suzuri_claude::Problem;
 use suzuri_study::shortened;
 
 use crate::{
-    agent::{About, AgentReply, message, read_reply, trouble},
+    agent::{About, AgentReply, CLOSED_BOX, instructions, message, read_reply, trouble},
     read::Reading,
     sent::{MOST, MOST_FORMULA, question},
 };
@@ -594,4 +594,11 @@ fn a_question_in_own_words_has_just_one_question_mark() {
     let at = BAR.find("k u_2 - k u_1").unwrap();
     let sent = |typed: &str| message(&question(&reading, Some(typed.into()), at, &[]));
     assert!(sent("why is it zero?").ends_with("\nThe question: why is it zero?"));
+}
+
+#[test]
+fn a_box_that_may_be_closed_is_named_in_both_instructions() {
+    for is_sign in [true, false] {
+        assert!(instructions(is_sign).contains(CLOSED_BOX), "{is_sign}");
+    }
 }
