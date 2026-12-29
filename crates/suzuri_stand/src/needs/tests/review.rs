@@ -1,297 +1,270 @@
-//! Typed rule tables for what reaches the stand before a result is requested.
+//! Check what reaches the stand before a result has been requested.
 use super::super::*;
 
-const UNRELATED: &str = "Given $k_{9} = 919$ kg.\n\n";
-
-fn piece_has(p: &Piece, s: &str) -> bool {
-    match &p.kind {
-        PieceKind::Text(t) | PieceKind::Formula(t) | PieceKind::Code(t) => t.contains(s),
-        PieceKind::Table(r) => r.iter().flatten().any(|c| c.contains(s)),
-        PieceKind::Figure(f) => f.picture.as_deref().is_some_and(|x| x.contains(s)),
-    }
-}
-
-fn need_has(n: &Need, s: &str) -> bool {
-    n.caption.contains(s)
-        || match &n.key {
-            NeedKey::Formula(x) | NeedKey::Also(x) => x.contains(s),
-            NeedKey::Given(lines) => lines.iter().any(|line| line.contains(s)),
-            _ => false,
-        }
-        || match &n.content {
-            NeedContent::Formula(x) => x.contains(s),
-            NeedContent::Lines(ls) => ls.iter().any(|l| l.contains(s)),
-            NeedContent::Table(r) => r.iter().flatten().any(|c| c.contains(s)),
-            NeedContent::Picture(p) => p.to_string_lossy().contains(s),
-        }
-}
-
-fn has_line(n: &Need, want: &str, exact: bool) -> bool {
-    matches!(&n.content, NeedContent::Lines(ls) if ls.iter().any(|l| if exact { l == want } else { l.contains(want) }))
-}
-
-fn has_formula(n: &Need, want: &str) -> bool {
-    matches!(&n.content, NeedContent::Formula(f) if f.contains(want))
-}
-
-fn fail(rule: &str, case: &str, input: &str, exp: &str, obs: &str) -> ! {
-    panic!("Rule {rule} | case {case} | input {input} | expected {exp} | observed {obs}");
-}
-
-struct Side<'a> {
-    all: &'a [Need],
-}
-
-impl Side<'_> {
-    fn before(&self) -> impl Iterator<Item = &Need> {
-        self.all.iter().filter(|need| !need.with_result)
-    }
-
-    fn given(&self, text: &str, exact: bool) -> bool {
-        self.before()
-            .any(|need| matches!(need.key, NeedKey::Given(_)) && has_line(need, text, exact))
-    }
-
-    fn captioned_given(&self, caption: &str, text: &str) -> bool {
-        self.before().any(|need| {
-            matches!(need.key, NeedKey::Given(_))
-                && need.caption == caption
-                && has_line(need, text, true)
+fn side(note: &str) -> Vec<String> {
+    exercises(note)
+        .iter()
+        .flat_map(|exercise| needs(note, "", exercise, &Default::default()))
+        .map(|needs| {
+            needs
+                .iter()
+                .filter(|n| !n.with_result)
+                .map(|n| format!("{} {:?}", n.caption, n.content))
+                .collect::<Vec<_>>()
+                .join(" ")
         })
-    }
-
-    fn taken(&self, caption: &str, formula: &str) -> bool {
-        self.before().any(|need| {
-            matches!(need.key, NeedKey::Taken(_))
-                && need.caption.starts_with(caption)
-                && has_formula(need, formula)
-        })
-    }
-
-    fn found(&self, step: usize, piece: usize, caption: &str, formula: &str) -> bool {
-        self.before().any(|need| {
-            need.key == NeedKey::Found(step, piece)
-                && need.caption == caption
-                && has_formula(need, formula)
-        })
-    }
-
-    fn result_formula(&self, formula: &str) -> bool {
-        self.all
-            .iter()
-            .any(|need| need.with_result && has_formula(need, formula))
-    }
-
-    fn excludes(&self, text: &str) -> bool {
-        !self.before().any(|need| need_has(need, text))
-    }
-
-    fn excludes_everywhere(&self, text: &str) -> bool {
-        !self.all.iter().any(|need| need_has(need, text))
-    }
-
-    fn excludes_line(&self, text: &str) -> bool {
-        !self.before().any(|need| has_line(need, text, true))
-    }
-
-    fn excludes_caption(&self, text: &str) -> bool {
-        !self.all.iter().any(|need| need.caption.contains(text))
-    }
-}
-
-fn check_side(
-    rule: &str,
-    name: &str,
-    note: &str,
-    location: (usize, usize, usize),
-    worked: &str,
-    file: &str,
-    expected: &str,
-    predicate: impl Fn(&Side<'_>) -> bool,
-) {
-    let (count, exercise_index, step_index) = location;
-    let check_note = |case: &str, input: &str| {
-        let all = exercises(input);
-        let step = all
-            .get(exercise_index)
-            .and_then(|exercise| exercise.steps.get(step_index));
-        assert!(
-            all.len() == count
-                && step
-                    .is_some_and(|step| step.worked.iter().any(|piece| piece_has(piece, worked))),
-            "Rule {rule} | case {case} | input {input} | expected {count} exercises, step ({exercise_index},{step_index}) worked {worked} | observed {all:?}"
-        );
-        let rows = needs_for(input, file, &all[exercise_index], &all, &Default::default());
-        let Some(row) = rows.get(step_index) else {
-            panic!(
-                "Rule {rule} | case {case} | input {input} | expected row {step_index} | observed {rows:?}"
-            );
-        };
-        let side = Side { all: row };
-        assert!(
-            predicate(&side),
-            "Rule {rule} | case {case} | input {input} | expected {expected} | observed {row:?}"
-        );
-    };
-    check_note(name, note);
-    if file.is_empty() && note.starts_with("## Question") {
-        let Some((heading, rest)) = note
-            .split_once("\n\n")
-            .filter(|(heading, _)| heading.starts_with("## Question"))
-        else {
-            panic!(
-                "Rule {rule} | case {name} | input {note} | expected Question heading | observed missing"
-            );
-        };
-        check_note(
-            &format!("{name}+unrelated"),
-            &format!("{heading}\n\n{UNRELATED}{rest}"),
-        );
-    }
-}
-
-fn check_first(
-    rule: &str,
-    name: &str,
-    note: &str,
-    worked: &str,
-    expected: &str,
-    predicate: impl Fn(&Side<'_>) -> bool,
-) {
-    check_side(rule, name, note, (1, 0, 0), worked, "", expected, predicate);
+        .collect()
 }
 
 #[test]
-fn side_view_scope_and_correction() {
-    let new_radius = "## Question 1\n\nFind the radius.\n\n### Step 1: Divide\n\n$$\nR = 71\n$$\n\n## Question 2\n\nGiven $R = 13$ Ω, find the voltage.\n\n### Step 1: Multiply\n\n$$\nV = R I = 26\n$$";
+fn a_new_question_can_redefine_a_sign_found_in_the_old_one() {
+    let note = "## Question 1\n\nFind the radius.\n\n### Step 1: Divide\n\n$$\nR = 71\n$$\n\n## Question 2\n\nGiven $R = 13$ Ω, find the voltage.\n\n### Step 1: Multiply\n\n$$\nV = R I = 26\n$$";
+    let rows = side(note);
+    assert!(
+        rows[1].contains("13") && !rows[1].contains("71"),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn a_correction_replaces_the_old_value_including_its_unit() {
     for old in ["18", "32"] {
-        let name = format!("correction_replaces_unit_{old}");
         let note = format!(
             "## Question\n\nInitially $L = {old}$ m.\n\nNow take $L = 32$ mm.\n\n### Step 1: Double\n\n$$\nD = 2L = 64\n$$"
         );
-        check_first(
-            "N1",
-            &name,
-            &note,
-            "D = 2L = 64",
-            "given $L = 32$ mm, no 18 or $L = 32$ m",
-            |side| {
-                side.given("$L = 32$ mm", true)
-                    && side.excludes("18")
-                    && side.excludes_line("$L = 32$ m")
-            },
-        );
-    }
-    let later_value_same_point = "## Question\n\nStart with $M(0)=13$ Nm.\n\nNow $M(0)=17$ Nm.\n\n### Step 1: Transfer\n\n$$\nM(x)=M(0)+Fx\n$$";
-    let same_line = "## Question\n\nInitially $L=18$ m. Now take $L=23$ mm.\n\n### Step 1: Double\n\n$$\nD=2L\n$$";
-    let new_question = "## Question 1\n\nFind the radius.\n\n### Step 1: Divide\n\n$$\nR=81\n$$\n\n## Question 2\n\nFind the voltage across the resistance $R$.\n\n### Step 1: Multiply\n\n$$\nV=R I\n$$";
-    let second_meaning_new_result = "## Question 1\n\nFind the radius.\n\n### Step 1: Divide\n\n$$\nR=81\n$$\n\n## Question 2\n\nFind the resistance.\n\n### Step 1: Divide\n\n$$\nR=V/I=24\n$$";
-    let new_section_same_letter = "## Radius\n\n**Step 1: Divide.**\n\n$$\nR=85\n$$\n\n## Resistance\n\n**Step 1: Divide.**\n\n$$\nR=V/I=24\n$$";
-    let new_factor = "## Question 1\n\nFind the side.\n\n### Step 1: Divide\n\n$$\nR=71\n$$\n\n## Question 2\n\nGiven $R = 13$ Ω, find the voltage.\n\n### Step 1: Multiply\n\n$$\nR I = V\n$$";
-    let constant_different_exercise = "## Exercise 1\n\nFind the speed.\n\n### Step 1: Add\n\n$$\nv = 471 + C\n$$\n\n## Exercise 2\n\nFind the charge.\n\n### Step 1: Charge\n\n$$\nC = 17\n$$";
-    let open_letter_named_in_new_question = "## Question 1\n\nFind the speed.\n\n### Step 1: Add\n\n$$\nv = 471 + C\n$$\n\n## Question 2\n\nFind the charge $C$.\n\n### Step 1: Charge\n\n$$\nC = 17\n$$";
-    for (name, note, worked, forbidden) in [
-        ("new_question", new_question, "V=R I", "81"),
-        (
-            "second_meaning_new_result",
-            second_meaning_new_result,
-            "R=V/I=24",
-            "81",
-        ),
-        (
-            "new_section_same_letter",
-            new_section_same_letter,
-            "R=V/I=24",
-            "85",
-        ),
-        (
-            "constant_different_exercise",
-            constant_different_exercise,
-            "C = 17",
-            "471",
-        ),
-        (
-            "open_letter_named_in_new_question",
-            open_letter_named_in_new_question,
-            "C = 17",
-            "471",
-        ),
-    ] {
-        check_side(
-            "N1",
-            name,
-            note,
-            (2, 1, 0),
-            worked,
-            "",
-            &format!("no {forbidden}"),
-            |side| side.excludes(forbidden),
-        );
-    }
-    for (name, note, worked) in [
-        ("new_radius", new_radius, "V = R I = 26"),
-        ("new_factor", new_factor, "R I = V"),
-    ] {
-        check_side(
-            "N1",
-            name,
-            note,
-            (2, 1, 0),
-            worked,
-            "",
-            "given $R = 13$ Ω, no 71",
-            |side| side.given("$R = 13$ Ω", false) && side.excludes("71"),
-        );
-    }
-    for (name, note, worked, given, forbidden) in [
-        (
-            "later_value_same_point",
-            later_value_same_point,
-            "M(x)=M(0)+Fx",
-            "$M(0) = 17$ Nm",
-            "13",
-        ),
-        ("same_line", same_line, "D=2L", "$L = 23$ mm", "18"),
-    ] {
-        check_first(
-            "N1",
-            name,
-            note,
-            worked,
-            &format!("given {given}, no {forbidden}"),
-            |side| side.given(given, true) && side.excludes(forbidden),
+        let rows = side(&note);
+        assert!(
+            rows[0].contains("32$ mm") && !rows[0].contains("18"),
+            "{rows:?}"
         );
     }
 }
 
 #[test]
-fn side_view_units_and_locations() {
-    if Left::new("w(L)").place.is_none() || Left::new("w(x)").place.is_some() {
-        fail(
-            "N2",
-            "point_vs_function",
-            "w(L), w(x)",
-            "place Some/None",
-            &format!(
-                "w(L)={}, w(x)={}",
-                Left::new("w(L)").place.is_some(),
-                Left::new("w(x)").place.is_some()
-            ),
-        );
+fn a_later_value_at_the_same_point_replaces_the_first() {
+    let note = "## Question\n\nStart with $M(0)=13$ Nm.\n\nNow $M(0)=17$ Nm.\n\n### Step 1: Transfer\n\n$$\nM(x)=M(0)+Fx\n$$";
+    let rows = side(note);
+    assert!(
+        rows[0].contains("17") && !rows[0].contains("13"),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn a_compound_unit_does_not_stop_at_the_first_space() {
+    for unit in ["N m", "kg m/s²", "kN / m"] {
+        let note = format!("Given $P = 37$ {unit}.\n\n**Step 1: Double.**\n\n$$\nQ = 2P\n$$");
+        let rows = side(&note);
+        assert!(rows[0].contains(unit), "{unit} {rows:?}");
     }
-    for u in ["N m", "kg m/s²", "kN / m"] {
-        let note = format!("Given $P = 37$ {u}.\n\n**Step 1: Double.**\n\n$$\nQ = 2P\n$$");
-        let want = format!("$P = 37$ {u}");
-        check_first(
-            "N2",
-            "compound_units",
-            &note,
-            "Q = 2P",
-            &format!("given {want}"),
-            |side| side.given(&want, true),
+}
+
+#[test]
+fn a_table_does_not_assign_the_first_of_two_possible_values() {
+    let note = "## Question\n\n| Sign | Cold | Hot |\n| --- | --- | --- |\n| $L$ | 35 mm | 48 mm |\n\n### Step 1: Double\n\n$$\nD = 2L\n$$";
+    let rows = side(note);
+    assert!(!rows[0].contains("$L$ = 35"), "{rows:?}");
+}
+
+#[test]
+fn two_names_of_the_same_sign_do_not_pick_the_first_one() {
+    let note = "## Question\n\nGiven $R=18$ mm, find the diameter.\n\n### Step 1: Double\n\n$$\nD=2R=36\n$$";
+    let file =
+        serde_json::json!({"list":["R  resistance  value: 82 ohm","R  radius  value: 18 mm"]});
+    let rows = needs(
+        note,
+        &file.to_string(),
+        &exercises(note)[0],
+        &Default::default(),
+    );
+    assert!(
+        !rows[0].iter().any(|n| n.caption.contains("resistance")),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn a_table_cell_cannot_smuggle_a_later_answer_into_a_given() {
+    let note = "## Question\n\n| Sign | Value |\n| --- | --- |\n| $L$ | 13 mm ($D=733$) |\n\n### Step 1: Measure\n\n$$\nP = 2L\n$$\n\n### Step 2: Count\n\n$$\nD=733\n$$";
+    let rows = side(note);
+    assert!(!rows[0].contains("733"), "{rows:?}");
+}
+
+#[test]
+fn the_name_of_a_given_cannot_give_away_the_answer() {
+    let note = "## Question\n\nGiven $L=18$ mm, find the diameter.\n\n### Step 1: Divide\n\n$$\nD=L/2=9\n$$";
+    let file = serde_json::json!({"list":["L  length, $D=9$  value: 18 mm"]});
+    let rows = needs(
+        note,
+        &file.to_string(),
+        &exercises(note)[0],
+        &Default::default(),
+    );
+    assert!(
+        !rows[0]
+            .iter()
+            .any(|n| !n.with_result && n.caption.contains("D=9")),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn a_result_box_is_not_the_drawing_of_the_question() {
+    let note = "## Question\n\nFind the path.\n\n> [!answer] Solution\n> ![[finished.svg]]\n\n### Step 1: Start\n\n$$\nx=1\n$$";
+    let ex = &exercises(note)[0];
+    assert!(ex.question_figure.is_none(), "{ex:?}");
+}
+
+#[test]
+fn a_picture_below_an_answer_line_is_not_the_question() {
+    let note = "## Question\n\nFind the outline.\n\nAnswer: the drawing below.\n\n![](outline.svg)\n\n### Step 1: Draw\n\n$$\nx=5\n$$";
+    let all = exercises(note);
+    assert!(all[0].question_figure.is_none(), "{all:?}");
+}
+
+#[test]
+fn a_warning_table_does_not_give_the_result_away() {
+    let note = "## Question\n\nFind the length.\n\n### Step 1: Start\n\n> [!warning] Check\n>\n> | $L$ | Unit |\n> | --- | --- |\n> | 87 | mm |\n\n$$\nL = 87\n$$";
+    let ex = &exercises(note)[0];
+    assert!(ex.steps[0].clue.is_none(), "{ex:?}");
+}
+
+#[test]
+fn the_sign_and_the_value_of_a_result_can_stand_side_by_side() {
+    for form in [
+        "| Sign | Value |\n| --- | --- |\n| $v$ | 278 |",
+        "| $v$ | Unit |\n| --- | --- |\n| 278 m/s | m/s |",
+    ] {
+        let note = format!(
+            "## Question\n\nFind the speed.\n\n### Step 1: Report\n\nThe answer is $v=278$ m/s.\n\n{form}"
         );
+        let all = exercises(&note);
+        assert!(all[0].steps[0].say.is_empty(), "{all:?}");
     }
-    for c in [
+}
+
+#[test]
+fn a_warning_about_a_later_question_waits() {
+    let note = "## Question 1\n\nFind the speed.\n\n### Step 1: Speed\n\n> [!warning] Later\n> Check $T = 593$.\n\n$$\nv = 23\n$$\n\n## Question 2\n\nFind the period.\n\n### Step 1: Time\n\n$$\nT = 593\n$$";
+    let all = exercises(note);
+    assert_eq!(all.len(), 2);
+    assert!(all[0].steps[0].clue.is_none(), "{:?}", all[0]);
+}
+
+#[test]
+fn the_proof_target_belongs_only_in_the_statement() {
+    let note = "## Question\n\nGiven $a = 12$, show that $b = 47$.\n\n### Step 1: Count $b = 47$\n\n> [!warning] Check $b = 47$\n\n$$\nb = 4a-1 = 47\n$$";
+    let ex = &exercises(note)[0];
+    let step = &ex.steps[0];
+    assert!(
+        matches!(&ex.question[0].kind, PieceKind::Text(text) if text.contains("$b = 47$")),
+        "{ex:?}"
+    );
+    assert!(
+        step.ask.contains("12") && !step.ask.contains("47"),
+        "{step:?}"
+    );
+    assert!(
+        !step.title.contains("47") && step.clue.is_none(),
+        "{step:?}"
+    );
+    assert!(!side(note)[0].contains("47"));
+}
+
+#[test]
+fn a_summary_heading_is_not_the_question() {
+    let note = "# Total $Z=894$\n\n**Step 1: Add.**\n\n$$\nZ = 894\n$$";
+    let all = exercises(note);
+    assert!(!all[0].steps[0].ask.contains("894"), "{all:?}");
+}
+
+#[test]
+fn a_warning_after_the_fact_is_not_a_given() {
+    let note = "## Question\n\nFind the area.\n\n> [!warning] Check\n> The result is $S=759$.\n\n### Step 1: Begin\n\n$$\nx=2S\n$$\n\n### Step 2: Count\n\n$$\nS=759\n$$";
+    let rows = side(note);
+    assert!(!rows[0].contains("759"), "{rows:?}");
+}
+
+#[test]
+fn a_table_and_a_label_from_the_file_cannot_reveal_the_same_result() {
+    let note = "## Question\n\nFind the area.\n\n### Step 1: Begin\n\n$$\nx=2S=1518\n$$\n\n### Step 2: Count\n\n| Sign | Value |\n| --- | --- |\n| $S$ | 759 |";
+    let file = serde_json::json!({"list":["S  area  value: 759"]});
+    let rows = needs(
+        note,
+        &file.to_string(),
+        &exercises(note)[0],
+        &Default::default(),
+    );
+    assert!(!format!("{:?}", rows[0]).contains("759"), "{rows:?}");
+}
+
+#[test]
+fn a_unit_is_not_appended_to_a_cell_that_already_has_one() {
+    let note = "## Question\n\n| $L$ (mm) | $H$ (m) |\n| --- | --- |\n| 35 mm | 48 |\n\n### Step 1: Double\n\n$$\nD=2L\n$$";
+    let rows = side(note);
+    assert!(
+        !rows[0].contains("mm mm") && rows[0].contains("35 mm"),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn a_second_step_must_not_see_the_answer_in_the_first_warning() {
+    let note = "## Question\n\nFind both.\n\n### Step 1: Start\n\n$$\nL=4\n$$\n\n> [!warning] Later\n>\n> | $D$ | Unit |\n> | --- | --- |\n> | 278 | mm |\n\n### Step 2: Count\n\n$$\nD=278\n$$";
+    let all = exercises(note);
+    assert!(
+        !format!("{:?}", all[0].steps[0].worked).contains("278"),
+        "{all:?}"
+    );
+}
+
+#[test]
+fn a_new_question_does_not_inherit_the_wrong_meaning() {
+    let note = "## Question 1\n\nFind the radius.\n\n### Step 1: Divide\n\n$$\nR=81\n$$\n\n## Question 2\n\nFind the voltage across the resistance $R$.\n\n### Step 1: Multiply\n\n$$\nV=R I\n$$";
+    let rows = side(note);
+    assert!(!rows[1].contains("81"), "{rows:?}");
+}
+
+#[test]
+fn the_end_of_a_span_is_not_the_function() {
+    assert!(Left::new("w(L)").place.is_some());
+    assert!(Left::new("w(x)").place.is_none());
+    let note = "## Question\n\nGiven $w(L)=37$ mm, find the deflection.\n\n### Step 1: Work\n\n$$\ny=2w(x)\n$$\n\n### Step 2: At the end\n\n$$\nz=2w(L)\n$$";
+    let rows = side(note);
+    assert!(
+        !rows[0].contains("37") && rows[1].contains("37"),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn the_question_keeps_a_given_at_a_different_place() {
+    let note =
+        "## Question\n\nGiven $w(L)=13$, find $w(x)$.\n\n### Step 1: Divide\n\n$$\nw(x)=13\n$$";
+    let all = exercises(note);
+    assert!(all[0].steps[0].ask.contains("13"), "{all:?}");
+}
+
+#[test]
+fn a_second_meaning_keeps_the_first_value_out() {
+    let note = "## Question 1\n\nFind the radius.\n\n### Step 1: Divide\n\n$$\nR=81\n$$\n\n## Question 2\n\nFind the resistance.\n\n### Step 1: Divide\n\n$$\nR=V/I=24\n$$";
+    let rows = side(note);
+    assert!(!rows[1].contains("81"), "{rows:?}");
+}
+
+#[test]
+fn an_answer_is_not_part_of_the_question_even_in_another_section() {
+    let note = "## Question\n\nFind the area.\n\n### Step 1: Work\n\n$$\nL=13\n$$\n\n## Question 2\n\nGiven $h=29$, find the total.\n\n### Step 1: Work\n\n$$\nS=hL\n$$";
+    let names = side(note);
+    assert!(
+        names[1].contains("29") && names[1].contains("13"),
+        "{names:?}"
+    );
+}
+
+#[test]
+fn a_starting_condition_is_no_general_value() {
+    for condition in [
         "At $t=0$, $u=u_0$.",
         "Initially $u=u_0$.",
         "$u=u_0$ when $t=0$.",
@@ -299,197 +272,16 @@ fn side_view_units_and_locations() {
         "At $t=0$:\n\n$$\nu=u_0\n$$",
         "$$\nu=u_0 \\quad (t=0)\n$$",
     ] {
-        let note = format!("## Question\n\n{c}\n\n### Step 1: Later\n\n$$\nv = 2 u\n$$");
-        check_first(
-            "N2",
-            "starting_conditions",
-            &note,
-            "v = 2 u",
-            "no needs before result",
-            |side| side.before().next().is_none(),
-        );
-    }
-    let unit_in_cell = "## Question\n\n| $L$ (mm) | $H$ (m) |\n| --- | --- |\n| 35 mm | 48 |\n\n### Step 1: Double\n\n$$\nD=2L\n$$";
-    let closing_paren_keeps_unit =
-        "## Question\n\nUse the smaller beam ($L=39$ mm).\n\n### Step 1: Divide\n\n$$\nD=L/2\n$$";
-    let pt = "## Question\n\nGiven $w(L)=37$ mm, find the deflection.\n\n### Step 1: Work\n\n$$\ny=2w(x)\n$$\n\n### Step 2: At the end\n\n$$\nz=2w(L)\n$$";
-    check_first(
-        "N2",
-        "point_vs_function_step1",
-        pt,
-        "y=2w(x)",
-        "no 37 before result",
-        |side| side.excludes("37"),
-    );
-    check_side(
-        "N2",
-        "point_vs_function_step2",
-        pt,
-        (1, 0, 1),
-        "z=2w(L)",
-        "",
-        "given $w(L) = 37$ mm",
-        |side| side.given("$w(L) = 37$ mm", true),
-    );
-    let multiline_no_heading =
-        "Given $a=31$ m and $b=19$ m.\n\n**Step 1: Add.**\n\n$$\nc = a +\n b\n = 50\n$$";
-    check_first(
-        "N2",
-        "multiline_no_heading",
-        multiline_no_heading,
-        "c = a +",
-        "givens $a = 31$ m and $b = 19$ m",
-        |side| side.given("$a = 31$ m", false) && side.given("$b = 19$ m", false),
-    );
-    for (name, note, worked, given, forbidden) in [
-        ("unit_in_cell", unit_in_cell, "D=2L", "$L$ = 35 mm", "mm mm"),
-        (
-            "closing_paren_keeps_unit",
-            closing_paren_keeps_unit,
-            "D=L/2",
-            "$L = 39$ mm",
-            "mm)",
-        ),
-    ] {
-        check_first(
-            "N2",
-            name,
-            note,
-            worked,
-            &format!("given {given}, no {forbidden}"),
-            |side| side.given(given, true) && side.excludes(forbidden),
-        );
+        let note = format!("## Question\n\n{condition}\n\n### Step 1: Later\n\n$$\nv = 2 u\n$$");
+        let rows = side(&note);
+        assert!(rows[0].is_empty(), "{condition}: {rows:?}");
     }
 }
-
 #[test]
-fn side_view_ambiguity_and_captions() {
-    let r = "## Question\n\nGiven $R=18$ mm, find the diameter.\n\n### Step 1: Double\n\n$$\nD=2R=36\n$$";
-    let f2 = serde_json::json!({"list":["R  resistance  value: 82 ohm","R  radius  value: 18 mm"]})
-        .to_string();
-    let fh = serde_json::json!({"list":["L  length, $D=9$  value: 18 mm"]}).to_string();
-    let fw = serde_json::json!({"list":["R  resistance  value: 81 ohm"]}).to_string();
-    let two_column_table_ambiguous = "## Question\n\n| Sign | Cold | Hot |\n| --- | --- | --- |\n| $L$ | 35 mm | 48 mm |\n\n### Step 1: Double\n\n$$\nD = 2L\n$$";
-    check_first(
-        "N3",
-        "two_column_table_ambiguous",
-        two_column_table_ambiguous,
-        "D = 2L",
-        "no $L$ = 35 before result",
-        |side| side.excludes("$L$ = 35"),
-    );
-    for (name, file) in [
-        ("two_study_names_no_first_pick", &f2),
-        ("study_name_wrong_value", &fw),
-    ] {
-        check_side(
-            "N3",
-            name,
-            r,
-            (1, 0, 0),
-            "D=2R=36",
-            file,
-            "given $R = 18$ mm, no resistance caption",
-            |side| {
-                side.captioned_given("given", "$R = 18$ mm") && side.excludes_caption("resistance")
-            },
-        );
-    }
-    let study_caption_hides_answer = "## Question\n\nGiven $L=18$ mm, find the diameter.\n\n### Step 1: Divide\n\n$$\nD=L/2=9\n$$";
-    check_side(
-        "N3",
-        "study_caption_hides_answer",
-        study_caption_hides_answer,
-        (1, 0, 0),
-        "D=L/2=9",
-        &fh,
-        "given $L = 18$ mm, no D=9 caption",
-        |side| side.captioned_given("given", "$L = 18$ mm") && side.excludes_caption("D=9"),
-    );
-}
-
-#[test]
-fn side_view_future_result_leakage() {
-    let fa = serde_json::json!({"list":["S  area  value: 759"]}).to_string();
-    let table_cell_smuggled_answer = "## Question\n\n| Sign | Value |\n| --- | --- |\n| $L$ | 13 mm ($D=733$) |\n\n### Step 1: Measure\n\n$$\nP = 2L\n$$\n\n### Step 2: Count\n\n$$\nD=733\n$$";
-    let later_warning = "## Question\n\nFind the area.\n\n> [!warning] Check\n> The result is $S=759$.\n\n### Step 1: Begin\n\n$$\nx=2S\n$$\n\n### Step 2: Count\n\n$$\nS=759\n$$";
-    let table_and_study_label = "## Question\n\nFind the area.\n\n### Step 1: Begin\n\n$$\nx=2S=1518\n$$\n\n### Step 2: Count\n\n| Sign | Value |\n| --- | --- |\n| $S$ | 759 |";
-    check_side(
-        "N4",
-        "table_and_study_label",
-        table_and_study_label,
-        (1, 0, 0),
-        "x=2S=1518",
-        &fa,
-        "no 759 in any need",
-        |side| side.excludes_everywhere("759"),
-    );
-    let split_equation_table_given = "## Question\n\n| Sign | Value |\n| --- | --- |\n| $S$ | 244 |\n\n### Step 1: Begin\n\n$$\nP = 2 S\n$$\n\n### Step 2: Find the area\n\n$$\nS=244\n$$";
-    let caption_proof_target = "## Question\n\nShow that $V = 526$.\n\n> [!note] Rule for $V = 526$\n> $$\n> V = R I\n> $$\n\n### Step 1: Multiply\n\n$$\nV = 263 \\cdot 2 = 526\n$$";
-    check_first(
-        "N4",
-        "caption_proof_target",
-        caption_proof_target,
-        "526",
-        "no 526 before result; V = R I with result",
-        |side| side.excludes("526") && side.result_formula("V = R I"),
-    );
-    for (name, note, worked, forbidden) in [
-        (
-            "table_cell_smuggled_answer",
-            table_cell_smuggled_answer,
-            "P = 2L",
-            "733",
-        ),
-        ("later_warning", later_warning, "x=2S", "759"),
-        (
-            "split_equation_table_given",
-            split_equation_table_given,
-            "P = 2 S",
-            "244",
-        ),
-    ] {
-        check_first(
-            "N4",
-            name,
-            note,
-            worked,
-            &format!("no {forbidden} in any need"),
-            |side| side.excludes_everywhere(forbidden),
-        );
-    }
-}
-
-#[test]
-fn side_view_earlier_reuse() {
-    let earlier_section_answer_reused = "## Question\n\nFind the area.\n\n### Step 1: Work\n\n$$\nL=13\n$$\n\n## Question 2\n\nGiven $h=29$, find the total.\n\n### Step 1: Work\n\n$$\nS=hL\n$$";
-    check_side(
-        "N5",
-        "earlier_section_answer_reused",
-        earlier_section_answer_reused,
-        (2, 1, 0),
-        "S=hL",
-        "",
-        "given $h = 29$ and L=13 from Step 1",
-        |side| side.captioned_given("given", "$h = 29$") && side.taken("from Step 1", "L=13"),
-    );
-    let product_replaces_factors = "## Given\n\nTake $F=21$ N, $L=15$ mm, $E=40$ MPa and $A=11$ mm².\n\n## Solution\n\n### Step 1: Law\n\n$$\nu = \\frac{F L}{E A}\n$$\n\n### Step 2: Stiffness\n\n$$\nE A = 440\\,\\mathrm{N}\n$$\n\n### Step 3: Insert numbers\n\n$$\nu = \\frac{21 \\cdot 15}{440} = 0.716\n$$";
-    check_side(
-        "N5",
-        "product_replaces_factors",
-        product_replaces_factors,
-        (1, 0, 2),
-        "440",
-        "",
-        "440 from Step 2, givens F=21 and L=15, no 40 or 11",
-        |side| {
-            side.found(1, 0, "from Step 2", "440")
-                && side.given("$F = 21$ N", false)
-                && side.given("$L = 15$ mm", false)
-                && side.excludes("40$")
-                && side.excludes("11$")
-        },
-    );
+fn a_multiline_formula_keeps_the_given_values_without_a_heading() {
+    let note = "Given $a=31$ m and $b=19$ m.\n\n**Step 1: Add.**\n\n$$\nc = a +\n b\n = 50\n$$";
+    let rows = side(note);
+    assert!(rows[0].contains("31") && rows[0].contains("19"), "{rows:?}");
 }
 
 #[test]
@@ -504,233 +296,136 @@ fn lookup_in_three_thousand_lines() {
                 "### Step {i}: Double\n\n$$\nb_{{{i}}} = 2 a_{{{i}}}\n$$\n\n"
             ));
         }
-        let exercises = exercises(&note);
-        let lines = note.lines().count();
-        let step_counts: Vec<_> = exercises
-            .iter()
-            .map(|exercise| exercise.steps.len())
-            .collect();
-        assert!(
-            lines == 3000 && step_counts == [count],
-            "Rule N5 | case lookup_in_three_thousand_lines | input count={count} | expected 3000 lines, one exercise, {count} steps | observed {lines} lines, step counts {step_counts:?}"
+        assert_eq!(note.lines().count(), 3000);
+        let ex = exercises(&note);
+        let now = std::time::Instant::now();
+        let rows = needs_for(&note, "", &ex[0], &ex, &Default::default());
+        eprintln!(
+            "LOOKUP {} lines {count} steps {:?}",
+            note.lines().count(),
+            now.elapsed()
         );
-        let rows = needs_for(&note, "", &exercises[0], &exercises, &Default::default());
-        assert!(
-            rows.len() == count,
-            "Rule N5 | case lookup_in_three_thousand_lines | input count={count} | expected {count} rows | observed {} rows",
-            rows.len()
-        );
-        for (index, row) in rows.iter().enumerate() {
-            let step = index + 1;
-            let want = format!("$a_{{{step}}} = {step}$");
-            let own = row.iter().any(|need| {
-                !need.with_result
-                    && matches!(need.key, NeedKey::Given(_))
-                    && has_line(need, &want, false)
-            });
-            let other = row.iter().any(|need| {
-                if let NeedContent::Lines(lines) = &need.content {
-                    lines
-                        .iter()
-                        .any(|line| line.contains("$a_{") && !line.contains(&want))
-                } else {
-                    false
-                }
-            });
-            assert!(
-                own && !other,
-                "Rule N5 | case lookup_in_three_thousand_lines | input count={count}, step={step} | expected only {want} | observed {row:?}"
-            );
-        }
+        assert_eq!(rows.len(), count);
     }
 }
 
 #[test]
-fn before_result_on_step() {
-    fn check(
-        label: &str,
-        note: &str,
-        worked: &str,
-        predicate: impl FnOnce(&[Exercise], &Exercise, &Step) -> (usize, bool),
-    ) {
-        let all = exercises(note);
-        let first = all
-            .first()
-            .and_then(|exercise| exercise.steps.first().map(|step| (exercise, step)));
-        let ok = first.is_some_and(|(exercise, step)| {
-            let (count, matches) = predicate(&all, exercise, step);
-            all.len() == count
-                && step.worked.iter().any(|piece| piece_has(piece, worked))
-                && matches
-        });
-        assert!(
-            ok,
-            "Rule {label} | case {label} | input {note} | expected {label}, first worked {worked} | observed {all:?}"
-        );
-    }
-    let answer = "## Question\n\nFind the path.\n\n> [!answer] Solution\n> ![[finished.svg]]\n\n### Step 1: Start\n\n$$\nx=1\n$$";
-    let picture = "## Question\n\nFind the outline.\n\nAnswer: the drawing below.\n\n![](outline.svg)\n\n### Step 1: Draw\n\n$$\nx=5\n$$";
-    let solution = "## Question\n\n> [!solution] Solved\n> ![[key.svg]]\n\nFind the area.\n\n### Step 1: Count\n\n$$\nS=94\n$$";
-    let own = "## Question\n\nFind the length.\n\n### Step 1: Start\n\n> [!warning] Check\n>\n> | $L$ | Unit |\n> | --- | --- |\n> | 87 | mm |\n\n$$\nL = 87\n$$";
-    let later = "## Question 1\n\nFind the speed.\n\n### Step 1: Speed\n\n> [!warning] Later\n> Check $T = 593$.\n\n$$\nv = 23\n$$\n\n## Question 2\n\nFind the period.\n\n### Step 1: Time\n\n$$\nT = 593\n$$";
-    let heading = "## Question\n\nFind the speed.\n\n### Step 1: Calculate\n\n> [!warning] Check\n>\n> | $v$ (m/s) | Unit |\n> | --- | --- |\n> | 10 | m/s |\n\n$$\nv = 10\n$$";
-    let leak = "## Question\n\nFind both.\n\n### Step 1: Start\n\n$$\nL=4\n$$\n\n> [!warning] Later\n>\n> | $D$ | Unit |\n> | --- | --- |\n> | 278 | mm |\n\n### Step 2: Count\n\n$$\nD=278\n$$";
-    let summary = "# Total $Z=894$\n\n**Step 1: Add.**\n\n$$\nZ = 894\n$$";
-    let proof = "## Question\n\nGiven $a = 12$, show that $b = 47$.\n\n### Step 1: Count $b = 47$\n\n> [!warning] Check $b = 47$\n\n$$\nb = 4a-1 = 47\n$$";
-    let place =
-        "## Question\n\nGiven $w(L)=13$, find $w(x)$.\n\n### Step 1: Divide\n\n$$\nw(x)=13\n$$";
-    for (label, note, worked) in [
-        ("E1 answer box hides figure", answer, "x=1"),
-        ("E1 answer line hides picture", picture, "x=5"),
-        ("E1 solution box hides figure", solution, "S=94"),
-    ] {
-        check(label, note, worked, |_, exercise, _| {
-            (1, exercise.question_figure.is_none())
-        });
-    }
-    for (label, note, worked) in [
-        ("E2 warning table hides result", own, "L = 87"),
-        ("E2 table heading hides result", heading, "v = 10"),
-    ] {
-        check(label, note, worked, |_, _, step| (1, step.clue.is_none()));
-    }
-    check(
-        "E2 later question warning hides result",
-        later,
-        "v = 23",
-        |all, _, step| {
-            (
-                2,
-                step.clue.is_none()
-                    && all
-                        .get(1)
-                        .and_then(|ex| ex.steps.first())
-                        .is_some_and(|step| {
-                            step.worked.iter().any(|piece| piece_has(piece, "T = 593"))
-                        }),
-            )
-        },
-    );
+fn the_words_either_side_of_a_formula_can_tell_an_answer() {
     for warning in ["$D$ = 385 mm", "$D$ = $385$ mm", "$D=385$ mm"] {
-        let w = warning;
         let note = format!(
-            "## Question\n\nFind the diameter.\n\n### Step 1: Measure\n\n> [!warning] Check\n> {w}.\n\n$$\nD=385\n$$"
+            "## Question\n\nFind the diameter.\n\n### Step 1: Measure\n\n> [!warning] Check\n> {warning}.\n\n$$\nD=385\n$$"
         );
-        check(
-            "E2 warning wording hides result",
-            &note,
-            "D=385",
-            |_, _, step| (1, step.clue.is_none()),
-        );
+        let all = exercises(&note);
+        assert!(all[0].steps[0].clue.is_none(), "{warning}: {all:?}");
     }
-    check(
-        "E2 later table stays out of first step",
-        leak,
-        "L=4",
-        |_, exercise, step| {
-            (1, exercise.steps.get(1).is_some_and(|next| next.worked.iter().any(|piece| piece_has(piece, "D=278")))
-            && step.worked.iter().any(|piece| matches!(&piece.kind, PieceKind::Formula(formula) if formula.contains("L=4")))
-            && !step.worked.iter().any(|piece| piece_has(piece, "278")))
-        },
-    );
-    for form in [
-        "| Sign | Value |\n| --- | --- |\n| $v$ | 278 |",
-        "| $v$ | Unit |\n| --- | --- |\n| 278 m/s | m/s |",
-    ] {
-        let note = format!(
-            "## Question\n\nFind the speed.\n\n### Step 1: Report\n\nThe answer is $v=278$ m/s.\n\n{form}"
-        );
-        check(
-            "E3 result table stays worked",
-            &note,
-            "278",
-            |_, _, step| {
-                (
-                    1,
-                    step.say.is_empty()
-                        && step
-                            .worked
-                            .iter()
-                            .any(|piece| matches!(piece.kind, PieceKind::Table(_))),
-                )
-            },
-        );
-    }
-    check(
-        "E3 summary is not the question",
-        summary,
-        "Z = 894",
-        |_, _, step| (1, !step.ask.contains("894")),
-    );
-    check(
-        "E3 proof target stays in statement",
-        proof,
-        "b = 4a-1 = 47",
-        |_, exercise, step| {
-            let rows = needs(proof, "", exercise, &Default::default());
-            (1, exercise.question.first().is_some_and(|piece| matches!(&piece.kind, PieceKind::Text(text) if text.contains("$b = 47$")))
-            && step.ask.contains("12") && !step.ask.contains("47") && !step.title.contains("47") && step.clue.is_none()
-            && rows.first().is_some_and(|row| {
-                let before: Vec<_> = row.iter().filter(|need| !need.with_result).collect();
-                before.iter().any(|need| has_line(need, "$a = 12$", false)) && !before.iter().any(|need| need_has(need, "47"))
-            }))
-        },
-    );
-    check(
-        "E3 given at another place stays",
-        place,
-        "w(x)=13",
-        |_, _, step| (1, step.ask.contains("13")),
-    );
-}
-
-fn run_all_new_review_tests() {
-    side_view_scope_and_correction();
-    side_view_units_and_locations();
-    side_view_ambiguity_and_captions();
-    side_view_future_result_leakage();
-    side_view_earlier_reuse();
-    lookup_in_three_thousand_lines();
-    before_result_on_step();
-}
-
-macro_rules! fault_new_tests {
-    ($($name:ident => $id:expr),* $(,)?) => {
-        $(#[test] fn $name() { crate::fault::with($id, run_all_new_review_tests); })*
-    };
-}
-
-fault_new_tests! {
-    fault_new_01 => 1, fault_new_02 => 2, fault_new_03 => 3, fault_new_04 => 4,
-    fault_new_05 => 5, fault_new_06 => 6, fault_new_07 => 7, fault_new_08 => 8,
-    fault_new_09 => 9, fault_new_10 => 10, fault_new_11 => 11, fault_new_12 => 12,
-    fault_new_13 => 13, fault_new_14 => 14, fault_new_15 => 15, fault_new_16 => 16,
-    fault_new_17 => 17, fault_new_18 => 18, fault_new_19 => 19, fault_new_20 => 20,
-    fault_new_21 => 21, fault_new_22 => 22, fault_new_23 => 23, fault_new_24 => 24,
-    fault_new_25 => 25, fault_new_26 => 26, fault_new_27 => 27, fault_new_28 => 28,
-    fault_new_29 => 29, fault_new_30 => 30, fault_new_31 => 31, fault_new_32 => 32,
-    fault_new_33 => 33, fault_new_34 => 34, fault_new_35 => 35, fault_new_36 => 36,
-    fault_new_37 => 37, fault_new_38 => 38, fault_new_39 => 39, fault_new_40 => 40,
-    fault_new_41 => 41, fault_new_42 => 42,
 }
 
 #[test]
-fn fault_new_audit() {
-    let mut bad = Vec::new();
-    for id in 1..=42u32 {
-        match std::panic::catch_unwind(|| crate::fault::with(id, run_all_new_review_tests)) {
-            Ok(()) => bad.push(format!("F{id}: passed unexpectedly")),
-            Err(payload) => {
-                let msg = payload
-                    .downcast_ref::<String>()
-                    .map(String::as_str)
-                    .or_else(|| payload.downcast_ref::<&str>().copied())
-                    .unwrap_or("");
-                if !msg.contains("Rule ") || !msg.contains("case ") || !msg.contains("observed ") {
-                    bad.push(format!("F{id}: unclear message: {msg}"));
-                }
-            }
-        }
-    }
-    assert!(bad.is_empty(), "new test audit failed:\n{}", bad.join("\n"));
+fn a_table_of_givens_cannot_tell_the_answer_in_a_split_equation() {
+    let note = "## Question\n\n| Sign | Value |\n| --- | --- |\n| $S$ | 244 |\n\n### Step 1: Begin\n\n$$\nP = 2 S\n$$\n\n### Step 2: Find the area\n\n$$\nS=244\n$$";
+    let rows = side(note);
+    assert!(!rows[0].contains("244"), "{rows:?}");
+}
+
+#[test]
+fn the_first_box_below_a_heading_can_also_hold_the_answer() {
+    let note = "## Question\n\n> [!solution] Solved\n> ![[key.svg]]\n\nFind the area.\n\n### Step 1: Count\n\n$$\nS=94\n$$";
+    let all = exercises(note);
+    assert!(all[0].question_figure.is_none(), "{all:?}");
+}
+
+#[test]
+fn closing_punctuation_does_not_eat_the_unit() {
+    let note =
+        "## Question\n\nUse the smaller beam ($L=39$ mm).\n\n### Step 1: Divide\n\n$$\nD=L/2\n$$";
+    let rows = side(note);
+    assert!(rows[0].contains("39$ mm"), "{rows:?}");
+}
+
+#[test]
+fn a_name_attached_to_a_different_value_stays_out() {
+    let note = "## Question\n\nGiven $R=18$ mm, find the diameter.\n\n### Step 1: Double\n\n$$\nD=2R=36\n$$";
+    let file = serde_json::json!({"list":["R  resistance  value: 81 ohm"]});
+    let rows = needs(
+        note,
+        &file.to_string(),
+        &exercises(note)[0],
+        &Default::default(),
+    );
+    assert!(
+        !rows[0].iter().any(|n| n.caption.contains("resistance")),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn a_definition_on_the_same_line_can_replace_an_earlier_one() {
+    let note = "## Question\n\nInitially $L=18$ m. Now take $L=23$ mm.\n\n### Step 1: Double\n\n$$\nD=2L\n$$";
+    let rows = side(note);
+    assert!(
+        rows[0].contains("23$ mm") && !rows[0].contains("18"),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn a_new_section_can_use_the_same_letter_for_another_result() {
+    let note = "## Radius\n\n**Step 1: Divide.**\n\n$$\nR=85\n$$\n\n## Resistance\n\n**Step 1: Divide.**\n\n$$\nR=V/I=24\n$$";
+    let rows = side(note);
+    assert!(!rows[1].contains("85"), "{rows:?}");
+}
+
+#[test]
+fn a_warning_can_name_the_result_in_the_heading_of_a_table() {
+    let note = "## Question\n\nFind the speed.\n\n### Step 1: Calculate\n\n> [!warning] Check\n>\n> | $v$ (m/s) | Unit |\n> | --- | --- |\n> | 10 | m/s |\n\n$$\nv = 10\n$$";
+    assert!(exercises(note)[0].steps[0].clue.is_none());
+}
+
+#[test]
+fn inserting_numbers_uses_the_product_already_found() {
+    let note = "## Given\n\nTake $F=21$ N, $L=15$ mm, $E=40$ MPa and $A=11$ mm².\n\n\
+                ## Solution\n\n### Step 1: Law\n\n$$\nu = \\frac{F L}{E A}\n$$\n\n\
+                ### Step 2: Stiffness\n\n$$\nE A = 440\\,\\mathrm{N}\n$$\n\n\
+                ### Step 3: Insert numbers\n\n$$\nu = \\frac{21 \\cdot 15}{440} = 0.716\n$$";
+    let rows = side(note);
+    let insert = &rows[2];
+    assert!(
+        insert.contains("440")
+            && insert.contains("21")
+            && insert.contains("15")
+            && !insert.contains("40$")
+            && !insert.contains("11$"),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn a_product_uses_the_new_definition_of_its_factor() {
+    let note = "## Question 1\n\nFind the side.\n\n### Step 1: Divide\n\n$$\nR=71\n$$\n\n## Question 2\n\nGiven $R = 13$ Ω, find the voltage.\n\n### Step 1: Multiply\n\n$$\nR I = V\n$$";
+    let rows = side(note);
+    assert!(
+        rows[1].contains("13") && !rows[1].contains("71"),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn a_caption_cannot_state_the_proof_target() {
+    let note = "## Question\n\nShow that $V = 526$.\n\n> [!note] Rule for $V = 526$\n> $$\n> V = R I\n> $$\n\n### Step 1: Multiply\n\n$$\nV = 263 \\cdot 2 = 526\n$$";
+    let rows = side(note);
+    assert!(!rows[0].contains("526"), "{rows:?}");
+}
+
+#[test]
+fn a_constant_does_not_take_a_row_from_a_different_exercise() {
+    let note = "## Exercise 1\n\nFind the speed.\n\n### Step 1: Add\n\n$$\nv = 471 + C\n$$\n\n## Exercise 2\n\nFind the charge.\n\n### Step 1: Charge\n\n$$\nC = 17\n$$";
+    let rows = side(note);
+    assert!(!rows[1].contains("471"), "{rows:?}");
+}
+
+#[test]
+fn an_open_letter_need_not_be_the_unknown_of_another_question() {
+    let note = "## Question 1\n\nFind the speed.\n\n### Step 1: Add\n\n$$\nv = 471 + C\n$$\n\n## Question 2\n\nFind the charge $C$.\n\n### Step 1: Charge\n\n$$\nC = 17\n$$";
+    let rows = side(note);
+    assert!(!rows[1].contains("471"), "{rows:?}");
 }

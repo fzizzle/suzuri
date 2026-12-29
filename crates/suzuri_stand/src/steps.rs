@@ -416,11 +416,7 @@ fn read_exercise(
     // Without a question no box is one either.
     let depth = asked
         .as_ref()
-        .and_then(|_| {
-            blocks.iter().find(|block| {
-                told.contains(&block.start()) && (!crate::fault::is(30) || block.heading.is_none())
-            })
-        })
+        .and_then(|_| blocks.iter().find(|block| told.contains(&block.start())))
         .map_or(0, |block| block.quotes.len());
     let mut question = above
         .iter()
@@ -441,17 +437,10 @@ fn read_exercise(
             && block.quotes.len() <= depth
             && block.text().is_some_and(|text| before_answer(text) != text)
     });
-    let end = if crate::fault::is(10) {
-        work
-    } else {
-        answer.map_or(work, Block::start)
-    };
+    let end = answer.map_or(work, Block::start);
     let question_figure = blocks
         .iter()
-        .filter(|block| {
-            (told.start..end).contains(&block.start())
-                && (crate::fault::is(9) || block.quotes.len() <= depth)
-        })
+        .filter(|block| (told.start..end).contains(&block.start()) && block.quotes.len() <= depth)
         .find_map(|block| figure(&block.piece))
         .or_else(|| drawing_above(&blocks[..group[0].block], start, starts, parts))
         .filter(|figure| figure.range.start < end);
@@ -533,16 +522,14 @@ fn keep_back(exercise: &mut Exercise, later: &mut Vec<crate::results::Found>) {
             _ => true,
         };
         // A table in a warning is not a second result of the step itself.
-        if !crate::fault::is(19) {
-            for warning in &step.warnings {
-                let inside = |piece: &Piece| warning.contains(&piece.range.start);
-                if step
-                    .worked
-                    .iter()
-                    .any(|piece| inside(piece) && !safe(piece))
-                {
-                    step.worked.retain(|piece| !inside(piece));
-                }
+        for warning in &step.warnings {
+            let inside = |piece: &Piece| warning.contains(&piece.range.start);
+            if step
+                .worked
+                .iter()
+                .any(|piece| inside(piece) && !safe(piece))
+            {
+                step.worked.retain(|piece| !inside(piece));
             }
         }
         if !later.is_empty() {
@@ -581,17 +568,13 @@ fn keep_back(exercise: &mut Exercise, later: &mut Vec<crate::results::Found>) {
                 }
                 true
             });
-            if !crate::fault::is(13) {
-                step.clue
-                    .take_if(|clue| tells(&clue.title, later) || !clue.body.iter().all(safe));
-            }
+            step.clue
+                .take_if(|clue| tells(&clue.title, later) || !clue.body.iter().all(safe));
         }
         let own = results(&step.worked);
         later.retain(|result| !own.contains(result));
         later.extend(own);
-        if !crate::fault::is(15) {
-            step.ask = without_results(&step.ask, later, Wording::QuietLine);
-        }
+        step.ask = without_results(&step.ask, later, Wording::QuietLine);
     }
     let is_question = !exercise.told.is_empty();
     let mut proof_follows = false;
@@ -801,7 +784,7 @@ fn read_task(mut main: Vec<Piece>, mut asides: Vec<Aside>, title: &str, start: u
     let tells_it = |piece: &Piece| match &piece.kind {
         PieceKind::Text(text) => tells(text, &found),
         PieceKind::Formula(latex) => formula_tells(latex, &found),
-        PieceKind::Table(rows) => !crate::fault::is(11) && table_tells(rows, &found),
+        PieceKind::Table(rows) => table_tells(rows, &found),
         _ => false,
     };
     if let Some(from) = say.iter().position(tells_it) {
@@ -822,11 +805,7 @@ fn read_task(mut main: Vec<Piece>, mut asides: Vec<Aside>, title: &str, start: u
     Step {
         label: String::new(),
         goes_on: false,
-        title: if crate::fault::is(14) {
-            title.to_string()
-        } else {
-            without_results(title, &found, Wording::Title)
-        },
+        title: without_results(title, &found, Wording::Title),
         ask: String::new(),
         range: start..start,
         say,
