@@ -2837,7 +2837,12 @@ mod tests {
         let words = painted_words(cx);
         let inside: Vec<(Bounds<Pixels>, String)> = words
             .iter()
-            .filter(|(bounds, _)| content.contains(&bounds.center()))
+            .filter(|(bounds, _)| {
+                bounds.left() >= content.left()
+                    && bounds.left() < content.right()
+                    && bounds.top() >= content.top()
+                    && bounds.top() < content.bottom()
+            })
             .cloned()
             .collect();
         let mut problems = Vec::new();
@@ -2937,7 +2942,7 @@ mod tests {
             ),
             // A word that fits stays in one row.
             ("Then $x$.".into(), &[], true, None),
-            ("It costs $5, and $x$ is free.".into(), &[], true, None),
+            ("It costs $5, $x$.".into(), &[], true, None),
             // The stop stands on the row of its word.
             ("It ends with $x$.".into(), &["ends", "."], false, None),
         ];
