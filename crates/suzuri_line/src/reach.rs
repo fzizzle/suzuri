@@ -18,5 +18,5 @@ mod sheet;
 mod typeset;
 mod within;
 
-pub use find::{book_near_path, finds_formulas, names_a_book, study_places};
+pub use find::{book_near_path, finds_formulas, is_book_file, names_a_book, study_places};
 pub(crate) use hold::init;

@@ -107,9 +107,10 @@ pub fn decide(
             "No way of writing the link “{link}” in “{}” would keep it.",
             known_as(path)
         ),
-        Refusal::Book(book) => format!(
-            "“{}” would no longer find its formulas in “{}”.",
+        Refusal::OtherBook(book, other) => format!(
+            "“{}” would look up its formulas in “{}” instead of “{}”.",
             known_as(path),
+            known_as(&other),
             known_as(&book)
         ),
     };
@@ -219,6 +220,15 @@ pub fn decide(
         }
     }
 
+    for (book, notes) in renaming.formulas_lost() {
+        let who = match &notes[..] {
+            [note] => format!("“{}” would no longer find its", known_as(note)),
+            notes => format!("{} notes would no longer find their", notes.len()),
+        };
+        let sentence = format!("{who} formulas in “{}”.", known_as(&book));
+        decision.warnings.push(sentence);
+    }
+
     // As long as anything is left to write, the moved note is the file it was.
     decision.writes.extend(moved_writes);
     Ok(decision)
@@ -313,16 +323,17 @@ mod tests {
     }
 
     #[test]
-    fn a_rename_that_would_lose_a_formula_book_is_refused() {
+    fn a_rename_that_would_lose_a_formula_book_is_asked_about() {
         let paths = &["Formula book.md", "R.md"];
         let books = renaming(paths, &["/v"], "Formula book.md", "Heat.md");
         for text in ["[[Formula book#Heat]]", "$a = b$"] {
             let notes = [held("R.md", text, None)];
-            let refused = decide(&books, &notes, &[], &[], &ListFate::Nothing, &|_, _| {
+            let decided = decide(&books, &notes, &[], &[], &ListFate::Nothing, &|_, _| {
                 Vec::new()
             });
             let sentence = "“R” would no longer find its formulas in “Formula book”.";
-            assert_eq!(refused, Err(sentence.into()), "{text}");
+            let asked = decided.map(|decision| decision.warnings);
+            assert_eq!(asked, Ok(vec![sentence.to_string()]), "{text}");
         }
     }
 

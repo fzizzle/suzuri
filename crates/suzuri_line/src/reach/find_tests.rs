@@ -377,3 +377,83 @@ fn a_rename_can_ask_what_the_line_takes_for_a_book() {
     assert_eq!(book_near_path(here, &[above]), Some(above.into()));
     assert_eq!(book_near_path(here, &[above, near, second]), None);
 }
+
+/// Several books stand in reach, and a note takes that of its subject, by the names of the files.
+#[test]
+fn test_each_subject_has_its_book() {
+    let at = |name: &str| PathBuf::from(format!("/course/{name}.md"));
+    let flm_and_ml: &[&str] = &["FLM_FormulaBook", "ML_FormulaBook"];
+    for (here, books, wanted) in [
+        ("FLM_Week1", flm_and_ml, Some("FLM_FormulaBook")),
+        ("ML_Week1", flm_and_ml, Some("ML_FormulaBook")),
+        // No subject, or one that no book has: none is taken for another.
+        ("Week 1", flm_and_ml, None),
+        ("FLM_Week1", &["Thermo_FormulaBook", "ML_FormulaBook"], None),
+        (
+            "FLM_Week1",
+            &["FLM_FormulaBook_2027", "ML_FormulaBook"],
+            Some("FLM_FormulaBook_2027"),
+        ),
+        (
+            "FLM_Week1",
+            &["FLM_FormulaBook", "FLM_FormulaBook_2027"],
+            None,
+        ),
+        (
+            "Thermo week",
+            &["Thermo Formula-Book", "ml formula_book"],
+            Some("Thermo Formula-Book"),
+        ),
+        (
+            "Heat exercise 3",
+            &["Formula Book - Heat", "Formula Book - Mechanics"],
+            Some("Formula Book - Heat"),
+        ),
+        // The book of its subject, higher up, goes before a nearer one of another.
+        (
+            "Labs/FLM_Week1",
+            &["FLM_FormulaBook", "Labs/ML_FormulaBook"],
+            Some("FLM_FormulaBook"),
+        ),
+        // One book serves a note without a subject, and a folder of that name is no book.
+        ("Week 1", &["FLM_formulabook"], Some("FLM_formulabook")),
+        ("FormulaBook/Week 1", &["FormulaBook/Notes"], None),
+    ] {
+        let books = books.iter().map(|book| at(book)).collect::<Vec<_>>();
+        let books = books.iter().map(PathBuf::as_path).collect::<Vec<_>>();
+        let found = book_near_path(&at(here), &books);
+        assert_eq!(found, wanted.map(at), "{here} {books:?}");
+    }
+}
+
+/// The same formula stands in two books, and another only in one of them.
+#[test]
+fn test_a_formula_is_not_taken_from_another_subject() {
+    let shared = "$$\nq = -\\lambda \\frac{dT}{dx}\n$$\n";
+    let other = "$$\nF = \\rho g h A\n$$\n";
+    let flm = format!("# Heat\n\n{shared}");
+    let ml = format!("# Heat\n\n{shared}\n# Walls\n\n{other}");
+    let books = course(&[
+        ("/course/FLM_FormulaBook.md", &flm),
+        ("/course/ML_FormulaBook.md", &ml),
+    ]);
+    let chosen = format!("---\nbook: ML_FormulaBook\n---\n{shared}");
+    for (name, note, wanted) in [
+        ("FLM_Week1", shared, Some("FLM_FormulaBook")),
+        ("ML_Week1", shared, Some("ML_FormulaBook")),
+        ("Week 1", shared, None),
+        ("Week 1", other, None),
+        ("FLM_Week1", other, None),
+        ("ML_Week1", other, Some("ML_FormulaBook")),
+        // What the note names is taken, whatever its own name says.
+        ("FLM_Week1", chosen.as_str(), Some("ML_FormulaBook")),
+    ] {
+        let reach = Reach::new(name, note.into(), None);
+        let wish = (0..reach.blocks.all.len()).find_map(|block| reach.wishes(block).book);
+        let here = format!("/course/{name}.md");
+        let place = reach.in_book(&wish.expect("a formula"), Path::new(&here), &books);
+        let found = place.map(|place| place.note.path.to_path_buf());
+        let wanted = wanted.map(|book| PathBuf::from(format!("/course/{book}.md")));
+        assert_eq!(found, wanted, "{name}: {note}");
+    }
+}

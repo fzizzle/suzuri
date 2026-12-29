@@ -134,6 +134,11 @@ pub fn finds_formulas(note: &str, book: &str) -> bool {
         })
 }
 
+/// Whether the file at `path` is a formula book by its name.
+pub fn is_book_file(path: &Path) -> bool {
+    is_book(name_of(&path.to_string_lossy()))
+}
+
 /// Of these notes, the book that a formula of the note at `here` is looked up in, where the note
 /// names none.
 pub fn book_near_path(here: &Path, notes: &[&Path]) -> Option<PathBuf> {
@@ -574,6 +579,12 @@ fn read_beside(file: &str, blocks: &Blocks) -> Vec<(usize, Beside)> {
 
 /// The names that a note about formulas goes by.
 fn is_book(name: &str) -> bool {
+    // "FormulaBook" in one word, or parted by a space, a hyphen or an underscore, with whatever
+    // stands before and after it.
+    let joined = name.to_lowercase().replace([' ', '-', '_'], "");
+    if joined.contains("formulabook") {
+        return true;
+    }
     const BOOKS: [&str; 6] = [
         "formula book",
         "formula sheet",
@@ -586,16 +597,57 @@ fn is_book(name: &str) -> bool {
     BOOKS.iter().any(|book| name.contains(&format!(" {book} ")))
 }
 
-/// The formula book of the folder a note is in, or of the nearest one above that has one. A folder
-/// with two has none that is the right one.
+/// The words of a name, parted at every sign that is no letter or digit.
+fn words_in(name: &str) -> Vec<String> {
+    let words = name.split(|sign: char| !sign.is_alphanumeric());
+    let words = words.filter(|word| !word.is_empty());
+    words.map(str::to_lowercase).collect()
+}
+
+/// The words of a book's name that say what it is the book of, as `FLM` in "FLM_FormulaBook":
+/// those that are left without the ones that make it a book, and without numbers.
+fn subject_of(name: &str) -> Vec<String> {
+    const OF_A_BOOK: [&str; 7] = [
+        "formula",
+        "formulas",
+        "book",
+        "sheet",
+        "formulary",
+        "formulaire",
+        "formules",
+    ];
+    let words = words_in(name).into_iter();
+    words
+        .map(|word| word.replace("formulabook", ""))
+        .filter(|word| !OF_A_BOOK.contains(&word.as_str()))
+        .filter(|word| !word.chars().all(|sign| sign.is_ascii_digit()))
+        .collect()
+}
+
+/// The formula book of the folder a note is in, or of the nearest one above that has one. A note
+/// that names a subject, as "FLM_Week1" does, takes a book of that subject before any other. A
+/// folder with two that are as good has none that is the right one.
 fn book_among<T: Copy>(
     here: &Path,
     notes: impl Iterator<Item = T>,
     path: fn(&T) -> &Path,
 ) -> Option<T> {
-    let books = notes
-        .filter(|note| is_book(name_of(&path(note).to_string_lossy())))
+    let mut books = notes
+        .filter(|note| is_book_file(path(note)))
+        .filter(|note| {
+            path(note)
+                .parent()
+                .is_some_and(|folder| here.starts_with(folder))
+        })
         .collect::<Vec<_>>();
+    let words = words_in(name_of(&here.to_string_lossy()));
+    let is_of_its_subject = |book: &T| {
+        let subject = subject_of(name_of(&path(book).to_string_lossy()));
+        !subject.is_empty() && subject.iter().all(|word| words.contains(word))
+    };
+    if books.iter().any(&is_of_its_subject) {
+        books.retain(is_of_its_subject);
+    }
     here.ancestors().skip(1).find_map(|folder| {
         let mut near = books
             .iter()
