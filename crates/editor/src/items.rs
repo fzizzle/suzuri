@@ -3295,6 +3295,10 @@ fn attachment_links(editor: &Editor, paths: &[std::path::PathBuf], cx: &App) -> 
 
     let mut markdown_links = String::new();
     for path in paths {
+        // A file that is no longer there is linked to by nothing, even in the note's folder.
+        if !path.is_file() {
+            continue;
+        }
         let link_target = if let Ok(relative) = path.strip_prefix(&note_directory) {
             relative.to_path_buf()
         } else {
