@@ -35,6 +35,8 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use workspace::Workspace;
 
+pub use reach::{book_near_path, finds_formulas, names_a_book, study_places};
+
 /// Opens the page where you are, to find a note or a place in your notes, or for a wish.
 #[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema, Action)]
 #[action(namespace = the_line)]

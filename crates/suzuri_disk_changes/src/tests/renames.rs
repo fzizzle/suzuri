@@ -1,0 +1,620 @@
+//! A note gets another name, and the links to it follow. With real files, as the names of a vault
+//! are read from the disk.
+
+use super::*;
+use futures::StreamExt as _;
+use std::{
+    fs,
+    sync::atomic::{AtomicUsize, Ordering},
+};
+
+/// Renames `Old.md` to `New.md`.
+async fn rename(
+    workspace: &Entity<Workspace>,
+    answers: &[&str],
+    cx: &mut VisualTestContext,
+) -> Option<String> {
+    rename_file(workspace, ("Old.md", "New.md"), answers, cx).await
+}
+
+/// Renames a file, answering what is asked on the way. The answer is the refusal, if there was one.
+async fn rename_file(
+    workspace: &Entity<Workspace>,
+    (from, to): (&str, &str),
+    answers: &[&str],
+    cx: &mut VisualTestContext,
+) -> Option<String> {
+    let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+    cx.update(|window, _| window.activate_window());
+    let renamed = project.update(cx, |project, cx| {
+        let worktree = project.visible_worktrees(cx).next().unwrap().read(cx).id();
+        let entry = project
+            .entry_for_path(&(worktree, rel_path(from)).into(), cx)
+            .unwrap()
+            .id;
+        project.rename_entry(entry, (worktree, rel_path(to)).into(), cx)
+    });
+    for answer in answers {
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt(), "nothing asks for {answer}");
+        cx.simulate_prompt_answer(answer);
+    }
+    let refused = renamed.await.err().map(|error| error.to_string());
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    refused
+}
+
+async fn open_reader(
+    cx: &mut TestAppContext,
+) -> (
+    TempTree,
+    TempTree,
+    Entity<Workspace>,
+    Entity<Editor>,
+    VisualTestContext,
+) {
+    init_test(cx);
+    cx.executor().allow_parking();
+    let folder = TempTree::new(json!({
+        "Old.md": "old\n",
+        "Old.study": "{}",
+        "Reader.md": "see [[Old]]\n\nmore\n",
+    }));
+    let kept = keep_elsewhere(cx);
+    cx.update(|cx| crate::rename_links::init(kept.path().join("unfinished.json"), cx));
+    let fs = RealFs::new(None, cx.executor());
+    let (workspace, editor, cx) = open_window(fs, folder.path(), "Reader.md", cx).await;
+    (folder, kept, workspace, editor, cx)
+}
+
+#[gpui::test]
+async fn test_links_follow_a_rename(cx: &mut TestAppContext) {
+    let (folder, _kept, workspace, editor, mut cx) = open_reader(cx).await;
+    let cx = &mut cx;
+    let read = |file: &str| fs::read_to_string(folder.path().join(file)).ok();
+
+    assert_eq!(rename(&workspace, &[], cx).await, None);
+    assert_eq!(read("Reader.md").as_deref(), Some("see [[New]]\n\nmore\n"));
+    assert_eq!(page(&editor, cx), "see [[New]]\n\nmore\n");
+    assert_eq!(read("New.md").as_deref(), Some("old\n"));
+    assert_eq!(read("New.study").as_deref(), Some("{}"));
+    assert_eq!(read("Old.md"), None);
+}
+
+#[gpui::test]
+async fn test_unsaved_words_are_asked_about_before_a_rename(cx: &mut TestAppContext) {
+    let (folder, _kept, workspace, editor, mut cx) = open_reader(cx).await;
+    let cx = &mut cx;
+    let read = |file: &str| fs::read_to_string(folder.path().join(file)).ok();
+    write(&editor, "more", "mine", cx);
+
+    let refused = rename(&workspace, &["Don't rename"], cx).await;
+    assert_eq!(refused.as_deref(), Some("Nothing was renamed."));
+    assert_eq!(read("Reader.md").as_deref(), Some("see [[Old]]\n\nmore\n"));
+    assert_eq!(read("Old.md").as_deref(), Some("old\n"));
+
+    assert_eq!(rename(&workspace, &["Save and rename"], cx).await, None);
+    assert_eq!(read("Reader.md").as_deref(), Some("see [[New]]\n\nmine\n"));
+    assert_eq!(read("New.md").as_deref(), Some("old\n"));
+}
+
+/// The formula is in the page of the book and not yet in its file. The Line reads the page.
+#[gpui::test]
+async fn test_a_formula_book_in_use_keeps_its_name(cx: &mut TestAppContext) {
+    init_test(cx);
+    cx.executor().allow_parking();
+    let folder = TempTree::new(json!({
+        "Formulas.md": "# Heat\n",
+        "Reader.md": "$$\nq = -\\lambda \\frac{dT}{dx}\n$$\n",
+    }));
+    let kept = keep_elsewhere(cx);
+    cx.update(|cx| crate::rename_links::init(kept.path().join("unfinished.json"), cx));
+    let fs = RealFs::new(None, cx.executor());
+    let (workspace, _reader, mut cx) = open_window(fs, folder.path(), "Reader.md", cx).await;
+    let cx = &mut cx;
+    let book = workspace
+        .update_in(cx, |workspace, window, cx| {
+            let project = workspace.project().read(cx);
+            let worktree = project.worktrees(cx).next().unwrap().read(cx).id();
+            let path = (worktree, rel_path("Formulas.md"));
+            workspace.open_path(path, None, true, window, cx)
+        })
+        .await
+        .unwrap()
+        .downcast::<Editor>()
+        .unwrap();
+    let formula = "Heat\n\n$$\nq = -\\lambda \\frac{dT}{dx}\n$$";
+    write(&book, "Heat", formula, cx);
+
+    let refused = rename_file(&workspace, ("Formulas.md", "Heat.md"), &[], cx).await;
+    let sentence = "“Reader” would no longer find its formulas in “Formulas”.";
+    assert_eq!(refused.as_deref(), Some(sentence));
+    assert!(folder.path().join("Formulas.md").is_file());
+}
+
+/// A vault with real files and the hook of the app, open on `Reader.md`.
+async fn open_vault(
+    files: serde_json::Value,
+    cx: &mut TestAppContext,
+) -> (TempTree, TempTree, Entity<Workspace>, VisualTestContext) {
+    init_test(cx);
+    cx.executor().allow_parking();
+    let folder = TempTree::new(files);
+    let kept = keep_elsewhere(cx);
+    cx.update(|cx| crate::rename_links::init(kept.path().join("unfinished.json"), cx));
+    let fs = RealFs::new(None, cx.executor());
+    let (workspace, _reader, cx) = open_window(fs, folder.path(), "Reader.md", cx).await;
+    (folder, kept, workspace, cx)
+}
+
+/// Where a click leads from each link of a note, in the order of the links.
+async fn clicked(
+    workspace: &Entity<Workspace>,
+    folder: &Path,
+    note: &str,
+    cx: &mut VisualTestContext,
+) -> Vec<String> {
+    let editor = workspace
+        .update_in(cx, |workspace, window, cx| {
+            let project = workspace.project().read(cx);
+            let worktree = project.worktrees(cx).next().unwrap().read(cx).id();
+            workspace.open_path((worktree, rel_path(note)), None, true, window, cx)
+        })
+        .await
+        .unwrap()
+        .downcast::<Editor>()
+        .unwrap();
+    let words = page(&editor, cx);
+    let mut targets = Vec::new();
+    for link in suzuri_note_text::destinations(&words) {
+        let written = words[link.range].to_string();
+        let link = match link.written {
+            suzuri_note_text::Written::Wiki => markdown_live_preview::LinkedFile::Note(written),
+            _ => markdown_live_preview::LinkedFile::File(written),
+        };
+        let found = cx
+            .update(|_, cx| markdown_live_preview::find_linked_file(&editor, link, cx))
+            .await;
+        let found = found.and_then(|path| Some(path.strip_prefix(folder).ok()?.to_path_buf()));
+        targets.push(found.unwrap_or_default().to_string_lossy().into_owned());
+    }
+    targets
+}
+
+/// The list of files starts a rename for each thing that is dragged, all at once.
+async fn drag(
+    workspace: &Entity<Workspace>,
+    names: &[&str],
+    into: &str,
+    cx: &mut VisualTestContext,
+) {
+    let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+    let renamed = project.update(cx, |project, cx| {
+        let worktree = project.visible_worktrees(cx).next().unwrap().read(cx).id();
+        names
+            .iter()
+            .map(|name| {
+                let entry = project
+                    .entry_for_path(&(worktree, rel_path(name)).into(), cx)
+                    .unwrap()
+                    .id;
+                let to = format!("{into}/{name}");
+                project.rename_entry(entry, (worktree, rel_path(&to)).into(), cx)
+            })
+            .collect::<Vec<_>>()
+    });
+    for renamed in renamed {
+        renamed.await.unwrap();
+    }
+    cx.run_until_parked();
+}
+
+/// Three notes that link to one another are dragged into a folder. `others` are further files of the
+/// vault.
+async fn drag_three_together(others: serde_json::Value, reader: &str, cx: &mut TestAppContext) {
+    let mut files = json!({
+        "One.md": "[[Two]] [t](Three.md)\n",
+        "Two.md": "[t](One.md)\n",
+        "Three.md": "[[One]]\n",
+        "Reader.md": "[a](One.md) [b](Two.md) [c](Three.md)\n",
+        "sub": {},
+    });
+    files
+        .as_object_mut()
+        .unwrap()
+        .extend(others.as_object().unwrap().clone());
+    let (folder, _kept, workspace, mut cx) = open_vault(files, cx).await;
+    let cx = &mut cx;
+    drag(&workspace, &["One.md", "Two.md", "Three.md"], "sub", cx).await;
+    let written = fs::read_to_string(folder.path().join("Reader.md")).unwrap();
+    assert_eq!(written, reader);
+    // Which of them moved first decides how the moved notes are spelled, not where they lead.
+    for (note, targets) in [
+        (
+            "Reader.md",
+            &["sub/One.md", "sub/Two.md", "sub/Three.md"][..],
+        ),
+        ("sub/One.md", &["sub/Two.md", "sub/Three.md"]),
+        ("sub/Two.md", &["sub/One.md"]),
+        ("sub/Three.md", &["sub/One.md"]),
+    ] {
+        let found = clicked(&workspace, folder.path(), note, cx).await;
+        assert_eq!(found, targets, "{note}");
+    }
+}
+
+#[gpui::test]
+async fn test_files_dragged_together_all_arrive(cx: &mut TestAppContext) {
+    // Each name is the only one of its kind, so a bare link still finds its file.
+    let kept = "[a](One.md) [b](Two.md) [c](Three.md)\n";
+    drag_three_together(json!({}), kept, cx).await;
+}
+
+#[gpui::test]
+async fn test_dragged_files_keep_their_links_beside_files_of_their_names(cx: &mut TestAppContext) {
+    let others = json!({ "a": { "One.md": "", "Two.md": "", "Three.md": "" } });
+    let rewritten = "[a](sub/One.md) [b](sub/Two.md) [c](sub/Three.md)\n";
+    drag_three_together(others, rewritten, cx).await;
+}
+
+/// A moved folder is listed before the notes in it. The next rename must see them, also when it
+/// follows at once.
+async fn move_two_folders(one_by_one: bool, cx: &mut TestAppContext) {
+    let files = json!({
+        "Heat": { "Notes.md": "heat [[Flow/Notes]]\n" },
+        "Flow": { "Notes.md": "flow [[Heat/Notes]]\n" },
+        "Stress": { "Notes.md": "stress [[Heat/Notes]] [[Flow/Notes]]\n" },
+        "Archive": {},
+        "Reader.md": "[[Heat/Notes]] [[Flow/Notes]] [[Stress/Notes]]\n",
+    });
+    let (folder, _kept, workspace, mut cx) = open_vault(files, cx).await;
+    let cx = &mut cx;
+    if one_by_one {
+        drag(&workspace, &["Heat"], "Archive", cx).await;
+        drag(&workspace, &["Flow"], "Archive", cx).await;
+    } else {
+        drag(&workspace, &["Heat", "Flow"], "Archive", cx).await;
+    }
+    let found = clicked(&workspace, folder.path(), "Reader.md", cx).await;
+    let wanted = [
+        "Archive/Heat/Notes.md",
+        "Archive/Flow/Notes.md",
+        "Stress/Notes.md",
+    ];
+    assert_eq!(found, wanted);
+}
+
+#[gpui::test]
+async fn test_folders_dragged_together_keep_their_links(cx: &mut TestAppContext) {
+    move_two_folders(false, cx).await;
+}
+
+#[gpui::test]
+async fn test_folders_moved_one_after_another_keep_their_links(cx: &mut TestAppContext) {
+    move_two_folders(true, cx).await;
+}
+
+/// A link with a folder in it, after the folder was moved and moved back, and then another note of
+/// the name is made. Without the moves the new note takes nothing.
+#[gpui::test]
+async fn test_a_folder_moved_and_moved_back_leaves_no_loose_link(cx: &mut TestAppContext) {
+    let start = "[[Flow/Notes]]\n";
+    let files = json!({
+        "Flow": { "Notes.md": "flow\n" },
+        "Heat": { "Notes.md": "heat\n" },
+        "Algebra": {},
+        "sub": {},
+        "Reader.md": start,
+    });
+    let (folder, _kept, workspace, mut cx) = open_vault(files, cx).await;
+    let cx = &mut cx;
+    drag(&workspace, &["Flow"], "sub", cx).await;
+    let refused = rename_file(&workspace, ("sub/Flow", "Flow"), &[], cx).await;
+    assert_eq!(refused, None);
+    let reader = fs::read_to_string(folder.path().join("Reader.md")).unwrap();
+    assert_eq!(reader, start);
+    let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+    let made = project.update(cx, |project, cx| {
+        let worktree = project.visible_worktrees(cx).next().unwrap().read(cx).id();
+        project.create_entry((worktree, rel_path("Algebra/Notes.md")), false, cx)
+    });
+    made.await.unwrap();
+    cx.run_until_parked();
+    let found = clicked(&workspace, folder.path(), "Reader.md", cx).await;
+    assert_eq!(found, ["Flow/Notes.md"]);
+}
+
+/// The app writes the links of a note. The notes server, which would write them too, is not asked.
+#[gpui::test]
+async fn test_f2_on_a_link_leaves_the_writing_to_the_app(cx: &mut TestAppContext) {
+    init_test(cx);
+    cx.executor().allow_parking();
+    cx.update(markdown_live_preview::init);
+    let folder = TempTree::new(json!({ "Old.md": "old\n", "Reader.md": "see [[Old]]\n" }));
+    let kept = keep_elsewhere(cx);
+    cx.update(|cx| crate::rename_links::init(kept.path().join("unfinished.json"), cx));
+    let fs = RealFs::new(None, cx.executor());
+    let (workspace, editor, mut cx) = open_window(fs, folder.path(), "Reader.md", cx).await;
+    let cx = &mut cx;
+    let asked = Arc::new(AtomicUsize::new(0));
+    let languages = workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).languages().clone()
+    });
+    let renames = lsp::FileOperationRegistrationOptions {
+        filters: vec![lsp::FileOperationFilter {
+            scheme: Some("file".into()),
+            pattern: lsp::FileOperationPattern {
+                glob: "**/*".into(),
+                matches: None,
+                options: None,
+            },
+        }],
+    };
+    let mut servers = languages.register_fake_lsp(
+        "Markdown",
+        language::FakeLspAdapter {
+            name: "markdown-oxide",
+            capabilities: lsp::ServerCapabilities {
+                workspace: Some(lsp::WorkspaceServerCapabilities {
+                    workspace_folders: None,
+                    file_operations: Some(lsp::WorkspaceFileOperationsServerCapabilities {
+                        will_rename: Some(renames),
+                        ..Default::default()
+                    }),
+                }),
+                ..Default::default()
+            },
+            initializer: Some(Box::new({
+                let asked = asked.clone();
+                move |server| {
+                    let asked = asked.clone();
+                    server.set_request_handler::<lsp::request::WillRenameFiles, _, _>(
+                        move |_, _| {
+                            asked.fetch_add(1, Ordering::SeqCst);
+                            async { Ok(None) }
+                        },
+                    );
+                }
+            })),
+            ..Default::default()
+        },
+    );
+    languages.add(language::markdown_lang());
+    let _server = servers.next().await.unwrap();
+    cx.run_until_parked();
+
+    let pressed = editor.update_in(cx, |editor, window, cx| {
+        let place = editor::MultiBufferOffset(editor.text(cx).find("Old").unwrap());
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([place..place])
+        });
+        editor.rename(&editor::actions::Rename, window, cx)
+    });
+    pressed.unwrap().await.unwrap();
+    cx.run_until_parked();
+    let entered = editor.update_in(cx, |editor, window, cx| {
+        let field = editor.pending_rename().unwrap().editor.clone();
+        field.update(cx, |field, cx| field.set_text("New", window, cx));
+        editor.confirm_rename(&editor::actions::ConfirmRename, window, cx)
+    });
+    entered.unwrap().await.unwrap();
+    cx.run_until_parked();
+    let reader = fs::read_to_string(folder.path().join("Reader.md")).unwrap();
+    assert_eq!(reader, "see [[New]]\n");
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+}
+
+/// Two folders are opened, each with a note and a picture of the same names. What is moved in one
+/// takes no link of the other, and what arrives takes none either.
+#[gpui::test]
+async fn test_a_move_in_one_opened_folder_leaves_the_links_of_another(cx: &mut TestAppContext) {
+    let start = "[t](Flow/Notes.md) ![[img/pic.png]]\n";
+    let files = json!({
+        "one": {
+            "Week 1": { "Reader.md": start },
+            "Flow": { "Notes.md": "one\n" },
+            "img": { "pic.png": "one" },
+        },
+        "two": {
+            "Flow": { "Notes.md": "two\n" },
+            "img": { "pic.png": "two" },
+            "sub": {},
+        },
+    });
+    init_test(cx);
+    cx.executor().allow_parking();
+    let folder = TempTree::new(files);
+    let kept = keep_elsewhere(cx);
+    cx.update(|cx| crate::rename_links::init(kept.path().join("unfinished.json"), cx));
+    let fs = RealFs::new(None, cx.executor());
+    let one = folder.path().join("one");
+    let (workspace, _reader, mut cx) = open_window(fs, &one, "Week 1/Reader.md", cx).await;
+    let cx = &mut cx;
+    let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+    let two = folder.path().join("two");
+    let (worktree, _) = project
+        .update(cx, |project, cx| {
+            project.find_or_create_worktree(&two, true, cx)
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    let two = worktree.read_with(cx, |worktree, _| worktree.id());
+    for name in ["Flow", "img"] {
+        let moved = project.update(cx, |project, cx| {
+            let entry = project
+                .entry_for_path(&(two, rel_path(name)).into(), cx)
+                .unwrap()
+                .id;
+            let to = format!("sub/{name}");
+            project.rename_entry(entry, (two, rel_path(&to)).into(), cx)
+        });
+        moved.await.unwrap();
+        cx.run_until_parked();
+        let reader = fs::read_to_string(folder.path().join("one/Week 1/Reader.md")).unwrap();
+        assert_eq!(reader, start, "{name}");
+    }
+}
+
+/// A mark at the start of a file and a lone return are not on its page.
+#[gpui::test]
+async fn test_links_follow_in_files_of_other_forms(cx: &mut TestAppContext) {
+    let files = json!({
+        "Old.md": "old\n",
+        "Marked.md": "\u{feff}see [[Old]]\n",
+        "Windows.md": "see [[Old]]\r\nmore\r\n",
+        "Reader.md": "a\rsee [[Old]]\r\nmore\n",
+    });
+    let (folder, _kept, workspace, mut cx) = open_vault(files, cx).await;
+    assert_eq!(rename(&workspace, &[], &mut cx).await, None);
+    let read = |file: &str| fs::read_to_string(folder.path().join(file)).unwrap();
+    assert!(
+        read("Marked.md").starts_with('\u{feff}'),
+        "the mark is kept"
+    );
+    assert!(
+        read("Marked.md").contains("see [[New]]"),
+        "{:?}",
+        read("Marked.md")
+    );
+    assert!(
+        read("Reader.md").contains("see [[New]]"),
+        "{:?}",
+        read("Reader.md")
+    );
+    assert_eq!(read("Windows.md"), "see [[New]]\r\nmore\r\n");
+}
+
+/// Out of a hidden folder a file can be found by its name, and could take a link that led to
+/// another one of that name.
+#[gpui::test]
+async fn test_a_file_that_comes_out_of_hiding_takes_no_link(cx: &mut TestAppContext) {
+    let files = json!({
+        ".drafts": { "Notes.md": "new\n" },
+        ".pics": { "pic.png": "new" },
+        "b": { "Heat": { "Notes.md": "old\n", "pic.png": "old" } },
+        "Reader.md": "[t](Notes.md) ![](pic.png)\n",
+        "out": {},
+    });
+    let (folder, _kept, workspace, mut cx) = open_vault(files, cx).await;
+    let cx = &mut cx;
+    for (from, to) in [(".drafts", "drafts"), (".pics/pic.png", "out/pic.png")] {
+        assert_eq!(rename_file(&workspace, (from, to), &[], cx).await, None);
+    }
+    let read = fs::read_to_string(folder.path().join("Reader.md")).unwrap();
+    assert_eq!(read, "[t](b/Heat/Notes.md) ![](b/Heat/pic.png)\n");
+}
+
+/// Cut short between the move of a note and the move of its list, which has words to change.
+#[gpui::test]
+async fn test_a_list_left_behind_is_moved_and_then_written(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let real_fs = RealFs::new(None, cx.executor());
+    let folder = TempTree::new(json!({ "Old.md": "old\n", "Old.study": "{}" }));
+    let root = folder.path().to_path_buf();
+    let moved = suzuri_note_text::Move {
+        from: root.join("Old.md"),
+        to: root.join("New.md"),
+    };
+    let write = suzuri_note_text::Write {
+        path: root.join("New.study"),
+        before: "{}".into(),
+        after: "{\"beside\": []}".into(),
+    };
+    let record =
+        crate::rename_record::Record::new(real_fs.as_ref(), &moved, root.clone(), &[write])
+            .await
+            .unwrap();
+    fs::rename(root.join("Old.md"), root.join("New.md")).unwrap();
+    let told = record.finish(real_fs.as_ref()).await;
+    assert_eq!(told.as_deref(), Some("The rename of “Old” was finished."));
+    let list = fs::read_to_string(root.join("New.study")).ok();
+    assert_eq!(list.as_deref(), Some("{\"beside\": []}"));
+}
+
+/// A rename of `Old.md` that was cut short: what had happened by then, and what the next start finds
+/// and says.
+#[gpui::test]
+async fn test_a_rename_that_was_cut_short_is_finished_or_told(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let real_fs = RealFs::new(None, cx.executor());
+    let finished = "The rename of “Old” was finished.";
+    let not_finished = "The rename of “Old” was not finished. Still to change by hand: “Reader”.";
+    type Words = &'static [(&'static str, &'static str)];
+    for (moves, writes, said, reader, list) in [
+        // Cut short right after the move.
+        (
+            &[("Old.md", "New.md")][..],
+            &[] as Words,
+            Some(finished),
+            "[[New]]\n",
+            "New.study",
+        ),
+        // Before the move.
+        (&[], &[], None, "[[Old]]\n", "Old.study"),
+        // After the last write.
+        (
+            &[("Old.md", "New.md"), ("Old.study", "New.study")],
+            &[("Reader.md", "[[New]]\n")],
+            None,
+            "[[New]]\n",
+            "New.study",
+        ),
+        // The page was changed since.
+        (
+            &[("Old.md", "New.md")],
+            &[("Reader.md", "mine\n")],
+            Some(not_finished),
+            "mine\n",
+            "New.study",
+        ),
+        // A new file under the old name, and one that would draw the new links to itself.
+        (
+            &[("Old.md", "New.md")],
+            &[("Old.md", "another\n")],
+            Some(not_finished),
+            "[[Old]]\n",
+            "Old.study",
+        ),
+        (
+            &[("Old.md", "New.md")],
+            &[("sub/New.md", "another\n")],
+            Some(not_finished),
+            "[[Old]]\n",
+            "Old.study",
+        ),
+    ] {
+        let folder = TempTree::new(json!({
+            "Old.md": "old\n",
+            "Old.study": "{}",
+            "Reader.md": "[[Old]]\n",
+            "sub": {},
+        }));
+        let root = folder.path().to_path_buf();
+        let moved = suzuri_note_text::Move {
+            from: root.join("Old.md"),
+            to: root.join("New.md"),
+        };
+        let write = suzuri_note_text::Write {
+            path: root.join("Reader.md"),
+            before: "[[Old]]\n".into(),
+            after: "[[New]]\n".into(),
+        };
+        let record =
+            crate::rename_record::Record::new(real_fs.as_ref(), &moved, root.clone(), &[write])
+                .await
+                .unwrap();
+        for (from, to) in moves {
+            fs::rename(root.join(from), root.join(to)).unwrap();
+        }
+        for (file, words) in writes {
+            fs::write(root.join(file), words).unwrap();
+        }
+        let told = record.finish(real_fs.as_ref()).await;
+        assert_eq!(told.as_deref(), said, "{moves:?} {writes:?}");
+        let read = fs::read_to_string(root.join("Reader.md")).unwrap();
+        assert_eq!(read, reader, "{moves:?} {writes:?}");
+        assert!(root.join(list).is_file(), "{moves:?} {writes:?}: {list}");
+    }
+}

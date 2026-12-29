@@ -68,9 +68,7 @@ fn page_source(target: &str) -> Option<PageSource> {
     let is_page = Path::new(path)
         .extension()
         .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            extension.eq_ignore_ascii_case("html") || extension.eq_ignore_ascii_case("htm")
-        });
+        .is_some_and(suzuri_note_text::is_page_ending);
     if !is_page {
         return None;
     }

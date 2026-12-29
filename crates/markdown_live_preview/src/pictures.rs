@@ -914,15 +914,6 @@ pub(super) fn move_image_to_row(
     }
 }
 
-/// Extensions live preview treats as images. Shared by the `![[embed]]`
-/// scanner and the on-disk change watcher so the two agree on what counts.
-pub(super) fn is_image_extension(extension: &str) -> bool {
-    matches!(
-        extension.to_ascii_lowercase().as_str(),
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp"
-    )
-}
-
 fn is_svg_path(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())

@@ -12,7 +12,6 @@ use crate::{
     frames_page,
     markers::{BlockMarker, BlockRenderKind},
     note_files, pdf_page,
-    pictures::is_image_extension,
     still_page::LastDrawing,
 };
 
@@ -77,7 +76,7 @@ pub(crate) fn embedded_picture(target: &str, words: &str) -> Option<(BlockRender
     let is_image = Path::new(target)
         .extension()
         .and_then(|extension| extension.to_str())
-        .is_some_and(is_image_extension);
+        .is_some_and(suzuri_note_text::is_picture_ending);
     is_image.then(|| {
         let image = BlockRenderKind::Image {
             wish,

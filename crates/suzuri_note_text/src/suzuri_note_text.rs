@@ -3,12 +3,20 @@
 //! No editor and no window live here. Every tool that reads a note asks this
 //! crate instead of deciding on its own where a block begins or ends.
 
+mod links;
+mod rename;
+mod rename_decision;
+
 use std::borrow::Cow;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod awkward;
+
+pub use links::*;
+pub use rename::*;
+pub use rename_decision::*;
 
 const QUARTO_EXTENSION: &str = "qmd";
 

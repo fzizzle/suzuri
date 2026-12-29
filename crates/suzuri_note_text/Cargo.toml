@@ -15,6 +15,13 @@ doctest = false
 [features]
 test-support = []
 
+[dependencies]
+pulldown-cmark.workspace = true
+serde_json.workspace = true
+unicode-normalization.workspace = true
+urlencoding.workspace = true
+util.workspace = true
+
 [dev-dependencies]
 tree-sitter.workspace = true
 tree-sitter-md.workspace = true

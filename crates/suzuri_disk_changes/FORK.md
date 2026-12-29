@@ -19,3 +19,9 @@ Files: `crates/workspace/src/workspace.rs` (`prepare_window_to_close`, `save_all
 What came into an open note from elsewhere has a thin stroke beside it until it was read, and one of the strokes says since when (idea 17, "two pens"). It only shows: how a change is joined and kept is not its business. The time is that of the commit for what git brought (blame), else that of the file; which computer it was is not known, as the commits of auto sync do not name it. More than a third of the paragraphs new: no strokes, also for the savings of the next ten minutes; after that the rewrite is forgotten. Nothing while a part of the note is off the page. What was not read is in the `.seen` folder of the kept versions (`.unread`)
 
 Files: `crates/suzuri_disk_changes/src/arrivals.rs` (what came in), `crates/suzuri_disk_changes/src/strokes.rs` (drawing, and when it counts as read), `crates/suzuri_disk_changes/src/ago.rs`, `crates/suzuri_kept/src/unread.rs`, `crates/markdown_live_preview/src/page_layer.rs` (`LayerOwner::Elsewhere`)
+
+## A rename keeps the links of notes
+
+A note or folder that is renamed or moved takes its links along: every link that led somewhere leads to the same file afterwards. `project::on_rename` is the one way in, so the file list, a drag and undo all pass it. `suzuri_note_text` decides what is refused, asked and written; `suzuri_disk_changes` reads the files, asks, and writes each note once the move is made, after checking it again. The Markdown language server is not asked to edit links itself: there is one writer.
+
+Files: `crates/suzuri_disk_changes/src/rename_links.rs`, `crates/suzuri_note_text/src/rename.rs`, `rename_decision.rs`, `crates/project/src/project.rs` (`rename_entry`), `lsp_store.rs` (`will_rename_entry`)

@@ -16,6 +16,8 @@ mod arrivals;
 mod double_strokes;
 mod kept;
 mod put_together;
+mod rename_links;
+mod rename_record;
 mod spread;
 mod strokes;
 mod two_versions;
@@ -66,6 +68,7 @@ const AUTOSAVE_GRACE: Duration = Duration::from_secs(2);
 
 pub fn init(cx: &mut App) {
     init_keeping_in(paths::data_dir().join("kept versions"), cx);
+    rename_links::init(paths::data_dir().join("unfinished-rename.json"), cx);
 }
 
 /// `init` with the kept versions in `folder`. Tests give a folder of their own.

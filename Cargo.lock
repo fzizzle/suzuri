@@ -18952,6 +18952,7 @@ dependencies = [
  "imara-diff",
  "language",
  "log",
+ "lsp",
  "markdown_live_preview",
  "math_render",
  "menu",
@@ -18959,11 +18960,13 @@ dependencies = [
  "paths",
  "picker",
  "project",
+ "serde",
  "serde_json",
  "session",
  "settings",
  "suzuri_kept",
  "suzuri_line",
+ "suzuri_note_text",
  "tempfile",
  "text",
  "theme",
@@ -19195,8 +19198,13 @@ dependencies = [
 name = "suzuri_note_text"
 version = "0.1.0"
 dependencies = [
+ "pulldown-cmark 0.13.6",
+ "serde_json",
  "tree-sitter",
  "tree-sitter-md",
+ "unicode-normalization",
+ "urlencoding",
+ "util",
 ]
 
 [[package]]

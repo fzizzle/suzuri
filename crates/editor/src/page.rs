@@ -4,7 +4,8 @@
 
 use std::{ops::Range, rc::Rc, sync::Arc};
 
-use gpui::{App, ClickEvent, Context, Hsla, Window};
+use anyhow::Result;
+use gpui::{App, ClickEvent, Context, Hsla, Task, Window};
 use language::{Bias, Point};
 use multi_buffer::{Anchor, ToOffset as _, ToPoint as _};
 use theme::Theme;
@@ -19,6 +20,18 @@ pub struct PageLink {
     pub start: Anchor,
     pub open: Rc<dyn Fn(&mut Editor, &ClickEvent, &mut Window, &mut Context<Editor>)>,
 }
+
+/// F2 that renames a file and not a symbol. See `Addon::file_to_rename`.
+pub struct FileRename {
+    /// The box stands under its start.
+    pub range: Range<text::Anchor>,
+    /// What the box holds, which the text need not hold.
+    pub name: String,
+    pub apply: RenameFile,
+}
+
+/// What Enter in the box does with the name in it.
+pub type RenameFile = Rc<dyn Fn(String, &mut Window, &mut App) -> Task<Result<()>>>;
 
 /// How each of some ranges is coloured, and the ranges.
 pub type RangeColors = (

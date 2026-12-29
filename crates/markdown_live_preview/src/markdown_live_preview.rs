@@ -31,7 +31,7 @@ use extraction::extract_markers;
 use formulas::{MathCache, MathKey};
 use gpui::{
     App, Context, Entity, Focusable as _, Resource, RetainAllImageCache, SharedString,
-    Subscription, Window, actions,
+    Subscription, Task, Window, actions,
 };
 use highlights::{apply_emphasis_highlights, apply_heading_line_styles, recolor_highlights};
 use keys::KeysAt;
@@ -42,13 +42,13 @@ use markers::{BlockRenderKind, MarkerSet};
 use missing_links::MissingLinks;
 use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot};
 use note_style::apply_note_font;
-use pictures::is_image_extension;
 use project::PathChange;
 use quiet_letter::QuietLetters;
 use references::attach_citation_rendering;
 use settings::{Settings, SettingsStore};
 use sheet::{LastPiece, Sheet};
 use still_page::RevealSignature;
+use suzuri_note_text::is_picture_ending;
 use table_block::TableCells;
 use tables::{TableBoundary, TableCellPosition};
 use text::Point;
@@ -81,8 +81,11 @@ pub use found_piece::{FoundPiece, Lights, PieceFormulas, PieceInk, drawn_line};
 pub use frame_wait::have_boxes_come_late;
 pub use frames_page::{ExportedPage, brackets_on_paper, words_on_paper};
 pub use let_go::{PageClick, is_a_click, on_a_click, on_a_click_in_window};
-pub use links::{WikilinkTarget, wikilink_link_text};
-pub use note_files::{LinkedFile, find_linked_file, find_picture_of};
+pub use links::wikilink_link_text;
+pub use note_files::{
+    LinkedFile, files_by_name, find_linked_file, find_picture_of, link_files, search_root,
+    searched_folder,
+};
 pub use note_style::{
     MarkdownHeadingStyle, MarkdownHeadingStyles, MarkdownLivePreviewSettings, note_font,
 };
@@ -117,6 +120,7 @@ pub use sheet::{
     lay_sheet_again, lift_sheet, put_sheet_aside, show_and_cover_below, uncover_below,
     uncover_next,
 };
+pub use suzuri_note_text::WikilinkTarget;
 pub use suzuri_note_text::is_note_ending as is_note_extension;
 
 actions!(
@@ -605,7 +609,7 @@ fn attach_live_preview(
                             continue;
                         };
                         let absolute = worktree.absolutize(path);
-                        if is_image_extension(extension) {
+                        if is_picture_ending(extension) {
                             // Matches how `resolve_image_source` keys the
                             // cache. A just-deleted file cannot be
                             // canonicalized; fall back to the literal path so
@@ -1111,6 +1115,15 @@ impl Addon for LivePreviewAddon {
         reading::selected_for_search(editor, cx)
     }
 
+    fn file_to_rename(
+        &self,
+        editor: &Editor,
+        at: Anchor,
+        cx: &mut App,
+    ) -> Option<Task<anyhow::Result<editor::FileRename>>> {
+        rename_key::file_to_rename(editor, at, cx)
+    }
+
     fn link_at(
         &self,
         offset: MultiBufferOffset,
@@ -1391,6 +1404,7 @@ mod property_card;
 mod question_strip;
 mod quiet_letter;
 mod references;
+mod rename_key;
 mod table_block;
 mod tables;
 /// How the question strip reads a note, for others that look for its questions.

@@ -153,7 +153,7 @@ pub use multi_buffer::{
     ToPoint,
 };
 pub use note_place::{FirstTextOnScreen, LeftWords, NoteWork, SavedSheet, Spot}; // SUZURI
-pub use page::{PageLink, RangeColors}; // SUZURI
+pub use page::{FileRename, PageLink, RangeColors, RenameFile}; // SUZURI
 pub use page_column::PageColumn; // SUZURI
 pub use settled_layout::AfterLayout; // SUZURI
 pub use split::{DiffStyleControls, SplittableEditor, ToggleSplitDiff};
@@ -1066,6 +1066,16 @@ pub trait Addon: 'static {
     }
 
     // SUZURI: What a plain click on the text of a page opens.
+    /// SUZURI: F2 at `at` renames a file. `None` leaves it to the language server.
+    fn file_to_rename(
+        &self,
+        _: &Editor,
+        _: Anchor,
+        _: &mut App,
+    ) -> Option<Task<Result<FileRename>>> {
+        None
+    }
+
     fn link_at(&self, _: MultiBufferOffset, _: &MultiBufferSnapshot) -> Option<PageLink> {
         None
     }
@@ -1959,6 +1969,7 @@ pub struct RenameState {
     pub editor: Entity<Editor>,
     language_server_id: Option<LanguageServerId>,
     block_id: CustomBlockId,
+    file: Option<RenameFile>, // SUZURI
 }
 
 struct InvalidationStack<T>(Vec<T>);
@@ -8690,11 +8701,29 @@ impl Editor {
         let cursor_buffer_offset = cursor_buffer_position.to_offset(&snapshot);
         let head_buffer_offset = head_buffer_position.to_offset(&snapshot);
         let cursor_buffer_offset_end = cursor_buffer_position_end.to_offset(&snapshot);
-        let prepare_rename = provider.range_for_rename(&cursor_buffer, cursor_buffer_position, cx);
+        // SUZURI: where an addon renames a file, no server is asked.
+        let file = self
+            .addons
+            .values()
+            .find_map(|addon| addon.file_to_rename(self, cursor, cx));
+        let prepare_rename = file
+            .is_none()
+            .then(|| provider.range_for_rename(&cursor_buffer, cursor_buffer_position, cx));
         drop(snapshot);
 
         Some(cx.spawn_in(window, async move |this, cx| {
-            let rename_target = prepare_rename.await?;
+            // SUZURI
+            let file = match file {
+                Some(file) => Some(file.await?),
+                None => None,
+            };
+            let rename_target = match (&file, prepare_rename) {
+                (_, Some(prepare_rename)) => prepare_rename.await?,
+                (file, None) => file.as_ref().map(|file| RenameTarget {
+                    range: file.range.clone(),
+                    language_server_id: None,
+                }),
+            };
             if let Some(RenameTarget {
                 range: rename_range,
                 language_server_id,
@@ -8734,6 +8763,16 @@ impl Editor {
                         })
                         .collect::<String>()
                         .into();
+                    // SUZURI: the name of a file is selected whole.
+                    let (old_name, head_offset_in_rename_range, tail_offset_in_rename_range) =
+                        match &file {
+                            Some(file) => (file.name.as_str().into(), 0, 0),
+                            None => (
+                                old_name,
+                                head_offset_in_rename_range,
+                                tail_offset_in_rename_range,
+                            ),
+                        };
 
                     drop(buffer);
 
@@ -8853,6 +8892,7 @@ impl Editor {
                         editor: rename_editor,
                         language_server_id,
                         block_id,
+                        file: file.map(|file| file.apply), // SUZURI
                     });
                 })?;
             }
@@ -8874,6 +8914,10 @@ impl Editor {
         let new_name = rename.editor.read(cx).text(cx);
         if new_name.trim().is_empty() {
             return Some(Task::ready(Ok(())));
+        }
+        // SUZURI
+        if let Some(rename_file) = rename.file {
+            return Some(rename_file(new_name, window, cx));
         }
 
         let workspace = self.workspace()?.downgrade();

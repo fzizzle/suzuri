@@ -3,7 +3,7 @@
 use crate::{
     LivePreviewAddon, PageClick as _,
     callout_block::{CalloutBodyEditor, note_editor},
-    links::{WikilinkTarget, open_wikilink, resolve_embed_target},
+    links::{open_wikilink, resolve_embed_target},
     note_files::{self, OpenIn},
     reading, recompute, sections,
 };
@@ -12,6 +12,7 @@ use editor::{Editor, display_map::RenderBlock};
 use gpui::{App, AppContext as _, Entity, SharedString, WeakEntity, Window};
 use project::Project;
 use std::{path::Path, path::PathBuf, sync::Arc};
+use suzuri_note_text::WikilinkTarget;
 use ui::prelude::*;
 
 /// Identity of a rendered formula. Two formulas that agree on every field
