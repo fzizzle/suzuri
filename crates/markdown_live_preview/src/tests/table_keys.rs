@@ -1737,3 +1737,80 @@ async fn cell_paste_with_a_short_delimiter_and_no_outer_bars(cx: &mut TestAppCon
         source.replace("1 | 2\n3 | 4", " a | b \n c | d ")
     );
 }
+
+#[gpui::test]
+async fn opening_and_closing_a_long_cell_keeps_the_first_draw_still(cx: &mut TestAppContext) {
+    let mut failures = Vec::new();
+    let mut vault = open(cx, "").await;
+    for words in [1, 8, 40] {
+        let long = "long value ".repeat(words);
+        let source =
+            format!("top\n\n| a | b |\n| - | - |\n| {long} | 2 |\n| 3 | 4 |\n\nThe end.\n");
+        for width in [900., 400., 240.] {
+            for way in [
+                "top, escape",
+                "top, enter",
+                "top, x, undo, escape",
+                "short, top, short",
+                "heading, escape",
+            ] {
+                set_note(&mut vault, &source);
+                super::column::resize(&mut vault, width);
+                draw(&mut vault);
+                for step in way.split(", ") {
+                    let selector = match step {
+                        "top" => Some("mdlp-cell-0-0"),
+                        "short" => Some("mdlp-cell-1-1"),
+                        "heading" => Some("mdlp-cell-h-0"),
+                        _ => None,
+                    };
+                    let place = selector
+                        .and_then(|selector| vault.cx.debug_bounds(selector))
+                        .map(|cell| point(cell.left() + px(14.), cell.top() + px(12.)));
+                    let note = vault.editor.clone();
+                    editor::page_counts::take();
+                    match (step, place) {
+                        ("escape", _) => vault.cx.dispatch_action(editor::actions::Cancel),
+                        ("enter", _) => vault.cx.dispatch_action(Newline),
+                        ("undo", _) => vault.cx.dispatch_action(Undo),
+                        ("x", _) => vault.cx.simulate_input("x"),
+                        (_, Some(place)) => vault.cx.simulate_click(place, Modifiers::none()),
+                        _ => {
+                            failures.push(format!("{words} {width} {way}: missing {step}"));
+                            continue;
+                        }
+                    }
+                    let (count, field) = vault.cx.update(|window, cx| {
+                        window.refresh();
+                        window.draw(cx).clear(cx);
+                        let count = editor::page_counts::take()
+                            .remove(&note.entity_id())
+                            .map(|counts| counts.new_heights);
+                        let field =
+                            active_cell_editor(note.read(cx)).map(|field| field.read(cx).text(cx));
+                        (count, field)
+                    });
+                    let expected = match step {
+                        "top" => Some(long.trim()),
+                        "short" => Some("4"),
+                        "heading" => Some("a"),
+                        "escape" | "enter" => None,
+                        "x" | "undo" => Some(long.trim()),
+                        _ => unreachable!(),
+                    };
+                    let state_ok = match step {
+                        "x" => field.is_some(),
+                        _ => field.as_deref().map(str::trim) == expected,
+                    };
+                    if count != Some(0) || !state_ok {
+                        failures.push(format!("{words} {width} [{way}] {step}: corrections={count:?} state_ok={state_ok}"));
+                    }
+                    draw(&mut vault);
+                }
+                vault.cx.dispatch_action(editor::actions::Cancel);
+                draw(&mut vault);
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
