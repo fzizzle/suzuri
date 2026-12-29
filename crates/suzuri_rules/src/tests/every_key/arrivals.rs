@@ -294,10 +294,9 @@ async fn arrive(
             while is_still && arrival.presses < 5 {
                 desk.one_key("escape");
                 arrival.presses += 1;
+                // The stand fades for a moment before it is taken off, so it is asked after that.
+                desk.pause(500);
                 is_still = is_going(desk);
-                if is_still {
-                    desk.pause(500);
-                }
             }
             if is_still {
                 arrival.missed.push(if way.ends_with("an exam ended") {
@@ -395,7 +394,9 @@ async fn one_letter_after_an_arrival_takes_nothing_away(cx: &mut TestAppContext)
             if *way == "the stand, the cursor moved" && key.is_empty() {
                 let at = note.find(WORD).unwrap();
                 if marked != vec![at..at] {
-                    wrong.push(format!("{kind}, {way}: the cursor is not back: {marked:?}"));
+                    wrong.push(format!(
+                        "{kind}, {way}: the cursor is not back: {marked:?}, expected [{at}..{at}]"
+                    ));
                 }
                 if !written.contains(&format!("{LETTER}{WORD}")) {
                     wrong.push(format!("{kind}, {way}: the letter is not before the word"));
