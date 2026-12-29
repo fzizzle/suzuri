@@ -102,7 +102,7 @@ async fn test_a_formula_book_in_use_keeps_its_name(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let folder = TempTree::new(json!({
         "Formulas.md": "# Heat\n",
-        "Reader.md": "$$\na = b\n$$\n",
+        "Reader.md": "$$\nq = -\\lambda \\frac{dT}{dx}\n$$\n",
     }));
     let kept = keep_elsewhere(cx);
     cx.update(|cx| crate::rename_links::init(kept.path().join("unfinished.json"), cx));
@@ -120,7 +120,8 @@ async fn test_a_formula_book_in_use_keeps_its_name(cx: &mut TestAppContext) {
         .unwrap()
         .downcast::<Editor>()
         .unwrap();
-    write(&book, "Heat", "Heat\n\n$$\na = b\n$$", cx);
+    let formula = "Heat\n\n$$\nq = -\\lambda \\frac{dT}{dx}\n$$";
+    write(&book, "Heat", formula, cx);
 
     let refused = rename_file(&workspace, ("Formulas.md", "Heat.md"), &[], cx).await;
     let sentence = "“Reader” would no longer find its formulas in “Formulas”.";
