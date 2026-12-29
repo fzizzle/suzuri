@@ -150,6 +150,17 @@ fn check_side(
     }
 }
 
+fn check_first(
+    rule: &str,
+    name: &str,
+    note: &str,
+    worked: &str,
+    expected: &str,
+    predicate: impl Fn(&Side<'_>) -> bool,
+) {
+    check_side(rule, name, note, (1, 0, 0), worked, "", expected, predicate);
+}
+
 #[test]
 fn side_view_scope_and_correction() {
     let new_radius = "## Question 1\n\nFind the radius.\n\n### Step 1: Divide\n\n$$\nR = 71\n$$\n\n## Question 2\n\nGiven $R = 13$ Ω, find the voltage.\n\n### Step 1: Multiply\n\n$$\nV = R I = 26\n$$";
@@ -158,13 +169,11 @@ fn side_view_scope_and_correction() {
         let note = format!(
             "## Question\n\nInitially $L = {old}$ m.\n\nNow take $L = 32$ mm.\n\n### Step 1: Double\n\n$$\nD = 2L = 64\n$$"
         );
-        check_side(
+        check_first(
             "N1",
             &name,
             &note,
-            (1, 0, 0),
             "D = 2L = 64",
-            "",
             "given $L = 32$ mm, no 18 or $L = 32$ m",
             |side| {
                 side.given("$L = 32$ mm", true)
@@ -244,13 +253,11 @@ fn side_view_scope_and_correction() {
         ),
         ("same_line", same_line, "D=2L", "$L = 23$ mm", "18"),
     ] {
-        check_side(
+        check_first(
             "N1",
             name,
             note,
-            (1, 0, 0),
             worked,
-            "",
             &format!("given {given}, no {forbidden}"),
             |side| side.given(given, true) && side.excludes(forbidden),
         );
@@ -275,13 +282,11 @@ fn side_view_units_and_locations() {
     for u in ["N m", "kg m/s²", "kN / m"] {
         let note = format!("Given $P = 37$ {u}.\n\n**Step 1: Double.**\n\n$$\nQ = 2P\n$$");
         let want = format!("$P = 37$ {u}");
-        check_side(
+        check_first(
             "N2",
             "compound_units",
             &note,
-            (1, 0, 0),
             "Q = 2P",
-            "",
             &format!("given {want}"),
             |side| side.given(&want, true),
         );
@@ -295,13 +300,11 @@ fn side_view_units_and_locations() {
         "$$\nu=u_0 \\quad (t=0)\n$$",
     ] {
         let note = format!("## Question\n\n{c}\n\n### Step 1: Later\n\n$$\nv = 2 u\n$$");
-        check_side(
+        check_first(
             "N2",
             "starting_conditions",
             &note,
-            (1, 0, 0),
             "v = 2 u",
-            "",
             "no needs before result",
             |side| side.before().next().is_none(),
         );
@@ -310,13 +313,11 @@ fn side_view_units_and_locations() {
     let closing_paren_keeps_unit =
         "## Question\n\nUse the smaller beam ($L=39$ mm).\n\n### Step 1: Divide\n\n$$\nD=L/2\n$$";
     let pt = "## Question\n\nGiven $w(L)=37$ mm, find the deflection.\n\n### Step 1: Work\n\n$$\ny=2w(x)\n$$\n\n### Step 2: At the end\n\n$$\nz=2w(L)\n$$";
-    check_side(
+    check_first(
         "N2",
         "point_vs_function_step1",
         pt,
-        (1, 0, 0),
         "y=2w(x)",
-        "",
         "no 37 before result",
         |side| side.excludes("37"),
     );
@@ -332,13 +333,11 @@ fn side_view_units_and_locations() {
     );
     let multiline_no_heading =
         "Given $a=31$ m and $b=19$ m.\n\n**Step 1: Add.**\n\n$$\nc = a +\n b\n = 50\n$$";
-    check_side(
+    check_first(
         "N2",
         "multiline_no_heading",
         multiline_no_heading,
-        (1, 0, 0),
         "c = a +",
-        "",
         "givens $a = 31$ m and $b = 19$ m",
         |side| side.given("$a = 31$ m", false) && side.given("$b = 19$ m", false),
     );
@@ -352,13 +351,11 @@ fn side_view_units_and_locations() {
             "mm)",
         ),
     ] {
-        check_side(
+        check_first(
             "N2",
             name,
             note,
-            (1, 0, 0),
             worked,
-            "",
             &format!("given {given}, no {forbidden}"),
             |side| side.given(given, true) && side.excludes(forbidden),
         );
@@ -373,13 +370,11 @@ fn side_view_ambiguity_and_captions() {
     let fh = serde_json::json!({"list":["L  length, $D=9$  value: 18 mm"]}).to_string();
     let fw = serde_json::json!({"list":["R  resistance  value: 81 ohm"]}).to_string();
     let two_column_table_ambiguous = "## Question\n\n| Sign | Cold | Hot |\n| --- | --- | --- |\n| $L$ | 35 mm | 48 mm |\n\n### Step 1: Double\n\n$$\nD = 2L\n$$";
-    check_side(
+    check_first(
         "N3",
         "two_column_table_ambiguous",
         two_column_table_ambiguous,
-        (1, 0, 0),
         "D = 2L",
-        "",
         "no $L$ = 35 before result",
         |side| side.excludes("$L$ = 35"),
     );
@@ -431,13 +426,11 @@ fn side_view_future_result_leakage() {
     );
     let split_equation_table_given = "## Question\n\n| Sign | Value |\n| --- | --- |\n| $S$ | 244 |\n\n### Step 1: Begin\n\n$$\nP = 2 S\n$$\n\n### Step 2: Find the area\n\n$$\nS=244\n$$";
     let caption_proof_target = "## Question\n\nShow that $V = 526$.\n\n> [!note] Rule for $V = 526$\n> $$\n> V = R I\n> $$\n\n### Step 1: Multiply\n\n$$\nV = 263 \\cdot 2 = 526\n$$";
-    check_side(
+    check_first(
         "N4",
         "caption_proof_target",
         caption_proof_target,
-        (1, 0, 0),
         "526",
-        "",
         "no 526 before result; V = R I with result",
         |side| side.excludes("526") && side.result_formula("V = R I"),
     );
@@ -456,13 +449,11 @@ fn side_view_future_result_leakage() {
             "244",
         ),
     ] {
-        check_side(
+        check_first(
             "N4",
             name,
             note,
-            (1, 0, 0),
             worked,
-            "",
             &format!("no {forbidden} in any need"),
             |side| side.excludes_everywhere(forbidden),
         );
