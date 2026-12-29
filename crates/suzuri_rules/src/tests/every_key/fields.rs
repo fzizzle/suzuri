@@ -411,7 +411,9 @@ async fn on_disk(folder: &TempTree, cx: &mut TestAppContext) -> (PathBuf, Desk<R
 }
 
 async fn until(desk: &mut Desk<RealFs>, ready: impl Fn(&Desk<RealFs>) -> bool) {
-    for _ in 0..200 {
+    // Real files take their own time, so this gives up long after any computer should be done.
+    let start = std::time::Instant::now();
+    while start.elapsed() < Duration::from_secs(30) {
         desk.pause(100);
         if ready(desk) {
             return;

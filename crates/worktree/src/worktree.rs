@@ -156,6 +156,7 @@ pub struct LocalWorktree {
     share_private_files: bool,
     scanning_enabled: bool,
     force_defer_watch: bool,
+    put_in_place: PutInPlace, // SUZURI
 }
 
 pub struct PathPrefixScanRequest {
@@ -277,6 +278,7 @@ pub struct LocalSnapshot {
     /// to their relative paths within the worktree, used to translate FSEvents
     /// canonical-path events back to worktree-relative paths.
     external_canonical_to_relative: BTreeMap<Arc<Path>, Arc<RelPath>>,
+    remembered_ids: Arc<HashSet<ProjectEntryId>>, // SUZURI
 }
 
 struct BackgroundScannerState {
@@ -292,6 +294,10 @@ struct BackgroundScannerState {
     scanning_enabled: bool,
 }
 
+/// SUZURI: The number and the time of the file that a save has just put at a name. Until the list has
+/// looked at that name again, only the save knows them.
+type PutInPlace = Arc<Mutex<HashMap<Arc<RelPath>, (u64, MTime)>>>;
+
 /// The entries that were removed from the snapshot as part of the current
 /// update. Their entry ids may be re-used if the same inode is discovered
 /// at a new path, or if the given path is re-created after being deleted.
@@ -304,6 +310,7 @@ struct BackgroundScannerState {
 struct RemovedEntries {
     current: RemovedEntriesGeneration,
     previous: RemovedEntriesGeneration,
+    put_in_place: PutInPlace, // SUZURI
 }
 
 #[derive(Default)]
@@ -318,7 +325,22 @@ impl RemovedEntries {
     }
 
     fn insert(&mut self, entry: &Entry) {
-        self.current.insert(entry);
+        // SUZURI: A folder renamed right after a save has the file of that save, and not the one the
+        // list knew. It is still the same note.
+        let mut entry = entry.clone();
+        if let Some((inode, mtime)) = self.put_in_place.lock().remove(&entry.path) {
+            (entry.inode, entry.mtime) = (inode, Some(mtime));
+        }
+        self.current.insert(&entry);
+    }
+
+    // SUZURI
+    fn ids(&self) -> HashSet<ProjectEntryId> {
+        [&self.current, &self.previous]
+            .into_iter()
+            .flat_map(|g| g.by_inode.values().chain(g.by_path.values()))
+            .map(|entry| entry.id)
+            .collect()
     }
 
     fn take_by_path(&mut self, path: &RelPath, inode: u64) -> Option<Entry> {
@@ -543,6 +565,7 @@ impl Worktree {
                 repo_exclude_by_work_dir_abs_path: Default::default(),
                 git_repositories: Default::default(),
                 external_canonical_to_relative: Default::default(),
+                remembered_ids: Default::default(), // SUZURI
                 snapshot: Snapshot::new(
                     worktree_id,
                     abs_path
@@ -626,6 +649,7 @@ impl Worktree {
                 settings,
                 scanning_enabled,
                 force_defer_watch: false,
+                put_in_place: Default::default(), // SUZURI
             };
             worktree.start_background_scanner(scan_requests_rx, path_prefixes_to_scan_rx, cx);
             Worktree::Local(worktree)
@@ -1393,6 +1417,7 @@ impl LocalWorktree {
         let snapshot = self.snapshot();
         let share_private_files = self.share_private_files;
         let next_entry_id = self.next_entry_id.clone();
+        let put_in_place = self.put_in_place.clone(); // SUZURI
         let fs = self.fs.clone();
         let scanning_enabled = self.scanning_enabled;
         let force_defer_watch = self.force_defer_watch;
@@ -1431,7 +1456,10 @@ impl LocalWorktree {
                         scanning_enabled,
                         path_prefixes_to_scan: Default::default(),
                         paths_to_scan: Default::default(),
-                        removed_entries: RemovedEntries::default(),
+                        removed_entries: RemovedEntries {
+                            put_in_place, // SUZURI
+                            ..Default::default()
+                        },
                         changed_paths: Default::default(),
                     }),
                     phase: BackgroundScannerPhase::InitialScan,
@@ -1966,6 +1994,19 @@ impl LocalWorktree {
         self.write_with(path, write, cx)
     }
 
+    /// The file with this id is gone, but the list still knows it if it turns up at another path.
+    pub fn remembers(&self, id: ProjectEntryId) -> bool {
+        self.snapshot.remembered_ids.contains(&id)
+    }
+
+    /// For a `write` that puts another file at `path`: tell it at once which one that is.
+    pub fn put_in_place(&self, path: Arc<RelPath>) -> impl Fn(u64, MTime) + Send + Sync + use<> {
+        let files = self.put_in_place.clone();
+        move |inode, mtime| {
+            files.lock().insert(path.clone(), (inode, mtime));
+        }
+    }
+
     /// Lets `write` write the file at `path`, and looks at it afterwards.
     pub fn write_with<T: 'static + Send>(
         &self,
@@ -1976,6 +2017,7 @@ impl LocalWorktree {
         let fs = self.fs.clone();
         let is_private = self.is_path_private(&path);
         let abs_path = self.absolutize(&path);
+        let put_in_place = self.put_in_place.clone();
         // SUZURI: end
 
         cx.spawn(async move |this, cx| {
@@ -1986,7 +2028,9 @@ impl LocalWorktree {
                         .unwrap()
                         .refresh_entry(path.clone(), None, cx)
                 })?
-                .await?;
+                .await;
+            put_in_place.lock().remove(&path);
+            let entry = entry?;
             let worktree = this.upgrade().context("worktree dropped")?;
             if let Some(entry) = entry {
                 Ok((File::for_entry(entry, worktree), written))
@@ -5044,7 +5088,7 @@ impl BackgroundScanner {
             .snapshot
             .root_file_handle
             .clone()
-            .and_then(|handle| match handle.current_path(&self.fs) {
+            .and_then(|handle| match handle.current_path(self.fs.as_ref()) {
                 Ok(new_path) => Some(new_path),
                 Err(e) => {
                     log::error!("Failed to refresh worktree root path: {e:#}");
@@ -5627,7 +5671,8 @@ impl BackgroundScanner {
 
         let merged_event_roots = merge_event_roots(&state.changed_paths, event_roots);
 
-        let new_snapshot = state.snapshot.clone();
+        let mut new_snapshot = state.snapshot.clone();
+        new_snapshot.remembered_ids = Arc::new(state.removed_entries.ids()); // SUZURI
         let old_snapshot = mem::replace(&mut state.prev_snapshot, new_snapshot.snapshot.clone());
         let changes = build_diff(
             self.phase,
@@ -5969,7 +6014,13 @@ impl BackgroundScanner {
                 .map(|abs_path| async move {
                     let metadata = self.fs.metadata(abs_path).await?;
                     if let Some(metadata) = metadata {
-                        let canonical_path = self.fs.canonicalize(abs_path).await?;
+                        let canonical_path = match self.fs.canonicalize(abs_path).await {
+                            // SUZURI: It was renamed since the line above, so it is gone.
+                            Err(_) if self.fs.metadata(abs_path).await?.is_none() => {
+                                return Ok(None);
+                            }
+                            path => path?,
+                        };
 
                         // If we're on a case-insensitive filesystem (default on macOS), we want
                         // to only ignore metadata for non-symlink files if their absolute-path matches

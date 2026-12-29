@@ -36,14 +36,6 @@ pub fn label_beside(name: &str) -> Option<&str> {
     Some(label)
 }
 
-/// The number of the program that made it.
-pub fn process_beside(name: &str) -> Option<u32> {
-    let name = name.strip_prefix(PREFIX)?.strip_suffix(SUFFIX)?;
-    let (_, made) = name.rsplit_once('.')?;
-    let (process, _) = made.split_once('-')?;
-    u32::from_str_radix(process, 16).ok()
-}
-
 /// Removes the file again unless it is finished.
 struct Unfinished<'a>(Option<&'a Path>);
 
@@ -301,7 +293,6 @@ mod tests {
             let beside_name = beside.file_name().unwrap().to_str().unwrap();
             assert!(beside_name.len() < 255);
             assert_eq!(label_beside(beside_name), Some("0a1b"));
-            assert_eq!(process_beside(beside_name), Some(std::process::id()));
             assert_ne!(path_beside(&path, "0a1b"), beside);
         }
         for name in ["note.md", ".~note.md", ".~lock.note.md#", "~note.tmp"] {

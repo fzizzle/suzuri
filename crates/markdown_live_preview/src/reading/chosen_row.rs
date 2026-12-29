@@ -592,13 +592,12 @@ fn choose(
         return;
     }
     super::uncover(editor, range, cx);
-    let distance = place::past_edge_of_row(editor, &row, window, cx).unwrap_or_default();
-    if distance == px(0.) {
+    let mut lines = place::lines_to_row(editor, &row, window, cx).unwrap_or_default();
+    if lines == 0. {
         // It would go on and take the row along.
         behaviour::end_glide(editor);
         return;
     }
-    let mut lines = f64::from(distance / place::line_height(editor, window, cx));
     if way == Way::GlidesPast {
         lines += lines.signum();
     }

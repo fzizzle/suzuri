@@ -78,6 +78,7 @@ code; `SUZURI` marks our changes in Zed's files. When you have understood it, ad
 - grammars: Less than in a note
 - grammars: No LaTeX colors between the dollars of a note
 - language: The test of bracket colors waits for its parser
+- language: A table row with nothing in it does not end the tree of a note
 - language: What is taken back while a note is being saved stays taken back
 - languages: Built-in markdown-oxide language server
 - markdown: Optional plain block quote geometry
@@ -103,6 +104,7 @@ code; `SUZURI` marks our changes in Zed's files. When you have understood it, ad
 - workspace: Quitting waits for no task of the main thread
 - worktree: A new file never empties one that is there
 - worktree: A window with the note alone follows its file
+- worktree: A note renamed at the moment of its save stays the same note
 - worktree: A page knows which file it read
 - zed: The words of the Mac when it asks for the microphone, which name Suzuri and not Zed
 - zed: Preview button for `.typ`/`.tex`

@@ -7,20 +7,22 @@ use editor::{Editor, TextOverlayContext, display_map::ToDisplayPoint as _};
 use gpui::{
     AnyElement, App, AvailableSpace, BorderStyle, Bounds, ContentMask, Div, Entity, Font,
     FontStyle, Hsla, InteractiveElement as _, IntoElement as _, ParentElement as _, Pixels, Point,
-    SharedString, Size, Styled as _, TextAlign, TextRun, WeakEntity, Window, WrappedLine, div,
-    fill, linear_color_stop, linear_gradient, point, px, quad, size, transparent_black,
+    SharedString, Styled as _, TextAlign, TextRun, WeakEntity, Window, WrappedLine, div, fill,
+    linear_color_stop, linear_gradient, point, px, quad, size, transparent_black,
 };
 use markdown_live_preview::{
-    BookStep, LayerElements, PageLayer, Thing, TintedBox, book_step, evening_line_as_drawn,
-    evening_line_bounds, hint_words, sheet_is_laid, text_column, text_font, tinted_boxes,
+    BookStep, LayerElements, LentRoom, PageLayer, Thing, TintedBox, book_step,
+    evening_line_as_drawn, evening_line_bounds, hint_words, sheet_is_laid, text_column, text_font,
+    tinted_boxes,
 };
 use multi_buffer::ToOffset as _;
 use theme::ActiveTheme as _;
 use util::ResultExt as _;
 
-use crate::room::{self, Moves};
-
-pub(super) const GAP: Pixels = px(10.);
+/// Between the line and the words.
+const GAP: Pixels = px(10.);
+/// Between the words and what comes after them.
+const AFTER: Pixels = px(18.);
 const INSET: Pixels = px(3.);
 const BAND_FADE: Pixels = px(40.);
 const CORNER: Pixels = px(16.);
@@ -262,30 +264,30 @@ pub(super) struct Paper {
     /// The line was looked for on the page as this evening shows it. What was drawn before that
     /// can have been pushed apart, as by the line in which good night was said.
     line_is_settled: Cell<bool>,
+    is_page_held: Cell<bool>,
     line_removed: Cell<bool>,
     place: Cell<Option<Placement>>,
     boxes: RefCell<Vec<TintedBox>>,
     pen_from: Cell<Option<Point<Pixels>>>,
     face: RefCell<Option<(Font, Pixels)>>,
-    tried_scroll: Cell<Option<Size<Pixels>>>,
     active: Rc<Cell<bool>>,
-    original_scroll: Point<f64>,
+    pub(super) room: LentRoom,
 }
 
 impl Paper {
-    pub fn new(note: &Entity<Editor>, line: Thing, original_scroll: Point<f64>) -> Self {
+    pub fn new(note: &Entity<Editor>, line: Thing, room: LentRoom) -> Self {
         Self {
             note: note.downgrade(),
             line: RefCell::new(line),
             line_is_settled: Cell::new(false),
+            is_page_held: Cell::new(false),
             line_removed: Cell::new(false),
             place: Cell::new(None),
             boxes: RefCell::default(),
             pen_from: Cell::new(None),
             face: RefCell::default(),
-            tried_scroll: Cell::new(None),
             active: Rc::new(Cell::new(true)),
-            original_scroll,
+            room,
         }
     }
 
@@ -303,7 +305,6 @@ impl Paper {
     }
 
     pub fn note_edited(&self, note: &Entity<Editor>, cx: &App) {
-        self.tried_scroll.set(None);
         let text = note.read(cx).buffer().read(cx).snapshot(cx);
         let range = self.line.borrow().range.clone();
         let start = range.start.to_offset(&text);
@@ -319,15 +320,20 @@ impl Paper {
         }
     }
 
-    pub fn put_page_back(
-        &self,
-        note: &mut Editor,
-        window: &mut Window,
-        cx: &mut gpui::Context<Editor>,
-    ) {
-        if self.tried_scroll.get().is_some() || room::has_moved(cx.entity_id(), cx) {
-            note.set_scroll_position(self.original_scroll, window, cx);
-        }
+    /// Holds the page for the line and its words from the next frame on, as the page is being drawn
+    /// now.
+    fn hold_page(&self, note: &Entity<Editor>, window: &Window) {
+        let (room, line) = (self.room.clone(), self.line.borrow().clone());
+        let (note, active) = (note.downgrade(), self.active.clone());
+        window.on_next_frame(move |window, cx| {
+            if active.get() {
+                let is_wanted = move || active.get();
+                note.update(cx, |note, cx| {
+                    room.hold::<crate::Evening>(note, line, is_wanted, window, cx);
+                })
+                .ok();
+            }
+        });
     }
 
     pub fn prepaint(
@@ -401,8 +407,15 @@ impl Paper {
                 if place.wants_room() {
                     let active = self.active.clone();
                     let is_wanted = move || active.get();
-                    let line = self.line.borrow().clone();
-                    room::make(&note, &line, place, Moves::Freely, is_wanted, window, cx);
+                    make_room(
+                        &self.room,
+                        &note,
+                        &self.line.borrow(),
+                        place,
+                        is_wanted,
+                        window,
+                        cx,
+                    );
                 }
                 if let Some(text) = input.read(cx).drawn_text() {
                     let caret = input
@@ -428,48 +441,6 @@ impl Paper {
         }
         frame
     }
-
-    /// Returns whether the page is about to move.
-    fn keep_visible(
-        &self,
-        page: &TextOverlayContext,
-        line: Option<Bounds<Pixels>>,
-        note: &Entity<Editor>,
-        window: &Window,
-        cx: &App,
-    ) -> bool {
-        if self.line_removed.get()
-            // Once it is drawn, the room for the words takes care of the lower edge.
-            || line.is_some_and(|line| line.top() > page.text_bounds.top())
-            || line.is_some() && room::has_moved(note.entity_id(), cx)
-            || self.tried_scroll.get() == Some(page.text_bounds.size)
-        {
-            return false;
-        }
-        self.tried_scroll.set(Some(page.text_bounds.size));
-        let note = note.downgrade();
-        let start = self.line.borrow().range.start;
-        let room = f64::from(page.text_bounds.size.height / page.line_height);
-        // Of a paragraph that is partly in sight, only what is missing comes back, and not under a
-        // pinned question.
-        let above = if line.is_some() { 4. } else { room * 0.38 };
-        let active = self.active.clone();
-        window.on_next_frame(move |window, cx| {
-            if active.get()
-                && let Some(note) = note.upgrade()
-            {
-                note.update(cx, |note, cx| {
-                    let map = note.display_snapshot(cx);
-                    let row = f64::from(start.to_display_point(&map).row().0);
-                    let top = map.row_for_visual_y((map.visual_y_for_row(row) - above).max(0.));
-                    let mut scroll = note.scroll_position(cx);
-                    scroll.y = top;
-                    note.set_scroll_position(scroll, window, cx);
-                });
-            }
-        });
-        true
-    }
 }
 
 impl PageLayer for Paper {
@@ -485,7 +456,7 @@ impl PageLayer for Paper {
         cx: &mut App,
     ) -> LayerElements {
         if self.line_removed.get() || !self.active.get() {
-            room::give_back_soon(note, window, cx);
+            close_soon(&self.room, note, window);
             self.place.set(None);
             return LayerElements::default();
         }
@@ -496,17 +467,27 @@ impl PageLayer for Paper {
         {
             self.line.replace(line);
         }
+        if !self.is_page_held.replace(true) {
+            self.hold_page(note, window);
+        }
         let thing = self.line.borrow().clone();
         let line = evening_line_bounds(note, &thing, cx);
-        if self.keep_visible(page, line, note, window, cx) {
-            // Room for the words is made where the line comes to stand.
-            self.place.set(None);
-            return LayerElements::default();
-        }
         let boxes = tinted_boxes(note, cx);
         let step = book_step(note, &thing, cx);
-        let place = line
-            .map(|line| placement(page, line, step, note, &boxes, &font, font_size, window, cx));
+        let place = line.map(|line| {
+            placement(
+                page,
+                line,
+                step,
+                note,
+                &boxes,
+                &font,
+                font_size,
+                self.room.is_open(),
+                window,
+                cx,
+            )
+        });
         self.place.set(place);
         self.boxes.replace(boxes);
         LayerElements::default()
@@ -525,6 +506,7 @@ pub(super) fn placement(
     boxes: &[TintedBox],
     font: &Font,
     font_size: Pixels,
+    has_room: bool,
     window: &Window,
     cx: &App,
 ) -> Placement {
@@ -559,7 +541,43 @@ pub(super) fn placement(
         ground: tint.map_or_else(|| cx.theme().colors().editor_background, |tint| tint.color),
         tint,
         has_sheet: sheet_is_laid(note.read(cx)),
-        has_room: room::is_made(note, cx),
+        has_room,
+    }
+}
+
+/// Opens the page for the words under `line`. It does so on the next frame, as the page is being
+/// drawn now; `is_wanted` says then whether the words are still there.
+pub(super) fn make_room(
+    room: &LentRoom,
+    note: &Entity<Editor>,
+    line: &Thing,
+    place: Placement,
+    is_wanted: impl FnOnce() -> bool + 'static,
+    window: &Window,
+    cx: &App,
+) {
+    let height = place.foot() - place.field.top() + GAP + AFTER;
+    // While nothing changes, nothing is drawn.
+    if !room.is_wanted(note, line, place.step, height, cx) {
+        return;
+    }
+    let (room, note, line) = (room.clone(), note.downgrade(), line.clone());
+    window.on_next_frame(move |_, cx| {
+        if let Some(note) = note.upgrade()
+            && is_wanted()
+        {
+            room.open(&note, &line, place.step, height, cx);
+        }
+    });
+}
+
+/// Gives the room back, while the page is being drawn.
+pub(super) fn close_soon(room: &LentRoom, note: &Entity<Editor>, window: &Window) {
+    if room.is_open() {
+        let (room, note) = (room.clone(), note.downgrade());
+        window.on_next_frame(move |_, cx| {
+            note.update(cx, |note, cx| room.close(note, cx)).ok();
+        });
     }
 }
 

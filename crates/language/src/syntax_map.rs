@@ -3,7 +3,7 @@ mod syntax_map_tests;
 
 use crate::{
     CaptureId, File, Grammar, InjectionConfig, Language, LanguageId, LanguageRegistry,
-    QUERY_CURSORS, with_parser,
+    QUERY_CURSORS, suzuri_empty_rows, with_parser,
 };
 use collections::HashMap;
 use futures::FutureExt;
@@ -831,12 +831,20 @@ impl SyntaxSnapshot {
                             LogIncludedRanges(&included_ranges),
                         );
 
+                        // SUZURI: see `suzuri_empty_rows`
+                        let touched = suzuri_empty_rows::touch(
+                            grammar,
+                            text,
+                            old_tree,
+                            step_start_byte,
+                            &invalidated_ranges,
+                        );
                         let result = parse_text(
                             grammar,
                             text.as_rope(),
                             step_start_byte,
                             &included_ranges,
-                            Some(old_tree),
+                            Some(touched.as_ref().unwrap_or(old_tree)),
                             budget,
                         );
                         match result {
@@ -1631,6 +1639,7 @@ fn parse_text(
             }
         });
 
+        let places = suzuri_empty_rows::places(grammar, text, start_byte); // SUZURI
         let mut chunks = text.chunks_in_range(start_byte..text.len());
         parser.set_included_ranges(ranges)?;
         parser.set_language(&grammar.ts_language)?;
@@ -1639,7 +1648,8 @@ fn parse_text(
                 &mut move |offset, _| {
                     chunks.seek(start_byte + offset);
                     // Tree-sitter can request bytes inside a UTF-8 character.
-                    chunks.peek_bytes().unwrap_or_default()
+                    let chunk = chunks.peek_bytes().unwrap_or_default();
+                    suzuri_empty_rows::fill(&places, start_byte + offset, chunk) // SUZURI
                 },
                 old_tree,
                 progress_callback

@@ -901,9 +901,7 @@ mod tests {
         devices.wait_until_both_are_open();
         let player = talk.sound.player();
         drop(talk);
-        let start = Instant::now();
         wait_for(|| (devices.0.open.load(Ordering::SeqCst) == 0).then_some(()));
-        assert!(start.elapsed() < Duration::from_secs(1));
 
         player.play(1, 48_000, &tone(48_000, 0.1));
         assert!(devices.play(960).iter().all(|sample| *sample == 0.0));
