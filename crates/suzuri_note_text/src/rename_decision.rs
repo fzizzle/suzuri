@@ -320,6 +320,38 @@ mod tests {
         }
     }
 
+    /// Only a note's own new name has to be one that links can carry. What a link would lose by
+    /// another name shows when the new text is read again.
+    #[test]
+    fn signs_that_no_link_carries_hold_up_only_a_note_that_takes_them() {
+        let paths = &[
+            "slug.tsx",
+            "[id].tsx",
+            "app",
+            "C# basics.md",
+            "pic [1].png",
+            "A.md",
+        ];
+        for (from, to, is_refused) in [
+            ("slug.tsx", "[slug].tsx", false),
+            ("[id].tsx", "sub/[id].tsx", false),
+            ("app", "[app]", false),
+            ("C# basics.md", "sub/C# basics.md", false),
+            ("pic [1].png", "sub/pic [1].png", false),
+            ("A.md", "A#b.md", true),
+        ] {
+            let renaming = renaming(paths, &["/v"], from, to);
+            let decision = decide(&renaming, &[], &[], &[], &ListFate::Nothing, &|_, _| {
+                Vec::new()
+            });
+            assert_eq!(
+                decision.is_err(),
+                is_refused,
+                "{from} to {to}: {decision:?}"
+            );
+        }
+    }
+
     /// `at` finds the first line that holds its words.
     #[test]
     fn a_study_entry_that_would_move_to_another_line_is_refused() {

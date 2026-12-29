@@ -129,6 +129,137 @@ async fn test_a_formula_book_in_use_keeps_its_name(cx: &mut TestAppContext) {
     assert!(folder.path().join("Formulas.md").is_file());
 }
 
+/// A vault with real files and the hook of the app, open on `Reader.md`.
+async fn open_vault(
+    files: serde_json::Value,
+    cx: &mut TestAppContext,
+) -> (TempTree, TempTree, Entity<Workspace>, VisualTestContext) {
+    init_test(cx);
+    cx.executor().allow_parking();
+    let folder = TempTree::new(files);
+    let kept = keep_elsewhere(cx);
+    cx.update(|cx| crate::rename_links::init(kept.path().join("unfinished.json"), cx));
+    let fs = RealFs::new(None, cx.executor());
+    let (workspace, _reader, cx) = open_window(fs, folder.path(), "Reader.md", cx).await;
+    (folder, kept, workspace, cx)
+}
+
+/// The list of files starts a rename for each file that is dragged, all at once.
+#[gpui::test]
+async fn test_files_dragged_together_all_arrive(cx: &mut TestAppContext) {
+    let files = json!({
+        "One.md": "[[Two]] [t](Three.md)\n",
+        "Two.md": "[t](One.md)\n",
+        "Three.md": "[[One]]\n",
+        "Reader.md": "[a](One.md) [b](Two.md) [c](Three.md)\n",
+        "sub": {},
+    });
+    let (folder, _kept, workspace, mut cx) = open_vault(files, cx).await;
+    let cx = &mut cx;
+    let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+    let renamed = project.update(cx, |project, cx| {
+        let worktree = project.visible_worktrees(cx).next().unwrap().read(cx).id();
+        ["One.md", "Two.md", "Three.md"].map(|name| {
+            let entry = project
+                .entry_for_path(&(worktree, rel_path(name)).into(), cx)
+                .unwrap()
+                .id;
+            let to = format!("sub/{name}");
+            project.rename_entry(entry, (worktree, rel_path(&to)).into(), cx)
+        })
+    });
+    for renamed in renamed {
+        renamed.await.unwrap();
+    }
+    cx.run_until_parked();
+    let read = |file: &str| fs::read_to_string(folder.path().join(file)).ok();
+    assert_eq!(
+        read("Reader.md").as_deref(),
+        Some("[a](sub/One.md) [b](sub/Two.md) [c](sub/Three.md)\n")
+    );
+    for (file, words) in [
+        ("sub/One.md", "[[Two]] [t](Three.md)\n"),
+        ("sub/Two.md", "[t](One.md)\n"),
+        ("sub/Three.md", "[[One]]\n"),
+    ] {
+        assert_eq!(read(file).as_deref(), Some(words), "{file}");
+    }
+}
+
+/// A mark at the start of a file and a lone return are not on its page.
+#[gpui::test]
+async fn test_links_follow_in_files_of_other_forms(cx: &mut TestAppContext) {
+    let files = json!({
+        "Old.md": "old\n",
+        "Marked.md": "\u{feff}see [[Old]]\n",
+        "Reader.md": "a\rsee [[Old]]\r\nmore\n",
+    });
+    let (folder, _kept, workspace, mut cx) = open_vault(files, cx).await;
+    assert_eq!(rename(&workspace, &[], &mut cx).await, None);
+    let read = |file: &str| fs::read_to_string(folder.path().join(file)).unwrap();
+    assert!(
+        read("Marked.md").starts_with('\u{feff}'),
+        "the mark is kept"
+    );
+    assert!(
+        read("Marked.md").contains("see [[New]]"),
+        "{:?}",
+        read("Marked.md")
+    );
+    assert!(
+        read("Reader.md").contains("see [[New]]"),
+        "{:?}",
+        read("Reader.md")
+    );
+}
+
+/// Out of a hidden folder a file can be found by its name, and could take a link that led to
+/// another one of that name.
+#[gpui::test]
+async fn test_a_file_that_comes_out_of_hiding_takes_no_link(cx: &mut TestAppContext) {
+    let files = json!({
+        ".drafts": { "Notes.md": "new\n" },
+        ".pics": { "pic.png": "new" },
+        "b": { "Heat": { "Notes.md": "old\n", "pic.png": "old" } },
+        "Reader.md": "[t](Notes.md) ![](pic.png)\n",
+        "out": {},
+    });
+    let (folder, _kept, workspace, mut cx) = open_vault(files, cx).await;
+    let cx = &mut cx;
+    for (from, to) in [(".drafts", "drafts"), (".pics/pic.png", "out/pic.png")] {
+        assert_eq!(rename_file(&workspace, (from, to), &[], cx).await, None);
+    }
+    let read = fs::read_to_string(folder.path().join("Reader.md")).unwrap();
+    assert_eq!(read, "[t](b/Heat/Notes.md) ![](b/Heat/pic.png)\n");
+}
+
+/// Cut short between the move of a note and the move of its list, which has words to change.
+#[gpui::test]
+async fn test_a_list_left_behind_is_moved_and_then_written(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let real_fs = RealFs::new(None, cx.executor());
+    let folder = TempTree::new(json!({ "Old.md": "old\n", "Old.study": "{}" }));
+    let root = folder.path().to_path_buf();
+    let moved = suzuri_note_text::Move {
+        from: root.join("Old.md"),
+        to: root.join("New.md"),
+    };
+    let write = suzuri_note_text::Write {
+        path: root.join("New.study"),
+        before: "{}".into(),
+        after: "{\"beside\": []}".into(),
+    };
+    let record =
+        crate::rename_record::Record::new(real_fs.as_ref(), &moved, root.clone(), &[write])
+            .await
+            .unwrap();
+    fs::rename(root.join("Old.md"), root.join("New.md")).unwrap();
+    let told = record.finish(real_fs.as_ref()).await;
+    assert_eq!(told.as_deref(), Some("The rename of “Old” was finished."));
+    let list = fs::read_to_string(root.join("New.study")).ok();
+    assert_eq!(list.as_deref(), Some("{\"beside\": []}"));
+}
+
 /// A rename of `Old.md` that was cut short: what had happened by then, and what the next start finds
 /// and says.
 #[gpui::test]
