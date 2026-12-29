@@ -387,6 +387,11 @@ impl WikilinkTarget {
     }
 }
 
+/// Whether a search by name passes over the folder of this name.
+pub fn is_hidden_folder(name: &str) -> bool {
+    name.starts_with('.')
+}
+
 /// The files that links can lead to.
 #[derive(Default)]
 pub struct Files {

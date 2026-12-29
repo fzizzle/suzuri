@@ -339,3 +339,37 @@ fn study_places_tell_when_a_change_of_words_moves_an_entry() {
     assert_eq!(study_places(note, list), [(0, None)]);
     assert_eq!(study_places(renamed, list), []);
 }
+
+/// What a rename asks, to leave each note the book it has.
+#[test]
+fn a_rename_can_ask_what_the_line_takes_for_a_book() {
+    let own = "---\nbook: \"[[Notes]]\"\n---\nWords.\n";
+    for (note, link, is_one) in [
+        ("", "Formula Book", true),
+        ("", "Heat/Formulas.qmd", true),
+        ("", "Notes", false),
+        (own, "Heat/Notes.md", true),
+        (own, "Laws", false),
+    ] {
+        assert_eq!(names_a_book(note, link), is_one, "{note}{link}");
+    }
+
+    let book = "# Heat\n\n$$\na = b\n$$\n";
+    for (note, finds) in [
+        ("$$\na = b\n$$\n", true),
+        ("So $a = b$ here.\n", true),
+        ("$$\nx = y\n$$\n", false),
+        ("Words.\n", false),
+        ("---\nbook: Laws\n---\n$$\na = b\n$$\n", false),
+    ] {
+        assert_eq!(finds_formulas(note, book), finds, "{note}");
+    }
+
+    let here = Path::new("/course/Heat/Exercise 3.md");
+    let near = Path::new("/course/Heat/Formulas.md");
+    let above = Path::new("/course/Formula Book.md");
+    let second = Path::new("/course/Heat/Formulary.md");
+    assert_eq!(book_near_path(here, &[above, near]), Some(near.into()));
+    assert_eq!(book_near_path(here, &[above]), Some(above.into()));
+    assert_eq!(book_near_path(here, &[above, near, second]), None);
+}
