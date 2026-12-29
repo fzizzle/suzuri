@@ -1135,6 +1135,10 @@ After. %%secret%%";
     #[test]
     fn spaced_path_first_abbreviation_and_colon() {
         let cases = [
+            ("\"./Dr. See a.pdf?page=/2\"", "\". See \""),
+            ("\"./Dr. See a.pdf#page/2\"", "\". See \""),
+            ("\"./Dr. See a.pdf\"", "\". See \""),
+            ("\"./Dr. Nova notes/a.pdf?page=/2\"", "\"\""),
             (
                 "Read \"./Dr. Delta exam/a.pdf\", then go.",
                 "Read \"\", then go.",
