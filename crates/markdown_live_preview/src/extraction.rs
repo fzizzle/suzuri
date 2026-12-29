@@ -2,8 +2,9 @@
 
 use crate::{
     LivePreviewAddon, MARKDOWN, MARKDOWN_INLINE, aim,
+    callout_block::boxes_around,
     callout_text::{
-        CalloutSyntax, QuartoCallout, is_quarto_div_closer, parse_callout_header,
+        CalloutSyntax, MAX_BOX_DEPTH, QuartoCallout, is_quarto_div_closer, parse_callout_header,
         parse_quarto_div_opener, plain_heading_text, quarto_attribute_spans, quarto_heading_title,
     },
     comments,
@@ -75,8 +76,10 @@ pub(super) fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
     let buffer_snapshot = buffer.snapshot();
     let multibuffer_snapshot = editor.buffer().read(cx).snapshot(cx);
     let text = buffer_snapshot.text();
+    let at_box_limit = boxes_around(editor) >= MAX_BOX_DEPTH;
 
     let mut extraction = Extraction {
+        at_box_limit,
         text: &text,
         snapshot: &multibuffer_snapshot,
         prose_regions: Vec::new(),
@@ -336,6 +339,8 @@ pub(super) struct Extraction<'a> {
     /// A Quarto document, whose `@fig-…`-style keys are cross-references
     /// that Quarto resolves, not citations.
     quarto: bool,
+    /// Past the limit of nested boxes, quotes, callouts and embeds stay as written.
+    at_box_limit: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1169,6 +1174,7 @@ impl Extraction<'_> {
                         BlockRenderKind::Markdown,
                     );
                 }
+                "block_quote" if self.at_box_limit => {}
                 "block_quote" => {
                     self.quotes.push(node.byte_range());
                     let (start_row, end_row) = self.node_rows(node);
@@ -1705,6 +1711,9 @@ impl Extraction<'_> {
         inner: &str,
         replaced: &mut Vec<Range<usize>>,
     ) {
+        if self.at_box_limit {
+            return;
+        }
         let row = self
             .snapshot
             .offset_to_point(MultiBufferOffset(embed_start))
@@ -2002,6 +2011,9 @@ impl Extraction<'_> {
     /// rows itself; as the outermost block it absorbs whatever the grammar
     /// found inside, the way an Obsidian callout absorbs its quote.
     fn scan_quarto_callouts(&mut self) {
+        if self.at_box_limit {
+            return;
+        }
         let source = self.text;
         let lines: Vec<&str> = source.split('\n').collect();
         let first_row = suzuri_note_text::properties(source).map_or(0, |range| {

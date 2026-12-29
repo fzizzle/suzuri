@@ -4,7 +4,7 @@ use crate::{
     LivePreviewAddon, LivePreviewFoldTag, before_edit,
     beside::Beside,
     callout_block::{
-        BodyMapping, CalloutBody, CalloutBodyEditor, CalloutBodyState, CalloutParent,
+        BodyMapping, CalloutBody, CalloutBodyEditor, CalloutBodyState, CalloutParent, boxes_around,
         render_callout_block, render_quote_block, set_callout_parent,
     },
     callout_text::{
@@ -179,6 +179,7 @@ impl Deref for AppliedBlock {
 pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     before_edit::put_widgets_back(editor, cx);
     open_row::refresh(editor, cx);
+    let next_box_depth = boxes_around(editor) + 1;
     let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
         return;
     };
@@ -1098,6 +1099,7 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                             source_note: parent_source_note.clone(),
                             embed_ancestors: ancestors.clone(),
                             embed_sections: ancestor_sections.clone(),
+                            box_depth: next_box_depth,
                             note_text,
                             quarto,
                             starts_in_comment: false,
@@ -1341,6 +1343,7 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                                 source_note: Some(absolute.clone()),
                                 embed_ancestors: child_ancestors,
                                 embed_sections: ancestor_sections.clone(),
+                                box_depth: next_box_depth,
                                 note_text: note_text.clone(),
                                 quarto: is_quarto_path(absolute),
                                 starts_in_comment: false,
@@ -1363,6 +1366,7 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                                 source_note: parent_source_note.clone(),
                                 embed_ancestors: ancestors.clone(),
                                 embed_sections,
+                                box_depth: next_box_depth,
                                 note_text: note_text_for(body),
                                 quarto,
                                 starts_in_comment: false,
@@ -1426,6 +1430,7 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                                     source_note: parent_source_note.clone(),
                                     embed_ancestors: ancestors.clone(),
                                     embed_sections: ancestor_sections.clone(),
+                                    box_depth: next_box_depth,
                                     note_text,
                                     quarto,
                                     starts_in_comment,
