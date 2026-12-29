@@ -1862,8 +1862,405 @@ mod tests {
         );
     }
 
+    /// The width of the words painted in `card`, from the first to the last.
+    fn words_width(words: &[(Bounds<Pixels>, String)], card: Bounds<Pixels>) -> f32 {
+        let inside: Vec<Bounds<Pixels>> = words
+            .iter()
+            .filter(|(bounds, _)| card.contains(&bounds.center()))
+            .map(|(bounds, _)| *bounds)
+            .collect();
+        let left = inside
+            .iter()
+            .map(|b| f32::from(b.left()))
+            .fold(f32::MAX, f32::min);
+        let right = inside
+            .iter()
+            .map(|b| f32::from(b.right()))
+            .fold(f32::MIN, f32::max);
+        right - left
+    }
+
+    /// Whether `word` is one of the words in `painted`, with its punctuation set aside.
+    fn has_word(painted: &str, word: &str) -> bool {
+        painted
+            .split_whitespace()
+            .any(|token| token.trim_matches(|c: char| !c.is_alphanumeric()) == word)
+    }
+
     #[gpui::test]
-    async fn a_formula_inside_a_sentence_or_a_quote_stays_as_text(cx: &mut TestAppContext) {
+    async fn a_sentence_shows_its_formulas(cx: &mut TestAppContext) {
+        // (the text, the words that must be painted, the signs that must be painted, the signs that
+        // must not be)
+        let rows: &[(&str, &[&str], &[&str], &[&str])] = &[
+            (
+                "The flow is $Q = A v$, so $$v$$ falls.",
+                &["The", "flow", "is", "so", "falls"],
+                &[],
+                &["$"],
+            ),
+            (
+                "$x$ starts the line.",
+                &["starts", "the", "line"],
+                &[],
+                &["$"],
+            ),
+            ("It ends with $x$.", &["It", "ends", "with"], &[], &["$"]),
+            (
+                "Two $a$ and $b$ formulas.",
+                &["Two", "and", "formulas"],
+                &[],
+                &["$"],
+            ),
+            (
+                "**Bold** words and [[Continuity]] beside $x$.",
+                &["Bold", "words", "Continuity", "beside"],
+                &[],
+                &["$", "*", "[["],
+            ),
+            (
+                "First line with $a$.\nSecond line with $b$ further down.",
+                &["First", "line", "Second", "further", "down"],
+                &[],
+                &["$"],
+            ),
+            // A price is text; the formula is the one the parser reads (see the tests below).
+            (
+                "It costs $5, and $x$ is free.",
+                &["It", "costs", "and", "is", "free"],
+                &["$5"],
+                &["$x"],
+            ),
+            ("\\$5 beside $x$", &["beside"], &["$5"], &["$x"]),
+            (
+                "From $5 to $6 with $x$.",
+                &["From", "with"],
+                &["$5", "$6"],
+                &["$x"],
+            ),
+            (
+                "See [[Note#Part]] and $x$.",
+                &["See", "Note", "Part", "and"],
+                &["›"],
+                &["#", "$"],
+            ),
+            (
+                "See [[a*b*c]] and $x$.",
+                &["See", "a*b*c", "and"],
+                &[],
+                &["$"],
+            ),
+            (
+                "Some **bold\nstill bold** $x$ here.",
+                &["Some", "bold", "still", "here"],
+                &[],
+                &["$", "*"],
+            ),
+            (
+                "Table line:\n| a | b |\nafter $x$.",
+                &["Table", "line", "a", "b", "after"],
+                &[],
+                &["$"],
+            ),
+            (
+                "Before $x$.\n[note]: see below\nAfter.",
+                &["Before", "note", "see", "below", "After"],
+                &[],
+                &["$"],
+            ),
+            (
+                "Step $x$\n2) second step.",
+                &["Step", "second", "step"],
+                &[],
+                &["$", "2. "],
+            ),
+            (
+                "A \"quoted\" word $x$.",
+                &["A", "word"],
+                &["“quoted”"],
+                &["\"", "$"],
+            ),
+            ("==marked== and $x$.", &["and"], &["==marked=="], &["$"]),
+        ];
+        let nodes: Vec<serde_json::Value> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, (text, _, _, _))| {
+                json!({"id": format!("row{i}"), "type": "text", "x": i * 650, "y": 0,
+                    "width": 600, "height": 400, "text": text})
+            })
+            .collect();
+        let canvas = json!({ "nodes": nodes }).to_string();
+        let Fixture { cx, .. } = open_canvas_in(json!({"map.canvas": canvas}), cx).await;
+        redraw(cx);
+        let words = painted_words(cx);
+        let mut wrong = Vec::new();
+        for (i, (text, expected, shows, hides)) in rows.iter().enumerate() {
+            let card = content_bounds(&format!("row{i}"), cx);
+            let painted = painted_in(&words, card);
+            let missing: Vec<&&str> = expected
+                .iter()
+                .filter(|word| !has_word(&painted, word))
+                .collect();
+            let absent: Vec<&&str> = shows
+                .iter()
+                .filter(|sign| !painted.contains(**sign))
+                .collect();
+            let shown: Vec<&&str> = hides
+                .iter()
+                .filter(|sign| painted.contains(**sign))
+                .collect();
+            if !(missing.is_empty() && absent.is_empty() && shown.is_empty()) {
+                wrong.push(format!(
+                    "{text:?}: painted {painted:?}, missing {missing:?}, not shown {absent:?}, shown {shown:?}"
+                ));
+            }
+        }
+        // The second line of a sentence begins under the first.
+        let card = content_bounds("row5", cx);
+        let first = word_in(&words, card, "First");
+        let second = word_in(&words, card, "Second");
+        if second.top() <= first.top() {
+            wrong.push(format!(
+                "the second line is not under the first: {first:?}, {second:?}"
+            ));
+        }
+        // The full stop of a sentence that ends in a formula stands on the line of its words.
+        let card = content_bounds("row2", cx);
+        let stop = f32::from(word_in(&words, card, ".").top())
+            - f32::from(word_in(&words, card, "ends").top());
+        if stop.abs() > 1.0 {
+            wrong.push(format!("the full stop is {stop}px from the line of ends"));
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// Opens one card with `text`. The price in it is painted as written, and the formula is drawn
+    /// rather than painted as text: the gap across it (`across`) is more than twice a gap between
+    /// two words of plain text on the card (`plain`).
+    async fn a_card_with_a_price_and_a_formula(
+        text: &str,
+        plain: (&str, &str),
+        across: (&str, &str),
+        cx: &mut TestAppContext,
+    ) {
+        let canvas = json!({"nodes": [{"id":"price","type":"text","x":0,"y":0,"width":600,
+            "height":200,"text": text}]})
+        .to_string();
+        let Fixture { cx, .. } = open_canvas_in(json!({"map.canvas": canvas}), cx).await;
+        redraw(cx);
+        let words = painted_words(cx);
+        let card = content_bounds("price", cx);
+        let painted = painted_in(&words, card);
+        assert!(painted.contains("$5"), "the price is painted: {painted}");
+        assert!(
+            !painted.contains("$x"),
+            "the formula is not painted as text: {painted}"
+        );
+        let gap = |(left, right): (&str, &str)| {
+            f32::from(word_in(&words, card, right).left())
+                - f32::from(word_in(&words, card, left).right())
+        };
+        let (plain_gap, formula_gap) = (gap(plain), gap(across));
+        assert!(
+            formula_gap > 2.0 * plain_gap,
+            "the formula takes room: {formula_gap} against a plain gap of {plain_gap}"
+        );
+    }
+
+    #[gpui::test]
+    async fn a_price_stays_text_and_its_formula_is_drawn(cx: &mut TestAppContext) {
+        a_card_with_a_price_and_a_formula(
+            "It costs $5, and $x$ is free.",
+            ("It", "costs"),
+            ("and", "is"),
+            cx,
+        )
+        .await;
+    }
+
+    #[gpui::test]
+    async fn an_escaped_dollar_stays_text_and_its_formula_is_drawn(cx: &mut TestAppContext) {
+        a_card_with_a_price_and_a_formula(
+            "\\$5 beside $x$ here.",
+            ("$5", "beside"),
+            ("beside", "here."),
+            cx,
+        )
+        .await;
+    }
+
+    #[gpui::test]
+    async fn a_long_sentence_with_a_formula_keeps_its_last_word(cx: &mut TestAppContext) {
+        let mut words: Vec<String> = (1..=400).map(|n| format!("w{n:03}")).collect();
+        words.insert(200, "$x$".to_string());
+        let canvas = json!({
+            "nodes": [{"id":"text","type":"text","x":0,"y":0,"width":600,"height":8000,
+                "text": words.join(" ")}]
+        })
+        .to_string();
+        let Fixture { cx, .. } = open_canvas_in(json!({"map.canvas": canvas}), cx).await;
+        redraw(cx);
+        let painted = painted_text(cx);
+        assert!(painted.contains("w001"), "{painted}");
+        assert!(
+            painted.contains("w400"),
+            "the last word is painted: {painted}"
+        );
+    }
+
+    #[gpui::test]
+    async fn a_paragraph_that_cannot_be_set_in_words_stays_as_it_is(cx: &mut TestAppContext) {
+        // Each keeps its formula as Markdown, and its words: a picture, a web link, a footnote, a
+        // list, a quote, a table, a bare address, a link whose definition is elsewhere, and a
+        // formula that does not typeset (its source is kept).
+        let rows: &[(&str, &[&str], &[&str], &[&str])] = &[
+            (
+                "See ![pic](https://example.com/p.png) and $x$.",
+                &["See", "and"],
+                &[],
+                &[],
+            ),
+            (
+                "See [Docs](https://example.com/docs) and $x$.",
+                &["See", "Docs", "and"],
+                &[],
+                &[],
+            ),
+            (
+                "A note[^1] and $x$.\n\n[^1]: A footnote.",
+                &["A", "note", "and"],
+                &[],
+                &[],
+            ),
+            ("- item $x$", &["item"], &[], &[]),
+            ("> quote $x$", &["quote"], &[], &[]),
+            (
+                "| a | b |\n| - | - |\n| $x$ | 2 |",
+                &["a", "b", "2"],
+                &[],
+                &[],
+            ),
+            (
+                "See https://example.com and $x$.",
+                &["See", "and"],
+                &[],
+                &[],
+            ),
+            (
+                "See [words][a] with $x$.\n\n[a]: https://example.com",
+                &["See", "words", "with"],
+                &[],
+                &["["],
+            ),
+            // A closing `$` before a digit is a price: the paragraph stays as it is written.
+            (
+                "$0.20 / $0.80 ≈ **$1.00** and $x$.",
+                &["and"],
+                &["$0.20", "$0.80", "$1.00"],
+                &[],
+            ),
+            ("Pay $5/$6 for $x$.", &["Pay", "for"], &["$5", "$6"], &[]),
+            (
+                "Broken $\\frac{x}{$ here and words.",
+                &["Broken", "here", "and", "words"],
+                &["\\frac{x}{"],
+                &[],
+            ),
+        ];
+        let nodes: Vec<serde_json::Value> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, (text, _, _, _))| {
+                json!({"id": format!("row{i}"), "type": "text", "x": i * 650, "y": 0,
+                    "width": 600, "height": 400, "text": text})
+            })
+            .collect();
+        let canvas = json!({ "nodes": nodes }).to_string();
+        let Fixture { cx, .. } = open_canvas_in(json!({"map.canvas": canvas}), cx).await;
+        redraw(cx);
+        let words = painted_words(cx);
+        let mut wrong = Vec::new();
+        for (i, (text, expected, shows, hides)) in rows.iter().enumerate() {
+            let painted = painted_in(&words, content_bounds(&format!("row{i}"), cx));
+            let missing: Vec<&&str> = expected
+                .iter()
+                .filter(|word| !has_word(&painted, word))
+                .collect();
+            let absent: Vec<&&str> = shows
+                .iter()
+                .filter(|sign| !painted.contains(**sign))
+                .collect();
+            let shown: Vec<&&str> = hides
+                .iter()
+                .filter(|sign| painted.contains(**sign))
+                .collect();
+            if !painted.contains('$')
+                || !(missing.is_empty() && absent.is_empty() && shown.is_empty())
+            {
+                wrong.push(format!(
+                    "{text:?}: painted {painted:?}, missing {missing:?}, not shown {absent:?}, shown {shown:?}"
+                ));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[gpui::test]
+    async fn a_sentence_is_as_wide_at_half_zoom_as_half_its_width(cx: &mut TestAppContext) {
+        let canvas = json!({
+            "nodes": [{"id":"text","type":"text","x":0,"y":0,"width":600,"height":200,
+                "text":"The flow is $Q = A v$ here."}]
+        })
+        .to_string();
+        let Fixture { view, cx, .. } = open_canvas_in(json!({"map.canvas": canvas}), cx).await;
+        let mut widths = Vec::new();
+        for zoom in [1.0, 0.5] {
+            view.update(cx, |view, cx| {
+                view.zoom = zoom;
+                view.fitted = true;
+                cx.notify();
+            });
+            redraw(cx);
+            let words = painted_words(cx);
+            widths.push(words_width(&words, content_bounds("text", cx)));
+        }
+        let (full, half) = (widths[0], widths[1]);
+        assert!(
+            (full - 2.0 * half).abs() <= 2.0,
+            "zoom 1 {full}, zoom 0.5 {half}"
+        );
+    }
+
+    #[gpui::test]
+    async fn a_formula_on_a_later_line_leaves_the_line_above_as_it_is(cx: &mut TestAppContext) {
+        let canvas = json!({
+            "nodes": [
+                {"id":"plain","type":"text","x":0,"y":0,"width":600,"height":400,
+                 "text":"One.\nTwo."},
+                {"id":"sentence","type":"text","x":650,"y":0,"width":600,"height":400,
+                 "text":"One.\nTwo $x$."}
+            ]
+        })
+        .to_string();
+        let Fixture { cx, .. } = open_canvas_in(json!({"map.canvas": canvas}), cx).await;
+        redraw(cx);
+        let words = painted_words(cx);
+        let distance = |id: &str, cx: &mut VisualTestContext| {
+            let card = content_bounds(id, cx);
+            let one = word_in(&words, card, "One");
+            let two = word_in(&words, card, "Two");
+            f32::from(two.top()) - f32::from(one.top())
+        };
+        let plain = distance("plain", cx);
+        let sentence = distance("sentence", cx);
+        assert!(
+            (plain - sentence).abs() <= 1.0,
+            "plain {plain}, sentence {sentence}"
+        );
+    }
+
+    #[gpui::test]
+    async fn a_formula_in_a_quote_stays_as_text(cx: &mut TestAppContext) {
         let canvas = json!({
             "nodes": [{"id":"text","type":"text","x":0,"y":0,"width":600,"height":400,
                 "text":"A sentence with $$x$$ in it.\n\n> A quote with $$y$$.\n\nAlone:\n\n$$z$$"}]
@@ -1872,7 +2269,9 @@ mod tests {
         let Fixture { cx, .. } = open_canvas_in(json!({"map.canvas": canvas}), cx).await;
         redraw(cx);
         let painted = painted_text(cx);
-        assert!(painted.contains("$$x$$"), "{painted}");
+        // The sentence is drawn with its formula (see a_sentence_shows_its_formulas).
+        assert!(!painted.contains("$$x$$"), "{painted}");
+        assert!(painted.contains("sentence"), "{painted}");
         assert!(painted.contains("$$y$$"), "{painted}");
         assert!(!painted.contains("$$z$$"), "{painted}");
         assert!(cx.debug_bounds("mdlp-layer-formula").is_some());
