@@ -2092,6 +2092,7 @@ mod tests {
         text: &str,
         plain: (&str, &str),
         across: (&str, &str),
+        price_after: Option<&str>,
         cx: &mut TestAppContext,
     ) {
         let canvas = json!({"nodes": [{"id":"price","type":"text","x":0,"y":0,"width":600,
@@ -2119,6 +2120,36 @@ mod tests {
             formula_gap > 2.0 * plain_gap,
             "the formula takes room: {formula_gap} against a plain gap of {plain_gap}"
         );
+        if let Some(before) = price_after {
+            // The `$` and the `5,` of a price are one word: one piece, or two pieces whose boxes
+            // touch on one line. The gap before the price is a real one, so the check sees gaps.
+            let box_of = |sign: &str| {
+                words
+                    .iter()
+                    .find(|(bounds, text)| card.contains(&bounds.center()) && text.as_str() == sign)
+                    .map(|(bounds, _)| *bounds)
+            };
+            let whole = words
+                .iter()
+                .any(|(bounds, text)| card.contains(&bounds.center()) && text.contains("$5"));
+            if !whole {
+                let dollar = box_of("$").expect("the $ of the price is painted");
+                let five = words
+                    .iter()
+                    .find(|(bounds, text)| card.contains(&bounds.center()) && text.starts_with('5'))
+                    .map(|(bounds, _)| *bounds)
+                    .expect("the 5 of the price is painted");
+                let across = f32::from(five.left()) - f32::from(dollar.right());
+                let lower = f32::from(five.top()) - f32::from(dollar.top());
+                assert!(
+                    across.abs() <= 1.0 && lower.abs() <= 1.0,
+                    "the $ and the 5 of the price are one word: {across} px apart, {lower} px lower"
+                );
+            }
+            let real_gap = f32::from(word_in(&words, card, "$").left())
+                - f32::from(word_in(&words, card, before).right());
+            assert!(real_gap > 1.0, "the gap before the price is {real_gap} px");
+        }
     }
 
     #[gpui::test]
@@ -2127,6 +2158,7 @@ mod tests {
             "It costs $5, and $x$ is free.",
             ("It", "costs"),
             ("and", "is"),
+            Some("costs"),
             cx,
         )
         .await;
@@ -2138,6 +2170,7 @@ mod tests {
             "\\$5 beside $x$ here.",
             ("$5", "beside"),
             ("beside", "here."),
+            None,
             cx,
         )
         .await;
