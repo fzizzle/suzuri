@@ -145,7 +145,9 @@ pub(super) fn current(editor: &Editor) -> Option<&Entity<Editor>> {
 /// A field mirrors each letter into the note. On the way out check the last
 /// letter too. None means it still needs its field.
 pub(super) fn leave(editor: &mut Editor, how: Exit, cx: &mut Context<Editor>) -> Option<Left> {
+    eprintln!("DBG leave called how={:?}", how as u8);
     if current(editor).is_none() {
+        eprintln!("DBG leave no current");
         return Some(Left::default());
     }
     let cancel = how == Exit::Cancel;
@@ -181,6 +183,7 @@ pub(super) fn leave(editor: &mut Editor, how: Exit, cx: &mut Context<Editor>) ->
     let addon = editor.addon_mut::<LivePreviewAddon>()?;
     let (mut source, key) = match addon.open.take()? {
         OpenField::Cell(cell) => {
+            eprintln!("DBG leave cell start={:?}", cell.cell_range.start);
             crate::heights::invalidate_table_at(editor, cell.cell_range.start, cx);
             (cell.source, None)
         }

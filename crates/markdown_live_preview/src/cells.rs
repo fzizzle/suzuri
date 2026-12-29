@@ -99,6 +99,7 @@ pub(super) fn start_cell_edit(
     window: &mut Window,
     cx: &mut App,
 ) {
+    eprintln!("DBG start_cell_edit called");
     if reading::is_read(&weak_editor, cx) {
         return;
     }

@@ -295,6 +295,8 @@ fn table_contains(block: &AppliedBlock, at: Anchor, snapshot: &MultiBufferSnapsh
 
 pub(crate) fn invalidate_table_at(editor: &mut Editor, at: Anchor, cx: &App) {
     let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let names: Vec<_> = editor.addon::<LivePreviewAddon>().map(|a| a.applied_blocks.iter().filter(|b| table_contains(b, at, &snapshot)).map(|b| (b.block_id, a.heights.measured.contains_key(&b.block_id))).collect()).unwrap_or_default();
+    eprintln!("DBG invalidate_table_at at={:?} matches={:?}", at, names);
     invalidate(editor, |block| table_contains(block, at, &snapshot));
 }
 

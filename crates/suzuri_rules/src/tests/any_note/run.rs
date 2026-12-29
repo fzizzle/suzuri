@@ -352,6 +352,7 @@ impl World {
             self.watch(run, index);
             let was_reading = self.is_reading();
             self.act(*step).await.map_err(|(kind, why)| at(kind, why))?;
+            eprintln!("DBG after step {index} text={:?}", self.text());
             self.count_what_opened(*step);
             self.stands_still(run, index, was_reading)?;
             self.wait();

@@ -198,6 +198,8 @@ impl Pass<'_> {
                     .measured
                     .get(&id)
                     .is_some_and(|it| it.current(needs_body, cx));
+        let is_table = matches!(self.editor.read(cx).addon::<LivePreviewAddon>().and_then(|a| a.applied_blocks.iter().find(|b| b.block_id == id)).map(|b| &b.kind), Some(BlockRenderKind::Table(_)));
+        if is_table { eprintln!("DBG Pass::rows table id={:?} known={} live={} measured={} blockheight={}", id, is_known, input.live, heights.measured.contains_key(&id), block.height()); }
         if !is_known {
             let live = input.live;
             heights.resource.set(None);
@@ -225,6 +227,7 @@ impl Pass<'_> {
                 }
             }
             self.live |= live || !measured.current(false, cx);
+            if is_table { eprintln!("DBG Pass::rows table measured id={:?} rows={} ({} px) live={}", id, size.rows, f32::from(self.space.line_height), live); }
             self.measured.insert(id, measured);
             self.sizes.insert(id, size.rows);
         }
