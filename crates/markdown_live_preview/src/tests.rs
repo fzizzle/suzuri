@@ -5788,32 +5788,43 @@ async fn test_an_undo_brings_back_the_note_that_the_name_leads_to_now(cx: &mut T
 async fn shows_the_new_note(is_away_meanwhile: bool, cx: &mut TestAppContext) {
     use project::Fs as _;
 
-    let note = "Opening line.\n\n![[Result]]\n";
+    // A link does not tell small letters from capitals, and a dot in it can be part of the name.
+    let note = "Opening line.\n\n![[Result]]\n\n![[Plan]]\n\n![[Part.v2]]\n";
+    let new = ["Result.md", "PLAN.md", "Part.v2.md"];
     let (editor, fs, cx) = markdown_vault_test_context(
         cx,
-        &[("Note.md", note), ("Archive/Result.md", "The old one.\n")],
+        &[
+            ("Note.md", note),
+            ("Archive/Result.md", "The old one.\n"),
+            ("Archive/Plan.md", "The old one.\n"),
+            ("Archive/Part.md", "The old one.\n"),
+        ],
         "Note.md",
     )
     .await;
-    assert!(embed_block_sources(&editor, cx)[0].contains("The old one."));
+    let shown = embed_block_sources(&editor, cx);
+    assert_eq!(shown.len(), new.len());
+    assert!(
+        shown.iter().all(|text| text.contains("The old one.")),
+        "{shown:?}"
+    );
     if is_away_meanwhile {
         editor.update_in(cx, |editor, window, cx| {
             editor.transact(window, cx, |editor, _, cx| {
-                let link = MultiBufferOffset(note.find("![[").unwrap());
-                editor.edit([(link..MultiBufferOffset(note.len()), "")], cx);
+                let links = MultiBufferOffset(note.find("![[").unwrap());
+                editor.edit([(links..MultiBufferOffset(note.len()), "")], cx);
             });
         });
         cx.run_until_parked();
         assert!(embed_block_sources(&editor, cx).is_empty());
     }
-    fs.save(
-        "/vault/Result.md".as_ref(),
-        &"The new one.\n".into(),
-        Default::default(),
-    )
-    .await
-    .expect("a new note");
-    cx.run_until_parked();
+    for name in new {
+        let path = Path::new("/vault").join(name);
+        fs.save(&path, &"The new one.\n".into(), Default::default())
+            .await
+            .expect("a new note");
+        cx.run_until_parked();
+    }
     if is_away_meanwhile {
         editor.update_in(cx, |editor, window, cx| {
             editor.undo(&editor::actions::Undo, window, cx)
@@ -5821,7 +5832,11 @@ async fn shows_the_new_note(is_away_meanwhile: bool, cx: &mut TestAppContext) {
         cx.run_until_parked();
     }
     let shown = embed_block_sources(&editor, cx);
-    assert!(shown[0].contains("The new one."), "{shown:?}");
+    assert_eq!(shown.len(), new.len());
+    assert!(
+        shown.iter().all(|text| text.contains("The new one.")),
+        "{shown:?}"
+    );
 }
 
 #[gpui::test]

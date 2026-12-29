@@ -3,7 +3,7 @@
 use crate::{
     LivePreviewAddon, PageClick as _,
     callout_block::{CalloutBodyEditor, note_editor},
-    links::{open_wikilink, resolve_embed_target},
+    links::{WikilinkTarget, open_wikilink, resolve_embed_target},
     note_files::{self, OpenIn},
     reading, recompute, sections,
 };
@@ -25,10 +25,11 @@ use ui::prelude::*;
 pub(super) fn evict_embeds(changed: &[PathBuf], note_created: bool, cx: &mut App) -> bool {
     let cache = cx.default_global::<EmbedCache>();
     let before = cache.entries.len();
-    cache.entries.retain(|_, entry| match entry {
+    cache.entries.retain(|key, entry| match entry {
         EmbedEntry::Ready { absolute, .. } | EmbedEntry::Unreadable { absolute } => {
+            let target = WikilinkTarget::new(&key.target).filter(|_| note_created);
             !changed.iter().any(|path| {
-                path == absolute || note_created && path.file_stem() == absolute.file_stem()
+                path == absolute || target.as_ref().is_some_and(|name| name.can_lead_to(path))
             })
         }
         EmbedEntry::Missing => !note_created,
