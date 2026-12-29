@@ -254,21 +254,41 @@ async fn test_dragged_files_keep_their_links_beside_files_of_their_names(cx: &mu
     drag_three_together(others, rewritten, cx).await;
 }
 
-/// A moved folder is listed before the notes in it. The folder dragged with it must see them.
-#[gpui::test]
-async fn test_folders_dragged_together_keep_their_links(cx: &mut TestAppContext) {
+/// A moved folder is listed before the notes in it. The next rename must see them, also when it
+/// follows at once.
+async fn move_two_folders(one_by_one: bool, cx: &mut TestAppContext) {
     let files = json!({
-        "Heat": { "Notes.md": "heat\n" },
-        "Flow": { "Notes.md": "flow\n" },
-        "Stress": { "Notes.md": "stress\n" },
+        "Heat": { "Notes.md": "heat [[Flow/Notes]]\n" },
+        "Flow": { "Notes.md": "flow [[Heat/Notes]]\n" },
+        "Stress": { "Notes.md": "stress [[Heat/Notes]] [[Flow/Notes]]\n" },
         "Archive": {},
-        "Reader.md": "[[Heat/Notes]] [[Flow/Notes]]\n",
+        "Reader.md": "[[Heat/Notes]] [[Flow/Notes]] [[Stress/Notes]]\n",
     });
     let (folder, _kept, workspace, mut cx) = open_vault(files, cx).await;
     let cx = &mut cx;
-    drag(&workspace, &["Heat", "Flow"], "Archive", cx).await;
+    if one_by_one {
+        drag(&workspace, &["Heat"], "Archive", cx).await;
+        drag(&workspace, &["Flow"], "Archive", cx).await;
+    } else {
+        drag(&workspace, &["Heat", "Flow"], "Archive", cx).await;
+    }
     let found = clicked(&workspace, folder.path(), "Reader.md", cx).await;
-    assert_eq!(found, ["Archive/Heat/Notes.md", "Archive/Flow/Notes.md"]);
+    let wanted = [
+        "Archive/Heat/Notes.md",
+        "Archive/Flow/Notes.md",
+        "Stress/Notes.md",
+    ];
+    assert_eq!(found, wanted);
+}
+
+#[gpui::test]
+async fn test_folders_dragged_together_keep_their_links(cx: &mut TestAppContext) {
+    move_two_folders(false, cx).await;
+}
+
+#[gpui::test]
+async fn test_folders_moved_one_after_another_keep_their_links(cx: &mut TestAppContext) {
+    move_two_folders(true, cx).await;
 }
 
 /// A mark at the start of a file and a lone return are not on its page.
