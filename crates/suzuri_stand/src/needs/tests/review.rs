@@ -545,172 +545,142 @@ fn lookup_in_three_thousand_lines() {
     }
 }
 
-fn check_exercise_case(
-    rule: &str,
-    name: &str,
-    note: &str,
-    worked: &[(usize, usize, &str)],
-    predicate: impl FnOnce(&[Exercise]) -> bool,
-) {
-    let exercises = exercises(note);
-    let shape_ok = exercises.len()
-        == worked
-            .iter()
-            .map(|(exercise, _, _)| exercise + 1)
-            .max()
-            .unwrap_or(0)
-        && worked.iter().all(|(exercise, step, expected)| {
-            exercises
-                .get(*exercise)
-                .and_then(|item| item.steps.get(*step))
-                .is_some_and(|step| step.worked.iter().any(|piece| piece_has(piece, expected)))
-        });
-    if !shape_ok || !predicate(&exercises) {
-        fail(
-            rule,
-            name,
-            note,
-            &format!("worked {worked:?}; rule {name}"),
-            &format!("{exercises:?}"),
-        );
-    }
-}
-
 #[test]
 fn before_result_on_step() {
-    for (name, note, w) in [
-        (
-            "e1_answer_box_figure",
-            "## Question\n\nFind the path.\n\n> [!answer] Solution\n> ![[finished.svg]]\n\n### Step 1: Start\n\n$$\nx=1\n$$",
-            "x=1",
-        ),
-        (
-            "e1_picture_below_answer_line",
-            "## Question\n\nFind the outline.\n\nAnswer: the drawing below.\n\n![](outline.svg)\n\n### Step 1: Draw\n\n$$\nx=5\n$$",
-            "x=5",
-        ),
-        (
-            "e1_first_box_below_heading",
-            "## Question\n\n> [!solution] Solved\n> ![[key.svg]]\n\nFind the area.\n\n### Step 1: Count\n\n$$\nS=94\n$$",
-            "S=94",
-        ),
+    fn check(
+        label: &str,
+        note: &str,
+        worked: &str,
+        predicate: impl FnOnce(&[Exercise], &Exercise, &Step) -> (usize, bool),
+    ) {
+        let all = exercises(note);
+        let first = all
+            .first()
+            .and_then(|exercise| exercise.steps.first().map(|step| (exercise, step)));
+        let ok = first.is_some_and(|(exercise, step)| {
+            let (count, matches) = predicate(&all, exercise, step);
+            all.len() == count
+                && step.worked.iter().any(|piece| piece_has(piece, worked))
+                && matches
+        });
+        assert!(
+            ok,
+            "Rule {label} | case {label} | input {note} | expected {label}, first worked {worked} | observed {all:?}"
+        );
+    }
+    let answer = "## Question\n\nFind the path.\n\n> [!answer] Solution\n> ![[finished.svg]]\n\n### Step 1: Start\n\n$$\nx=1\n$$";
+    let picture = "## Question\n\nFind the outline.\n\nAnswer: the drawing below.\n\n![](outline.svg)\n\n### Step 1: Draw\n\n$$\nx=5\n$$";
+    let solution = "## Question\n\n> [!solution] Solved\n> ![[key.svg]]\n\nFind the area.\n\n### Step 1: Count\n\n$$\nS=94\n$$";
+    let own = "## Question\n\nFind the length.\n\n### Step 1: Start\n\n> [!warning] Check\n>\n> | $L$ | Unit |\n> | --- | --- |\n> | 87 | mm |\n\n$$\nL = 87\n$$";
+    let later = "## Question 1\n\nFind the speed.\n\n### Step 1: Speed\n\n> [!warning] Later\n> Check $T = 593$.\n\n$$\nv = 23\n$$\n\n## Question 2\n\nFind the period.\n\n### Step 1: Time\n\n$$\nT = 593\n$$";
+    let heading = "## Question\n\nFind the speed.\n\n### Step 1: Calculate\n\n> [!warning] Check\n>\n> | $v$ (m/s) | Unit |\n> | --- | --- |\n> | 10 | m/s |\n\n$$\nv = 10\n$$";
+    let leak = "## Question\n\nFind both.\n\n### Step 1: Start\n\n$$\nL=4\n$$\n\n> [!warning] Later\n>\n> | $D$ | Unit |\n> | --- | --- |\n> | 278 | mm |\n\n### Step 2: Count\n\n$$\nD=278\n$$";
+    let summary = "# Total $Z=894$\n\n**Step 1: Add.**\n\n$$\nZ = 894\n$$";
+    let proof = "## Question\n\nGiven $a = 12$, show that $b = 47$.\n\n### Step 1: Count $b = 47$\n\n> [!warning] Check $b = 47$\n\n$$\nb = 4a-1 = 47\n$$";
+    let place =
+        "## Question\n\nGiven $w(L)=13$, find $w(x)$.\n\n### Step 1: Divide\n\n$$\nw(x)=13\n$$";
+    for (label, note, worked) in [
+        ("E1 answer box hides figure", answer, "x=1"),
+        ("E1 answer line hides picture", picture, "x=5"),
+        ("E1 solution box hides figure", solution, "S=94"),
     ] {
-        check_exercise_case("E1", name, note, &[(0, 0, w)], |all| {
-            all[0].question_figure.is_none()
+        check(label, note, worked, |_, exercise, _| {
+            (1, exercise.question_figure.is_none())
         });
     }
-    let clue = |name, note: &str, count, first, second: &str| {
-        let mut worked = vec![(0, 0, first)];
-        if count == 2 {
-            worked.push((1, 0, second));
-        }
-        check_exercise_case("E2", name, note, &worked, |all| {
-            all[0].steps[0].clue.is_none()
-        });
-    };
-    clue(
-        "e2_warning_table_own_result",
-        "## Question\n\nFind the length.\n\n### Step 1: Start\n\n> [!warning] Check\n>\n> | $L$ | Unit |\n> | --- | --- |\n> | 87 | mm |\n\n$$\nL = 87\n$$",
-        1,
-        "L = 87",
-        "",
-    );
-    clue(
-        "e2_warning_later_question",
-        "## Question 1\n\nFind the speed.\n\n### Step 1: Speed\n\n> [!warning] Later\n> Check $T = 593$.\n\n$$\nv = 23\n$$\n\n## Question 2\n\nFind the period.\n\n### Step 1: Time\n\n$$\nT = 593\n$$",
-        2,
+    for (label, note, worked) in [
+        ("E2 warning table hides result", own, "L = 87"),
+        ("E2 table heading hides result", heading, "v = 10"),
+    ] {
+        check(label, note, worked, |_, _, step| (1, step.clue.is_none()));
+    }
+    check(
+        "E2 later question warning hides result",
+        later,
         "v = 23",
-        "T = 593",
+        |all, _, step| {
+            (
+                2,
+                step.clue.is_none()
+                    && all
+                        .get(1)
+                        .and_then(|ex| ex.steps.first())
+                        .is_some_and(|step| {
+                            step.worked.iter().any(|piece| piece_has(piece, "T = 593"))
+                        }),
+            )
+        },
     );
-    for w in ["$D$ = 385 mm", "$D$ = $385$ mm", "$D=385$ mm"] {
+    for warning in ["$D$ = 385 mm", "$D$ = $385$ mm", "$D=385$ mm"] {
+        let w = warning;
         let note = format!(
             "## Question\n\nFind the diameter.\n\n### Step 1: Measure\n\n> [!warning] Check\n> {w}.\n\n$$\nD=385\n$$"
         );
-        clue("e2_words_either_side_of_formula", &note, 1, "D=385", "");
+        check(
+            "E2 warning wording hides result",
+            &note,
+            "D=385",
+            |_, _, step| (1, step.clue.is_none()),
+        );
     }
-    clue(
-        "e2_warning_table_heading_unit",
-        "## Question\n\nFind the speed.\n\n### Step 1: Calculate\n\n> [!warning] Check\n>\n> | $v$ (m/s) | Unit |\n> | --- | --- |\n> | 10 | m/s |\n\n$$\nv = 10\n$$",
-        1,
-        "v = 10",
-        "",
-    );
-    let lk = "## Question\n\nFind both.\n\n### Step 1: Start\n\n$$\nL=4\n$$\n\n> [!warning] Later\n>\n> | $D$ | Unit |\n> | --- | --- |\n> | 278 | mm |\n\n### Step 2: Count\n\n$$\nD=278\n$$";
-    check_exercise_case(
-        "E2",
-        "e2_warning_table_after_step1_leaks_step2",
-        lk,
-        &[(0, 0, "L=4"), (0, 1, "D=278")],
-        |all| {
-            let worked = &all[0].steps[0].worked;
-            worked.iter().any(|piece| matches!(&piece.kind, PieceKind::Formula(formula) if formula.contains("L=4")))
-                && !worked.iter().any(|piece| piece_has(piece, "278"))
+    check(
+        "E2 later table stays out of first step",
+        leak,
+        "L=4",
+        |_, exercise, step| {
+            (1, exercise.steps.get(1).is_some_and(|next| next.worked.iter().any(|piece| piece_has(piece, "D=278")))
+            && step.worked.iter().any(|piece| matches!(&piece.kind, PieceKind::Formula(formula) if formula.contains("L=4")))
+            && !step.worked.iter().any(|piece| piece_has(piece, "278")))
         },
     );
-    for (i, form) in [
+    for form in [
         "| Sign | Value |\n| --- | --- |\n| $v$ | 278 |",
         "| $v$ | Unit |\n| --- | --- |\n| 278 m/s | m/s |",
-    ]
-    .iter()
-    .enumerate()
-    {
+    ] {
         let note = format!(
             "## Question\n\nFind the speed.\n\n### Step 1: Report\n\nThe answer is $v=278$ m/s.\n\n{form}"
         );
-        check_exercise_case(
-            "E3",
-            &format!("e3_side_by_side_result_table_{i}"),
+        check(
+            "E3 result table stays worked",
             &note,
-            &[(0, 0, "278")],
-            |all| {
-                let step = &all[0].steps[0];
-                step.say.is_empty()
-                    && step
-                        .worked
-                        .iter()
-                        .any(|piece| matches!(piece.kind, PieceKind::Table(_)))
+            "278",
+            |_, _, step| {
+                (
+                    1,
+                    step.say.is_empty()
+                        && step
+                            .worked
+                            .iter()
+                            .any(|piece| matches!(piece.kind, PieceKind::Table(_))),
+                )
             },
         );
     }
-    let sm = "# Total $Z=894$\n\n**Step 1: Add.**\n\n$$\nZ = 894\n$$";
-    check_exercise_case(
-        "E3",
-        "e3_summary_heading_not_question",
-        sm,
-        &[(0, 0, "Z = 894")],
-        |all| !all[0].steps[0].ask.contains("894"),
+    check(
+        "E3 summary is not the question",
+        summary,
+        "Z = 894",
+        |_, _, step| (1, !step.ask.contains("894")),
     );
-    let pf = "## Question\n\nGiven $a = 12$, show that $b = 47$.\n\n### Step 1: Count $b = 47$\n\n> [!warning] Check $b = 47$\n\n$$\nb = 4a-1 = 47\n$$";
-    check_exercise_case(
-        "E3",
-        "e3_proof_target_statement_only",
-        pf,
-        &[(0, 0, "b = 4a-1 = 47")],
-        |all| {
-            let exercise = &all[0];
-            let step = &exercise.steps[0];
-            let proof_needs = needs(pf, "", exercise, &Default::default());
-            exercise.question.first().is_some_and(
-                |piece| matches!(&piece.kind, PieceKind::Text(text) if text.contains("$b = 47$")),
-            ) && step.ask.contains("12")
-                && !step.ask.contains("47")
-                && !step.title.contains("47")
-                && step.clue.is_none()
-                && proof_needs.first().is_some_and(|row| {
-                    let before: Vec<_> = row.iter().filter(|need| !need.with_result).collect();
-                    before.iter().any(|need| has_line(need, "$a = 12$", false))
-                        && !before.iter().any(|need| need_has(need, "47"))
-                })
+    check(
+        "E3 proof target stays in statement",
+        proof,
+        "b = 4a-1 = 47",
+        |_, exercise, step| {
+            let rows = needs(proof, "", exercise, &Default::default());
+            (1, exercise.question.first().is_some_and(|piece| matches!(&piece.kind, PieceKind::Text(text) if text.contains("$b = 47$")))
+            && step.ask.contains("12") && !step.ask.contains("47") && !step.title.contains("47") && step.clue.is_none()
+            && rows.first().is_some_and(|row| {
+                let before: Vec<_> = row.iter().filter(|need| !need.with_result).collect();
+                before.iter().any(|need| has_line(need, "$a = 12$", false)) && !before.iter().any(|need| need_has(need, "47"))
+            }))
         },
     );
-    let pl =
-        "## Question\n\nGiven $w(L)=13$, find $w(x)$.\n\n### Step 1: Divide\n\n$$\nw(x)=13\n$$";
-    check_exercise_case(
-        "E3",
-        "e3_given_at_different_place_kept",
-        pl,
-        &[(0, 0, "w(x)=13")],
-        |all| all[0].steps[0].ask.contains("13"),
+    check(
+        "E3 given at another place stays",
+        place,
+        "w(x)=13",
+        |_, _, step| (1, step.ask.contains("13")),
     );
 }
 
