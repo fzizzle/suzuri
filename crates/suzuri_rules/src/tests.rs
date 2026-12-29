@@ -6,6 +6,7 @@ mod any_note;
 mod covered;
 mod desk;
 mod every_key;
+mod keys;
 mod letting_go;
 #[cfg(not(target_os = "macos"))]
 mod page_stays;
