@@ -392,10 +392,13 @@ pub async fn convert(
         command.arg("--embed-resources");
     }
     if conversion.format == Format::Pdf && conversion.pdf_engine == "typst" {
-        let header = staging.path().join("quote.typ");
-        std::fs::write(&header, "#show quote.where(block: true): it => block(width: 100%, inset: (left: 9pt, y: 3pt), stroke: (left: 1.2pt + luma(150)), it.body)\n")
-            .context("writing the PDF quote style")?;
-        command.arg("--include-in-header").arg(header);
+        let filter = staging.path().join("quote.lua");
+        std::fs::write(&filter, r#"function Pandoc(doc)
+  table.insert(doc.blocks, 1, pandoc.RawBlock('typst', '#show quote.where(block: true): block.with(stroke: (left: 1.2pt + luma(150)))'))
+  return doc
+end
+"#).context("writing the PDF quote style")?;
+        command.arg("--lua-filter").arg(filter);
     }
     if conversion.format == Format::Pdf {
         match &tools.pdf_engine {

@@ -115,11 +115,7 @@ impl<'a> Note<'a> {
     /// (`^id`).
     pub fn section(&self, section: &str) -> Option<Range<usize>> {
         let section = section.trim();
-        if let Some(id) = section
-            .rsplit('#')
-            .next()
-            .and_then(|last| last.trim().strip_prefix('^'))
-        {
+        if let Some(id) = block_id(section) {
             return self.block_range(id);
         }
         let path = section
@@ -1026,4 +1022,9 @@ code ^nope
         assert_eq!(section(note, "^eq"), Some("$$\na\n- %%b%%\n# c\n$$"));
         assert_eq!(section(note, "c"), None);
     }
+}
+
+/// The final fragment names a block when it starts with a caret.
+pub(crate) fn block_id(section: &str) -> Option<&str> {
+    section.rsplit('#').next()?.trim().strip_prefix('^')
 }

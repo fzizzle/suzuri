@@ -470,30 +470,15 @@ fn announce_success(
     } else {
         // Silence here would mean a section is simply absent from the paper
         // with nothing to indicate it ever existed.
+        let (one, many) = if missing_embeds.iter().any(|embed| embed.part.is_some()) {
+            ("one embedded item", "some embedded items")
+        } else {
+            ("one embedded note", "some embedded notes")
+        };
         format!(
             "Exported {name}, without {}: {}.",
-            plural(
-                missing_embeds.len(),
-                if missing_embeds.iter().any(|embed| embed.part.is_some()) {
-                    "one embedded item"
-                } else {
-                    "one embedded note"
-                },
-                if missing_embeds.iter().any(|embed| embed.part.is_some()) {
-                    "some embedded items"
-                } else {
-                    "some embedded notes"
-                }
-            ),
-            summarize(
-                &missing_embeds
-                    .iter()
-                    .map(|embed| match embed.part {
-                        Some(reason) => format!("{} ({reason})", embed.label),
-                        None => embed.label.clone(),
-                    })
-                    .collect::<Vec<_>>()
-            )
+            plural(missing_embeds.len(), one, many),
+            summarize(missing_embeds)
         )
     };
     #[cfg(test)]
@@ -512,12 +497,15 @@ fn plural(count: usize, one: &str, many: &str) -> String {
 
 /// Names the first few missing embeds; a document that lost twenty sections
 /// has a different problem than a toast can help with.
-fn summarize(missing: &[String]) -> String {
+fn summarize(missing: &[MissingEmbed]) -> String {
     const SHOWN: usize = 3;
     let listed = missing
         .iter()
         .take(SHOWN)
-        .cloned()
+        .map(|embed| match embed.part {
+            Some(reason) => format!("{} ({reason})", embed.label),
+            None => embed.label.clone(),
+        })
         .collect::<Vec<_>>()
         .join(", ");
     if missing.len() > SHOWN {
@@ -752,9 +740,12 @@ mod tests {
 
     #[test]
     fn summary_lists_a_few_and_counts_the_rest() {
-        let missing: Vec<String> = ["a", "b", "c", "d", "e"]
+        let missing: Vec<MissingEmbed> = ["a", "b", "c", "d", "e"]
             .iter()
-            .map(|name| (*name).to_string())
+            .map(|name| MissingEmbed {
+                label: (*name).to_string(),
+                part: None,
+            })
             .collect();
         assert_eq!(summarize(&missing), "a, b, c and 2 more");
         assert_eq!(summarize(&missing[..2]), "a, b");

@@ -202,7 +202,7 @@ fn convert_embedded(body: &str, source: &Source, state: &mut State) -> String {
 }
 
 fn missing_part(section: &str) -> Embedded {
-    Embedded::MissingPart(if section.starts_with('^') {
+    Embedded::MissingPart(if crate::note::block_id(section).is_some() {
         "This note has no such block."
     } else {
         "This note has no such section."
