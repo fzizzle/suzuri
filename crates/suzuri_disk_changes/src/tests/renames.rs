@@ -178,8 +178,36 @@ async fn clicked(
     targets
 }
 
-/// The list of files starts a rename for each file that is dragged, all at once. `others` are
-/// further files of the vault.
+/// The list of files starts a rename for each thing that is dragged, all at once.
+async fn drag(
+    workspace: &Entity<Workspace>,
+    names: &[&str],
+    into: &str,
+    cx: &mut VisualTestContext,
+) {
+    let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+    let renamed = project.update(cx, |project, cx| {
+        let worktree = project.visible_worktrees(cx).next().unwrap().read(cx).id();
+        names
+            .iter()
+            .map(|name| {
+                let entry = project
+                    .entry_for_path(&(worktree, rel_path(name)).into(), cx)
+                    .unwrap()
+                    .id;
+                let to = format!("{into}/{name}");
+                project.rename_entry(entry, (worktree, rel_path(&to)).into(), cx)
+            })
+            .collect::<Vec<_>>()
+    });
+    for renamed in renamed {
+        renamed.await.unwrap();
+    }
+    cx.run_until_parked();
+}
+
+/// Three notes that link to one another are dragged into a folder. `others` are further files of the
+/// vault.
 async fn drag_three_together(others: serde_json::Value, reader: &str, cx: &mut TestAppContext) {
     let mut files = json!({
         "One.md": "[[Two]] [t](Three.md)\n",
@@ -194,22 +222,7 @@ async fn drag_three_together(others: serde_json::Value, reader: &str, cx: &mut T
         .extend(others.as_object().unwrap().clone());
     let (folder, _kept, workspace, mut cx) = open_vault(files, cx).await;
     let cx = &mut cx;
-    let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
-    let renamed = project.update(cx, |project, cx| {
-        let worktree = project.visible_worktrees(cx).next().unwrap().read(cx).id();
-        ["One.md", "Two.md", "Three.md"].map(|name| {
-            let entry = project
-                .entry_for_path(&(worktree, rel_path(name)).into(), cx)
-                .unwrap()
-                .id;
-            let to = format!("sub/{name}");
-            project.rename_entry(entry, (worktree, rel_path(&to)).into(), cx)
-        })
-    });
-    for renamed in renamed {
-        renamed.await.unwrap();
-    }
-    cx.run_until_parked();
+    drag(&workspace, &["One.md", "Two.md", "Three.md"], "sub", cx).await;
     let written = fs::read_to_string(folder.path().join("Reader.md")).unwrap();
     assert_eq!(written, reader);
     // Which of them moved first decides how the moved notes are spelled, not where they lead.
@@ -241,12 +254,30 @@ async fn test_dragged_files_keep_their_links_beside_files_of_their_names(cx: &mu
     drag_three_together(others, rewritten, cx).await;
 }
 
+/// A moved folder is listed before the notes in it. The folder dragged with it must see them.
+#[gpui::test]
+async fn test_folders_dragged_together_keep_their_links(cx: &mut TestAppContext) {
+    let files = json!({
+        "Heat": { "Notes.md": "heat\n" },
+        "Flow": { "Notes.md": "flow\n" },
+        "Stress": { "Notes.md": "stress\n" },
+        "Archive": {},
+        "Reader.md": "[[Heat/Notes]] [[Flow/Notes]]\n",
+    });
+    let (folder, _kept, workspace, mut cx) = open_vault(files, cx).await;
+    let cx = &mut cx;
+    drag(&workspace, &["Heat", "Flow"], "Archive", cx).await;
+    let found = clicked(&workspace, folder.path(), "Reader.md", cx).await;
+    assert_eq!(found, ["Archive/Heat/Notes.md", "Archive/Flow/Notes.md"]);
+}
+
 /// A mark at the start of a file and a lone return are not on its page.
 #[gpui::test]
 async fn test_links_follow_in_files_of_other_forms(cx: &mut TestAppContext) {
     let files = json!({
         "Old.md": "old\n",
         "Marked.md": "\u{feff}see [[Old]]\n",
+        "Windows.md": "see [[Old]]\r\nmore\r\n",
         "Reader.md": "a\rsee [[Old]]\r\nmore\n",
     });
     let (folder, _kept, workspace, mut cx) = open_vault(files, cx).await;
@@ -266,6 +297,7 @@ async fn test_links_follow_in_files_of_other_forms(cx: &mut TestAppContext) {
         "{:?}",
         read("Reader.md")
     );
+    assert_eq!(read("Windows.md"), "see [[New]]\r\nmore\r\n");
 }
 
 /// Out of a hidden folder a file can be found by its name, and could take a link that led to
