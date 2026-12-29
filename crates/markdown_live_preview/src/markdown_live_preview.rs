@@ -82,7 +82,8 @@ pub use frame_wait::have_boxes_come_late;
 pub use frames_page::{ExportedPage, brackets_on_paper, words_on_paper};
 pub use let_go::{PageClick, is_a_click, on_a_click, on_a_click_in_window};
 pub use note_files::{
-    LinkedFile, files_by_name, find_linked_file, find_picture_of, link_files, searched_folder,
+    LinkedFile, files_by_name, find_linked_file, find_picture_of, link_files, search_root,
+    searched_folder,
 };
 pub use note_style::{
     MarkdownHeadingStyle, MarkdownHeadingStyles, MarkdownLivePreviewSettings, note_font,
