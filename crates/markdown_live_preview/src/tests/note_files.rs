@@ -435,6 +435,26 @@ async fn test_a_click_for_a_missing_picture_ends_after_an_earlier_scan(cx: &mut 
     drop(earlier);
 }
 
+/// A note opened on its own looks for a missing picture again after a while. A click right then
+/// waits for that look and opens the picture that arrived.
+#[gpui::test]
+async fn test_a_click_waits_for_a_missing_picture_to_be_looked_at_again(cx: &mut TestAppContext) {
+    let mut vault = Vault::open(
+        cx,
+        &[("week/Note.md", "Intro\n\n![[plot.png]]\n")],
+        "week/Note.md",
+        "week/Note.md",
+    )
+    .await;
+    assert_eq!(vault.images(), [Lookup::Missing]);
+    vault.write("figures/plot.png", "png").await;
+    vault.cx.executor().advance_clock(RESCAN_INTERVAL);
+    assert_eq!(
+        vault.linked(file("plot.png")).await,
+        Some(vault.folder.join("figures/plot.png"))
+    );
+}
+
 async fn move_vault_folder(vault: &mut Vault<'_>, from: &str, to: &str) {
     std::fs::rename(vault.folder.join(from), vault.folder.join(to))
         .expect("the folder moves on disk");

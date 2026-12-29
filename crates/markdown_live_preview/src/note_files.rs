@@ -37,8 +37,8 @@ pub(crate) const RESCAN_INTERVAL: Duration = Duration::from_secs(30);
 pub(crate) enum Lookup {
     Found(PathBuf),
     Missing,
-    /// The folder is being read for the first time. `waiting` is redrawn once
-    /// the answer is known.
+    /// The folder is being read for the first time, or a changed name is
+    /// being looked at again. `waiting` is redrawn once the answer is known.
     Searching,
 }
 
@@ -646,8 +646,7 @@ pub(crate) fn find_file_for_click(
         );
         match lookup {
             Lookup::Found(path) => Next::Done(Some(path)),
-            Lookup::Missing => Next::Done(None),
-            Lookup::Searching => {
+            Lookup::Missing | Lookup::Searching => {
                 let scan = root.as_ref().and_then(|root| {
                     let indexed = cx.try_global::<FileIndexes>()?.roots.get(root)?;
                     indexed.scan.clone()
