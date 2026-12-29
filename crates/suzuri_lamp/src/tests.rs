@@ -121,6 +121,28 @@ impl Page<'_> {
         self.cx.update(|_, cx| cx.theme().clone())
     }
 
+    fn theme_of_the_user(&mut self) -> String {
+        self.cx.update(|_, cx| {
+            let store = cx.global::<SettingsStore>();
+            format!(
+                "{:?}",
+                store.raw_user_settings().map(|user| &user.content.theme)
+            )
+        })
+    }
+
+    /// Starts a second lamp in the same process from what was stored.
+    fn assert_kept_after_a_restart(&mut self, at: f32, kept: &str) {
+        self.lamp.update(self.cx, |lamp, _| lamp.end());
+        self.cx.update(|_, cx| theme_settings::reload_theme(cx));
+        assert_ne!(look(&self.theme()), kept);
+        self.cx.update(|_, cx| {
+            let again = Lamp::init(cx);
+            assert_eq!(again.read(cx).lit(), Some(at));
+            assert_eq!(look(cx.theme()), kept);
+        });
+    }
+
     /// Whether another frame is asked for although nothing has happened.
     fn waits_for_a_frame(&mut self) -> bool {
         self.cx
@@ -299,16 +321,7 @@ async fn test_escape_from_within_the_passage_brings_back_what_was(cx: &mut TestA
 #[gpui::test]
 async fn test_what_was_kept_is_there_after_a_restart(cx: &mut TestAppContext) {
     let mut page = open(LIGHT, cx).await;
-    let user = |page: &mut Page| {
-        page.cx.update(|_, cx| {
-            let store = cx.global::<SettingsStore>();
-            format!(
-                "{:?}",
-                store.raw_user_settings().map(|user| &user.content.theme)
-            )
-        })
-    };
-    let before = user(&mut page);
+    let before = page.theme_of_the_user();
     page.open_lamp();
     page.press("down");
     page.wait(1000);
@@ -319,17 +332,44 @@ async fn test_what_was_kept_is_there_after_a_restart(cx: &mut TestAppContext) {
     page.wait(1500);
     assert_eq!(page.at(), DAY_EDGE);
     assert!(!page.waits_for_a_frame());
-    assert_eq!(user(&mut page), before);
+    assert_eq!(page.theme_of_the_user(), before);
     let kept = look(&page.theme());
 
-    page.lamp.update(page.cx, |lamp, _| lamp.end());
-    page.cx.update(|_, cx| theme_settings::reload_theme(cx));
-    assert_ne!(look(&page.theme()), kept);
-    page.cx.update(|_, cx| {
-        let again = Lamp::init(cx);
-        assert_eq!(again.read(cx).lit(), Some(DAY_EDGE));
-        assert_eq!(look(cx.theme()), kept);
-    });
+    page.assert_kept_after_a_restart(DAY_EDGE, &kept);
+}
+
+#[gpui::test]
+async fn test_what_was_kept_is_back_after_escape_and_a_restart(cx: &mut TestAppContext) {
+    let mut page = open(LIGHT, cx).await;
+    let noon = look(&page.theme());
+    page.open_lamp();
+    page.press("down");
+    page.press("down");
+    page.wait(1200);
+    page.press("enter");
+    page.wait(400);
+    assert_eq!(page.at(), DAY_EDGE);
+    let kept = look(&page.theme());
+    assert_ne!(kept, noon);
+
+    for (keys, to, to_wait, back_wait) in [
+        (&["down", "down", "down"][..], NIGHT, 1800, 1500),
+        (&["up", "up"][..], NOON, 1200, 1000),
+    ] {
+        page.open_lamp();
+        for key in keys {
+            page.press(key);
+        }
+        page.wait(to_wait);
+        assert_eq!(page.at(), to);
+        assert_ne!(look(&page.theme()), kept);
+        page.press("escape");
+        page.wait(back_wait);
+        assert!(!page.lamp.read_with(page.cx, |lamp, _| lamp.is_open()));
+        assert_eq!(page.at(), DAY_EDGE, "after {keys:?}");
+        assert_eq!(look(&page.theme()), kept, "after {keys:?}");
+    }
+    page.assert_kept_after_a_restart(DAY_EDGE, &kept);
 }
 
 #[gpui::test]
@@ -355,6 +395,63 @@ async fn test_a_theme_chosen_the_ordinary_way_wins(cx: &mut TestAppContext) {
     page.cx.run_until_parked();
     assert_ne!(look(&page.theme()), kept, "it is forgotten");
     assert!(page.lamp.read_with(page.cx, |lamp, _| lamp.lit().is_none()));
+}
+
+#[gpui::test]
+async fn test_a_theme_only_looked_at_leaves_the_kept_light(cx: &mut TestAppContext) {
+    let mut page = open(LIGHT, cx).await;
+    let before = page.theme_of_the_user();
+
+    page.open_lamp();
+    page.press("down");
+    page.press("enter");
+    page.wait(1500);
+    assert_eq!(page.at(), STOPS[1]);
+    assert_eq!(
+        page.lamp.read_with(page.cx, |lamp, _| lamp.lit()),
+        Some(STOPS[1])
+    );
+    let kept = look(&page.theme());
+
+    let workspace = page.cx.update(|window, cx| {
+        let root = window.root::<MultiWorkspace>().flatten().expect("a window");
+        root.read(cx).workspace().clone()
+    });
+    let has_modal = |page: &mut Page| {
+        workspace.update_in(page.cx, |workspace, window, cx| {
+            workspace.has_active_modal(window, cx)
+        })
+    };
+
+    page.cx.update(|_, cx| theme_selector::init(cx));
+    page.cx
+        .dispatch_action(zed_actions::theme_selector::Toggle {
+            themes_filter: None,
+        });
+    page.wait(100);
+    assert!(has_modal(&mut page), "the theme selector is open");
+
+    page.cx.simulate_input("One Dark");
+    page.wait(100);
+    let dark = page
+        .cx
+        .update(|_, cx| ThemeRegistry::global(cx).get("One Dark"));
+    let preview = look(&dark.expect("a theme"));
+    assert_eq!(look(&page.theme()), preview);
+    assert_ne!(preview, kept);
+    assert_eq!(page.theme_of_the_user(), before);
+
+    page.press("escape");
+    page.wait(500);
+    assert!(!has_modal(&mut page), "the theme selector is closed");
+    assert_eq!(look(&page.theme()), kept);
+    assert_eq!(
+        page.lamp.read_with(page.cx, |lamp, _| lamp.lit()),
+        Some(STOPS[1])
+    );
+    assert_eq!(page.theme_of_the_user(), before);
+
+    page.assert_kept_after_a_restart(STOPS[1], &kept);
 }
 
 #[gpui::test]
