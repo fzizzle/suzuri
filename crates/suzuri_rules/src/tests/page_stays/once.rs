@@ -432,6 +432,12 @@ pub(super) const FOUND: &[Once] = &[
         note: "> [!question] With a formula\n> $$\n> \\frac{a}{b}\n> $$\n\nBelow.\n",
         steps: &[Step::Reading, Step::Reading, Step::Reading],
     },
+    Once {
+        what: "a box with code keeps its height when reading is switched on again",
+        seed: 0,
+        note: "> [!question] With code\n> ```python\n> x = 1\n> ```\n\nBelow.\n",
+        steps: &[Step::Reading, Step::Reading, Step::Reading],
+    },
 ];
 
 pub(super) const SEED_18826: &str = "opening search from a new property";
