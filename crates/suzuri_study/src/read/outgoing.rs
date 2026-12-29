@@ -1134,9 +1134,9 @@ After. %%secret%%";
     #[test]
     fn spaced_path_first_abbreviation_and_colon() {
         let cases = [
-            ("\"./Dr. See a.pdf?page=/2\"", "\". See \""),
-            ("\"./Dr. See a.pdf#page/2\"", "\". See \""),
-            ("\"./Dr. See a.pdf\"", "\". See \""),
+            ("\"./Dr. See a.pdf?page=/2\"", "\"\""),
+            ("\"./Dr. See a.pdf#page/2\"", "\"\""),
+            ("\"./Dr. See a.pdf\"", "\"\""),
             ("\"./Dr. Nova notes/a.pdf?page=/2\"", "\"\""),
             (
                 "Read \"./Dr. Delta exam/a.pdf\", then go.",
@@ -1172,7 +1172,7 @@ After. %%secret%%";
             ),
             (
                 "Read \"./Dr. Delta mass/length notes/a.pdf\", go.",
-                "Read \". Delta mass/length \", go.",
+                "Read \"mass/length \", go.",
             ),
             (
                 "Read \"./Dr. mass/length notes/a.pdf\", go.",
@@ -1183,6 +1183,21 @@ After. %%secret%%";
             (
                 "\"./My Folder/Week 12: use mass/length notes/a.pdf\"",
                 "\" Folder/Week 12: use mass/length \"",
+            ),
+            ("\"./Dr. Delta mass/length 3.pdf\"", "\"mass/length \""),
+            (
+                "\"./Dr. Use mass/length notes/a.pdf\"",
+                "\". Use mass/length \"",
+            ),
+            ("\"./Dr. Add mass/length 3.pdf\"", "\". Add mass/length \""),
+            (
+                "\"./Dr. Delta says mass/length notes/a.pdf\"",
+                "\"says mass/length \"",
+            ),
+            ("\"./Dr. Delta mass/length\"", "\". Delta mass/length\""),
+            (
+                "\"./Dr. Delta.pdf says mass/length notes/a.pdf\"",
+                "\" says mass/length \"",
             ),
             ("Read Dr. Delta today.", "Read Dr. Delta today."),
             (
@@ -1220,12 +1235,41 @@ After. %%secret%%";
             ("Read \"./notes then go.", "Read \" then go."),
             ("Read \"./notes\nnext/a.pdf\" end.", "Read \"\n\" end."),
         ];
-        for (input, expected) in cases {
-            let source = input.to_owned();
-            assert_eq!(for_talk(&source), expected, "for_talk: {input:?}");
-            assert_eq!(asked(&source), expected, "asked: {input:?}");
+        let mut outcomes = Vec::new();
+        let mut check = |input: String, expected: String| {
+            let source = input.clone();
+            for (route, actual) in [("for_talk", for_talk(&source)), ("asked", asked(&source))] {
+                outcomes.push((input.clone(), route, expected.clone(), actual));
+            }
             assert_eq!(source, input);
+        };
+        for (input, expected) in cases {
+            check(input.into(), expected.into());
         }
+        for (suffix, inner) in [
+            ("Delta/a.pdf", ""),
+            ("Delta exam/a.pdf", ""),
+            ("Delta & Co/a.pdf", ""),
+            ("J. Delta exam/a.pdf", ""),
+            ("Delta exam/2027/a.pdf", ""),
+            ("Delta.pdf", ""),
+            ("Delta exam.pdf", ""),
+            ("Delta exam/TD 3.pdf", "exam/TD "),
+            ("Delta/TD 3.pdf", ". Delta/TD "),
+            ("Delta exam/my notes/a.pdf", "exam/my "),
+            ("Delta/final exam/a.pdf", ". Delta/final "),
+            ("Delta exam/2027 final/TD 3.pdf", "exam/2027 final/TD "),
+        ] {
+            check(format!("\"./Dr. {suffix}\""), format!("\"{inner}\""));
+            let windows = suffix.replace('/', "\\");
+            check(format!("\"C:\\Dr. {windows}\""), "\"\"".into());
+        }
+        assert!(
+            outcomes
+                .iter()
+                .all(|(_, _, expected, actual)| expected == actual),
+            "input, route, expected, actual: {outcomes:#?}"
+        );
     }
 
     #[test]
