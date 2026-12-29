@@ -747,6 +747,24 @@ mod tests {
         assert_eq!(targets, ["my%20note", "a b.md", "my note.md", "a(1).md"]);
     }
 
+    fn click<'a>(
+        notes: impl Iterator<Item = &'a (String, PathBuf)>,
+        target: &str,
+        here: &Path,
+    ) -> Option<&'a PathBuf> {
+        let notes = notes.map(|(path, full)| (path, full));
+        let beside = |full: &&PathBuf| full.parent() == here.parent();
+        WikilinkTarget::new(target.trim()).and_then(|target| target.best(notes, beside))
+    }
+
+    fn line<'a>(
+        notes: impl Iterator<Item = &'a (String, PathBuf)>,
+        target: &str,
+        here: &Path,
+    ) -> Option<&'a (String, PathBuf)> {
+        named_by_line(target, here, notes, |(_, full)| full.as_path())
+    }
+
     #[test]
     fn the_notes_that_could_answer_hold_every_one_that_would() {
         let paths = [
@@ -762,22 +780,22 @@ mod tests {
         let notes = paths.map(|path| (path.to_string(), Path::new("/v").join(path)));
         let names = NoteNames::new(&notes);
         let here = Path::new("/v/sub/R.md");
-        let beside = |full: &&PathBuf| full.parent() == here.parent();
         for target in [
             "Old", "old.md", "sub/Old", "b/Old", "Old.qmd", "Old.b", "v1.2", "v1.2.md", "b.c",
             "a/b.c.md", "Notes", "notes.md", "b/Old.md", " Old ", "Old/", "New", "",
         ] {
             let among = names.answering(target);
             let among = || among.iter().map(|index| &notes[*index]);
-            let click = |notes: &mut dyn Iterator<Item = &(String, PathBuf)>| {
-                let notes = notes.map(|(path, full)| (path, full));
-                WikilinkTarget::new(target.trim()).and_then(|target| target.best(notes, beside))
-            };
-            assert_eq!(click(&mut among()), click(&mut notes.iter()), "{target:?}");
-            let line = |notes: &mut dyn Iterator<Item = &(String, PathBuf)>| {
-                named_by_line(target, here, notes, |(_, full)| full.as_path())
-            };
-            assert_eq!(line(&mut among()), line(&mut notes.iter()), "{target:?}");
+            let (some, all) = (
+                click(among(), target, here),
+                click(notes.iter(), target, here),
+            );
+            assert_eq!(some, all, "{target:?}");
+            let (some, all) = (
+                line(among(), target, here),
+                line(notes.iter(), target, here),
+            );
+            assert_eq!(some, all, "{target:?}");
         }
     }
 }
