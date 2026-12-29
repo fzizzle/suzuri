@@ -178,6 +178,7 @@ code; `SUZURI` marks our changes in Zed's files. When you have understood it, ad
 - Notes changed or deleted somewhere else while open
 - Cancel at Quit keeps every window open
 - What came into an open note from elsewhere has a thin stroke beside it until it was read
+- A rename keeps the links of notes
 
 **`crates/suzuri_evening/FORK.md`**
 

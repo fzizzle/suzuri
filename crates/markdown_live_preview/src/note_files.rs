@@ -684,7 +684,7 @@ pub fn link_files(
             )
         })
         .collect();
-    let root = Root::of_note(note_directory, Some(project), cx).map(|root| root.folder);
+    let root = searched_folder(project, note_directory, cx);
     cx.background_spawn(async move {
         let named = root.map(files_on_disk);
         Files {
@@ -692,6 +692,16 @@ pub fn link_files(
             named: named.unwrap_or_default().into_iter().collect(),
         }
     })
+}
+
+/// The folder under which a name is looked up for the notes in `note_directory`: the opened folder,
+/// or the vault around it if that is wider.
+pub fn searched_folder(
+    project: &Entity<Project>,
+    note_directory: Option<&Path>,
+    cx: &App,
+) -> Option<PathBuf> {
+    Root::of_note(note_directory, Some(project), cx).map(|root| root.folder)
 }
 
 /// The file a link of the note leads to, looked for the way a click on it

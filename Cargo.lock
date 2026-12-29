@@ -18963,6 +18963,7 @@ dependencies = [
  "settings",
  "suzuri_kept",
  "suzuri_line",
+ "suzuri_note_text",
  "tempfile",
  "text",
  "theme",

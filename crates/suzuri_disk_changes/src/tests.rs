@@ -20,6 +20,7 @@ mod arrivals;
 mod drafts;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod rename_at_save;
+mod renames;
 mod rules;
 mod spread;
 mod starts;

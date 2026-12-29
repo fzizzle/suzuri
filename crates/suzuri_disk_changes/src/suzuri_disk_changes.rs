@@ -16,6 +16,7 @@ mod arrivals;
 mod double_strokes;
 mod kept;
 mod put_together;
+mod rename_links;
 mod spread;
 mod strokes;
 mod two_versions;
@@ -73,6 +74,7 @@ fn init_keeping_in(folder: PathBuf, cx: &mut App) {
     KeptVersions::init(folder, <dyn Fs>::global(cx), cx);
     kept::clean_up(cx);
     watch_notes(cx);
+    rename_links::init(cx);
 }
 
 /// What `init` does in each window. The rule tests call it alone, with a store of kept versions of

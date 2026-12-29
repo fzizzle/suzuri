@@ -4,7 +4,7 @@
 use anyhow::Result;
 use fs::MTime;
 use futures::channel::oneshot;
-use gpui::{App, AppContext as _, Entity, Task};
+use gpui::{App, AppContext as _, Entity, Global, Task};
 use language::{Buffer, DiskState};
 use std::{
     path::{Path, PathBuf},
@@ -16,6 +16,25 @@ use worktree::{File, Worktree};
 
 pub use suzuri_kept::study_file_for;
 
+/// Asked before a file or folder of this machine gets another path, with the old and the new one.
+/// An error calls the rename off. What it returns runs once the move is made or has failed.
+pub type RenameHook =
+    fn(Entity<crate::Project>, PathBuf, PathBuf, &mut App) -> Task<Result<AfterRename>>;
+pub type AfterRename = Box<dyn FnOnce(&mut App) -> Task<()>>;
+
+struct Renames(RenameHook);
+
+impl Global for Renames {}
+
+/// Whoever is asked also writes the links of notes, so no language server is asked to.
+pub fn on_rename(hook: RenameHook, cx: &mut App) {
+    cx.set_global(Renames(hook));
+}
+
+pub(crate) fn rename_hook(cx: &App) -> Option<RenameHook> {
+    cx.try_global::<Renames>().map(|renames| renames.0)
+}
+
 /// The note has already moved. Never replace a list or undo the note's move.
 pub(crate) async fn move_study_file(fs: &dyn fs::Fs, old: &Path, new: &Path) -> Option<String> {
     let from = study_file_for(old)?;
@@ -24,6 +43,14 @@ pub(crate) async fn move_study_file(fs: &dyn fs::Fs, old: &Path, new: &Path) -> 
         return None;
     }
     let left = || format!("The study list is still at “{}”.", from.display());
+    for ending in ["md", "qmd", "markdown"] {
+        let other = old.with_extension(ending);
+        // Another note of the same name reads the list too.
+        if other != old && fs.is_file(&other).await && fs.is_file(&from).await {
+            let other = other.file_name()?.to_string_lossy().into_owned();
+            return Some(format!("The study list stays with “{other}”."));
+        }
+    }
     match fs.metadata(&from).await {
         Ok(Some(file)) if !file.is_dir && !file.is_fifo => {}
         Ok(_) => return None,

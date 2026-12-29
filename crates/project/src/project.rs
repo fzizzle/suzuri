@@ -31,7 +31,9 @@ use context_server_store::ContextServerStore;
 pub use environment::ProjectEnvironmentEvent;
 use git::repository::get_git_committer;
 use git_store::{Repository, RepositoryId};
-pub use suzuri_note::{check_note_link, file_behind, study_file_for};
+pub use suzuri_note::{
+    AfterRename, RenameHook, check_note_link, file_behind, on_rename, study_file_for,
+};
 pub mod search_history;
 pub mod yarn;
 
@@ -2744,6 +2746,34 @@ impl Project {
     /// `new_path` is a relative path to worktree root.
     /// If root entry is renamed then its new root name is used instead.
     pub fn rename_entry(
+        &mut self,
+        entry_id: ProjectEntryId,
+        new_path: ProjectPath,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<CreatedEntry>> {
+        // SUZURI: the links of notes are seen to before the move, and written after it.
+        let asked = suzuri_note::rename_hook(cx)
+            .filter(|_| self.is_local() && !self.entry_is_worktree_root(entry_id, cx))
+            .and_then(|hook| {
+                let from = self.path_for_entry(entry_id, cx)?;
+                let from = self.absolute_path(&from, cx)?;
+                Some((hook, from, self.absolute_path(&new_path, cx)?))
+            });
+        let Some((hook, from, to)) = asked else {
+            return self.move_entry(entry_id, new_path, cx);
+        };
+        cx.spawn(async move |project, cx| {
+            let this = project.upgrade().context("the folder was closed")?;
+            let after = cx.update(|cx| hook(this, from, to, cx)).await?;
+            let moved = project
+                .update(cx, |project, cx| project.move_entry(entry_id, new_path, cx))?
+                .await;
+            cx.update(after).await;
+            moved
+        })
+    }
+
+    fn move_entry(
         &mut self,
         entry_id: ProjectEntryId,
         new_path: ProjectPath,

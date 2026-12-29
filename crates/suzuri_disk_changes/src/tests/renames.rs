@@ -1,0 +1,86 @@
+//! A note gets another name, and the links to it follow. With real files, as the names of a vault
+//! are read from the disk.
+
+use super::*;
+use std::fs;
+
+/// Renames `Old.md` to `New.md`, answering what is asked on the way. The answer is the refusal, if
+/// there was one.
+async fn rename(
+    workspace: &Entity<Workspace>,
+    answers: &[&str],
+    cx: &mut VisualTestContext,
+) -> Option<String> {
+    let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+    cx.update(|window, _| window.activate_window());
+    let renamed = project.update(cx, |project, cx| {
+        let worktree = project.visible_worktrees(cx).next().unwrap().read(cx).id();
+        let entry = project
+            .entry_for_path(&(worktree, rel_path("Old.md")).into(), cx)
+            .unwrap()
+            .id;
+        project.rename_entry(entry, (worktree, rel_path("New.md")).into(), cx)
+    });
+    for answer in answers {
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt(), "nothing asks for {answer}");
+        cx.simulate_prompt_answer(answer);
+    }
+    let refused = renamed.await.err().map(|error| error.to_string());
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    refused
+}
+
+async fn open_reader(
+    cx: &mut TestAppContext,
+) -> (
+    TempTree,
+    Entity<Workspace>,
+    Entity<Editor>,
+    VisualTestContext,
+) {
+    init_test(cx);
+    cx.update(crate::rename_links::init);
+    cx.executor().allow_parking();
+    let folder = TempTree::new(json!({
+        "Old.md": "old\n",
+        "Old.study": "{}",
+        "Reader.md": "see [[Old]]\n\nmore\n",
+    }));
+    let _kept = keep_elsewhere(cx);
+    let fs = RealFs::new(None, cx.executor());
+    let (workspace, editor, cx) = open_window(fs, folder.path(), "Reader.md", cx).await;
+    (folder, workspace, editor, cx)
+}
+
+#[gpui::test]
+async fn test_links_follow_a_rename(cx: &mut TestAppContext) {
+    let (folder, workspace, editor, mut cx) = open_reader(cx).await;
+    let cx = &mut cx;
+    let read = |file: &str| fs::read_to_string(folder.path().join(file)).ok();
+
+    assert_eq!(rename(&workspace, &[], cx).await, None);
+    assert_eq!(read("Reader.md").as_deref(), Some("see [[New]]\n\nmore\n"));
+    assert_eq!(page(&editor, cx), "see [[New]]\n\nmore\n");
+    assert_eq!(read("New.md").as_deref(), Some("old\n"));
+    assert_eq!(read("New.study").as_deref(), Some("{}"));
+    assert_eq!(read("Old.md"), None);
+}
+
+#[gpui::test]
+async fn test_unsaved_words_are_asked_about_before_a_rename(cx: &mut TestAppContext) {
+    let (folder, workspace, editor, mut cx) = open_reader(cx).await;
+    let cx = &mut cx;
+    let read = |file: &str| fs::read_to_string(folder.path().join(file)).ok();
+    write(&editor, "more", "mine", cx);
+
+    let refused = rename(&workspace, &["Don't rename"], cx).await;
+    assert_eq!(refused.as_deref(), Some("Nothing was renamed."));
+    assert_eq!(read("Reader.md").as_deref(), Some("see [[Old]]\n\nmore\n"));
+    assert_eq!(read("Old.md").as_deref(), Some("old\n"));
+
+    assert_eq!(rename(&workspace, &["Save and rename"], cx).await, None);
+    assert_eq!(read("Reader.md").as_deref(), Some("see [[New]]\n\nmine\n"));
+    assert_eq!(read("New.md").as_deref(), Some("old\n"));
+}

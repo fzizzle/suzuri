@@ -12414,6 +12414,12 @@ impl LspStore {
                 let old_uri = old_uri?;
                 let new_uri = new_uri?;
                 for language_server in local_store.language_servers_for_worktree(worktree_id) {
+                    // SUZURI: the links of notes are written by one writer only.
+                    if crate::suzuri_note::rename_hook(cx).is_some()
+                        && language_server.name().0.as_ref() == NOTES_LANGUAGE_SERVER
+                    {
+                        continue;
+                    }
                     let Some(filter) = local_store
                         .language_server_paths_watched_for_rename
                         .get(&language_server.server_id())

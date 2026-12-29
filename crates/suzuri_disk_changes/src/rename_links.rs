@@ -1,0 +1,376 @@
+//! A note or a folder gets another name, and every link that led somewhere still leads there. What
+//! `suzuri_note_text` decides is read from the disk and the open pages here, before anything moves.
+//! The reader is asked, and the links are written once the move is made.
+
+use anyhow::{Context as _, Result, anyhow};
+use collections::{HashMap, HashSet};
+use fs::Fs;
+use gpui::{App, AppContext as _, AsyncApp, Entity, Global, PromptLevel, Task, WeakEntity};
+use project::{AfterRename, Project};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    rc::{Rc, Weak},
+    sync::Arc,
+};
+use suzuri_note_text::{
+    Decision, Files, Held, HeldList, ListFate, Move, Renaming, Write, decide, is_markdown,
+    known_as, list_fate, study_file_for,
+};
+use util::ResultExt as _;
+
+#[derive(Default)]
+struct Renames {
+    projects: Vec<WeakEntity<Project>>,
+    /// Alive while a rename is under way.
+    running: Weak<()>,
+}
+
+impl Global for Renames {}
+
+pub(crate) fn init(cx: &mut App) {
+    cx.set_global(Renames::default());
+    cx.observe_new(|_: &mut Project, _, cx| {
+        let project = cx.weak_entity();
+        cx.global_mut::<Renames>().projects.push(project);
+    })
+    .detach();
+    project::on_rename(rename, cx);
+}
+
+fn rename(
+    project: Entity<Project>,
+    from: PathBuf,
+    to: PathBuf,
+    cx: &mut App,
+) -> Task<Result<AfterRename>> {
+    let renames = cx.global_mut::<Renames>();
+    if renames.running.upgrade().is_some() {
+        return Task::ready(Err(anyhow!("Another rename is still going on.")));
+    }
+    let running = Rc::new(());
+    renames.running = Rc::downgrade(&running);
+    cx.spawn(async move |cx| {
+        let moved = Move { from, to };
+        let writes = agreed(&project, &moved, cx).await?;
+        let after: AfterRename = Box::new(move |cx: &mut App| {
+            cx.spawn(async move |cx| {
+                write_links(&project, &moved, writes, cx).await;
+                drop(running);
+            })
+        });
+        Ok(after)
+    })
+}
+
+/// What is to be written, once the reader has agreed to all that needs it.
+async fn agreed(project: &Entity<Project>, moved: &Move, cx: &mut AsyncApp) -> Result<Vec<Write>> {
+    let mut decision = look(project, moved, cx).await?;
+    if !decision.unsaved.is_empty() {
+        let names = decision
+            .unsaved
+            .iter()
+            .map(|path| format!("“{}”", known_as(path)))
+            .collect::<Vec<_>>();
+        let question = if names.len() == 1 {
+            format!(
+                "{} has unsaved words, and a link in it has to change.",
+                names[0]
+            )
+        } else {
+            let names = names.join(", ");
+            format!("{names} have unsaved words, and links in them have to change.")
+        };
+        ask(question, "Save and rename", cx).await?;
+        for (project, buffer) in open_pages(cx) {
+            let is_asked = cx.update(|cx| {
+                page_path(&buffer, cx).is_some_and(|path| decision.unsaved.contains(&path))
+            });
+            if is_asked {
+                project
+                    .update(cx, |project, cx| project.save_buffer(buffer, cx))
+                    .await?;
+            }
+        }
+        decision = look(project, moved, cx).await?;
+        if let Some(path) = decision.unsaved.first() {
+            anyhow::bail!("“{}” could not be saved.", known_as(path));
+        }
+    }
+    if !decision.warnings.is_empty() {
+        ask(decision.warnings.join(" "), "Rename anyway", cx).await?;
+    }
+    Ok(decision.writes)
+}
+
+async fn ask(question: String, yes: &'static str, cx: &mut AsyncApp) -> Result<()> {
+    let window = cx
+        .update(|cx| cx.active_window())
+        .context("Nothing was renamed: there is no window to ask in.")?;
+    let answer = window.update(cx, |_, window, cx| {
+        let answers = [yes, "Don't rename"];
+        window.prompt(PromptLevel::Info, &question, None, &answers, cx)
+    })?;
+    anyhow::ensure!(answer.await? == 0, "Nothing was renamed.");
+    Ok(())
+}
+
+/// Every page of a file on this machine that is open in any window.
+fn open_pages(cx: &mut AsyncApp) -> Vec<(Entity<Project>, Entity<language::Buffer>)> {
+    cx.update(|cx| {
+        let projects = cx.global::<Renames>().projects.clone();
+        projects
+            .iter()
+            .filter_map(WeakEntity::upgrade)
+            .flat_map(|project| {
+                let buffers = project.read(cx).opened_buffers(cx);
+                buffers
+                    .into_iter()
+                    .map(move |buffer| (project.clone(), buffer))
+            })
+            .collect()
+    })
+}
+
+fn page_path(buffer: &Entity<language::Buffer>, cx: &App) -> Option<PathBuf> {
+    let file = project::File::from_dyn(buffer.read(cx).file())?;
+    file.worktree
+        .read(cx)
+        .is_local()
+        .then(|| file.worktree.read(cx).absolutize(&file.path))
+}
+
+/// The unsaved words of a page, and whether its file was changed somewhere else too.
+type Unsaved = HashMap<PathBuf, (String, bool)>;
+
+async fn look(project: &Entity<Project>, moved: &Move, cx: &mut AsyncApp) -> Result<Decision> {
+    let mut unsaved = Unsaved::default();
+    for (_, buffer) in open_pages(cx) {
+        cx.update(|cx| {
+            let page = buffer.read(cx);
+            if page.is_dirty()
+                && let Some(path) = page_path(&buffer, cx)
+            {
+                unsaved.insert(path, (page.text(), page.has_conflict()));
+            }
+        });
+    }
+    let folder = moved.from.parent().map(Path::to_path_buf);
+    let (files, searched, roots, fs) = cx.update(|cx| {
+        let files = markdown_live_preview::link_files(project, folder.as_deref(), cx);
+        let searched = markdown_live_preview::searched_folder(project, folder.as_deref(), cx);
+        let project = project.read(cx);
+        let roots = project
+            .visible_worktrees(cx)
+            .map(|worktree| worktree.read(cx).abs_path().to_path_buf())
+            .collect::<Vec<_>>();
+        (files, searched, roots, project.fs().clone())
+    });
+    let searched = searched.context("The links cannot be looked for here.")?;
+    let files = files.await;
+    let moved = moved.clone();
+    cx.background_spawn(
+        async move { read_and_decide(files, moved, roots, searched, unsaved, fs).await },
+    )
+    .await
+    .map_err(|refusal| anyhow!(refusal))
+}
+
+/// Whether there is a file of exactly this spelling, also on a disk that takes `old` for `Old`.
+fn is_spelled_file(path: &Path) -> bool {
+    let entries = path.parent().and_then(|folder| folder.read_dir().ok());
+    let is_listed = entries.is_some_and(|entries| {
+        entries
+            .flatten()
+            .any(|entry| Some(entry.file_name().as_os_str()) == path.file_name())
+    });
+    is_listed && path.is_file()
+}
+
+async fn read_and_decide(
+    files: Files,
+    moved: Move,
+    roots: Vec<PathBuf>,
+    searched: PathBuf,
+    unsaved: Unsaved,
+    fs: Arc<dyn Fs>,
+) -> Result<Decision, String> {
+    let same_but_for_case = moved.from.parent() == moved.to.parent()
+        && moved.from.to_string_lossy().to_lowercase() == moved.to.to_string_lossy().to_lowercase();
+    if !same_but_for_case && fs.metadata(&moved.to).await.ok().flatten().is_some() {
+        return Err(format!("“{}” already exists.", known_as(&moved.to)));
+    }
+
+    let every_file = files
+        .notes
+        .iter()
+        .map(|(_, path)| path)
+        .chain(files.named.values().flatten())
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    let mut links = std::collections::HashMap::new();
+    for path in &every_file {
+        let is_link = fs.metadata(path).await.ok().flatten();
+        if is_link.is_some_and(|file| file.is_symlink)
+            && let Some(real) = fs.canonicalize(path).await.log_err()
+        {
+            links.insert(path.clone(), real);
+        }
+    }
+
+    let is_inside = |path: &Path| {
+        path.starts_with(&searched) || roots.iter().any(|root| path.starts_with(root))
+    };
+    let moved_name = known_as(&moved.from);
+    let mut notes = Vec::new();
+    let mut lists = Vec::new();
+    for path in every_file.iter().filter(|path| is_markdown(path)) {
+        let path = match links.get(path) {
+            // A note with two names is written once, and never through a link out of the folders.
+            Some(real) if every_file.contains(real) => continue,
+            Some(real) if !is_inside(real) => real,
+            _ => path,
+        };
+        let bytes = fs
+            .load_bytes(path)
+            .await
+            .map_err(|_| format!("“{}” cannot be read.", known_as(path)))?;
+        let saved = match String::from_utf8(bytes) {
+            Ok(saved) => saved,
+            // A note in an old encoding is not written. It only matters if it names what moves.
+            Err(error) if !String::from_utf8_lossy(error.as_bytes()).contains(&moved_name) => {
+                continue;
+            }
+            Err(_) => return Err(format!("“{}” cannot be read.", known_as(path))),
+        };
+        if let Some(list) = study_file_for(path)
+            && every_file.contains(&list)
+            && let Ok(text) = fs.load(&list).await
+        {
+            lists.push(HeldList {
+                path: list,
+                note: path.clone(),
+                text,
+            });
+        }
+        let page = unsaved.get(path);
+        notes.push(Held {
+            path: path.clone(),
+            saved,
+            unsaved: page.map(|(text, _)| text.clone()),
+            is_in_conflict: page.is_some_and(|(_, is_in_conflict)| *is_in_conflict),
+        });
+    }
+
+    let mut boards = Vec::new();
+    for path in &every_file {
+        if path.extension().is_some_and(|ending| ending == "canvas")
+            && let Ok(text) = fs.load(path).await
+        {
+            boards.push((path.clone(), text));
+        }
+    }
+
+    let fate = if fs.is_dir(&moved.from).await {
+        ListFate::Nothing
+    } else {
+        list_fate(&moved.from, &moved.to, &is_spelled_file)
+    };
+    let outside = |path: &Path| path.is_file();
+    let renaming = Renaming::new(
+        files,
+        links,
+        vec![moved],
+        roots.clone(),
+        searched.clone(),
+        &outside,
+    );
+    decide(
+        &renaming,
+        &notes,
+        &lists,
+        &boards,
+        &fate,
+        &suzuri_line::study_places,
+    )
+}
+
+/// Writes one file, unless it is no longer what the decision was made from.
+async fn write_one(project: &Entity<Project>, write: &Write, cx: &mut AsyncApp) -> Result<()> {
+    let fs = project.read_with(cx, |project, _| project.fs().clone());
+    anyhow::ensure!(fs.load(&write.path).await? == write.before, "changed");
+    let buffer = project
+        .update(cx, |project, cx| project.open_local_buffer(&write.path, cx))
+        .await?;
+    let diff = buffer.update(cx, |page, cx| {
+        let before = write.before.replace("\r\n", "\n");
+        anyhow::ensure!(
+            !page.is_dirty() && !page.has_conflict() && page.text() == before,
+            "changed on its page"
+        );
+        Ok(page.diff(write.after.clone(), cx))
+    })?;
+    let diff = diff.await;
+    buffer.update(cx, |page, cx| {
+        page.finalize_last_transaction();
+        page.apply_diff(diff, cx);
+        page.finalize_last_transaction();
+        // What lay under the reader's sheet stays there.
+        markdown_live_preview::came_from_elsewhere(cx.entity_id(), page.version(), cx);
+    });
+    project
+        .update(cx, |project, cx| project.save_buffer(buffer, cx))
+        .await
+}
+
+/// Writes the links once the move is made. The disk says whether it was: a listing can fail after
+/// a good move.
+async fn write_links(
+    project: &Entity<Project>,
+    moved: &Move,
+    writes: Vec<Write>,
+    cx: &mut AsyncApp,
+) {
+    let fs = project.read_with(cx, |project, _| project.fs().clone());
+    let is_there = async |path: &Path| fs.metadata(path).await.ok().flatten().is_some();
+    let gone = !is_there(&moved.from).await
+        || moved.from.to_string_lossy().to_lowercase() == moved.to.to_string_lossy().to_lowercase();
+    if !gone || !is_there(&moved.to).await || writes.is_empty() {
+        return;
+    }
+    let mut notes = HashSet::default();
+    let mut left = Vec::new();
+    for write in &writes {
+        match write_one(project, write, cx).await {
+            Ok(()) => {
+                if is_markdown(&write.path) {
+                    notes.insert(&write.path);
+                }
+            }
+            Err(error) => {
+                log::warn!("{}: {error:#}", write.path.display());
+                left.push(format!("“{}”", known_as(&write.path)));
+            }
+        }
+    }
+    let mut message = match notes.len() {
+        0 => "Links changed.".to_string(),
+        1 => "Links changed in 1 note.".to_string(),
+        count => format!("Links changed in {count} notes."),
+    };
+    if left.len() == writes.len() {
+        message.clear();
+    } else {
+        message += " Rename back to undo.";
+    }
+    if !left.is_empty() {
+        message += &format!(" Still to change by hand: {}.", left.join(", "));
+    }
+    project.update(cx, |_, cx| {
+        cx.emit(project::Event::Toast {
+            notification_id: "rename-links".into(),
+            message: message.trim().to_string(),
+            link: None,
+        })
+    });
+}
