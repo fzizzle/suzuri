@@ -2021,8 +2021,8 @@ mod tests {
             (
                 "Step $x$\n2) second step.",
                 &["Step", "second", "step"],
-                &[],
-                &["$", "2. "],
+                &["2)"],
+                &["$", "2."],
             ),
             (
                 "A \"quoted\" word $x$.",
@@ -2183,7 +2183,7 @@ mod tests {
             (
                 "A note[^1] and $x$.\n\n[^1]: A footnote.",
                 &["A", "and"],
-                &[],
+                &["note[1]"],
                 &[],
             ),
             ("- item $x$", &["item"], &[], &[]),
@@ -2206,7 +2206,6 @@ mod tests {
                 &[],
                 &["["],
             ),
-            // A closing `$` before a digit is a price: the paragraph stays as it is written.
             (
                 "$0.20 / $0.80 ≈ **$1.00** and $x$.",
                 &["and"],
