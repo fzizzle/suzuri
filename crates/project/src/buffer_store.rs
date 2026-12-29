@@ -735,7 +735,11 @@ impl LocalBufferStore {
             });
         }
         for page in this.buffers() {
-            if page.read(cx).link_changed
+            let buffer = page.read(cx);
+            // The link's own entry can be reported deleted after its target is back.
+            let link_lost = buffer.read_link_target.is_some()
+                && File::from_dyn(buffer.file()).is_some_and(|file| file.disk_state.is_deleted());
+            if (buffer.link_changed || link_lost)
                 && let Some(check) = suzuri_note::check_note_link(&page, cx)
             {
                 check.detach();

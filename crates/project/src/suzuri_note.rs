@@ -165,6 +165,36 @@ pub fn check_note_link(page: &Entity<Buffer>, cx: &App) -> Option<Task<Result<Pa
             Err(_) if deleted => None,
             result => result?,
         };
+        // A link whose target came back is a file again, as before the target went away.
+        let missing = page.read_with(cx, |page, _| {
+            File::from_dyn(page.file()).is_some_and(|file| file.disk_state.is_deleted())
+        });
+        if linked && missing && target.is_some() {
+            match fs.metadata(&name).await {
+                Ok(Some(metadata)) => page.update(cx, |page, cx| {
+                    if let Some(mut file) = File::from_dyn(page.file())
+                        .filter(|file| file.disk_state.is_deleted())
+                        .cloned()
+                    {
+                        file.disk_state = DiskState::Present {
+                            mtime: metadata.mtime,
+                            size: metadata.len,
+                        };
+                        page.file_updated(Arc::new(file), cx);
+                    }
+                }),
+                _ => {
+                    page.update(cx, |page, cx| {
+                        if File::from_dyn(page.file()) == Some(&file) {
+                            file.disk_state = DiskState::Deleted;
+                            page.file_updated(Arc::new(file), cx);
+                            page.check_link(&None, cx).ok();
+                        }
+                    });
+                    anyhow::bail!("Suzuri cannot find the linked file. Use Save As.");
+                }
+            }
+        }
         page.update(cx, |page, cx| page.check_link(&target, cx))?;
         Ok(target.unwrap_or(name))
     }))
@@ -788,6 +818,106 @@ mod tests {
             let file = fs.load(path).await.unwrap();
             if saved.is_err() || file != "Here." {
                 faults.push(format!("{why}: {saved:?}, the file has {file:?}"));
+            }
+        }
+        assert!(faults.is_empty(), "{faults:#?}");
+    }
+
+    /// A folder that holds open notes is dragged into a folder that is a link to somewhere else.
+    /// Each page follows its own file, with the version that was kept under its old name.
+    #[gpui::test]
+    async fn a_folder_of_open_notes_moves_into_an_unread_linked_folder(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use suzuri_kept::Why;
+        use util::rel_path::rel_path;
+        let fs = FakeFs::new(cx.executor());
+        let notes = serde_json::json!({
+            "sub": { "A.md": "First.", "B.md": "Second." },
+        });
+        fs.insert_tree(path!("/notes"), notes).await;
+        fs.insert_tree(path!("/elsewhere"), serde_json::json!({ "C.md": "Third." }))
+            .await;
+        fs.insert_symlink(path!("/notes/away"), path!("/elsewhere").into())
+            .await;
+        cx.update(|cx| {
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+            KeptVersions::init(path!("/kept").into(), fs.clone(), cx);
+        });
+        let (store, _) = cx.update(|cx| KeptVersions::store(cx)).unwrap();
+        let old = Path::new(path!("/notes/sub"));
+        let new = Path::new(path!("/elsewhere/sub"));
+        let mut older = Vec::new();
+        for name in ["A.md", "B.md"] {
+            let text = format!("An older {name}.");
+            let old_note = old.join(name);
+            let keep = store.keep(fs.as_ref(), &old_note, text.as_bytes(), None, Why::GaveWay);
+            keep.await.unwrap();
+            older.push(text);
+        }
+        let project = crate::Project::test(fs.clone(), [Path::new(path!("/notes"))], cx).await;
+        cx.run_until_parked();
+        let mut pages = Vec::new();
+        for name in ["A.md", "B.md"] {
+            let page = project
+                .update(cx, |project, cx| {
+                    project.open_local_buffer(old.join(name), cx)
+                })
+                .await
+                .unwrap();
+            page.update(cx, |page, cx| page.set_text(format!("New in {name}."), cx));
+            pages.push((name, page));
+        }
+        cx.run_until_parked();
+        let tree = project.read_with(cx, |project, cx| project.worktrees(cx).next().unwrap());
+        assert!(tree.read_with(cx, |tree, _| {
+            tree.entry_for_path(rel_path("away"))
+                .unwrap()
+                .kind
+                .is_unloaded()
+        }));
+        project
+            .update(cx, |project, cx| {
+                let tree = project.worktrees(cx).next().unwrap().read(cx);
+                let worktree_id = tree.id();
+                let entry = tree.entry_for_path(rel_path("sub")).unwrap().id;
+                let path = rel_path("away/sub").into();
+                project.rename_entry(entry, crate::ProjectPath { worktree_id, path }, cx)
+            })
+            .await
+            .unwrap();
+        cx.run_until_parked();
+        let mut faults = Vec::new();
+        for ((name, page), older) in pages.into_iter().zip(older) {
+            let new_note = new.join(name);
+            let saved = project.update(cx, |project, cx| project.save_buffer(page.clone(), cx));
+            let saved = saved.await.map_err(|error| error.to_string());
+            cx.run_until_parked();
+            let there = fs.load(&new_note).await.ok();
+            let left = fs.load(&old.join(name)).await.ok();
+            let versions = store.versions(fs.as_ref(), &new_note).await.unwrap();
+            let mut moved_older = Vec::new();
+            for kept in versions.iter().filter(|kept| !kept.is_left) {
+                moved_older.push(fs.load(&kept.path).await.unwrap());
+            }
+            let old_versions = store.versions(fs.as_ref(), &old.join(name)).await.unwrap();
+            let (read, link_changed) = page.read_with(cx, |page, _| {
+                (page.read_link_target.clone(), page.link_changed)
+            });
+            if saved.is_err()
+                || there.as_deref() != Some(&format!("New in {name}."))
+                || left.is_some()
+                || moved_older != [older]
+                || !old_versions.is_empty()
+                || read.as_deref() != Some(new_note.as_path())
+                || link_changed
+            {
+                faults.push(format!(
+                    "{name}: saved {saved:?}, there {there:?}, left {left:?}, versions \
+                     {moved_older:?}, old versions {}, read {read:?}, link changed {link_changed}",
+                    old_versions.len()
+                ));
             }
         }
         assert!(faults.is_empty(), "{faults:#?}");
