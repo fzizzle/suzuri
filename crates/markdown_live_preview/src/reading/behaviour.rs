@@ -555,10 +555,7 @@ pub fn give_selections_back(
     cx: &mut Context<Editor>,
 ) {
     editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
-        selections.select_ranges(
-            kept.iter()
-                .map(|selection| selection.tail()..selection.head()),
-        );
+        selections.select(kept.to_vec());
     });
 }
 
