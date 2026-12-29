@@ -199,7 +199,8 @@ fn omissions(
         // A formula that the study index does not have is one all the same.
         let is_tex = |word: &str| is_open && looks_like_tex(word) && paragraph(rest).contains('$');
         if begins_word(text, at)
-            && let Some(length) = length_of_address(rest).filter(|length| !is_tex(&rest[..*length]))
+            && let Some(length) = length_of_address(rest, text[..at].chars().next_back())
+                .filter(|length| !is_tex(&rest[..*length]))
         {
             changes.push((at..at + length, String::new()));
             at += length;
@@ -310,7 +311,7 @@ fn omit_code(text: &str, range: Range<usize>, links: Links, changes: &mut Vec<Ch
         let length = if is_diagram && rest.starts_with("%%") {
             rest.find('\n').or(Some(rest.len()))
         } else if at == range.start || begins_word(text, at) {
-            length_of_address(rest).or_else(|| {
+            length_of_address(rest, text[..at].chars().next_back()).or_else(|| {
                 let start = code[..at - range.start]
                     .rfind('\n')
                     .map_or(0, |end| end + 1);
@@ -382,7 +383,8 @@ fn omit_tex(text: &str, range: Range<usize>, changes: &mut Vec<Change>) {
             }
             Some(line.len())
         } else if at == range.start || begins_word(text, at) {
-            length_of_address(rest).filter(|length| in_words || !looks_like_tex(&rest[..*length]))
+            length_of_address(rest, text[..at].chars().next_back())
+                .filter(|length| in_words || !looks_like_tex(&rest[..*length]))
         } else {
             None
         };
@@ -554,7 +556,10 @@ fn begins_name(word: &str) -> bool {
 
 /// An address or a path that stands in the text as it is: `https://…`, `~/notes/a.md`,
 /// `/srv/a.pdf`, `C:\a.pdf` or `\\server\a`. What ends the sentence is not part of it.
-fn length_of_address(rest: &str) -> Option<usize> {
+fn length_of_address(rest: &str, before: Option<char>) -> Option<usize> {
+    if let Some(length) = length_of_marked_path(rest, before) {
+        return Some(length);
+    }
     if let Some(length) = length_of_mail(rest) {
         return Some(length);
     }
@@ -588,6 +593,66 @@ fn length_of_address(rest: &str) -> Option<usize> {
         // "mass/length/" can go on in the next line.
         || is_folder(word) && !(word.ends_with('/') && rest[word.len()..].starts_with('\n'));
     (is_address || is_file(word)).then_some(word.len())
+}
+
+/// A marked path may continue through spaces, but not through unrelated words.
+fn length_of_marked_path(rest: &str, before: Option<char>) -> Option<usize> {
+    let first = rest.split_whitespace().next()?;
+    let marked = ["./", "../", "~/", "$HOME/"]
+        .iter()
+        .any(|prefix| first.starts_with(*prefix))
+        || is_in_known_folder(first)
+        || is_on_windows(first);
+    if !marked
+        || is_file(first.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '\'']))
+        || first.contains("://")
+        || first.chars().any(|c| ",;!?()[]{}<>\"'`|*".contains(c))
+    {
+        return None;
+    }
+    let valid = |c: char| c.is_alphanumeric() || matches!(c, '/' | '\\' | '_' | '-' | '.');
+    if let Some(quote @ ('"' | '\'')) = before
+        && let Some(end) = rest.find(quote)
+    {
+        let path = &rest[..end];
+        if path.contains(' ')
+            && path
+                .chars()
+                .all(|c| valid(c) || matches!(c, ' ' | ':' | '$' | '~'))
+            && !path.split(' ').skip(1).any(|part| {
+                part.starts_with(['/', '\\', '~', '$'])
+                    || part.starts_with("./")
+                    || part.starts_with("../")
+                    || part.as_bytes().get(1) == Some(&b':')
+            })
+            && is_file(path)
+        {
+            return Some(end);
+        }
+    }
+    let mut end = first.len();
+    loop {
+        let next = rest.get(end..)?.strip_prefix(' ')?;
+        let token = next
+            .split(|c: char| c.is_whitespace() || "<>\"'`|*};:!?(),[]".contains(c))
+            .next()?;
+        let token = token.trim_end_matches('.');
+        if token.is_empty()
+            || token.starts_with(['/', '\\', '~', '$'])
+            || token.starts_with("./")
+            || token.starts_with("../")
+            || !token.chars().all(valid)
+        {
+            return None;
+        }
+        end += 1 + token.len();
+        if is_file(token) {
+            return Some(end);
+        }
+        if !token.contains(['/', '\\']) {
+            return None;
+        }
+    }
 }
 
 /// In a formula "f:\mathbb{R}" is no drive, "\\ab\beta" no server, and a last slash goes on.
