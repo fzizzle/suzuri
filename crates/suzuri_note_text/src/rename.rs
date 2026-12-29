@@ -321,20 +321,6 @@ impl<'a> Renaming<'a> {
         }
     }
 
-    pub fn moves(&self) -> &[Move] {
-        &self.moves
-    }
-
-    /// Where the file at `path` is after the moves.
-    pub fn after(&self, path: &Path) -> PathBuf {
-        after_moves(&self.moves, path)
-    }
-
-    /// Whether the file is in one of the opened folders.
-    pub fn is_opened(&self, path: &Path) -> bool {
-        self.roots.iter().any(|root| path.starts_with(root))
-    }
-
     /// The edits that keep every link of the note at `path` (as it is now) leading where it led.
     pub fn note(&self, text: &str, path: &Path) -> Result<Edits, Refusal> {
         let path_after = after_moves(&self.moves, path);

@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::{ListFate, Renaming, edited};
+use crate::{ListFate, Refusal, Renaming, edited};
 
 /// A note that may link to what gets another name.
 pub struct Held {
@@ -91,24 +91,34 @@ pub fn decide(
         ListFate::Nothing | ListFate::Moves { .. } | ListFate::Stays { .. } => {}
     }
 
-    let no_way = |link: String, path: &Path| {
-        format!(
+    let no_way = |refusal: Refusal, path: &Path| match refusal {
+        Refusal::Link(link) => format!(
             "No way of writing the link “{link}” in “{}” would keep it.",
             known_as(path)
-        )
+        ),
+        Refusal::Book(book) => format!(
+            "“{}” would no longer find its formulas in “{}”.",
+            known_as(path),
+            known_as(&book)
+        ),
     };
     let mut moved_writes = Vec::new();
     let mut edits_by_note = Vec::new();
     for note in notes {
+        for text in std::iter::once(&note.saved).chain(&note.unsaved) {
+            renaming
+                .near_book(text, &note.path)
+                .map_err(|refusal| no_way(refusal, &note.path))?;
+        }
         let edits = renaming
             .note(&note.saved, &note.path)
-            .map_err(|link| no_way(link, &note.path))?;
+            .map_err(|refusal| no_way(refusal, &note.path))?;
         let unsaved_edits = note
             .unsaved
             .as_ref()
             .map(|text| renaming.note(text, &note.path))
             .transpose()
-            .map_err(|link| no_way(link, &note.path))?;
+            .map_err(|refusal| no_way(refusal, &note.path))?;
         let has_to_change =
             !edits.is_empty() || unsaved_edits.is_some_and(|edits| !edits.is_empty());
         if has_to_change {
@@ -161,7 +171,7 @@ pub fn decide(
         let text = earlier.map_or(&list.text, |index| &decision.writes[index].after);
         let changes = renaming
             .study_list(text, &note.path, &note.saved, edits)
-            .map_err(|link| no_way(link, &list.path))?;
+            .map_err(|refusal| no_way(refusal, &list.path))?;
         let new_list = edited(text, &changes);
         let new_note = edited(&note.saved, edits);
         if places(&note.saved, text) != places(&new_note, &new_list) {
@@ -184,7 +194,7 @@ pub fn decide(
     for (path, text) in boards {
         let (changes, breaks_words) = renaming
             .board(text, path)
-            .map_err(|link| no_way(link, path))?;
+            .map_err(|refusal| no_way(refusal, path))?;
         if breaks_words {
             decision.warnings.push(format!(
                 "A link in a card of the board “{}” may stop working.",
@@ -291,6 +301,20 @@ mod tests {
             refused,
             Err("“R”, outside the opened folder, links to it.".into())
         );
+    }
+
+    #[test]
+    fn a_rename_that_would_lose_a_formula_book_is_refused() {
+        let paths = &["Formula book.md", "R.md"];
+        let books = renaming(paths, &["/v"], "Formula book.md", "Heat.md");
+        for text in ["[[Formula book#Heat]]", "$a = b$"] {
+            let notes = [held("R.md", text, None)];
+            let refused = decide(&books, &notes, &[], &[], &ListFate::Nothing, &|_, _| {
+                Vec::new()
+            });
+            let sentence = "“R” would no longer find its formulas in “Formula book”.";
+            assert_eq!(refused, Err(sentence.into()), "{text}");
+        }
     }
 
     /// `at` finds the first line that holds its words.

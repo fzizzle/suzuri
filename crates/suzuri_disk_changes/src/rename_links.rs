@@ -16,8 +16,8 @@ use std::{
     sync::Arc,
 };
 use suzuri_note_text::{
-    Decision, Files, Held, HeldList, ListFate, Move, Renaming, Write, decide, is_markdown,
-    known_as, list_fate, study_file_for,
+    Decision, Files, Held, HeldList, LineRules, ListFate, Move, Renaming, Write, decide,
+    is_markdown, known_as, list_fate, study_file_for,
 };
 use util::ResultExt as _;
 use workspace::Workspace;
@@ -315,6 +315,22 @@ async fn read_and_decide(
         })
     };
     let outside = |path: &Path| path.is_file();
+    let texts = notes
+        .iter()
+        .map(|note| (note.path.as_path(), note.saved.as_str()))
+        .collect::<HashMap<_, _>>();
+    let linked = links.clone();
+    let finds_formulas = |note: &str, book: &Path| {
+        let book = texts
+            .get(book)
+            .or_else(|| texts.get(linked.get(book)?.as_path()));
+        book.is_some_and(|book| suzuri_line::finds_formulas(note, book))
+    };
+    let rules = LineRules {
+        names_a_book: &suzuri_line::names_a_book,
+        finds_formulas: &finds_formulas,
+        book_near: &suzuri_line::book_near_path,
+    };
     let renaming = Renaming::new(
         files,
         links,
@@ -322,6 +338,7 @@ async fn read_and_decide(
         roots.clone(),
         searched.clone(),
         &outside,
+        rules,
     );
     decide(
         &renaming,
