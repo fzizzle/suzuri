@@ -468,17 +468,7 @@ impl Files {
         folder: Option<&Path>,
         there: &dyn Fn(&Path) -> Option<PathBuf>,
     ) -> Option<PathBuf> {
-        let ending = Path::new(target.trim())
-            .extension()
-            .and_then(|ending| ending.to_str())
-            .unwrap_or_default();
-        let is_pdf = ending.eq_ignore_ascii_case("pdf");
-        let is_file = match written {
-            Written::Wiki => is_pdf,
-            Written::Embed => is_pdf || is_picture_ending(ending) || is_page_ending(ending),
-            Written::Address | Written::Property => true,
-        };
-        if is_file {
+        if is_looked_up_as_a_file(target, written) {
             self.file(target.trim(), folder, there)
         } else {
             self.note_among(notes, target, folder, there)
@@ -530,6 +520,20 @@ impl Files {
             }
             there(best_match(self.named.get(&name)?, target, folder)?)
         })
+    }
+}
+
+/// Whether a click looks the target of a link up as a file, and not among the notes first.
+pub(crate) fn is_looked_up_as_a_file(target: &str, written: Written) -> bool {
+    let ending = Path::new(target.trim())
+        .extension()
+        .and_then(|ending| ending.to_str())
+        .unwrap_or_default();
+    let is_pdf = ending.eq_ignore_ascii_case("pdf");
+    match written {
+        Written::Wiki => is_pdf,
+        Written::Embed => is_pdf || is_picture_ending(ending) || is_page_ending(ending),
+        Written::Address | Written::Property => true,
     }
 }
 

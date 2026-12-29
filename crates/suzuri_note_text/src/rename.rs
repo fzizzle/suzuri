@@ -13,8 +13,8 @@ use unicode_normalization::UnicodeNormalization as _;
 use util::paths::normalize_path;
 
 use crate::{
-    Destination, Files, NoteNames, Written, destinations, is_hidden_folder, is_note_ending,
-    name_key, named_by_line, study_file_for,
+    Destination, Files, NoteNames, Written, destinations, is_hidden_folder, is_looked_up_as_a_file,
+    is_note_ending, name_key, named_by_line, study_file_for,
 };
 
 /// A file or folder that gets another path.
@@ -247,6 +247,13 @@ fn way_from(folder: &Path, file: &Path) -> String {
     up.chain(down).collect::<Vec<_>>().join("/")
 }
 
+/// How a click takes the path that a link spells out, the surest first.
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+enum Way {
+    FromNote,
+    FromFolder,
+}
+
 /// Where a link leads, by the click and by the Line: the paths that are found.
 struct Answers {
     click: Option<PathBuf>,
@@ -344,24 +351,25 @@ impl<'a> Renaming<'a> {
         }
     }
 
-    /// Whether the path in a link leads to `file` as it stands: from the folder of the note, or
-    /// from a folder that names are looked up under.
-    fn names_place(&self, target: &str, note: &Path, file: &Path) -> bool {
+    /// The surest way in which a click on the path of a link reaches `file` as the path stands.
+    /// None where the file is found by its name alone.
+    fn way(&self, target: &str, written: Written, note: &Path, file: &Path) -> Option<Way> {
         let key = |path: &Path| name_key(&path.to_string_lossy());
         let ending = file.extension().and_then(|ending| ending.to_str());
-        let shorter = ending
-            .is_some_and(is_note_ending)
-            .then(|| key(&file.with_extension("")));
-        let searched = (self.searched)(note);
-        let mut folders = note
-            .parent()
-            .into_iter()
-            .chain(self.roots.iter().map(PathBuf::as_path))
-            .chain([searched.as_path()]);
-        folders.any(|folder| {
+        let is_a_note = ending.is_some_and(is_note_ending);
+        let shorter = is_a_note.then(|| key(&file.with_extension("")));
+        let names = |folder: &Path| {
             let named = key(&normalize_path(&folder.join(target.trim())));
-            named == key(file) || Some(named) == shorter
-        })
+            named == key(file) || Some(&named) == shorter.as_ref()
+        };
+        // Among the notes a path counts from an opened folder only.
+        let is_file = is_looked_up_as_a_file(target, written) || !is_a_note;
+        if is_file && note.parent().is_some_and(names) {
+            return Some(Way::FromNote);
+        }
+        let from_folder =
+            self.roots.iter().any(|root| names(root)) || is_file && names(&(self.searched)(note));
+        from_folder.then_some(Way::FromFolder)
     }
 
     pub fn moves(&self) -> &[Move] {
@@ -492,11 +500,17 @@ impl<'a> Renaming<'a> {
         let found = before.click.as_ref().or(before.line.as_ref());
         // A folder in a link says where the file is. Found by its name alone afterwards, the file
         // would lose the link to the next one of that name.
-        let goes_astray = target.contains('/')
-            && found.is_some_and(|file| {
-                self.names_place(target, path, file)
-                    && !self.names_place(target, path_after, &after_moves(&self.moves, file))
-            });
+        let way_before = found
+            .filter(|_| target.contains('/'))
+            .and_then(|file| self.way(target, destination.written, path, file));
+        let is_as_sure = |spelling: &str, file: &Path| {
+            way_before.is_none_or(|before| {
+                let after = self.way(spelling, destination.written, path_after, file);
+                after.is_some_and(|after| after <= before)
+            })
+        };
+        let goes_astray =
+            found.is_some_and(|file| !is_as_sure(target, &after_moves(&self.moves, file)));
         if keeps(target) && !goes_astray {
             return Ok(None);
         }
@@ -520,9 +534,7 @@ impl<'a> Renaming<'a> {
         // writing, and without one they are left rather than the rename refused.
         let is_led = keeps(target);
         let spelling = spellings.iter().find(|spelling| {
-            (!is_led || self.names_place(spelling, path_after, &found))
-                && holds(spelling)
-                && keeps(spelling)
+            (!is_led || is_as_sure(spelling, &found)) && holds(spelling) && keeps(spelling)
         });
         let Some(spelling) = spelling.cloned() else {
             if is_led {
