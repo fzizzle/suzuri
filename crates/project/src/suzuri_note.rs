@@ -138,6 +138,23 @@ pub(crate) fn file_before(
 
 /// Check also before asking what to do with a page. A sync can preserve the file's date.
 pub fn check_note_link(page: &Entity<Buffer>, cx: &App) -> Option<Task<Result<PathBuf>>> {
+    check_note_link_in(page, cx, false)
+}
+
+/// The automatic check of a link whose entry was reported gone. A page with no edits declines to
+/// be marked changed, so a clean page still follows its file when the list reports it back.
+pub(crate) fn check_missing_note_link(
+    page: &Entity<Buffer>,
+    cx: &App,
+) -> Option<Task<Result<PathBuf>>> {
+    check_note_link_in(page, cx, true)
+}
+
+fn check_note_link_in(
+    page: &Entity<Buffer>,
+    cx: &App,
+    background: bool,
+) -> Option<Task<Result<PathBuf>>> {
     let buffer = page.read(cx);
     let file = File::from_dyn(buffer.file())?;
     let tree = file.worktree.read(cx).as_local()?;
@@ -151,9 +168,13 @@ pub fn check_note_link(page: &Entity<Buffer>, cx: &App) -> Option<Task<Result<Pa
     let page = page.clone();
     let mut file = file.clone();
     Some(cx.spawn(async move |cx| {
+        let quiet = |page: &Buffer| background && !page.has_unsaved_edits();
         let target = match worktree::read_link_target(fs.as_ref(), &name).await {
             Err(_) if linked => {
                 page.update(cx, |page, cx| {
+                    if quiet(page) {
+                        return;
+                    }
                     if File::from_dyn(page.file()) == Some(&file) {
                         file.disk_state = DiskState::Deleted;
                         page.file_updated(Arc::new(file), cx);
@@ -196,6 +217,9 @@ pub fn check_note_link(page: &Entity<Buffer>, cx: &App) -> Option<Task<Result<Pa
                     }),
                     _ => {
                         page.update(cx, |page, cx| {
+                            if quiet(page) {
+                                return;
+                            }
                             if File::from_dyn(page.file()) == Some(&file)
                                 && page.read_link_target == target
                             {
@@ -208,11 +232,19 @@ pub fn check_note_link(page: &Entity<Buffer>, cx: &App) -> Option<Task<Result<Pa
                     }
                 },
                 Ok(current) => {
-                    page.update(cx, |page, cx| page.check_link(&current, cx))?;
+                    page.update(cx, |page, cx| {
+                        if quiet(page) {
+                            return Ok(());
+                        }
+                        page.check_link(&current, cx)
+                    })?;
                     return Ok(current.unwrap_or(name));
                 }
                 Err(_) => {
                     page.update(cx, |page, cx| {
+                        if quiet(page) {
+                            return;
+                        }
                         if File::from_dyn(page.file()) == Some(&file)
                             && page.read_link_target == target
                         {
@@ -225,7 +257,12 @@ pub fn check_note_link(page: &Entity<Buffer>, cx: &App) -> Option<Task<Result<Pa
                 }
             }
         }
-        page.update(cx, |page, cx| page.check_link(&target, cx))?;
+        page.update(cx, |page, cx| {
+            if quiet(page) {
+                return Ok(());
+            }
+            page.check_link(&target, cx)
+        })?;
         Ok(target.unwrap_or(name))
     }))
 }
@@ -1164,5 +1201,119 @@ mod tests {
             fs.unpause_events_and_flush();
             cx.run_until_parked();
         }
+    }
+    /// A folder that is a link leads outside the project. Its target is moved and the link
+    /// follows. The page keeps the file it read, under the target's new name.
+    #[gpui::test]
+    async fn a_note_in_a_linked_folder_follows_its_target_moved_outside(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let fs = FakeFs::new(cx.executor());
+        let notes = Path::new(path!("/notes"));
+        fs.create_dir(notes).await.unwrap();
+        fs.create_dir(Path::new(path!("/away"))).await.unwrap();
+        fs.insert_tree(path!("/shared"), serde_json::json!({"Beam.md": "First."}))
+            .await;
+        fs.insert_symlink(notes.join("linked"), path!("/shared").into())
+            .await;
+        cx.update(|cx| {
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+            KeptVersions::init(path!("/kept").into(), fs.clone(), cx);
+        });
+        let project = crate::Project::test(fs.clone(), [notes], cx).await;
+        let page = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer(notes.join("linked/Beam.md"), cx)
+            })
+            .await
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(page.read_with(cx, |page, _| page.text()), "First.");
+        assert_eq!(
+            page.read_with(cx, |page, _| page.read_link_target.clone()),
+            Some(PathBuf::from(path!("/shared/Beam.md")))
+        );
+        fs.rename(
+            Path::new(path!("/shared")),
+            Path::new(path!("/away/new")),
+            Default::default(),
+        )
+        .await
+        .unwrap();
+        fs.remove_file(&notes.join("linked"), Default::default())
+            .await
+            .unwrap();
+        fs.insert_symlink(notes.join("linked"), path!("/away/new").into())
+            .await;
+        for _ in 0..3 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_secs(1));
+            cx.run_until_parked();
+        }
+        let target = PathBuf::from(path!("/away/new/Beam.md"));
+        let (read, link_changed) = page.read_with(cx, |page, _| {
+            (page.read_link_target.clone(), page.link_changed)
+        });
+        assert_eq!(read, Some(target.clone()));
+        assert!(!link_changed);
+        page.update(cx, |page, cx| page.set_text("Second.", cx));
+        let saved = project.update(cx, |project, cx| project.save_buffer(page, cx));
+        assert!(saved.await.is_ok());
+        assert_eq!(fs.load(&target).await.unwrap(), "Second.");
+    }
+    /// A linked folder disappears and comes back leading to another folder with a file of the
+    /// same name. An open edit of the old file must not be written into the new one.
+    #[gpui::test]
+    async fn a_link_to_another_folder_does_not_save_over_the_other_file(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let fs = FakeFs::new(cx.executor());
+        let notes = Path::new(path!("/notes"));
+        let away = Path::new(path!("/away"));
+        fs.create_dir(notes).await.unwrap();
+        fs.create_dir(away).await.unwrap();
+        let one = away.join("one");
+        let two = away.join("two");
+        fs.create_dir(&one).await.unwrap();
+        fs.create_dir(&two).await.unwrap();
+        fs.write(&one.join("Beam.md"), b"Mine.").await.unwrap();
+        fs.write(&two.join("Beam.md"), b"Theirs.").await.unwrap();
+        fs.insert_symlink(notes.join("linked"), one.clone()).await;
+        cx.update(|cx| {
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+            KeptVersions::init(path!("/kept").into(), fs.clone(), cx);
+        });
+        let project = crate::Project::test(fs.clone(), [notes], cx).await;
+        let page = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer(notes.join("linked/Beam.md"), cx)
+            })
+            .await
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(page.read_with(cx, |page, _| page.text()), "Mine.");
+        page.update(cx, |page, cx| page.set_text("My edit.", cx));
+        fs.remove_file(&notes.join("linked"), Default::default())
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_secs(1));
+            cx.run_until_parked();
+        }
+        fs.insert_symlink(notes.join("linked"), two.clone()).await;
+        for _ in 0..2 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_secs(1));
+            cx.run_until_parked();
+        }
+        let saved = project.update(cx, |project, cx| project.save_buffer(page.clone(), cx));
+        let saved = saved.await.map_err(|error| error.to_string());
+        assert!(saved.is_err(), "the edit was saved: {saved:?}");
+        assert_eq!(fs.load(&two.join("Beam.md")).await.unwrap(), "Theirs.");
+        assert_eq!(fs.load(&one.join("Beam.md")).await.unwrap(), "Mine.");
+        assert_eq!(page.read_with(cx, |page, _| page.text()), "My edit.");
     }
 }
