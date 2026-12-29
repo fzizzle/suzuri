@@ -535,7 +535,8 @@ impl<'a> Renaming<'a> {
                         != Some(Way::FromNote)
             });
         let is_led = keeps(target);
-        if is_led && !goes_astray && !prefer_direct {
+        let can_stay = is_led && !goes_astray;
+        if can_stay && !prefer_direct {
             return Ok(None);
         }
         let no_way = || Refusal::Link(target.to_string());
@@ -555,9 +556,16 @@ impl<'a> Renaming<'a> {
         };
         let mut spellings = self.spellings(target, destination.written, &found, path_after);
         if prefer_direct {
-            spellings.sort_by_key(|spelling| {
-                self.way(spelling, destination.written, path_after, &found) != Some(Way::FromNote)
-            });
+            let direct = |spelling: &str| {
+                self.way(spelling, destination.written, path_after, &found) == Some(Way::FromNote)
+            };
+            // A working suffix like Flow/pic.png is safer than a bare fallback
+            // when the embed cannot carry the full path through a folder like C#.
+            if can_stay {
+                spellings.retain(|spelling| direct(spelling));
+            } else {
+                spellings.sort_by_key(|spelling| !direct(spelling));
+            }
         }
         // Where the old words still lead there, only a spelling that says the new place is worth
         // writing, and without one they are left rather than the rename refused.
