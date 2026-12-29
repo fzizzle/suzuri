@@ -208,7 +208,18 @@ async fn at_a_row_the_step_is_first_then_what_it_leans_on_then_the_names(cx: &mu
     );
 }
 
-async fn formula_arrival(cx: &mut TestAppContext, boxed: bool) {
+fn assert_folded(desk: &mut Desk<'_>, source: &str, target: &str) {
+    let at = source.find(target).expect("target in source");
+    let folded = desk.cx.read(|cx| {
+        markdown_live_preview::folded_on_page(desk.editor.read(cx), cx).expect("page drawn")
+    });
+    assert!(
+        folded.iter().any(|range| range.contains(&at)),
+        "target starts folded: {folded:?}"
+    );
+}
+
+async fn formula_arrival(cx: &mut TestAppContext, boxed: bool, closed: bool) {
     let source = if boxed {
         pump().replace(
             "$$H = h + k Q^2 \\tag{1}$$",
@@ -217,7 +228,15 @@ async fn formula_arrival(cx: &mut TestAppContext, boxed: bool) {
     } else {
         pump()
     };
+    let source = if closed {
+        source.replace("> [!note] Lift", "> [!note]- Lift")
+    } else {
+        source
+    };
     let mut desk = Desk::open(cx, &source, Some(&study())).await;
+    if closed {
+        assert_folded(&mut desk, &source, "H = h + k Q^2");
+    }
     desk.go_to(LINE);
     let line = desk.words(LINE)[0];
     desk.look();
@@ -253,16 +272,20 @@ async fn formula_arrival(cx: &mut TestAppContext, boxed: bool) {
 
 #[gpui::test]
 async fn enter_goes_there_and_escape_comes_back(cx: &mut TestAppContext) {
-    formula_arrival(cx, false).await;
+    formula_arrival(cx, false, false).await;
 }
 
 #[gpui::test]
 async fn arrival_lights_a_formula_in_a_callout(cx: &mut TestAppContext) {
-    formula_arrival(cx, true).await;
+    formula_arrival(cx, true, false).await;
 }
 
 #[gpui::test]
-async fn arrival_lights_text_in_a_callout(cx: &mut TestAppContext) {
+async fn arrival_lights_a_formula_in_a_closed_callout(cx: &mut TestAppContext) {
+    formula_arrival(cx, true, true).await;
+}
+
+async fn text_arrival(cx: &mut TestAppContext, closed: bool) {
     let target = "The track is level.";
     let line = "The carriage stays on the track.";
     let source = format!(
@@ -270,15 +293,27 @@ async fn arrival_lights_text_in_a_callout(cx: &mut TestAppContext) {
         "More about the rails.\n\n".repeat(36),
         "More about the wheels.\n\n".repeat(14)
     );
+    let source = if closed {
+        source.replace("> [!note] Track", "> [!note]- Track")
+    } else {
+        source
+    };
     let study = json!({"study": 1, "uses": [{"from": target, "at": [{"at": line}]}]});
     let mut desk = Desk::open(cx, &source, Some(&study.to_string())).await;
+    if closed {
+        assert_folded(&mut desk, &source, target);
+    }
     desk.go_to(line);
     let from = desk.words(line)[0];
     desk.look();
     desk.down("enter", false);
     desk.wait(100);
     let seen = desk.cx.read(|cx| page_in_sight(&desk.editor, cx).unwrap());
-    let there = desk.words(target)[0];
+    let there = desk
+        .words(target)
+        .into_iter()
+        .next()
+        .expect("target text is visible");
     let boxes = desk.cx.read(|cx| tinted_boxes(&desk.editor, cx));
     assert!(boxes.iter().any(|b| b.bounds.intersects(&there)));
     assert!(there.is_contained_within(&seen));
@@ -294,6 +329,16 @@ async fn arrival_lights_text_in_a_callout(cx: &mut TestAppContext) {
     let back = desk.words(line)[0];
     assert!((back.top() - from.top()).abs() <= px(1.));
     assert!(desk.is_clear());
+}
+
+#[gpui::test]
+async fn arrival_lights_text_in_a_callout(cx: &mut TestAppContext) {
+    text_arrival(cx, false).await;
+}
+
+#[gpui::test]
+async fn arrival_lights_text_in_a_closed_callout(cx: &mut TestAppContext) {
+    text_arrival(cx, true).await;
 }
 
 #[gpui::test]
