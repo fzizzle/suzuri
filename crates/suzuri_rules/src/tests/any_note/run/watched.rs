@@ -63,6 +63,12 @@ impl Watched {
     }
 }
 
+/// How far the page went to the match of a search, for the lines that are kept free around it.
+pub(super) enum WentToMatch {
+    AsFarAsNeeded,
+    LessFar,
+}
+
 impl Drawn {
     fn row_top(&self, text: Anchor) -> Pixels {
         let map = &self.text.snapshot().display_snapshot;
@@ -125,14 +131,12 @@ impl Drawn {
     }
 
     /// Whether from this frame to the next the page only went to the match of a search. Who searches
-    /// wants to see a few lines around it, so it goes as far as those need, and no further. In a note
-    /// that is read it shows the match alone.
-    pub(super) fn went_to_match(&self, next: &Drawn, room: Pixels) -> bool {
+    /// wants to see a few lines around it, so it goes as far as those need, and no further. Where
+    /// the page ends it cannot go as far, so less is told apart. In a note that is read it shows the
+    /// match alone.
+    pub(super) fn went_to_match(&self, next: &Drawn, room: Pixels) -> Option<WentToMatch> {
         let is_asked = !next.is_reading && self.bounds == next.bounds;
-        let Some(found) = next.found.filter(|_| is_asked) else {
-            return false;
-        };
-        let found = next.at(found);
+        let found = next.at(next.found.filter(|_| is_asked)?);
         let by = next.row_top(found) - self.row_top(found);
         let least = next.had_to_move_for_room(by, None, room);
         let beyond = by - by.clamp(least.min(px(0.)), least.max(px(0.)));
@@ -140,7 +144,11 @@ impl Drawn {
             let (_, then) = next.rows.iter().find(|(other, _)| other == offset)?;
             Some((then.x - at.x, then.y - at.y - by))
         });
-        beyond.abs() < SAME && rows.all(|(x, y)| x.abs() < SAME && y.abs() < SAME)
+        let is_all = beyond.abs() < SAME && rows.all(|(x, y)| x.abs() < SAME && y.abs() < SAME);
+        is_all.then(|| match (by - least).abs() < SAME {
+            true => WentToMatch::AsFarAsNeeded,
+            false => WentToMatch::LessFar,
+        })
     }
 
     /// How far a page that was moved by so much had to be moved at the least, for the line of the

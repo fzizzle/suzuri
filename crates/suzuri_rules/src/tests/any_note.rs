@@ -612,7 +612,10 @@ mod any_note_and_any_key {
         let played = super::play(&run, super::STUCK);
         assert!(played.find.is_none(), "{:#?}", played.find);
         let went = played.tally.get("went to the match of a search");
-        assert!(went.is_some(), "the page did not go to a match");
+        assert!(
+            went.is_some(),
+            "the page did not go as far as the match needs"
+        );
     }
 
     #[test]

@@ -34,7 +34,7 @@ use workspace::Workspace;
 
 use input::Frames;
 
-use watched::Watched;
+use watched::{Watched, WentToMatch};
 
 use super::{Find, Kind, Moved, Played, Run, STUCK, Said, Step, Tally, known, notes};
 use crate::tests::{desk::Desk, every_key};
@@ -815,9 +815,12 @@ impl World {
             return Ok(());
         };
         if let Some(room) = self.room_around_match()
-            && earlier.went_to_match(later, room)
+            && let Some(went) = earlier.went_to_match(later, room)
         {
-            self.count("went to the match of a search");
+            self.count(match went {
+                WentToMatch::AsFarAsNeeded => "went to the match of a search",
+                WentToMatch::LessFar => "went less far to the match of a search",
+            });
             return Ok(());
         }
         let find = Find {
