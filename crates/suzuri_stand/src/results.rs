@@ -32,9 +32,7 @@ pub(crate) fn results(worked: &[Piece]) -> Vec<Found> {
             // The next display can start with the equals sign of the preceding one.
             if let [left, _, ..] = statement.sides.as_mut_slice() {
                 if left.is_empty() {
-                    if !crate::fault::is(1) {
-                        left.clone_from(&about);
-                    }
+                    left.clone_from(&about);
                 } else {
                     about.clone_from(left);
                 }
@@ -65,7 +63,7 @@ pub(crate) fn results(worked: &[Piece]) -> Vec<Found> {
     let mut results = worked
         .iter()
         .filter_map(|piece| match &piece.kind {
-            PieceKind::Table(rows) if !crate::fault::is(3) => Some(table_results(rows)),
+            PieceKind::Table(rows) => Some(table_results(rows)),
             _ => None,
         })
         .flatten()
@@ -259,9 +257,6 @@ fn equations(markdown: &str) -> Vec<(Range<usize>, String)> {
 fn in_words(markdown: &str, gap: Range<usize>) -> impl Iterator<Item = (Range<usize>, String)> {
     let words = &markdown[gap.clone()];
     words.match_indices('=').filter_map(move |(at, _)| {
-        if crate::fault::is(14) {
-            return None;
-        }
         let before = words[..at].trim_end();
         let sign = before
             .rsplit(|c: char| !c.is_alphanumeric() && c != '_')
@@ -348,10 +343,7 @@ pub(crate) fn asks_to_show(before: &str) -> bool {
 pub(crate) fn without_results(markdown: &str, results: &[Found], wording: Wording) -> String {
     let mut text = markdown.to_string();
     for (range, mut latex) in equations(markdown).into_iter().rev() {
-        if !crate::fault::is(12)
-            && matches!(wording, Wording::Statement)
-            && asks_to_show(&markdown[..range.start])
-        {
+        if matches!(wording, Wording::Statement) && asks_to_show(&markdown[..range.start]) {
             continue;
         }
         let question = !matches!(wording, Wording::Title);
@@ -383,34 +375,17 @@ pub(crate) fn hide_formula(latex: &mut String, results: &[Found], question: bool
         };
         let source = plain.get_or_insert_with(|| unboxed(latex));
         if !question && !statement.is_boxed {
-            if crate::fault::is(19)
-                && statement
-                    .relations
-                    .first()
-                    .is_some_and(|r| r.start > 0 && latex[..r.start].contains(','))
-            {
-                continue;
-            }
             let from = source[..statement.relations[0].start].trim_end().len();
             latex.replace_range(from..statement.end, "");
         } else {
             // A chain can repeat the answer in another unit. Blank each value
             // separately so its box and unit are left in place.
             let mut end = statement.end;
-            let relations = if crate::fault::is(11) {
-                &statement.relations[first..first + 1]
-            } else {
-                &statement.relations[first..]
-            };
-            for relation in relations.iter().rev() {
+            for relation in statement.relations[first..].iter().rev() {
                 if let Some(right) = source.get(relation.end..end) {
-                    if crate::fault::is(10) {
-                        latex.replace_range(relation.end..end, "?");
-                    } else {
-                        let value = without_unit(right);
-                        let start = relation.end + right.find(value).unwrap_or_default();
-                        latex.replace_range(start..start + value.len(), "?");
-                    }
+                    let value = without_unit(right);
+                    let start = relation.end + right.find(value).unwrap_or_default();
+                    latex.replace_range(start..start + value.len(), "?");
                 }
                 end = relation.start;
             }
@@ -423,9 +398,6 @@ pub(crate) fn hide_formula(latex: &mut String, results: &[Found], question: bool
 /// Leave the unit and tolerance alone when the part before them is the value.
 fn without_unit(right: &str) -> &str {
     let value = trimmed(right);
-    if crate::fault::is(8) {
-        return value;
-    }
     for (at, _) in value.match_indices(['\\', '±']) {
         let suffix = &value[at..];
         if [r"\text", r"\mathrm", r"\pm", "±"]

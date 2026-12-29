@@ -20,35 +20,6 @@ mod steps;
 #[cfg(test)]
 mod tests;
 
-pub(crate) mod fault {
-    #[cfg(test)]
-    use std::cell::Cell;
-    #[cfg(test)]
-    thread_local! {
-        static ACTIVE: Cell<u32> = const { Cell::new(0) };
-    }
-    #[cfg(test)]
-    pub(crate) fn is(id: u32) -> bool {
-        ACTIVE.with(|f| f.get() == id)
-    }
-    #[cfg(not(test))]
-    pub(crate) fn is(_: u32) -> bool {
-        false
-    }
-    #[cfg(test)]
-    pub(crate) fn with<R>(id: u32, f: impl FnOnce() -> R) -> R {
-        struct Reset(u32);
-        impl Drop for Reset {
-            fn drop(&mut self) {
-                ACTIVE.with(|c| c.set(self.0));
-            }
-        }
-        let prev = ACTIVE.with(|c| c.replace(id));
-        let _reset = Reset(prev);
-        f()
-    }
-}
-
 use std::any::TypeId;
 
 use command_palette_hooks::CommandPaletteFilter;
