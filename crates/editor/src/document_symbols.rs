@@ -14,6 +14,7 @@ use unicode_segmentation::UnicodeSegmentation as _;
 use util::maybe;
 
 use crate::display_map::DisplaySnapshot;
+use crate::selections_collection::is_covered;
 use crate::{Editor, LSP_REQUEST_DEBOUNCE_TIMEOUT, LspDataKind};
 
 impl Editor {
@@ -29,7 +30,7 @@ impl Editor {
             return Task::ready(Vec::new());
         };
 
-        if lsp_symbols_enabled(buffer.read(cx), cx) {
+        let items = if lsp_symbols_enabled(buffer.read(cx), cx) {
             let refresh_task = self
                 .lsp_data_tasks
                 .get(&buffer_id)
@@ -55,7 +56,22 @@ impl Editor {
             let syntax = cx.theme().syntax().clone();
             cx.background_executor()
                 .spawn(async move { buffer_snapshot.outline(Some(&syntax)).items })
+        };
+
+        // SUZURI: A heading that is covered is not named.
+        if !self.selections.has_covered() {
+            return items;
         }
+        let text = self.buffer.read(cx).snapshot(cx);
+        let covered = self.selections.covered().to_vec();
+        cx.background_executor().spawn(async move {
+            let mut items = items.await;
+            items.retain(|item| {
+                let name = text.anchor_range_in_buffer(item.selection_range.clone());
+                name.is_some_and(|name| !is_covered(&name, &covered, &text))
+            });
+            items
+        })
     }
 
     /// Whether the buffer at `cursor` has LSP document symbols enabled.

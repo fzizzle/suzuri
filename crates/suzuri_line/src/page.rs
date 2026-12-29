@@ -13,9 +13,9 @@ use text::Bias;
 
 /// How far under the top of the page the text ends that the line stands under.
 const ABOVE: Pixels = px(64.);
-/// In rows. The line never opens the page by less, as no room at all would mean to whoever lent it
-/// that it is gone for good.
-const LEAST_ROOM: f32 = 0.001;
+/// The line never opens the page by less, as no room at all would mean to whoever lent it that it
+/// is gone for good.
+const LEAST_ROOM: Pixels = px(0.02);
 
 pub struct OpenPage {
     pub note: Entity<Editor>,
@@ -28,7 +28,7 @@ pub struct OpenPage {
     scrolled: gpui::Point<f64>,
     /// Room that was open in the page already, as under a paragraph in two versions. Noted when
     /// the line first opens its own, as the other may still be on its way until then. None before.
-    lent: Cell<Option<Option<(Anchor, f32)>>>,
+    lent: Cell<Option<Option<(Anchor, Pixels)>>>,
     /// The text as it was when the line was opened.
     edits: usize,
     /// Where the row was, from the top of the window.
@@ -107,18 +107,12 @@ impl OpenPage {
     }
 
     /// Opens the page by `height`, with the row at `y`.
-    pub fn open(&self, height: Pixels, y: Pixels, window: &Window, cx: &mut App) {
-        let anchor = self.anchor;
-        // The editor style can still be that of the previous look.
-        let Some(column) = self.column(window, cx) else {
-            return;
-        };
-        let row = column.line_height(cx);
+    pub fn open(&self, height: Pixels, y: Pixels, cx: &mut App) {
         self.note.update(cx, |note, cx| {
             if self.lent.get().is_none() {
                 self.lent.set(Some(note.opening(cx)));
             }
-            note.set_opening(Some((anchor, (height / row).max(LEAST_ROOM))), cx);
+            note.set_opening(Some((self.anchor, height.max(LEAST_ROOM))), cx);
             self.at.set(y);
         });
     }
@@ -263,7 +257,9 @@ pub fn go_to(
         let range = snapshot.anchor_after(MultiBufferOffset(start))
             ..snapshot.anchor_before(MultiBufferOffset(end));
         note.change_selections(
-            SelectionEffects::no_scroll().nav_history(record_history),
+            SelectionEffects::no_scroll()
+                .nav_history(record_history)
+                .unfold(),
             window,
             cx,
             |all| all.select_anchor_ranges([range.start..range.start]),

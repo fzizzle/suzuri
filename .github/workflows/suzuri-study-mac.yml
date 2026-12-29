@@ -9,8 +9,9 @@ permissions:
   contents: read
 jobs:
   # As for Linux: the speech program is only built when its sources have changed.
+  # A commit with [trial] in its message is only for a look on Linux: no app for a Mac is made of it.
   find-speech:
-    if: github.repository == 'fzizzle/suzuri'
+    if: github.repository == 'fzizzle/suzuri' && !contains(github.event.head_commit.message, '[trial]')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

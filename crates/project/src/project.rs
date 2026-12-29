@@ -42,7 +42,7 @@ use crate::{
     bookmark_store::BookmarkStore,
     git_store::GitStore,
     lsp_store::{SymbolLocation, log_store::LogKind},
-    project_search::SearchResultsHandle,
+    project_search::{LeftOut, SearchResultsHandle}, // SUZURI: LeftOut
     trusted_worktrees::{PathTrust, TrustedWorktrees},
     worktree_store::WorktreeIdCounter,
 };
@@ -4737,8 +4737,18 @@ impl Project {
     }
 
     pub fn symbols(&self, query: &str, cx: &mut Context<Self>) -> Task<Result<Vec<Symbol>>> {
-        self.lsp_store
-            .update(cx, |lsp_store, cx| lsp_store.symbols(query, cx))
+        let symbols = self
+            .lsp_store
+            .update(cx, |lsp_store, cx| lsp_store.symbols(query, cx));
+        // SUZURI: The helper for links gives the headings of a covered note too. Names of notes stay.
+        cx.spawn(async move |this, cx| {
+            let mut symbols = symbols.await?;
+            let is_covered = |project| cx.update(|cx| LeftOut::count(&project, cx) > 0);
+            if this.upgrade().is_some_and(is_covered) {
+                symbols.retain(|symbol| symbol.kind == language::SymbolKind::File);
+            }
+            Ok(symbols)
+        })
     }
 
     pub fn open_buffer_for_symbol(

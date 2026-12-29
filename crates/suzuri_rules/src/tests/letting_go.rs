@@ -5,7 +5,7 @@ use editor::{Editor, MultiBufferOffset};
 use gpui::{Modifiers, MouseButton, Pixels, Point, TestAppContext, point, px};
 use language::Bias;
 use markdown_live_preview::{
-    ToggleSheet, covered_from, open_kind, ranges_kept_from_view,
+    ToggleSheet, covered_from, covered_in_view, open_kind,
     reading::{ToggleReadingMode, chosen_row},
 };
 use multi_buffer::ToPoint as _;
@@ -351,8 +351,9 @@ fn outcome(desk: &mut Desk, (tool, place): Row) -> String {
         ),
         (Exam | Paper, _) => desk.editor.update(&mut desk.cx, |editor, cx| {
             let snapshot = editor.buffer().read(cx).snapshot(cx);
-            let covered = ranges_kept_from_view(editor)
+            let covered = covered_in_view(editor, cx)
                 .into_iter()
+                .map(|range| MultiBufferOffset(range.start)..MultiBufferOffset(range.end))
                 .map(|range| snapshot.text_for_range(range).collect::<String>())
                 .collect::<Vec<_>>();
             format!("{} {covered:?}", editor.display_text(cx))

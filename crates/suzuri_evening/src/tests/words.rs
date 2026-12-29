@@ -26,6 +26,10 @@ fn wait(milliseconds: u64, cx: &mut VisualTestContext) {
     frames(cx);
 }
 
+fn is_shown(cx: &mut VisualTestContext) -> bool {
+    cx.debug_bounds("evening-words-away").is_some()
+}
+
 /// The foot of the line that the words are under.
 fn foot_of_line(note: &Entity<Editor>, row: u32, cx: &mut VisualTestContext) -> Option<Pixels> {
     cx.update(|_, cx| {
@@ -50,9 +54,17 @@ async fn the_words_stay_while_the_page_is_read(cx: &mut TestAppContext) {
     desk.close(cx).await;
     let note = desk.open(path!("/notes/Intervals.md"), cx).await;
     frames(cx);
+    let line_height = |cx: &mut VisualTestContext| {
+        note.update_in(cx, |note, window, cx| {
+            let text = &note.style(cx).text;
+            text.line_height_in_pixels(window.rem_size())
+        })
+    };
+    let written = line_height(cx);
     cx.dispatch_action(ToggleReadingMode);
     frames(cx);
-    assert!(has_room(&note, cx));
+    assert_ne!(line_height(cx), written);
+    assert!(is_shown(cx), "the words are on the page that is read");
 
     wheel(3., cx);
     wait(200, cx);
@@ -64,6 +76,9 @@ async fn the_words_stay_while_the_page_is_read(cx: &mut TestAppContext) {
     wait(200, cx);
     assert!(has_room(&note, cx), "a key does not take them away");
     assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
+    cx.simulate_keystrokes("escape");
+    wait(200, cx);
+    assert!(!has_room(&note, cx), "nothing is left open under the line");
 }
 
 #[gpui::test]
@@ -92,6 +107,53 @@ async fn the_words_are_in_sight_when_the_note_opens(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_line_in_sight_stays_where_it_is_when_its_words_come(cx: &mut TestAppContext) {
+    let source = "Read the scale.\n\n".repeat(80);
+    let (desk, cx) = Desk::with_note(&source, cx).await;
+    desk.at(30, cx);
+    desk.note.update_in(cx, |note, window, cx| {
+        note.set_scroll_position(point(0., 24.4), window, cx);
+    });
+    frames(cx);
+    let top_of_line = |note: &Entity<Editor>, cx: &mut VisualTestContext| {
+        note.update_in(cx, |note, window, cx| {
+            let map = note.display_snapshot(cx);
+            let line = map.buffer_snapshot().anchor_before(Point::new(30, 0));
+            note.window_y_of_text(line, &map, window, cx)
+                .expect("the note is drawn")
+                .start
+        })
+    };
+    let before = top_of_line(&desk.note, cx);
+    let mut moved = Vec::new();
+    let mut look = |when, note: &Entity<Editor>, cx: &mut VisualTestContext| {
+        for _ in 0..4 {
+            frames(cx);
+        }
+        assert!(has_room(note, cx), "{when}");
+        let top = top_of_line(note, cx);
+        if (top - before).abs() > px(1.) {
+            moved.push((when, top));
+        }
+    };
+    ask_and_write(&desk, cx);
+    look("as they are written", &desk.note, cx);
+    cx.simulate_keystrokes("enter enter x");
+    release("x", cx);
+    wait(2000, cx);
+    assert!(desk.evening(cx).is_none());
+    look("as they are left", &desk.note, cx);
+    desk.close(cx).await;
+    let note = desk.open(path!("/notes/Intervals.md"), cx).await;
+    look("as the note opens", &note, cx);
+    cx.simulate_keystrokes("escape");
+    wait(200, cx);
+    cx.dispatch_action(GoodNightWords);
+    look("as they are called back", &note, cx);
+    assert!(moved.is_empty(), "from {before:?}: {moved:?}");
+}
+
+#[gpui::test]
 async fn a_page_that_somebody_moved_is_left_there(cx: &mut TestAppContext) {
     let source = "Read the scale.\n\n".repeat(80);
     let (desk, cx) = Desk::with_note(&source, cx).await;
@@ -107,6 +169,28 @@ async fn a_page_that_somebody_moved_is_left_there(cx: &mut TestAppContext) {
     }
     let y = note.update(cx, |note, cx| note.scroll_position(cx).y);
     assert!(y > 60., "{y}");
+}
+
+/// Whoever has pressed a key is at work in the note, and the words no longer move it.
+#[gpui::test]
+async fn the_page_is_the_readers_after_the_first_key(cx: &mut TestAppContext) {
+    let source = "Read the scale.\n\n".repeat(80);
+    let (desk, cx) = Desk::with_note(&source, cx).await;
+    desk.keep_words(cx);
+    desk.close(cx).await;
+    let note = desk.open(path!("/notes/Intervals.md"), cx).await;
+    let scrolled = |height, cx: &mut VisualTestContext| {
+        cx.simulate_resize(size(px(900.), px(height)));
+        frames(cx);
+        note.update(cx, |note, cx| note.scroll_position(cx).y)
+    };
+    assert_eq!(scrolled(650., cx), 0.);
+    assert!(scrolled(150., cx) > 0., "the words are kept in sight");
+    assert_eq!(scrolled(650., cx), 0.);
+    cx.simulate_keystrokes("f13");
+    wait(200, cx);
+    assert!(is_shown(cx));
+    assert_eq!(scrolled(150., cx), 0.);
 }
 
 mod leave {
@@ -237,7 +321,8 @@ async fn what_is_open_hears_escape_before_the_words(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn the_words_make_way_and_come_back(cx: &mut TestAppContext) {
-    let (desk, cx) = Desk::new(cx).await;
+    let source = format!("{NOTE}\n{}", "Read the scale.\n\n".repeat(60));
+    let (desk, cx) = Desk::with_note(&source, cx).await;
     desk.keep_words(cx);
     desk.close(cx).await;
     let note = desk.open(path!("/notes/Intervals.md"), cx).await;
@@ -249,7 +334,7 @@ async fn the_words_make_way_and_come_back(cx: &mut TestAppContext) {
     // For what asks for the room in the page, which gives it back.
     let theirs = note.read_with(cx, |note, cx| {
         let text = note.buffer().read(cx).snapshot(cx);
-        Some((text.anchor_after(Point::new(2, 0)), 3.))
+        Some((text.anchor_after(Point::new(2, 0)), px(75.)))
     });
     note.update(cx, |note, cx| note.set_opening(theirs, cx));
     wait(100, cx);
@@ -263,19 +348,37 @@ async fn the_words_make_way_and_come_back(cx: &mut TestAppContext) {
     frames(cx);
     assert!(!has_room(&note, cx));
     note.update_in(cx, |note, window, cx| {
-        markdown_live_preview::hide_on_page(note, Vec::new(), window, cx);
+        markdown_live_preview::lay_cover(
+            note,
+            markdown_live_preview::CoverOf::Exam,
+            None,
+            window,
+            cx,
+        );
     });
     frames(cx);
     frames(cx);
     assert!(has_room(&note, cx));
 
-    // And for another good night, that is not said in the end.
-    cx.dispatch_action(GoodNight);
-    frames(cx);
-    cx.simulate_keystrokes("escape");
-    frames(cx);
-    assert!(desk.evening(cx).is_none());
-    assert!(has_room(&note, cx));
+    // And for another good night, that is not said in the end, here or where they are out of sight.
+    let before = opening(cx);
+    for row in [4, 80] {
+        note.update_in(cx, |note, window, cx| {
+            note.change_selections(Default::default(), window, cx, |selections| {
+                selections.select_ranges([Point::new(row, 2)..Point::new(row, 2)])
+            });
+        });
+        frames(cx);
+        cx.dispatch_action(GoodNight);
+        frames(cx);
+        cx.simulate_input("Check each reading.");
+        frames(cx);
+        assert!(has_room(&note, cx));
+        cx.simulate_keystrokes("escape");
+        frames(cx);
+        assert!(desk.evening(cx).is_none());
+        assert_eq!(opening(cx), before, "from row {row}");
+    }
 }
 
 #[gpui::test]
@@ -301,6 +404,10 @@ async fn a_light_without_words_goes_when_the_page_is_moved(cx: &mut TestAppConte
 /// Asks at the line about the readings, and writes without saying it.
 fn write_words(desk: &Desk, cx: &mut VisualTestContext) {
     desk.at(4, cx);
+    ask_and_write(desk, cx);
+}
+
+fn ask_and_write(desk: &Desk, cx: &mut VisualTestContext) {
     cx.dispatch_action(GoodNight);
     draw(cx);
     cx.simulate_input("check the sum");
@@ -413,20 +520,6 @@ async fn words_stay_where_notes_open_at_their_top(cx: &mut TestAppContext) {
     frames(cx);
     assert!(!has_room(&note, cx));
     assert_eq!(note.update(cx, |note, cx| note.scroll_position(cx).y), 0.);
-}
-
-#[gpui::test]
-async fn a_move_for_the_words_is_cancelled_by_scrolling(cx: &mut TestAppContext) {
-    let source = "Read the scale.\n\n".repeat(80);
-    let (desk, cx) = Desk::with_note(&source, cx).await;
-    desk.note.update_in(cx, |note, window, cx| {
-        note.set_scroll_position(point(0., 70.), window, cx);
-        assert!(!note.is_as_opened(cx));
-        let before = note.scroll_position(cx);
-        // Space for the words is made a frame after the line was measured.
-        crate::room::Moves::AsOpened.go_down(5., note, window, cx);
-        assert_eq!(note.scroll_position(cx), before);
-    });
 }
 
 #[gpui::test]

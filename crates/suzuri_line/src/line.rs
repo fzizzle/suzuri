@@ -26,9 +26,9 @@ use gpui::{
     canvas, div, fill, point, px, size,
 };
 use markdown_live_preview::{
-    PieceFormulas, PieceInk, TextColumn, covered_from, empty_column, folded_on_page,
-    is_live_preview_enabled, is_partly_off_page, is_same_note, note_editors, on_a_click,
-    ranges_kept_from_view, uncover_below,
+    NoteCovers, PieceFormulas, PieceInk, TextColumn, covered_in_any_view, covered_in_view,
+    empty_column, folded_on_page, is_anything_covered, is_live_preview_enabled, on_a_click,
+    text_is_covered, uncover_below,
 };
 use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _};
 use project::ProjectPath;
@@ -164,10 +164,6 @@ pub struct TheLine {
     input: Entity<Editor>,
     reader: Entity<CourseReader>,
     rows: Vec<Row>,
-    /// The notes that answer nothing now, as they were when the rows were asked for.
-    kept_off: KeptOff,
-    /// The ranges covered in the open note now, if a part of it is kept off the page.
-    kept_here: Option<Vec<Range<usize>>>,
     /// The open note by the headings that show, with the count of its edits and the ranges it was
     /// read for, so that a long note is not read at every letter.
     in_part: Option<(usize, Vec<Range<usize>>, Arc<Note>)>,
@@ -217,7 +213,7 @@ pub struct TheLine {
     is_ticking: bool,
     is_over_reading: bool,
     measure_again: bool,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 /// What one frame draws, each at its place in the window.
@@ -365,20 +361,24 @@ impl TheLine {
                     this.ask(window, cx);
                 }
             }),
-        ];
-        // An exam can begin in another window while the line is open.
-        for note in note_editors(cx) {
-            cx.observe_in(&note, window, |this, _, window, cx| {
+            // An exam can begin in another window while the line is open. What is shown could quote
+            // what is covered now.
+            cx.observe_global_in::<NoteCovers>(window, |this, window, cx| {
                 if matches!(this.phase, Phase::Open) {
-                    if let Some(page) = &mut this.page
-                        && page.is_read(cx) != this.is_over_reading
-                    {
-                        this.is_over_reading = page.is_read(cx);
-                        page.follow(cx);
-                        this.measure_again = true;
-                        cx.notify();
-                    }
-                    this.ask_anew_if_kept_off_changed(window, cx);
+                    this.ask_anew(window, cx);
+                }
+            }),
+        ];
+        if let Some(page) = &page {
+            cx.observe_in(&page.note, window, |this, _, _, cx| {
+                if matches!(this.phase, Phase::Open)
+                    && let Some(page) = &mut this.page
+                    && page.is_read(cx) != this.is_over_reading
+                {
+                    this.is_over_reading = page.is_read(cx);
+                    page.follow(cx);
+                    this.measure_again = true;
+                    cx.notify();
                 }
             })
             .detach();
@@ -394,8 +394,6 @@ impl TheLine {
             input,
             reader,
             rows: Vec::new(),
-            kept_off: KeptOff::default(),
-            kept_here: None,
             in_part: None,
             asked: Arc::default(),
             said: None,
@@ -492,11 +490,9 @@ impl TheLine {
             self.first = 0;
             return;
         }
-        let kept_off = notes_kept_off(cx);
-        let kept_here = self.here_covered(cx);
-        let course = self.searchable_course(&kept_off.paths, kept_here.as_deref(), cx);
+        let course = self.searchable_course(cx);
         let files = self.reader.read(cx).files().clone();
-        let unsaved = self.unsaved_names(&kept_off, cx);
+        let unsaved = self.unsaved_names(cx);
         let note = self.page.as_ref().map(|page| page.note.clone());
         let read = wishes::read(
             &typed,
@@ -613,7 +609,6 @@ impl TheLine {
             self.waiting = None;
             self.said = None;
             self.asked = Arc::default();
-            self.kept_here = self.here_covered(cx);
             match list {
                 List::Recent => self.show_last_places(cx),
                 List::Contents => self.show_contents(cx),
@@ -626,10 +621,8 @@ impl TheLine {
             self.show_last_places(cx);
             return;
         }
-        let (kept_off, kept_here) = (notes_kept_off(cx), self.here_covered(cx));
         let mut known = self.reader.read(cx).known();
-        known.course = self.searchable_course(&kept_off.paths, kept_here.as_deref(), cx);
-        (self.kept_off, self.kept_here) = (kept_off, kept_here);
+        known.course = self.searchable_course(cx);
         let here = self
             .here
             .clone()
@@ -684,7 +677,7 @@ impl TheLine {
         if query.is_empty() {
             return Vec::new();
         }
-        self.unsaved_names(&self.kept_off, cx)
+        self.unsaved_names(cx)
             .into_iter()
             .filter(|(_, name)| {
                 let words = words_of(name);
@@ -698,7 +691,7 @@ impl TheLine {
 
     /// The open notes that are not saved yet, each once and by its first words. Of two views the
     /// one in this column is meant.
-    fn unsaved_names(&self, kept_off: &KeptOff, cx: &App) -> Vec<(EntityId, String)> {
+    fn unsaved_names(&self, cx: &App) -> Vec<(EntityId, String)> {
         let Some(workspace) = self.workspace.upgrade() else {
             return Vec::new();
         };
@@ -709,9 +702,7 @@ impl TheLine {
             .chain(workspace.items_of_type::<Editor>(cx))
             .filter_map(|editor| {
                 let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
-                if kept_off.unsaved.contains(&buffer.entity_id())
-                    || !seen.insert(buffer.entity_id())
-                {
+                if text_is_covered(&buffer, cx) || !seen.insert(buffer.entity_id()) {
                     return None;
                 }
                 let buffer = buffer.read(cx);
@@ -744,11 +735,6 @@ impl TheLine {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // An exam or cover may have begun or changed while this was asked.
-        if notes_kept_off(cx) != self.kept_off || self.here_covered(cx) != self.kept_here {
-            self.ask_anew(window, cx);
-            return;
-        }
         if rows.is_empty() && reply.is_nothing() {
             return;
         }
@@ -763,7 +749,7 @@ impl TheLine {
     }
 
     fn set_rows(&mut self, mut rows: Vec<Row>, cx: &mut Context<Self>) {
-        by_name_alone(&mut rows, &self.kept_off.paths);
+        by_name_alone(&mut rows, &self.reader.read(cx).covered(cx));
         let chosen = self.rows.get(self.chosen).map(|row| &row.key);
         // A row that was chosen by hand stays so when the same is found again.
         let chosen = chosen
@@ -807,9 +793,7 @@ impl TheLine {
     /// may be on the page, or it is a wish or a heading of the open note, or begins one.
     fn should_wait_new_note(&self, cx: &App) -> bool {
         let typed = self.text(cx);
-        !self.kept_off.paths.is_empty()
-            || !self.kept_off.unsaved.is_empty()
-            || self.kept_here.is_some()
+        is_anything_covered(cx)
             || wishes::is_wish_or_prefix(&typed)
             // A note from outside the folder is not among what was read, so ask it itself.
             || self.page.as_ref().is_some_and(|page| {
@@ -818,20 +802,18 @@ impl TheLine {
             })
     }
 
-    fn here_covered(&self, cx: &mut App) -> Option<Vec<Range<usize>>> {
-        let note = &self.page.as_ref()?.note;
-        here_covered(note, cx)
+    /// What of the open note is covered, in this view of it or in another.
+    fn here_covered(&self, cx: &App) -> Vec<Range<usize>> {
+        let note = self.page.iter().map(|page| page.note.read(cx));
+        let parts = note.flat_map(|note| covered_in_any_view(note, cx));
+        parts.map(|part| part.range).collect()
     }
 
-    fn searchable_course(
-        &mut self,
-        kept_off: &HashSet<Arc<Path>>,
-        kept_here: Option<&[Range<usize>]>,
-        cx: &mut App,
-    ) -> Course {
-        let all = self.reader.update(cx, |reader, cx| reader.course_now(cx));
-        let mut course = all.clone().without(kept_off);
-        if let (Some(page), Some(covered)) = (&self.page, kept_here)
+    /// Of a covered note only the headings that show are in it, and only if that note is open.
+    fn searchable_course(&mut self, cx: &mut App) -> Course {
+        let mut course = self.reader.update(cx, |reader, cx| reader.course_now(cx));
+        let covered = self.here_covered(cx);
+        if let Some(page) = self.page.as_ref().filter(|_| !covered.is_empty())
             && let Some(path) = path_of(&page.note, cx)
         {
             let buffer = page.note.read(cx).buffer().read(cx).snapshot(cx);
@@ -839,17 +821,18 @@ impl TheLine {
             let known = self
                 .in_part
                 .as_ref()
-                .filter(|(read_at, read_for, _)| *read_at == edits && read_for == covered);
+                .filter(|(read_at, read_for, _)| *read_at == edits && *read_for == covered);
             let note = match known {
                 Some((_, _, note)) => note.clone(),
                 None => {
+                    let all = self.reader.read(cx).known().course;
                     let folder = all
                         .note(&path)
                         .map(|note| note.folder.clone())
                         .unwrap_or_default();
                     let text = buffer.text();
-                    let note = Arc::new(Note::uncovered_headings(path, folder, &text, covered));
-                    self.in_part = Some((edits, covered.to_vec(), note.clone()));
+                    let note = Arc::new(Note::uncovered_headings(path, folder, &text, &covered));
+                    self.in_part = Some((edits, covered, note.clone()));
                     note
                 }
             };
@@ -869,12 +852,11 @@ impl TheLine {
     }
 
     fn show_contents(&mut self, cx: &mut Context<Self>) {
-        self.kept_off = notes_kept_off(cx);
         let Some(page) = &self.page else {
             return;
         };
         let text = page.note.read(cx).buffer().read(cx).snapshot(cx).text();
-        let covered = self.kept_here.as_deref().unwrap_or_default();
+        let covered = self.here_covered(cx);
         let mut rows = self.files_called(&self.text(cx), cx);
         let headings = crate::note::headings(&text);
         rows.extend(headings.into_iter().filter_map(|heading| {
@@ -898,7 +880,7 @@ impl TheLine {
     fn files_called(&self, typed: &str, cx: &App) -> Vec<Row> {
         let known = self.reader.read(cx).known();
         let named = Named::new(typed);
-        let found = known.files.find(&named, true, &known.recent);
+        let found = known.files.find(&named, |_| false, &known.recent);
         found
             .iter()
             .filter(|found| found.is_note && Some(&found.path) != self.here.as_ref())
@@ -913,8 +895,8 @@ impl TheLine {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        self.kept_off = notes_kept_off(cx);
         let reader = self.reader.read(cx);
+        let covered = reader.covered(cx);
         let files = reader.files();
         let recent = self.list == Some(List::Recent);
         let mut rows = Vec::new();
@@ -925,7 +907,7 @@ impl TheLine {
             .visited()
             .iter()
             .filter(|visited| Some(&visited.path) != self.here.as_ref())
-            .filter(|visited| !self.kept_off.paths.contains(&visited.path))
+            .filter(|visited| !covered.contains(&visited.path))
             .filter_map(|visited| {
                 let file = files.get(&visited.path)?;
                 (!recent || file.is_note).then(|| visited_row(visited, &file.name, now))
@@ -936,29 +918,13 @@ impl TheLine {
         self.set_rows(rows, cx);
     }
 
-    /// Takes away all that is shown if a note has been kept off a page since it was asked for,
-    /// or is no longer, and asks again. Whether that was so.
-    fn ask_anew_if_kept_off_changed(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let has_changed =
-            notes_kept_off(cx) != self.kept_off || self.here_covered(cx) != self.kept_here;
-        if has_changed {
-            self.ask_anew(window, cx);
-        }
-        has_changed
-    }
-
+    /// Takes away all that is shown, and asks again.
     fn ask_anew(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.kept_off = notes_kept_off(cx);
-        self.kept_here = self.here_covered(cx);
         self.waiting = None;
         self.said = None;
         self.row_glides.clear();
         self.set_rows(Vec::new(), cx);
-        cx.defer_in(window, Self::ask);
+        self.ask(window, cx);
     }
 
     // --- Keys ---
@@ -1217,21 +1183,6 @@ impl TheLine {
         let workspace = self.workspace.clone();
         let has_page = self.page.is_some();
         self.end(window, cx);
-        if deed == Deed::Command("markdown::AskMeLater")
-            && let Some(page) = &self.page
-        {
-            // The question measures the last drawing. The first frame puts the row
-            // back where it was before the line opened. Frame callbacks run before drawing.
-            let focus = page.note.focus_handle(cx);
-            window.on_next_frame(move |window, _| {
-                window.on_next_frame(move |window, cx| {
-                    if focus.is_focused(window) {
-                        window.dispatch_action(action, cx);
-                    }
-                });
-            });
-            return;
-        }
         window.defer(cx, move |window, cx| {
             // Without a note the keys may be at the side, where nobody knows the way back.
             if !has_page && let Some(workspace) = workspace.upgrade() {
@@ -1363,9 +1314,6 @@ impl TheLine {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.ask_anew_if_kept_off_changed(window, cx) {
-            return;
-        }
         let Some(row) = self.rows.get(index) else {
             return;
         };
@@ -1375,16 +1323,17 @@ impl TheLine {
             return;
         }
         // A heading, like an unsaved note, belongs to an open buffer. It may have no path.
-        let opens = if matches!(row.target, Target::Heading { .. }) && self.kept_here.is_some() {
-            // A fresh view would have no cover.
-            Opens::Here
-        } else {
-            opens
-        };
+        let opens =
+            if matches!(row.target, Target::Heading { .. }) && !self.here_covered(cx).is_empty() {
+                // A fresh view would have no cover.
+                Opens::Here
+            } else {
+                opens
+            };
         // The same of a whole note that is covered: it is shown where its cover is.
         let covered = match &row.target {
             Target::Place { path, .. } | Target::File { path, .. }
-                if self.kept_off.paths.contains(path) =>
+                if self.reader.read(cx).covered(cx).contains(path) =>
             {
                 Some(path.clone())
             }
@@ -1533,7 +1482,7 @@ impl TheLine {
     }
 
     /// The covered view of the note at `path`, unless this column has a view of it.
-    fn view_in_other_column(&self, path: &Path, cx: &mut App) -> Option<Entity<Editor>> {
+    fn view_in_other_column(&self, path: &Path, cx: &App) -> Option<Entity<Editor>> {
         let workspace = self.workspace.upgrade()?;
         let workspace = workspace.read(cx);
         let is_of_note = |view: &Entity<Editor>| path_of(view, cx).as_deref() == Some(path);
@@ -1543,10 +1492,8 @@ impl TheLine {
             return None;
         }
         let views = workspace.items_of_type::<Editor>(cx);
-        let views = views.filter(is_of_note).collect::<Vec<_>>();
-        views
-            .into_iter()
-            .find(|view| is_partly_off_page(view.read(cx)) || under_sheet(view, cx).is_some())
+        let mut views = views.filter(is_of_note);
+        views.find(|view| !covered_in_view(view.read(cx), cx).is_empty())
     }
 
     /// The page closes first, while it is as wide as it was when it opened. What is found has no way
@@ -1576,11 +1523,18 @@ impl TheLine {
                     return;
                 };
                 cx.update(|window, cx| match target {
-                    Target::Place { source, start, .. } => {
+                    Target::Place {
+                        source,
+                        start,
+                        under,
+                        ..
+                    } => {
                         let place = go_to(&text, &source, start, false, window, cx);
+                        let heading = under.map(|back| before(&text, place.start, back, cx));
                         shine(&text, place, &asked, window, cx);
-                        text.update(cx, |text, cx| {
-                            text.request_autoscroll(Autoscroll::center(), cx)
+                        text.update(cx, |text, cx| match heading {
+                            Some(heading) => text.show_heading(heading, cx),
+                            None => text.request_autoscroll(Autoscroll::center(), cx),
                         });
                     }
                     Target::File {
@@ -1731,7 +1685,7 @@ impl TheLine {
         self.y = Glide::at(self.y.goal(), now);
         self.applied = self.height.goal();
         if let Some(page) = &self.page {
-            page.open(px(self.applied), px(self.y.goal()), window, cx);
+            page.open(px(self.applied), px(self.y.goal()), cx);
         }
     }
 
@@ -1755,7 +1709,7 @@ impl TheLine {
             Phase::Open | Phase::Leaving => {
                 if let Some(page) = &self.page {
                     let (height, y) = (self.height.value(now), self.y.value(now));
-                    page.open(px(height), px(y), window, cx);
+                    page.open(px(height), px(y), cx);
                     self.applied = height;
                 } else {
                     self.applied = self.height.goal();
@@ -1830,9 +1784,6 @@ impl TheLine {
             });
         }
 
-        if matches!(self.phase, Phase::Open) {
-            self.ask_anew_if_kept_off_changed(window, cx);
-        }
         let (page, column) = self.place(window, cx)?;
         let top = match &self.page {
             Some(open) => open.line_bottom(window, cx)?,
@@ -2494,7 +2445,9 @@ impl TheLine {
             && let Some(list) = self.list
         {
             return Some(words(match list {
-                List::Contents if self.kept_here.is_some() => "A part of this note is covered.",
+                List::Contents if !self.here_covered(cx).is_empty() => {
+                    "A part of this note is covered."
+                }
                 List::Contents => "This note has no headings.",
                 List::Recent => "No other notes were open lately.",
             }));
@@ -2505,7 +2458,7 @@ impl TheLine {
             .is_some_and(|row| row.key != RowKey::NewNote);
         let is_short = matches!(self.said, Some(Said::Missing(_) | Said::NotTogether));
         // Nothing of this note may mean that it is under the cover, and no more than that is said.
-        if self.kept_here.is_some()
+        if !self.here_covered(cx).is_empty()
             && self.list != Some(List::Recent)
             && !self.text(cx).trim().is_empty()
             && (is_short || !self.has_row_of_page(cx))
@@ -2613,112 +2566,12 @@ fn styled(foot: Foot) -> StyledText {
     StyledText::new(text).with_highlights(highlights)
 }
 
-/// The notes of which a part is kept from the reader in an open editor: off the page, as during an
-/// exam, under paper, or under a sheet. They answer nothing until that is over, since what answers
-/// could be what is kept.
-#[derive(Default, PartialEq)]
-struct KeptOff {
-    paths: HashSet<Arc<Path>>,
-    unsaved: HashSet<EntityId>,
-}
-
-fn notes_kept_off(cx: &mut App) -> KeptOff {
-    let mut kept_off = KeptOff::default();
-    for note in note_editors(cx) {
-        if is_partly_off_page(note.read(cx)) || under_sheet(&note, cx).is_some() {
-            if let Some(path) = path_of(&note, cx) {
-                let project = note.read(cx).project();
-                kept_off
-                    .paths
-                    .insert(markdown_live_preview::note_path(&path, project, cx).into());
-                kept_off.paths.insert(path);
-            } else if let Some(buffer) = note.read(cx).buffer().read(cx).as_singleton()
-                && buffer.read(cx).file().is_none()
-            {
-                kept_off.unsaved.insert(buffer.entity_id());
-            }
-        }
-    }
-    crate::reader::include_other_names(&mut kept_off.paths, cx);
-    kept_off
-}
-
-/// The bytes of `note` from where its sheet lies to its end, if it has one.
-fn under_sheet(note: &Entity<Editor>, cx: &mut App) -> Option<Range<usize>> {
-    note.update(cx, |note, cx| {
-        let from = covered_from(note, cx)?;
-        let snapshot = note.buffer().read(cx).snapshot(cx);
-        Some(from.to_offset(&snapshot).0..snapshot.len().0)
-    })
-}
-
-/// The byte ranges kept from view in `note`, here or in any other open view of the same note.
-/// `None` when nothing in the note is kept from view.
-pub(crate) fn here_covered(note: &Entity<Editor>, cx: &mut App) -> Option<Vec<Range<usize>>> {
-    let others = note_editors(cx)
-        .into_iter()
-        .filter(|other| other != note && is_same_note(note.read(cx), other.read(cx), cx));
-    let views = std::iter::once(note.clone())
-        .chain(others)
-        .collect::<Vec<_>>();
-    let own = note.read(cx).buffer().read(cx).as_singleton();
-    let mut is_covered = false;
-    let mut ranges = Vec::new();
-    for view in views {
-        let Some(covered) = covered_in_view(&view, cx) else {
-            continue;
-        };
-        is_covered = true;
-        // A window of its own can have other words in it, unsaved ones. Nobody can then say which
-        // of these lines its covers mean.
-        let theirs = view.read(cx).buffer().read(cx).as_singleton();
-        if theirs != own
-            && theirs.map(|theirs| theirs.read(cx).text())
-                != own.as_ref().map(|own| own.read(cx).text())
-        {
-            ranges.push(0..note.read(cx).buffer().read(cx).snapshot(cx).len().0);
-        } else {
-            ranges.extend(covered);
-        }
-    }
-    if !is_covered {
-        return None;
-    }
-    ranges.sort_by_key(|range| (range.start, range.end));
-    Some(ranges)
-}
-
 /// What the page keeps from the student now: what is folded on it, and what is covered.
-pub(crate) fn hidden_in_view(view: &Entity<Editor>, cx: &mut App) -> Vec<Range<usize>> {
-    let mut hidden = covered_in_view(view, cx).unwrap_or_default();
-    hidden.extend(folded_on_page(view.read(cx), cx).unwrap_or_default());
+pub(crate) fn hidden_in_view(view: &Entity<Editor>, cx: &App) -> Vec<Range<usize>> {
+    let view = view.read(cx);
+    let mut hidden = covered_in_view(view, cx);
+    hidden.extend(folded_on_page(view, cx).unwrap_or_default());
     hidden
-}
-
-/// The same for this one view.
-pub(crate) fn covered_in_view(view: &Entity<Editor>, cx: &mut App) -> Option<Vec<Range<usize>>> {
-    let under = under_sheet(view, cx);
-    let editor = view.read(cx);
-    if !is_partly_off_page(editor) {
-        return under.map(|under| vec![under]);
-    }
-    let snapshot = editor.buffer().read(cx).snapshot(cx);
-    let len = snapshot.len().0;
-    let kept = ranges_kept_from_view(editor);
-    if kept.is_empty() {
-        return Some(vec![0..len]);
-    }
-    let kept = kept.into_iter().map(|range| {
-        let start = range.start.to_offset(&snapshot).0.min(len);
-        start..range.end.to_offset(&snapshot).0.min(len)
-    });
-    Some(
-        under
-            .into_iter()
-            .chain(kept)
-            .filter(|range| !range.is_empty())
-            .collect(),
-    )
 }
 
 /// Whether the row is a file that has this name, and not one that begins so.

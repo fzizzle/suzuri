@@ -7695,6 +7695,7 @@ async fn test_rename_selected_thread_action_renames_terminal(cx: &mut TestAppCon
 #[gpui::test]
 async fn test_focused_thread_tracks_user_intent(cx: &mut TestAppContext) {
     let project_a = init_test_project_with_agent_panel("/project-a", cx).await;
+    cx.update(settings::zed_defaults::panel_sides); // SUZURI: Zed's default
     let (multi_workspace, cx) =
         cx.add_window_view(|window, cx| MultiWorkspace::test_new(project_a.clone(), window, cx));
     let (sidebar, panel_a) = setup_sidebar_with_agent_panel(&multi_workspace, cx);

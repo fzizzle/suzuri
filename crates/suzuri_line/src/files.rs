@@ -326,9 +326,14 @@ impl Files {
             .any(|word| word.starts_with(start))
     }
 
-    /// What has the name that was typed: the notes, if they are asked for, and then the others.
-    /// Among these `recent`, which were open lately, come first.
-    pub fn find(&self, named: &Named, with_notes: bool, recent: &[Arc<Path>]) -> Vec<FoundFile> {
+    /// What has the name that was typed: the notes, but for those that `skips` names, and then the
+    /// others. Among these `recent`, which were open lately, come first.
+    pub fn find(
+        &self,
+        named: &Named,
+        skips: impl Fn(&Path) -> bool,
+        recent: &[Arc<Path>],
+    ) -> Vec<FoundFile> {
         if named.is_nothing() {
             return Vec::new();
         }
@@ -343,7 +348,7 @@ impl Files {
         for is_inside in [false, true] {
             let mut found = Vec::new();
             for folder in &folders {
-                folder.find(named, with_notes, is_inside, &recent, &mut found);
+                folder.find(named, &skips, is_inside, &recent, &mut found);
             }
             if found.is_empty() {
                 continue;
@@ -420,7 +425,7 @@ impl Folder {
     fn find(
         &self,
         named: &Named,
-        with_notes: bool,
+        skips: &impl Fn(&Path) -> bool,
         is_inside: bool,
         recent: &[(&OsStr, &OsStr)],
         found: &mut Vec<(Order, FoundFile)>,
@@ -433,10 +438,11 @@ impl Folder {
             .collect::<Vec<_>>();
         for name in &self.names {
             let is_study = matches!(&name.ending[..], [ending] if ending == STUDY);
-            if name.is_note && !with_notes || is_study && named.ending.as_deref() != Some(STUDY) {
+            if is_study && named.ending.as_deref() != Some(STUDY) {
                 continue;
             }
-            let (files, is_begun) = named.files_of(name, self, is_inside);
+            let (mut files, is_begun) = named.files_of(name, self, is_inside);
+            files.retain(|file| !name.is_note || !skips(&self.path.join(file)));
             let others = name.words.len().saturating_sub(named.words.len());
             let mut add = |place, file: &str, more| {
                 let order = (Reverse(name.is_note), is_begun, place, more > 0, others);

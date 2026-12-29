@@ -20,8 +20,8 @@ use gpui::{
 };
 use language::{Language, LanguageConfig};
 use markdown_live_preview::{
-    figures_on_page, formulas_on_page, hide_on_page, lay_sheet, lift_sheet, page_in_sight,
-    reading::ToggleReadingMode, text_on_page, tinted_boxes,
+    Cover, CoverOf, figures_on_page, formulas_on_page, lay_cover, lay_sheet, lift_sheet,
+    page_in_sight, reading::ToggleReadingMode, text_on_page, tinted_boxes,
 };
 use multi_buffer::MultiBufferOffset;
 use project::Project;
@@ -71,29 +71,6 @@ fn long(note: &str) -> String {
 enum Keeping {
     Exam,
     Covers,
-}
-
-/// What live preview is told of covers that lie on a note.
-struct CoversLaid;
-
-impl markdown_live_preview::PageLayer for CoversLaid {
-    fn draw(
-        &self,
-        _: &editor::TextOverlayContext,
-        _: &Entity<Editor>,
-        _: &mut gpui::Window,
-        _: &mut gpui::App,
-    ) -> markdown_live_preview::LayerElements {
-        Default::default()
-    }
-
-    fn keeps_from_view(&self, _: &Editor) -> bool {
-        true
-    }
-
-    fn dismiss(&self, _: &mut gpui::Window, _: &mut gpui::App) -> bool {
-        false
-    }
 }
 
 struct Desk<'a> {
@@ -181,20 +158,19 @@ impl<'a> Desk<'a> {
     fn keep_from_view(&mut self, by: Keeping) {
         let editor = self.editor.clone();
         self.cx.update(|window, cx| {
-            editor.update(cx, |editor, cx| match by {
-                Keeping::Exam => {
-                    let snapshot = editor.buffer().read(cx).snapshot(cx);
-                    let text = snapshot.text();
-                    let last = text.trim_end().rfind('\n').expect("more than a line") + 1;
-                    let last = snapshot.anchor_before(MultiBufferOffset(last))
-                        ..snapshot.anchor_after(MultiBufferOffset(text.len()));
-                    hide_on_page(editor, vec![last], window, cx);
-                }
-                Keeping::Covers => {
-                    let owner = markdown_live_preview::LayerOwner::Paper;
-                    let layer = std::rc::Rc::new(CoversLaid);
-                    markdown_live_preview::set_page_layer(editor, owner, Some(layer), cx);
-                }
+            editor.update(cx, |editor, cx| {
+                let snapshot = editor.buffer().read(cx).snapshot(cx);
+                let text = snapshot.text();
+                let last = text.trim_end().rfind('\n').expect("more than a line") + 1;
+                let last = vec![
+                    snapshot.anchor_before(MultiBufferOffset(last))
+                        ..snapshot.anchor_after(MultiBufferOffset(text.len())),
+                ];
+                let (by, cover) = match by {
+                    Keeping::Exam => (CoverOf::Exam, Cover::parts(last, vec![])),
+                    Keeping::Covers => (CoverOf::Paper, Cover::parts(vec![], last)),
+                };
+                lay_cover(editor, by, cover, window, cx);
             })
         });
         self.draw();
@@ -1503,7 +1479,13 @@ async fn the_look_opens_on_nothing_under_a_sheet_or_kept_off_the_page(cx: &mut T
             let to = text.find("Take $a$").expect("the line after it");
             let formula = snapshot.anchor_before(MultiBufferOffset(from))
                 ..snapshot.anchor_after(MultiBufferOffset(to));
-            hide_on_page(editor, vec![formula], window, cx);
+            lay_cover(
+                editor,
+                CoverOf::Exam,
+                Cover::parts(vec![formula], vec![]),
+                window,
+                cx,
+            );
         })
     });
     desk.draw();

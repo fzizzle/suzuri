@@ -2,7 +2,6 @@
 
 mod morning;
 mod paper;
-mod room;
 
 #[cfg(test)]
 mod tests;
@@ -22,7 +21,8 @@ use gpui::{
     WeakEntity, Window, actions, canvas, div, prelude::FluentBuilder as _,
 };
 use markdown_live_preview::{
-    LayerOwner, Thing, dismiss_page_layer, evening_line, set_page_layer, text_font,
+    Cover, CoverOf, LayerOwner, Thing, dismiss_page_layer, evening_line, lay_cover, set_page_layer,
+    text_font,
 };
 use multi_buffer::ToPoint as _;
 use workspace::{DismissDecision, ModalView, Workspace};
@@ -195,11 +195,12 @@ impl Evening {
             }
             input
         });
-        let original_scroll = note.update(cx, |note, cx| note.scroll_position(cx));
-        let paper = Rc::new(Paper::new(&note, line, original_scroll));
         let words_before = note.update(cx, |note, _| morning::resting(note));
-        note.update(cx, |editor, cx| {
-            set_page_layer(editor, LayerOwner::Evening, Some(paper.clone()), cx);
+        let room = words_before.as_ref().map(|words| words.room.for_others());
+        let paper = Rc::new(Paper::new(&note, line, room.unwrap_or_default()));
+        note.update(cx, |note, cx| {
+            set_page_layer(note, LayerOwner::Evening, Some(paper.clone()), cx);
+            lay_cover(note, CoverOf::GoodNight, Some(Cover::All), window, cx);
         });
         let id = window.window_handle();
         let this = cx.weak_entity();
@@ -483,20 +484,21 @@ impl ModalView for Evening {
         }
         note.update(cx, |note, cx| {
             self.paper.stop();
+            lay_cover(note, CoverOf::GoodNight, None, window, cx);
             let is_said = !matches!(self.phase, Phase::Asking);
             if is_said
                 && !self.words.is_empty()
                 && let Some(line) = self.paper.line()
             {
-                morning::rest(note, line.range.start, window, cx);
+                morning::rest(note, line.range.start, self.paper.room.clone(), window, cx);
                 return;
             }
             if !is_said {
-                self.paper.put_page_back(note, window, cx);
+                note.show_no_longer::<Self>(cx);
             }
-            room::give_back(note, cx);
             // What was there before is there again.
             let before = self.words_before.take().filter(|_| !is_said);
+            self.paper.room.close(note, cx);
             morning::put_back(note, before, cx);
         });
         DismissDecision::Dismiss(true)

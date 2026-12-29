@@ -1023,7 +1023,13 @@ fn keep_off_page(vault: &mut Vault, hidden: &[&str]) {
     let editor = active(vault);
     vault.cx.update(|window, cx| {
         editor.update(cx, |editor, cx| {
-            crate::page_layer::hide_on_page(editor, hidden, window, cx)
+            crate::lay_cover(
+                editor,
+                crate::CoverOf::Exam,
+                crate::Cover::parts(hidden, vec![]),
+                window,
+                cx,
+            )
         });
     });
     frames(vault);

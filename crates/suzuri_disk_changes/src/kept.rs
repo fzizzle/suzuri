@@ -733,7 +733,7 @@ fn show_to_be_read(
             buffer.set_capability(Capability::ReadOnly, cx)
         });
     }
-    markdown_live_preview::show_version_of(editor, note, cx);
+    markdown_live_preview::show_older_version(editor, note, window, cx);
     let version = editor.text(cx);
     let Some(place) = page.and_then(|page| first_difference(&version, page)) else {
         return;

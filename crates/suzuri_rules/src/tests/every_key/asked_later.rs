@@ -17,7 +17,7 @@ const HALF: &str = "Why is";
 const BOX: &str = "mdlp-question-box";
 const LOST: &str = "mdlp-question-lost";
 
-fn questions<F>(desk: &mut Desk<F>) -> ThreadSafeConnection {
+pub(super) fn questions<F>(desk: &mut Desk<F>) -> ThreadSafeConnection {
     desk.cx.update(|_, cx| AppDatabase::global(cx).clone())
 }
 
@@ -60,7 +60,7 @@ async fn names_can_be_read(fs: &FakeFs, (names, before): (PathBuf, Option<Vec<u8
 impl Desk {
     /// What stands in the box for this line when it opens.
     #[track_caller]
-    fn ask_at(&mut self, at: usize) -> String {
+    pub(super) fn ask_at(&mut self, at: usize) -> String {
         self.comes_to_the_front();
         self.select(&[at..at]);
         self.one_key("shift-f7");
@@ -68,7 +68,7 @@ impl Desk {
         self.in_the_box().expect("the box")
     }
 
-    fn comes_to_the_front(&mut self) {
+    pub(super) fn comes_to_the_front(&mut self) {
         self.cx.update(|window, _| window.activate_window());
         self.cx.run_until_parked();
     }
@@ -77,13 +77,13 @@ impl Desk {
         self.see().field.map(|(words, _)| words)
     }
 
-    fn types(&mut self, words: &str) {
+    pub(super) fn types(&mut self, words: &str) {
         self.comes_to_the_front();
         self.cx.simulate_input(words);
         self.settle(500);
     }
 
-    fn presses(&mut self, key: &'static str) {
+    pub(super) fn presses(&mut self, key: &'static str) {
         self.comes_to_the_front();
         self.one_key(key);
         self.settle(500);
@@ -137,14 +137,14 @@ impl Desk {
         }
     }
 
-    fn closes(mut self) {
+    pub(super) fn closes(mut self) {
         self.cx.update(|window, _| window.remove_window());
         self.cx.run_until_parked();
     }
 }
 
 /// Makes the question due. `asked_at` is the file of the page where an older version was asked it.
-async fn now_due(database: &ThreadSafeConnection, asked_at: Option<&Path>) {
+pub(super) async fn now_due(database: &ThreadSafeConnection, asked_at: Option<&Path>) {
     let asked_at = asked_at.map_or(String::new(), |path| {
         format!(", home = NULL, abs_path = '{}'", path.display())
     });

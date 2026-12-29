@@ -704,7 +704,7 @@ async fn test_fake_fs_rename_ignore_if_exists_leaves_source_and_target_unchanged
     // A handle held across an ignored rename must keep reporting the path the
     // file is actually at, not the one it never went to.
     assert_eq!(
-        handle.current_path(&(fs.clone() as Arc<dyn Fs>)).unwrap(),
+        handle.current_path(fs.as_ref()).unwrap(),
         PathBuf::from(path!("/root/source.txt"))
     );
 }

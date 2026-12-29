@@ -11,7 +11,7 @@ use indoc::indoc;
 use language::EditPredictionsMode;
 use language::{Buffer, CodeLabel};
 use multi_buffer::{Anchor, MultiBufferSnapshot, ToPoint};
-use project::{Completion, CompletionResponse, CompletionSource};
+use project::{Completion, CompletionResponse, CompletionSource, project_search::LeftOut};
 use std::{
     ops::Range,
     path::PathBuf,
@@ -1493,6 +1493,77 @@ async fn test_discard_clears_delegate_completion(cx: &mut gpui::TestAppContext) 
             "prediction must not resurface after discard()"
         );
     });
+}
+
+/// SUZURI
+#[gpui::test]
+async fn test_no_suggestions_while_a_note_is_covered(cx: &mut gpui::TestAppContext) {
+    static COVERED_NOTES: AtomicUsize = AtomicUsize::new(0);
+    init_test(cx, |_| {});
+    cx.set_global(LeftOut {
+        contains: |_, _| false,
+        count: |_, _| COVERED_NOTES.load(atomic::Ordering::SeqCst),
+    });
+    let mut cx = EditorTestContext::new(cx).await;
+    let provider = cx.new(|_| FakeEditPredictionDelegate::default());
+    assign_editor_completion_provider(provider.clone(), &mut cx);
+    cx.set_state("let x = ˇ;\nlet y = 1;");
+    let asked = provider.read_with(&cx.cx.cx, |provider, _| provider.refresh_count.clone());
+    let end = cx.update_editor(|editor, _, cx| {
+        let text = editor.buffer.read(cx).snapshot(cx);
+        text.anchor_before(Point::new(1, 0))..text.anchor_after(text.len())
+    });
+
+    // As when a cover comes or goes.
+    let tell = |cx: &mut EditorTestContext| {
+        cx.update(|_, cx| {
+            cx.global_mut::<LeftOut>();
+        })
+    };
+    let mut faults = Vec::new();
+    for (note, is_here) in [("this note", true), ("another note", false)] {
+        propose_edits(&provider, vec![(8..8, "42")], &mut cx);
+        cx.update_editor(|editor, window, cx| editor.update_visible_edit_prediction(window, cx));
+        cx.editor(|editor, _, _| assert!(editor.has_active_edit_prediction()));
+
+        COVERED_NOTES.store(usize::from(!is_here), atomic::Ordering::SeqCst);
+        if is_here {
+            cx.update_editor(|editor, _, cx| editor.set_covered(vec![end.clone()], cx));
+        }
+        tell(&mut cx);
+        if cx.editor(|editor, _, _| editor.has_active_edit_prediction()) {
+            faults.push(format!("{note}: the one that was there stays"));
+        }
+
+        let before = asked.load(atomic::Ordering::SeqCst);
+        cx.simulate_input("4");
+        cx.simulate_keystroke("backspace");
+        cx.update_editor(|editor, window, cx| {
+            editor.show_edit_prediction(&crate::ShowEditPrediction, window, cx);
+        });
+        let after = asked.load(atomic::Ordering::SeqCst);
+        if after != before {
+            faults.push(format!("{note}: somebody is asked"));
+        }
+
+        // The answer to an earlier question.
+        propose_edits(&provider, vec![(8..8, "42")], &mut cx);
+        cx.update_editor(|editor, window, cx| {
+            editor.update_visible_edit_prediction(window, cx);
+            if editor.has_active_edit_prediction() {
+                faults.push(format!("{note}: one that comes later shows"));
+            }
+        });
+
+        COVERED_NOTES.store(0, atomic::Ordering::SeqCst);
+        cx.update_editor(|editor, _, cx| editor.set_covered(Vec::new(), cx));
+        tell(&mut cx);
+        cx.simulate_input("4");
+        cx.simulate_keystroke("backspace");
+        let again = asked.load(atomic::Ordering::SeqCst);
+        assert!(again > after, "{note}: the cover is lifted");
+    }
+    assert!(faults.is_empty(), "{faults:#?}");
 }
 
 fn accept_completion(cx: &mut EditorTestContext) {

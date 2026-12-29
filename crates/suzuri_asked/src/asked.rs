@@ -24,8 +24,8 @@ use gpui::{
 use language::TransactionId;
 use markdown_live_preview::{
     FormulaOnPage, FormulaText, LayerElements, LayerOwner, LitFormula, LitPart, PageLayer, RowLine,
-    TextPart, Thing, bounds_of, choose_row, covered_from, dismiss_page_layer, formulas_on_page,
-    has_page_layer, is_a_click, layer_takes_click, light_formulas, ranges_kept_from_view,
+    TextPart, Thing, bounds_of, choose_row, covered_in_any_view, dismiss_page_layer,
+    formulas_on_page, has_page_layer, is_a_click, layer_takes_click, light_formulas,
     reading::{default_study_row, is_reading, row_for_study},
     set_layer_formulas, set_page_layer, was_pressed_when_chosen,
 };
@@ -284,8 +284,6 @@ enum Hold {
 
 /// The page is at the place that says it.
 pub(crate) struct Visit {
-    /// How the page was scrolled before.
-    back: Point<f64>,
     /// It stays when the key is let go.
     pub stays: bool,
 }
@@ -365,8 +363,6 @@ pub(crate) struct Question {
     pub answer_show: Tween,
     pub thread: Option<Instant>,
     waiting: Vec<Pressed>,
-    /// How the page was scrolled before the line made room for the foot.
-    lifted: Option<[Point<f64>; 2]>,
     /// Since when its answer stands, or an Enter was too soon to mean it.
     stands_since: Instant,
     is_enter_down: bool,
@@ -733,7 +729,6 @@ impl NoteAsked {
             answer_show: Tween::still(0., now),
             thread: None,
             waiting: Vec::new(),
-            lifted: None,
             stands_since: now,
             is_enter_down: false,
             staying: None,
@@ -857,7 +852,7 @@ impl NoteAsked {
         }
         question.line = line;
         let waiting = std::mem::take(&mut question.waiting);
-        self.make_room(window, cx);
+        self.hold_page(window, cx);
         self.changed(cx);
         for pressed in waiting {
             match pressed {
@@ -868,26 +863,55 @@ impl NoteAsked {
         }
     }
 
-    /// At the foot of a narrow page the question must not cover its own line.
-    fn make_room(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        const LINES: f32 = 7.;
-        let line_height = self.line_height;
-        let (true, Some(editor), Some(question)) =
-            (self.is_at_foot, self.editor.upgrade(), &mut self.question)
-        else {
+    /// At the foot of a narrow page the question must not cover its own line. The place that says
+    /// it is on the page for as long as the reader looks at it.
+    fn hold_page(&self, window: &Window, cx: &mut Context<Self>) {
+        const LINES: f64 = 7.;
+        let (Some(editor), Some(question)) = (self.editor.upgrade(), &self.question) else {
             return;
         };
-        let Some(bounds) = editor.read(cx).drawn_text().map(|drawn| drawn.bounds()) else {
+        let Some(line) = question.line.as_ref().map(|line| line.anchor) else {
             return;
         };
-        let hidden = question.y - (bounds.bottom() - line_height * LINES);
-        if hidden <= px(0.) {
-            return;
+        let said_at = question
+            .said_at
+            .as_ref()
+            .map(|(thing, _)| thing.range.start);
+        let place = said_at.filter(|_| question.visit.is_some());
+        let is_at_foot = self.is_at_foot;
+        editor.update(cx, |editor, cx| {
+            editor.show_no_longer::<Self>(cx);
+            if !is_at_foot && place.is_none() {
+                return;
+            }
+            editor.hold_here(line, window, cx);
+            editor.also_show::<Self>(place.unwrap_or(line), cx, move |editor, page, cx| {
+                let mut span =
+                    |at| editor.text_span(at, None, page.map, page.line_height, page.window, cx);
+                let height = page.lines(page.bounds.size.height);
+                let mut y = page.scrolled;
+                if is_at_foot {
+                    let line = span(line);
+                    y = y.max((line.start + line.end) / 2. - height + LINES);
+                }
+                if let Some(there) = place.map(span)
+                    && (there.start < y + 1. || there.start.max(there.end - 2.) > y + height - 2.)
+                {
+                    y = there.start - height * 0.3;
+                }
+                Some(y)
+            });
+        });
+    }
+
+    /// The question went to the foot or away from it. Whoever scrolled on from the place that says
+    /// it stays there.
+    pub(crate) fn hold_page_anew(&self, window: &Window, cx: &mut Context<Self>) {
+        let question = self.question.as_ref();
+        let is_visiting = question.is_some_and(|question| question.visit.is_some());
+        if self.show_no_longer(cx) || !is_visiting {
+            self.hold_page(window, cx);
         }
-        let back = editor.update(cx, |editor, cx| editor.scroll_position(cx));
-        scroll_by(&editor, f64::from(hidden / line_height), window, cx);
-        let there = editor.update(cx, |editor, cx| editor.scroll_position(cx));
-        question.lifted = Some([back, there]);
     }
 
     /// Tab. Whoever stays at a sign gets its answer as after Enter.
@@ -967,7 +991,9 @@ impl NoteAsked {
         };
         if question.is_aside() {
             // The names stay, or the agent is asked about the row. The page stays where it is.
-            question.lifted = None;
+            if let Some(editor) = self.editor.upgrade() {
+                editor.update(cx, |editor, _| editor.release_page());
+            }
             self.go_home(window, cx);
             cx.propagate();
             return;
@@ -1335,31 +1361,10 @@ impl NoteAsked {
     }
 
     /// What of the note is covered here or in another view.
-    pub(crate) fn covered(&self, cx: &mut App) -> Vec<Range<usize>> {
-        let Some(editor) = self.editor.upgrade() else {
-            return Vec::new();
-        };
-        let note = editor.read(cx);
-        let buffer = note.buffer().read(cx).as_singleton();
-        let snapshot = note.buffer().read(cx).snapshot(cx);
-        let mut covered = ranges_kept_from_view(note)
-            .into_iter()
-            .map(|range| range.start.to_offset(&snapshot).0..range.end.to_offset(&snapshot).0)
-            .collect::<Vec<_>>();
-        // A sheet may be lower in this view than in another view of the same note.
-        let mut others = markdown_live_preview::note_editors(cx);
-        others.retain(|other| other != &editor);
-        for view in std::iter::once(&editor).chain(&others) {
-            if view != &editor
-                && (buffer.is_none() || view.read(cx).buffer().read(cx).as_singleton() != buffer)
-            {
-                continue;
-            }
-            if let Some(from) = view.update(cx, |view, cx| covered_from(view, cx)) {
-                covered.push(from.to_offset(&snapshot).0..snapshot.len().0);
-            }
-        }
-        covered
+    pub(crate) fn covered(&self, cx: &App) -> Vec<Range<usize>> {
+        let editor = self.editor.upgrade().into_iter();
+        let parts = editor.flat_map(|editor| covered_in_any_view(editor.read(cx), cx));
+        parts.map(|part| part.range).collect()
     }
 
     /// Opens the page of the program in the browser, from a terminal of the app.
@@ -1502,33 +1507,17 @@ impl NoteAsked {
 
     fn go_there(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
-        let line_height = self.line_height;
         let lasts = lasting(COME, cx);
-        let (Some(editor), Some(question)) = (self.editor.upgrade(), &mut self.question) else {
+        let Some(question) = &mut self.question else {
             return;
         };
-        let Some((thing, _)) = &question.said_at else {
+        if question.said_at.is_none() {
             return;
-        };
-        question.hold = Hold::Looking;
-        question.visit = Some(Visit {
-            back: editor.update(cx, |editor, cx| editor.scroll_position(cx)),
-            stays: false,
-        });
-        question.dim.go(1., now, lasts, now);
-        let place = thing.range.start;
-        let away = editor.update(cx, |editor, cx| {
-            let map = editor.display_snapshot(cx);
-            let bounds = editor.drawn_text()?.bounds();
-            let there = editor.window_y_of_text(place, &map, window, cx)?;
-            let in_sight = bounds.top() + line_height..bounds.bottom() - line_height * 2.;
-            let is_seen = in_sight.contains(&there.start) && there.end <= bounds.bottom();
-            let wanted = bounds.top() + bounds.size.height * 0.3;
-            (!is_seen).then(|| f64::from((there.start - wanted) / line_height))
-        });
-        if let Some(lines) = away {
-            scroll_by(&editor, lines, window, cx);
         }
+        question.hold = Hold::Looking;
+        question.visit = Some(Visit { stays: false });
+        question.dim.go(1., now, lasts, now);
+        self.hold_page(window, cx);
         self.changed(cx);
     }
 
@@ -1548,16 +1537,17 @@ impl NoteAsked {
     fn come_back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let now = cx.background_executor().now();
         let lasts = lasting(GO, cx);
-        let (Some(editor), Some(question)) = (self.editor.upgrade(), &mut self.question) else {
+        let Some(question) = &mut self.question else {
             return false;
         };
-        let Some(visit) = question.visit.take() else {
+        if question.visit.take().is_none() {
             return false;
-        };
+        }
         question.dim.go(0., now, lasts, now);
-        editor.update(cx, |editor, cx| {
-            editor.set_scroll_position(visit.back, window, cx);
-        });
+        // Whoever scrolled meanwhile stays there.
+        if self.show_no_longer(cx) {
+            self.hold_page(window, cx);
+        }
         self.changed(cx);
         true
     }
@@ -1618,42 +1608,34 @@ impl NoteAsked {
         true
     }
 
-    /// Closes the question and gives the note its keys.
+    /// Closes the question and gives the note its keys. The page is where it was before, unless
+    /// the reader went on since.
     pub(crate) fn go_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let lifted = self.question.as_ref().and_then(|question| question.lifted);
-        self.go_home_from(lifted, window, cx);
-    }
-
-    fn go_home_from(
-        &mut self,
-        lifted: Option<[Point<f64>; 2]>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
         let Some(editor) = self.editor.upgrade() else {
             return;
         };
+        self.show_no_longer(cx);
         self.close(cx);
         if self.focus.is_focused(window) {
             window.focus(&editor.focus_handle(cx), cx);
         }
-        if let Some([back, there]) = lifted {
-            editor.update(cx, |editor, cx| {
-                // Unless the reader went on since.
-                if editor.scroll_position(cx) == there {
-                    editor.set_scroll_position(back, window, cx);
-                    if let Some((_, last)) = &mut self.last {
-                        *last = back;
-                    }
-                }
-            });
-        }
     }
 
+    fn show_no_longer(&self, cx: &mut Context<Self>) -> bool {
+        self.editor
+            .upgrade()
+            .is_some_and(|editor| editor.update(cx, |editor, cx| editor.show_no_longer::<Self>(cx)))
+    }
+
+    /// Closes the question. The page stays where it is.
     pub(crate) fn close(&mut self, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
         self.watching.clear();
         self.asking = None;
+        // Also for a question that is only put aside.
+        if let Some(editor) = self.editor.upgrade() {
+            editor.update(cx, |editor, _| editor.stay_after::<Self>());
+        }
         let Some(mut question) = self.question.take() else {
             return;
         };
@@ -2192,16 +2174,6 @@ pub(crate) fn in_window<R>(
     cx.update(|window, cx| note.update(cx, |note, cx| then(note, window, cx)).ok())
         .ok()
         .flatten()
-}
-
-fn scroll_by(editor: &Entity<Editor>, lines: f64, window: &mut Window, cx: &mut App) {
-    editor.update(cx, |editor, cx| {
-        let mut position = editor.scroll_position(cx);
-        let map = editor.display_snapshot(cx);
-        let y = (map.visual_y_for_row(position.y) + lines).max(0.);
-        position.y = map.row_for_visual_y(y);
-        editor.set_scroll_position(position, window, cx);
-    });
 }
 
 /// How many lines of the page are above the window.

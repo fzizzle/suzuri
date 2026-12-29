@@ -549,7 +549,7 @@ impl TalkView {
             && !is_in(
                 &note,
                 beside,
-                &rows_kept_from_view(note.read(cx), note.entity_id(), cx),
+                &rows_kept_from_view(note.read(cx), cx),
                 cx,
             )
         {
@@ -1101,7 +1101,7 @@ impl TalkView {
     /// nearest to where one reads. While Claude speaks, what it points at comes
     /// before all of them.
     fn find_subject(&self, note: &Entity<Editor>, cx: &mut App) -> Option<Thing> {
-        let kept = rows_kept_from_view(note.read(cx), note.entity_id(), cx);
+        let kept = rows_kept_from_view(note.read(cx), cx);
         let attention = thing_of_attention(note, cx).filter(|thing| !is_in(note, thing, &kept, cx));
         let on_screen = |thing: &Option<Thing>| {
             thing.clone().filter(|thing| {

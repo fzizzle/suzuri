@@ -1,11 +1,12 @@
 //! The folder of kept versions. Each note has a folder in it, and each version is a file whose name
 //! says when and why it was kept.
 
+use crate::left_behind::clean_folder;
 use crate::{join, names::Home, questions::is_of_questions, save::text_in, taking_apart::Syncs};
 use anyhow::{Context as _, Result};
 use chrono::{DateTime, Local, NaiveDateTime, TimeDelta};
 use collections::{HashMap, HashSet};
-use fs::{Fs, RemoveOptions, RenameOptions};
+use fs::{FileLockKind, Fs, MTime, RemoveOptions, RenameOptions};
 use futures::{
     StreamExt as _,
     lock::{Mutex, OwnedMutexGuard},
@@ -168,9 +169,14 @@ fn time_in(name: &str) -> Option<NaiveDateTime> {
 pub struct Store {
     /// A single operation uses the homes it found at its start.
     pub(crate) homes: Option<Vec<Home>>,
+    /// Told the number and the time of the file that a save has put at the name of the note, at the
+    /// moment it is there: the note can be renamed before anybody could look.
+    pub placed: Option<Arc<dyn Fn(u64, MTime) + Send + Sync>>,
     pub(crate) folder: PathBuf,
     /// Tells what this run of the program has begun from what an earlier one left.
     pub(crate) run: Uuid,
+    /// Held as long as this run of the program lasts, whatever else the store can be given.
+    goes_on: Arc<Mutex<Option<fs::FileLock>>>,
     /// The folders that are noted down in this run of the program.
     noted_folders: Arc<Mutex<HashSet<PathBuf>>>,
     /// One change of the folder at a time.
@@ -237,7 +243,9 @@ impl Store {
         Self {
             folder,
             homes: None,
+            placed: None,
             run: Uuid::new_v4(),
+            goes_on: Default::default(),
             noted_folders: Default::default(),
             changes: Default::default(),
             names: Default::default(),
@@ -597,7 +605,14 @@ impl Store {
         store.questions_in(fs, note, file).await?;
         store.take_in(fs, note, file).await?;
         remove(fs, &self.seen_path(home, "asked")).await?;
-        store.untold(fs, note).await
+        let mut told = store.untold(fs, note).await?;
+        // The folder can have got another name as the program ended. No save has noted that one down.
+        if let Some(folder) = note.parent()
+            && let Err(error) = clean_folder(fs, self, folder, &mut told).await
+        {
+            log::error!("could not clean up in {folder:?}: {error:#}");
+        }
+        Ok(told)
     }
 
     pub(crate) fn with_homes(&self, homes: Vec<Home>) -> Self {
@@ -778,6 +793,12 @@ impl Store {
 
     /// Before anything is left there that has to be found again.
     pub(crate) async fn note_folder(&self, fs: &dyn Fs, folder: &Path) -> Result<()> {
+        let mut goes_on = self.goes_on.lock().await;
+        if goes_on.is_none() {
+            self.make_folder_of_seen(fs).await?;
+            let run = self.run_path(&self.run());
+            *goes_on = fs.try_lock_file(&run, FileLockKind::Exclusive).await?;
+        }
         let mut noted = self.noted_folders.lock().await;
         if noted.contains(folder) {
             return Ok(());
@@ -789,6 +810,25 @@ impl Store {
         }
         noted.insert(folder.to_path_buf());
         Ok(())
+    }
+
+    /// By this a file that is left behind says which run of the program made it.
+    pub(crate) fn run(&self) -> String {
+        hash(self.run.as_bytes())
+    }
+
+    fn run_path(&self, run: &str) -> PathBuf {
+        self.folder_of_seen().join(format!("{run}.run"))
+    }
+
+    /// None if that run goes on, or was not on this computer. The number of a process would say
+    /// neither.
+    pub(crate) async fn ended(&self, fs: &dyn Fs, run: &str) -> Result<Option<fs::FileLock>> {
+        let path = self.run_path(run);
+        if !fs.is_file(&path).await {
+            return Ok(None);
+        }
+        fs.try_lock_file(&path, FileLockKind::Exclusive).await
     }
 
     /// The folders in which notes were saved.

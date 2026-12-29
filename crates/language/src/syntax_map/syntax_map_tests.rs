@@ -1239,8 +1239,10 @@ fn test_markdown_injections_with_same_start_and_different_ends(cx: &mut App) {
     let markdown = markdown_lang();
     let markdown_inline = Arc::new(
         markdown_inline_lang()
-            .with_injection_query(include_str!(
-                "../../../grammars/src/markdown-inline/injections.scm"
+            .with_injection_query(concat!(
+                include_str!("../../../grammars/src/markdown-inline/injections.scm"),
+                // SUZURI: The fork leaves dollars plain, so the test brings this rule itself.
+                "((latex_block) @injection.content (#set! injection.language \"latex\"))",
             ))
             .unwrap(),
     );

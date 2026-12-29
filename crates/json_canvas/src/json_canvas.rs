@@ -25,6 +25,7 @@ use gpui::{
 };
 use language::{Buffer, BufferEvent};
 use markdown::{Markdown, MarkdownElement, MarkdownFont, MarkdownStyle};
+use markdown_live_preview::{NoteCovers, text_is_covered};
 use project::{Project, ProjectEntryId, ProjectItem, ProjectPath};
 use theme::ActiveTheme as _;
 use ui::utils::WithRemSize;
@@ -216,6 +217,8 @@ impl CanvasView {
                     this.reload(cx);
                 }
             });
+        cx.observe_global::<NoteCovers>(|_, cx| cx.notify())
+            .detach();
         let mut this = Self {
             item,
             project,
@@ -718,7 +721,17 @@ impl CanvasView {
             _ => None,
         };
 
+        let is_covered = self
+            .note_buffers
+            .get(&node.id)
+            .is_some_and(|(buffer, _)| text_is_covered(buffer, cx));
+
         let body: AnyElement = match (&node.kind, content) {
+            _ if is_covered => centered_card_body(
+                Icon::new(IconName::EyeOff),
+                "Part of this note is covered.".into(),
+                colors.text_muted,
+            ),
             (_, Some(CardContent::Text(markdown)) | Some(CardContent::Note { markdown, .. })) => {
                 div()
                     .size_full()
