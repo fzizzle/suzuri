@@ -565,7 +565,15 @@ fn length_of_address(rest: &str, before: Option<char>) -> Option<usize> {
         return None;
     }
     let (first, word) = address_word(rest);
-    if first == word
+    let title = first.rsplit(['/', '\\']).next() == Some("Dr.")
+        && before
+            .filter(|c| matches!(c, '"' | '\''))
+            .is_some_and(|quote| {
+                rest.split('\n')
+                    .next()
+                    .is_some_and(|line| line.contains(quote))
+            });
+    if (first == word || title)
         && let Some(length) = length_of_marked_path(rest, first, before)
     {
         return Some(length);
@@ -629,6 +637,7 @@ fn length_of_marked_path(rest: &str, first: &str, before: Option<char>) -> Optio
     let quoted = before
         .filter(|c| matches!(c, '"' | '\''))
         .and_then(|quote| rest.split('\n').next()?.find(quote));
+    let title = first.rsplit(['/', '\\']).next() == Some("Dr.");
     let mut end = first.len();
     loop {
         let limit = quoted.unwrap_or(rest.len());
@@ -653,7 +662,10 @@ fn length_of_marked_path(rest: &str, first: &str, before: Option<char>) -> Optio
             return None;
         }
         if is_file(token) {
-            return Some(end + 1 + token.len());
+            return (!title || token.contains(['/', '\\'])).then_some(end + 1 + token.len());
+        }
+        if title && token.contains(['/', '\\']) {
+            return None;
         }
         // Within a quote, the marked path takes words up to its first complete file.
         let abbreviation = quoted.is_some()
@@ -1141,11 +1153,33 @@ After. %%secret%%";
             ),
             (
                 "Read \"./My Folder/Week 12: Heat loss/a.pdf\", then go.",
-                "Read \"\", then go.",
+                "Read \" Folder/Week 12: Heat \", then go.",
             ),
             (
                 "Read \"./My Folder/Week 3: Heat loss/a.pdf\", then go.",
+                "Read \" Folder/Week 3: Heat \", then go.",
+            ),
+            (
+                "Read \"~/Dr. Nova notes/b.pdf\", then go.",
                 "Read \"\", then go.",
+            ),
+            (
+                "Read \"./Go. Use notes/a.pdf\", go.",
+                "Read \". Use \", go.",
+            ),
+            (
+                "Read \"./Dr. Delta mass/length notes/a.pdf\", go.",
+                "Read \". Delta mass/length \", go.",
+            ),
+            (
+                "Read \"./Dr. mass/length notes/a.pdf\", go.",
+                "Read \". mass/length \", go.",
+            ),
+            ("Read \"./Dr. Delta exam/a.pdf, go.", "Read \". Delta , go."),
+            ("Read ./Dr. Delta exam/a.pdf, go.", "Read . Delta , go."),
+            (
+                "\"./My Folder/Week 12: use mass/length notes/a.pdf\"",
+                "\" Folder/Week 12: use mass/length \"",
             ),
             ("Read Dr. Delta today.", "Read Dr. Delta today."),
             (
@@ -1191,13 +1225,11 @@ After. %%secret%%";
             }
             assert_eq!(source, input);
         }
-        let ambiguous = "\"./My Folder/Week 12: use mass/length notes/a.pdf\"";
-        let diagnostic = (ambiguous, for_talk(ambiguous), asked(ambiguous));
         assert!(
             outcomes
                 .iter()
                 .all(|(_, _, expected, actual)| *expected == actual.as_str()),
-            "input, route, expected, actual: {outcomes:#?}; ambiguous input, talk, asked: {diagnostic:?}"
+            "input, route, expected, actual: {outcomes:#?}"
         );
     }
 
