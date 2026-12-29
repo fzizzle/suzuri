@@ -1,12 +1,16 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
-use fs::FakeFs;
+use fs::{FakeFs, Fs as _};
 use gpui::{Entity, TestAppContext, UpdateGlobal as _, VisualTestContext, point};
 use language::Point;
 use multi_buffer::{MultiBuffer, MultiBufferSnapshot};
+use project::ProjectPath;
 use serde_json::json;
 use settings::SettingsStore;
-use util::path;
+use util::{path, rel_path::rel_path};
 use workspace::{
     AppState, CloseActiveItem, MultiWorkspace, OpenOptions, SplitDirection, Workspace, open_paths,
 };
@@ -18,6 +22,9 @@ use super::{
 use crate::{Editor, SelectionEffects};
 
 const NOTE: &str = path!("/notes/Note.md");
+const LINK: &str = path!("/notes/Link.md");
+/// A folder that leads to the folder of the notes, as a sync program makes one.
+const NOTE_BY_FOLDER: &str = path!("/linked/Note.md");
 
 fn lines(range: std::ops::Range<usize>) -> String {
     range
@@ -827,4 +834,380 @@ async fn morning_remembers_local_typing_after_good_night(cx: &mut TestAppContext
             154
         );
     });
+}
+
+impl Suzuri {
+    async fn link(&self, from: &str, to: &str) {
+        self.fs().insert_symlink(from, PathBuf::from(to)).await;
+    }
+
+    /// Leaves the words at the note, as Good Night does.
+    fn leave_words(&mut self, note: &Entity<Editor>, words: &str) {
+        let (_, cx) = self.window();
+        note.update_in(cx, |note, window, cx| {
+            let text = note.buffer().read(cx).snapshot(cx);
+            let line = Spot::new(Point::new(8, 0), &text);
+            note.set_evening_place(Some(line), Some(words.into()), window, cx);
+        });
+        self.wait();
+    }
+
+    fn words(&mut self, note: &Entity<Editor>) -> Option<String> {
+        let (_, cx) = self.window();
+        note.update(cx, |note, cx| note.evening_place(cx).1)
+    }
+
+    async fn rename(&mut self, from: &str, to: &str) {
+        let (workspace, cx) = self.window();
+        workspace
+            .update(cx, |workspace, cx| {
+                workspace.project().update(cx, |project, cx| {
+                    let from = project.find_project_path(from, cx).expect("in the folder");
+                    let entry = project.entry_for_path(&from, cx).expect("it is there").id;
+                    let path = rel_path(to).into();
+                    project.rename_entry(entry, ProjectPath { path, ..from }, cx)
+                })
+            })
+            .await
+            .expect("it is renamed");
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+async fn test_a_note_keeps_its_place_and_words_whichever_way_it_is_opened(cx: &mut TestAppContext) {
+    let mut suzuri = Suzuri::new(json!({ "Note.md": lines(0..200) }), cx).await;
+    suzuri.link(LINK, NOTE).await;
+    suzuri.link(path!("/linked"), path!("/notes")).await;
+
+    for (index, way) in [NOTE, LINK, NOTE_BY_FOLDER, NOTE, NOTE_BY_FOLDER, LINK]
+        .into_iter()
+        .enumerate()
+    {
+        let note = suzuri.open(way).await;
+        if index > 0 {
+            let before = 20 * (index - 1);
+            assert_eq!(
+                suzuri.words(&note),
+                Some(format!("Words {}.", index - 1)),
+                "{way}"
+            );
+            assert_eq!(
+                suzuri.top(&note),
+                (format!("Sentence number {before} of the note."), 0.3),
+                "{way}"
+            );
+        }
+        suzuri.scroll(&note, 20. * index as f64 + 0.3);
+        suzuri.leave_words(&note, &format!("Words {index}."));
+        drop(note);
+        suzuri.close().await;
+    }
+}
+
+#[gpui::test]
+async fn test_what_was_kept_under_the_path_of_a_link_is_still_found(cx: &mut TestAppContext) {
+    let mut suzuri = Suzuri::new(json!({ "Note.md": lines(0..40) }), cx).await;
+    suzuri.link(LINK, NOTE).await;
+    let old = json!({
+        "cursor": {"row": 4, "column": 2, "lines": []},
+        "worked_on": {"row": 6, "column": 0, "lines": []},
+        "words": "Words of last night."
+    })
+    .to_string();
+    let db = cx.update(|cx| SuzuriNotePlacesDb::global(cx));
+    db.save_place_of_note(LINK.to_string(), old.clone())
+        .await
+        .unwrap();
+
+    let note = suzuri.open(LINK).await;
+    assert_eq!(suzuri.words(&note).as_deref(), Some("Words of last night."));
+    suzuri.leave_words(&note, "Words of tonight.");
+    drop(note);
+    suzuri.close().await;
+
+    let note = suzuri.open(NOTE).await;
+    assert_eq!(suzuri.words(&note).as_deref(), Some("Words of tonight."));
+    // The version that wrote it can still read what it wrote.
+    assert_eq!(db.place_of_note(LINK.to_string()).unwrap(), Some(old));
+}
+
+#[gpui::test]
+async fn test_a_link_that_leads_to_another_file_does_not_bring_the_place_of_the_old_one(
+    cx: &mut TestAppContext,
+) {
+    let notes = json!({ "A.md": lines(0..200), "B.md": lines(0..200) });
+    let mut suzuri = Suzuri::new(notes, cx).await;
+    suzuri.link(LINK, path!("/notes/A.md")).await;
+    let note = suzuri.open(LINK).await;
+    suzuri.scroll(&note, 57.3);
+    suzuri.leave_words(&note, "Words for A.");
+    drop(note);
+    suzuri.close().await;
+
+    suzuri.link(LINK, path!("/notes/B.md")).await;
+    cx.run_until_parked();
+    let note = suzuri.open(LINK).await;
+    assert_eq!(suzuri.words(&note), None);
+    assert_eq!(suzuri.top(&note).0, "Sentence number 0 of the note.");
+    drop(note);
+    suzuri.close().await;
+
+    let note = suzuri.open(path!("/notes/A.md")).await;
+    assert_eq!(suzuri.words(&note).as_deref(), Some("Words for A."));
+    assert_eq!(suzuri.top(&note).0, "Sentence number 57 of the note.");
+}
+
+#[gpui::test]
+async fn test_a_note_renamed_in_the_app_keeps_its_place(cx: &mut TestAppContext) {
+    let notes = json!({ "Note.md": lines(0..200), "Other.md": lines(0..200) });
+    let mut suzuri = Suzuri::new(notes, cx).await;
+    suzuri.link(LINK, path!("/notes/Other.md")).await;
+
+    for (from, to) in [(NOTE, "Renamed.md"), (LINK, "Moved.md")] {
+        let note = suzuri.open(from).await;
+        suzuri.scroll(&note, 57.3);
+        suzuri.leave_words(&note, "Words before the rename.");
+        suzuri.rename(from, to).await;
+        drop(note);
+        suzuri.restart(cx).await;
+        let note = suzuri.note();
+        assert_eq!(
+            suzuri.words(&note).as_deref(),
+            Some("Words before the rename."),
+            "{from}"
+        );
+        assert_eq!(
+            suzuri.top(&note).0,
+            "Sentence number 57 of the note.",
+            "{from}"
+        );
+        drop(note);
+        suzuri.close().await;
+    }
+}
+
+#[gpui::test]
+async fn test_a_legacy_place_under_a_link_does_not_follow_the_link_to_another_file(
+    cx: &mut TestAppContext,
+) {
+    let notes = json!({ "A.md": lines(0..200), "B.md": lines(0..200) });
+    let mut suzuri = Suzuri::new(notes, cx).await;
+    suzuri.link(LINK, path!("/notes/A.md")).await;
+    let old = json!({
+        "cursor": {"row": 4, "column": 2, "lines": []},
+        "worked_on": {"row": 6, "column": 0, "lines": []},
+        "words": "Words for A."
+    })
+    .to_string();
+    let db = cx.update(|cx| SuzuriNotePlacesDb::global(cx));
+    db.save_place_of_note(LINK.to_string(), old.clone())
+        .await
+        .unwrap();
+
+    let note = suzuri.open(LINK).await;
+    assert_eq!(suzuri.words(&note).as_deref(), Some("Words for A."));
+    drop(note);
+    suzuri.close().await;
+
+    suzuri.link(LINK, path!("/notes/B.md")).await;
+    cx.run_until_parked();
+    let note = suzuri.open(LINK).await;
+    assert_eq!(suzuri.words(&note), None);
+    assert_eq!(suzuri.top(&note).0, "Sentence number 0 of the note.");
+    assert_eq!(db.place_of_note(LINK.to_string()).unwrap(), Some(old));
+}
+
+#[gpui::test]
+async fn test_a_link_that_leads_to_another_file_after_a_restart_does_not_bring_the_old_place(
+    cx: &mut TestAppContext,
+) {
+    let notes = json!({ "A.md": lines(0..200), "B.md": lines(0..200) });
+    let mut suzuri = Suzuri::new(notes, cx).await;
+    suzuri.link(LINK, path!("/notes/A.md")).await;
+    let note = suzuri.open(LINK).await;
+    suzuri.scroll(&note, 57.3);
+    suzuri.select(&note, Point::new(60, 3)..Point::new(60, 3));
+    suzuri.leave_words(&note, "Words for A.");
+    drop(note);
+    suzuri.quit().await;
+
+    suzuri.link(LINK, path!("/notes/B.md")).await;
+    cx.run_until_parked();
+    suzuri.start(cx).await;
+    let note = suzuri.note();
+    assert_eq!(suzuri.words(&note), None);
+    assert_eq!(suzuri.top(&note).0, "Sentence number 0 of the note.");
+    assert_eq!(suzuri.selection(&note), Point::zero()..Point::zero());
+    drop(note);
+    suzuri.close().await;
+
+    let note = suzuri.open(path!("/notes/A.md")).await;
+    assert_eq!(suzuri.words(&note).as_deref(), Some("Words for A."));
+    assert_eq!(suzuri.top(&note).0, "Sentence number 57 of the note.");
+}
+
+#[gpui::test]
+async fn test_two_panes_opened_by_different_ways_keep_their_own_places(cx: &mut TestAppContext) {
+    let mut suzuri = Suzuri::new(json!({ "Note.md": lines(0..200) }), cx).await;
+    suzuri.link(LINK, NOTE).await;
+    let left = suzuri.open(NOTE).await;
+    let (workspace, window) = suzuri.window();
+    workspace.update_in(window, |workspace, window, cx| {
+        workspace.split_pane(
+            workspace.active_pane().clone(),
+            SplitDirection::Right,
+            window,
+            cx,
+        );
+    });
+    let right = suzuri.open(LINK).await;
+    assert_ne!(left.entity_id(), right.entity_id());
+    suzuri.scroll(&left, 57.);
+    suzuri.scroll(&right, 120.);
+    suzuri.leave_words(&right, "Words for the note.");
+    drop((left, right));
+
+    suzuri.restart(cx).await;
+    let notes = suzuri.notes();
+    let tops = notes
+        .iter()
+        .map(|note| suzuri.top(note).0)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        tops,
+        [
+            "Sentence number 57 of the note.",
+            "Sentence number 120 of the note."
+        ]
+    );
+    assert_eq!(
+        suzuri.words(&notes[0]).as_deref(),
+        Some("Words for the note.")
+    );
+}
+
+#[gpui::test]
+async fn test_a_new_place_at_a_replaced_path_does_not_follow_a_link_to_another_file(
+    cx: &mut TestAppContext,
+) {
+    let notes = json!({ "Note.md": lines(0..200), "B.md": lines(0..200) });
+    let mut suzuri = Suzuri::new(notes, cx).await;
+    let note = suzuri.open(NOTE).await;
+    suzuri.scroll(&note, 57.3);
+    suzuri.leave_words(&note, "Words for A.");
+    drop(note);
+    suzuri.close().await;
+    suzuri.quit().await;
+
+    suzuri
+        .fs()
+        .rename(
+            Path::new(NOTE),
+            Path::new("/notes/A.md"),
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    suzuri.link(NOTE, path!("/notes/B.md")).await;
+    suzuri.start(cx).await;
+    let note = suzuri.open(NOTE).await;
+    assert_eq!(suzuri.words(&note), None);
+    assert_eq!(suzuri.top(&note).0, "Sentence number 0 of the note.");
+    assert_eq!(suzuri.selection(&note), Point::zero()..Point::zero());
+}
+
+#[gpui::test]
+async fn test_a_regular_file_at_a_reused_link_path_does_not_take_the_old_note_s_place(
+    cx: &mut TestAppContext,
+) {
+    let notes = json!({ "A.md": lines(0..200), "B.md": lines(0..200) });
+    let mut suzuri = Suzuri::new(notes, cx).await;
+    suzuri.link(LINK, path!("/notes/A.md")).await;
+    let old = json!({
+        "top": {
+            "line": {"row": 57, "column": 0, "lines": []},
+            "below_line": 0.3,
+            "right": 0.0
+        },
+        "cursor": {"row": 60, "column": 2, "lines": []},
+        "worked_on": {"row": 58, "column": 0, "lines": []},
+        "words": "Words for A."
+    })
+    .to_string();
+    let db = cx.update(|cx| SuzuriNotePlacesDb::global(cx));
+    db.save_place_of_note(LINK.to_string(), old).await.unwrap();
+
+    let note = suzuri.open(LINK).await;
+    assert_eq!(suzuri.words(&note).as_deref(), Some("Words for A."));
+    assert_eq!(suzuri.top(&note).0, "Sentence number 57 of the note.");
+    drop(note);
+    suzuri.close().await;
+    suzuri.quit().await;
+
+    suzuri
+        .fs()
+        .remove_file(Path::new(LINK), Default::default())
+        .await
+        .unwrap();
+    suzuri
+        .fs()
+        .insert_file(LINK, lines(0..200).into_bytes())
+        .await;
+    suzuri.start(cx).await;
+    let note = suzuri.open(LINK).await;
+    assert_eq!(suzuri.words(&note), None);
+    assert_eq!(suzuri.top(&note).0, "Sentence number 0 of the note.");
+    assert_eq!(suzuri.selection(&note), Point::zero()..Point::zero());
+    drop(note);
+    suzuri.close().await;
+
+    let note = suzuri.open(path!("/notes/A.md")).await;
+    assert_eq!(suzuri.words(&note).as_deref(), Some("Words for A."));
+    assert_eq!(suzuri.top(&note).0, "Sentence number 57 of the note.");
+    drop(note);
+    suzuri.close().await;
+
+    let note = suzuri.open(LINK).await;
+    suzuri.scroll(&note, 30.3);
+    suzuri.leave_words(&note, "Words for B.");
+    drop(note);
+    suzuri.close().await;
+    let note = suzuri.open(LINK).await;
+    assert_eq!(suzuri.words(&note).as_deref(), Some("Words for B."));
+    assert_eq!(suzuri.top(&note).0, "Sentence number 30 of the note.");
+}
+
+#[gpui::test]
+async fn test_a_legacy_literal_is_claimed_for_only_one_file_before_its_claim_is_written(
+    cx: &mut TestAppContext,
+) {
+    let _suzuri = Suzuri::new(json!({ "A.md": lines(0..20), "B.md": lines(0..20) }), cx).await;
+    let db = cx.update(|cx| SuzuriNotePlacesDb::global(cx));
+    db.save_place_of_note(
+        LINK.to_string(),
+        json!({"cursor": {"row": 4, "column": 2, "lines": []}}).to_string(),
+    )
+    .await
+    .unwrap();
+
+    let (first, second) = cx.update(|cx| {
+        let first = super::store::legacy_place_of_link(LINK, "/notes/A.md", cx);
+        let second = super::store::legacy_place_of_link(LINK, "/notes/B.md", cx);
+        (first.is_some(), second.is_some())
+    });
+    assert_eq!((first, second), (true, false));
+    assert_eq!(
+        db.link_target_of(LINK.to_string()).unwrap(),
+        None,
+        "the claim is held before the background write"
+    );
+
+    cx.run_until_parked();
+    assert_eq!(
+        db.link_target_of(LINK.to_string()).unwrap().as_deref(),
+        Some("/notes/A.md")
+    );
+    let third = cx.update(|cx| super::store::legacy_place_of_link(LINK, "/notes/B.md", cx));
+    assert!(third.is_none());
 }
