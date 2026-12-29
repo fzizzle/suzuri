@@ -214,7 +214,7 @@ fn card_parts(source: &str) -> Vec<Part> {
                     && let Some(latex) = lone_formula(&source[range.clone()], options)
                 {
                     markdown.push_str(&source[copied..range.start]);
-                    push_markdown(&mut markdown, &mut parts);
+                    push_markdown(&mut markdown, &mut parts, options);
                     parts.push(Part::Formula(latex.into()));
                     copied = range.end;
                 }
@@ -225,18 +225,46 @@ fn card_parts(source: &str) -> Vec<Part> {
         }
     }
     markdown.push_str(&source[copied..]);
-    push_markdown(&mut markdown, &mut parts);
+    push_markdown(&mut markdown, &mut parts, options);
+    if parts.len() > 1 {
+        with_definitions(source, options, &mut parts);
+    }
     parts
 }
 
-/// Adds the markdown gathered so far as a part, unless it is blank.
-fn push_markdown(markdown: &mut String, parts: &mut Vec<Part>) {
-    if !markdown.trim().is_empty() {
+/// Adds the markdown gathered so far as a part, unless it draws nothing: blank, or only
+/// definitions of links.
+fn push_markdown(markdown: &mut String, parts: &mut Vec<Part>, options: Options) {
+    if Parser::new_ext(markdown.as_str(), options).next().is_some() {
         parts.push(Part::Markdown(
             wikilink_link_text(markdown).into_owned().into(),
         ));
     }
     markdown.clear();
+}
+
+/// Puts the definitions of the whole text in front of each markdown part, so that a link in one
+/// part is known in the others. A definition draws nothing. They are sorted by place, because
+/// the parser keeps them in a map whose order changes at each parse.
+fn with_definitions(source: &str, options: Options, parts: &mut [Part]) {
+    let mut spans: Vec<std::ops::Range<usize>> = Parser::new_ext(source, options)
+        .reference_definitions()
+        .iter()
+        .map(|(_, definition)| definition.span.clone())
+        .collect();
+    spans.sort_by_key(|span| span.start);
+    let definitions: String = spans
+        .iter()
+        .map(|span| format!("{}\n", &source[span.clone()]))
+        .collect();
+    if definitions.is_empty() {
+        return;
+    }
+    for part in parts {
+        if let Part::Markdown(text) = part {
+            *text = format!("{definitions}\n{text}").into();
+        }
+    }
 }
 
 /// The LaTeX of a paragraph whose only content is one display formula.
@@ -482,6 +510,8 @@ impl CanvasView {
                                 move |_, buffer, event: &BufferEvent, cx| {
                                     if let BufferEvent::Edited { .. } = event {
                                         show_note(&body, &buffer, subpath.as_deref(), cx);
+                                        // The body changes, not the view's own state.
+                                        cx.notify();
                                     }
                                 }
                             });
@@ -1659,6 +1689,16 @@ mod tests {
             .0
     }
 
+    /// The words painted in `card`, in the order they were painted.
+    fn painted_in(words: &[(Bounds<Pixels>, String)], card: Bounds<Pixels>) -> String {
+        words
+            .iter()
+            .filter(|(bounds, _)| card.contains(&bounds.center()))
+            .map(|(_, text)| text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
     /// The box of a card's content, which is the column of its blocks.
     fn content_bounds(id: &str, cx: &mut VisualTestContext) -> Bounds<Pixels> {
         // `debug_bounds` takes a `'static` selector.
@@ -1813,6 +1853,112 @@ mod tests {
         redraw(cx);
         assert!(cx.debug_bounds("mdlp-layer-formula").is_some());
         assert!(!painted_text(cx).contains("$$"));
+    }
+
+    #[gpui::test]
+    async fn a_reference_link_keeps_its_words_across_a_formula(cx: &mut TestAppContext) {
+        let formula = "$$v = \\sqrt{2 g h}$$";
+        // One card per row: where the definition stands and where the links are.
+        let rows = [
+            format!("See [words][a].\n\n{formula}\n\n[a]: https://example.com"),
+            format!("[a]: https://example.com\n\n{formula}\n\nSee [words][a]."),
+            format!(
+                "See [words][a].\n\n{formula}\n\nAgain [words][a].\n\n[a]: https://example.com"
+            ),
+            format!("See [words].\n\n{formula}\n\n[words]: https://example.com"),
+        ];
+        let mut nodes: Vec<serde_json::Value> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, text)| {
+                json!({"id": format!("row{i}"), "type": "text", "x": i * 650, "y": 0,
+                    "width": 600, "height": 400, "text": text})
+            })
+            .collect();
+        // A definition after a formula takes no height of its own.
+        nodes.push(
+            json!({"id":"alone","type":"text","x":0,"y":500,"width":600,"height":400,
+            "text":"$$a$$"}),
+        );
+        nodes.push(
+            json!({"id":"defined","type":"text","x":650,"y":500,"width":600,"height":400,
+            "text":"$$a$$\n\n[a]: https://example.com"}),
+        );
+        let canvas = json!({ "nodes": nodes }).to_string();
+        let Fixture { cx, .. } = open_canvas_in(json!({"map.canvas": canvas}), cx).await;
+        redraw(cx);
+        let words = painted_words(cx);
+        let mut wrong = Vec::new();
+        for i in 0..rows.len() {
+            let painted = painted_in(&words, content_bounds(&format!("row{i}"), cx));
+            let words_kept = painted.contains("See") && painted.contains("words");
+            let brackets_left = ["[words]", "[a]", "example.com"]
+                .iter()
+                .any(|left| painted.contains(left));
+            if !words_kept || brackets_left {
+                wrong.push(format!("row {i}: {painted}"));
+            }
+        }
+        let alone = content_bounds("alone", cx).size.height;
+        let defined = content_bounds("defined", cx).size.height;
+        if alone != defined {
+            wrong.push(format!(
+                "a definition changes the height: {alone:?} and {defined:?}"
+            ));
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[gpui::test]
+    async fn a_note_card_follows_an_edit_by_itself(cx: &mut TestAppContext) {
+        fn formula_width(cx: &mut VisualTestContext) -> Option<f32> {
+            cx.debug_bounds("mdlp-layer-formula")
+                .map(|bounds| f32::from(bounds.size.width))
+        }
+        // What changes, the note before the edit, and after it.
+        let rows = [
+            (
+                "only the formula between two paragraphs",
+                "Before.\n\n$$x$$\n\nAfter.",
+                "Before.\n\n$$v = \\sqrt{2 g h}$$\n\nAfter.",
+            ),
+            (
+                "a note that is only a formula",
+                "$$x$$",
+                "$$v = \\sqrt{2 g h}$$",
+            ),
+            ("everything taken away", "$$x$$", ""),
+        ];
+        let canvas = json!({"nodes": [
+            {"id":"note","type":"file","x":0,"y":0,"width":500,"height":240,"file":"note.md"}
+        ]})
+        .to_string();
+        let mut wrong = Vec::new();
+        for (what, before, after) in rows {
+            let Fixture { fs, cx, .. } =
+                open_canvas_in(json!({"map.canvas": canvas, "note.md": before}), cx).await;
+            redraw(cx);
+            let width_before = formula_width(cx);
+            fs.insert_file(
+                Path::new(path!("/vault/note.md")),
+                after.as_bytes().to_vec(),
+            )
+            .await;
+            // No redraw here: the card must follow the edit by itself.
+            cx.run_until_parked();
+            let width_after = formula_width(cx);
+            let follows = if after.is_empty() {
+                width_after.is_none()
+            } else {
+                matches!((width_before, width_after), (Some(was), Some(now)) if now > was)
+            };
+            if !follows {
+                wrong.push(format!(
+                    "{what}: formula width {width_before:?} then {width_after:?}"
+                ));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     #[gpui::test]
