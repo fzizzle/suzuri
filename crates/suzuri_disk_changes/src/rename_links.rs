@@ -403,12 +403,13 @@ async fn read_and_decide(
         finds_formulas: &finds_formulas,
         book_near: &suzuri_line::book_near_path,
     };
+    let looked_under = |_: &Path| searched.clone();
     let renaming = Renaming::new(
         files,
         links,
         vec![moved],
         roots.clone(),
-        searched.clone(),
+        &looked_under,
         &outside,
         rules,
     );

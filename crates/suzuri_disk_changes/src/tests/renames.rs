@@ -405,6 +405,58 @@ async fn test_f2_on_a_link_leaves_the_writing_to_the_app(cx: &mut TestAppContext
     assert_eq!(asked.load(Ordering::SeqCst), 0);
 }
 
+/// Two folders are opened, each with a note and a picture of the same names. What is moved in one
+/// takes no link of the other, and what arrives takes none either.
+#[gpui::test]
+async fn test_a_move_in_one_opened_folder_leaves_the_links_of_another(cx: &mut TestAppContext) {
+    let start = "[t](Flow/Notes.md) ![[img/pic.png]]\n";
+    let files = json!({
+        "one": {
+            "Week 1": { "Reader.md": start },
+            "Flow": { "Notes.md": "one\n" },
+            "img": { "pic.png": "one" },
+        },
+        "two": {
+            "Flow": { "Notes.md": "two\n" },
+            "img": { "pic.png": "two" },
+            "sub": {},
+        },
+    });
+    init_test(cx);
+    cx.executor().allow_parking();
+    let folder = TempTree::new(files);
+    let kept = keep_elsewhere(cx);
+    cx.update(|cx| crate::rename_links::init(kept.path().join("unfinished.json"), cx));
+    let fs = RealFs::new(None, cx.executor());
+    let one = folder.path().join("one");
+    let (workspace, _reader, mut cx) = open_window(fs, &one, "Week 1/Reader.md", cx).await;
+    let cx = &mut cx;
+    let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+    let two = folder.path().join("two");
+    let (worktree, _) = project
+        .update(cx, |project, cx| {
+            project.find_or_create_worktree(&two, true, cx)
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    let two = worktree.read_with(cx, |worktree, _| worktree.id());
+    for name in ["Flow", "img"] {
+        let moved = project.update(cx, |project, cx| {
+            let entry = project
+                .entry_for_path(&(two, rel_path(name)).into(), cx)
+                .unwrap()
+                .id;
+            let to = format!("sub/{name}");
+            project.rename_entry(entry, (two, rel_path(&to)).into(), cx)
+        });
+        moved.await.unwrap();
+        cx.run_until_parked();
+        let reader = fs::read_to_string(folder.path().join("one/Week 1/Reader.md")).unwrap();
+        assert_eq!(reader, start, "{name}");
+    }
+}
+
 /// A mark at the start of a file and a lone return are not on its page.
 #[gpui::test]
 async fn test_links_follow_in_files_of_other_forms(cx: &mut TestAppContext) {
