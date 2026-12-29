@@ -2810,4 +2810,151 @@ mod tests {
             );
         }
     }
+
+    /// What is wrong with one sentence drawn in a card of 250 px at `zoom`. A word is counted by its
+    /// signs, 0.6 em each, because the painted box stops where the card cuts it.
+    async fn sentence_problems(
+        text: &str,
+        zoom: f32,
+        same_row: &[&str],
+        single_row: bool,
+        below: Option<&str>,
+        cx: &mut TestAppContext,
+    ) -> Vec<String> {
+        let canvas = json!({"nodes": [{"id":"one","type":"text","x":0,"y":0,"width":250,
+            "height":500,"text": text}]})
+        .to_string();
+        let Fixture { view, cx, .. } = open_canvas_in(json!({"map.canvas": canvas}), cx).await;
+        view.update(cx, |view, cx| {
+            view.zoom = zoom;
+            view.fitted = true;
+            cx.notify();
+        });
+        redraw(cx);
+        let content = content_bounds("one", cx);
+        let width = f32::from(content.size.width);
+        let line = 21.0 * zoom;
+        let words = painted_words(cx);
+        let inside: Vec<(Bounds<Pixels>, String)> = words
+            .iter()
+            .filter(|(bounds, _)| {
+                bounds.left() >= content.left()
+                    && bounds.top() >= content.top()
+                    && bounds.top() < content.bottom()
+            })
+            .cloned()
+            .collect();
+        let mut problems = Vec::new();
+        for (bounds, piece) in &inside {
+            let rows = (f32::from(bounds.size.height) / line).round();
+            let from_left = f32::from(bounds.left()) - f32::from(content.left());
+            let full = piece.chars().count() as f32 * 8.4 * zoom;
+            if rows <= 1.0 && from_left + full > width + 0.5 {
+                problems.push(format!(
+                    "{piece:?} runs to {:.0} px in a column of {width:.0}",
+                    from_left + full
+                ));
+            }
+        }
+        let tops: Vec<f32> = inside.iter().map(|(b, _)| f32::from(b.top())).collect();
+        let lowest = tops.iter().cloned().fold(f32::MIN, f32::max);
+        let highest = tops.iter().cloned().fold(f32::MAX, f32::min);
+        if single_row && lowest - highest > 1.0 {
+            problems.push("the words are not on one row".into());
+        }
+        let row_tops: Vec<f32> = same_row
+            .iter()
+            .map(|word| f32::from(word_in(&words, content, word).top()))
+            .collect();
+        if row_tops.iter().any(|top| (top - row_tops[0]).abs() > 1.0) {
+            problems.push(format!("{same_row:?} are not on one row: {row_tops:?}"));
+        }
+        if let Some(formula) = cx.debug_bounds("mdlp-inline-formula") {
+            let (left, right) = (f32::from(formula.left()), f32::from(formula.right()));
+            let (edge_left, edge_right) = (f32::from(content.left()), f32::from(content.right()));
+            if left < edge_left - 1.0 || right > edge_right + 1.0 {
+                problems.push(format!(
+                    "the formula runs from {left:.0} to {right:.0}, the column from {edge_left:.0} to {edge_right:.0}"
+                ));
+            }
+            if let Some(first) = below {
+                let first_top = f32::from(word_in(&words, content, first).top());
+                if f32::from(formula.top()) <= first_top + 1.0 {
+                    problems.push(format!("the last formula is not below {first:?}"));
+                }
+            }
+        }
+        problems
+    }
+
+    #[gpui::test]
+    async fn nothing_in_a_sentence_is_cut_at_the_card_edge(cx: &mut TestAppContext) {
+        let bernoulli =
+            r"p_1 + \frac{1}{2}\rho v_1^2 + \rho g z_1 = p_2 + \frac{1}{2}\rho v_2^2 + \rho g z_2";
+        // (the text, the words that must share one row, whether all of it is one row, the word
+        // whose row the last formula must be below)
+        let rows: Vec<(String, &[&str], bool, Option<&str>)> = vec![
+            (format!("Then ${bernoulli}$ holds."), &[], false, None),
+            (
+                format!("Then ${bernoulli}$,${bernoulli}$ hold."),
+                &[],
+                false,
+                Some("Then"),
+            ),
+            (
+                format!("The ${bernoulli}$-equation holds."),
+                &[],
+                false,
+                None,
+            ),
+            (format!("Then (${bernoulli}$)."), &[], false, None),
+            (
+                r"The pressure is $p = \SI{5}{\kilo\pascal} + \rho g z_1 - \SI{3}{\bar}$ here."
+                    .into(),
+                &[],
+                false,
+                None,
+            ),
+            (
+                "The $h$ is `heat_transfer_coefficient_outside_wall` here.".into(),
+                &[],
+                false,
+                None,
+            ),
+            (
+                "The $h$ is the Wärmeübertragungskoeffizient here.".into(),
+                &[],
+                false,
+                None,
+            ),
+            (
+                "The $h$ is in [[heat-transfer-coefficients-of-air-and-water]] here.".into(),
+                &[],
+                false,
+                None,
+            ),
+            (
+                "The $h$ is in Thermodynamics/Convection/Coefficients/Air.md here.".into(),
+                &[],
+                false,
+                None,
+            ),
+            // A word that fits stays in one row.
+            ("Then $x$.".into(), &[], true, None),
+            ("It costs $5, $x$.".into(), &[], true, None),
+            // The stop stands on the row of its word.
+            ("It ends with $x$.".into(), &["ends", "."], false, None),
+        ];
+        let mut wrong = Vec::new();
+        for (text, same_row, single_row, below) in &rows {
+            for zoom in [1.0, 2.0] {
+                for problem in
+                    sentence_problems(text, zoom, same_row, *single_row, *below, cx).await
+                {
+                    wrong.push(format!("{text:?} at zoom {zoom}: {problem}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
 }
