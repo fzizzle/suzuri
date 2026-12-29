@@ -3119,7 +3119,19 @@ pub fn paste_clipboard_image(
         gpui::ClipboardEntry::ExternalPaths(paths) => Some(paths.paths()),
         _ => None,
     }) {
-        return match attachment_links(editor, paths, cx) {
+        if !are_attachments(paths) {
+            return ImagePaste::NotMine;
+        }
+        // A file that is no longer there is left out; the others are pasted.
+        let present: Vec<std::path::PathBuf> = paths
+            .iter()
+            .filter(|path| path.is_file())
+            .cloned()
+            .collect();
+        if present.is_empty() {
+            return ImagePaste::NothingSaved;
+        }
+        return match attachment_links(editor, &present, cx) {
             None => ImagePaste::NotMine,
             Some(links) if links.is_empty() => ImagePaste::NothingSaved,
             Some(links) => {
@@ -3265,25 +3277,31 @@ fn relative_path(from_directory: &std::path::Path, to: &std::path::Path) -> std:
     result
 }
 
+/// The lowercase extension of a path, if it has one.
+fn lowercase_extension(path: &std::path::Path) -> Option<String> {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .map(|extension| extension.to_ascii_lowercase())
+}
+
+/// Whether every path is an attachment: a picture or a file kind that can be linked to.
+fn are_attachments(paths: &[std::path::PathBuf]) -> bool {
+    !paths.is_empty()
+        && paths.iter().all(|path| {
+            lowercase_extension(path).is_some_and(|extension| {
+                DROPPABLE_IMAGE_EXTENSIONS.contains(&extension.as_str())
+                    || DROPPABLE_FILE_EXTENSIONS.contains(&extension.as_str())
+            })
+        })
+}
+
 /// The links for files dropped or pasted onto a note. Each attachment is copied beside the
 /// note, into the attachments folder, unless it is in the note's folder already. None when
 /// the note is not a saved markdown note or not every file is an attachment; empty when
 /// none could be copied.
 fn attachment_links(editor: &Editor, paths: &[std::path::PathBuf], cx: &App) -> Option<String> {
     let note_directory = markdown_note_directory(editor, cx)?;
-    let extension_of = |path: &std::path::Path| {
-        path.extension()
-            .and_then(|extension| extension.to_str())
-            .map(|extension| extension.to_ascii_lowercase())
-    };
-    let all_attachments = !paths.is_empty()
-        && paths.iter().all(|path| {
-            extension_of(path).is_some_and(|extension| {
-                DROPPABLE_IMAGE_EXTENSIONS.contains(&extension.as_str())
-                    || DROPPABLE_FILE_EXTENSIONS.contains(&extension.as_str())
-            })
-        });
-    if !all_attachments {
+    if !are_attachments(paths) {
         return None;
     }
 
@@ -3295,10 +3313,6 @@ fn attachment_links(editor: &Editor, paths: &[std::path::PathBuf], cx: &App) -> 
 
     let mut markdown_links = String::new();
     for path in paths {
-        // A file that is no longer there is linked to by nothing, even in the note's folder.
-        if !path.is_file() {
-            continue;
-        }
         let link_target = if let Ok(relative) = path.strip_prefix(&note_directory) {
             relative.to_path_buf()
         } else {
@@ -3343,7 +3357,7 @@ fn attachment_links(editor: &Editor, paths: &[std::path::PathBuf], cx: &App) -> 
                 std::path::Path::new(&attachments_folder).join(copied_name)
             }
         };
-        let is_image = extension_of(&link_target)
+        let is_image = lowercase_extension(&link_target)
             .is_some_and(|extension| DROPPABLE_IMAGE_EXTENSIONS.contains(&extension.as_str()));
         let link_name = link_target
             .file_stem()

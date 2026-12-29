@@ -1748,3 +1748,32 @@ async fn test_a_picture_beside_a_drawing_takes_only_what_is_marked(cx: &mut Test
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// Two copied files, one in the note's folder and one that has gone: the marked words become one
+/// link, to the file that is there.
+#[gpui::test]
+async fn test_of_two_copied_files_one_gone_the_one_there_is_linked(cx: &mut TestAppContext) {
+    let mut vault = open_note(cx, 700.).await;
+    vault.write("keep.png", "png").await;
+    let marked = MARKED[0];
+    mark_words(&vault.editor, vault.cx, &[(marked.from..marked.to, false)]);
+    draw(&mut vault);
+    let old = note_text(&vault.editor, vault.cx);
+    let paths = [vault.folder.join("keep.png"), vault.folder.join("gone.png")];
+    let item = ClipboardItem {
+        entries: vec![gpui::ClipboardEntry::ExternalPaths(gpui::ExternalPaths(
+            paths.into_iter().collect(),
+        ))],
+    };
+    paste_item(&mut vault, item);
+    draw(&mut vault);
+    let new = note_text(&vault.editor, vault.cx);
+    let expected = format!(
+        "{}{}![](keep.png)\n{}{}",
+        &old[..marked.from],
+        marked.before,
+        marked.after,
+        &old[marked.to..]
+    );
+    assert_eq!(new, expected, "one link, to the file that is there");
+}
