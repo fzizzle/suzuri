@@ -235,6 +235,20 @@ impl<'a> Renaming<'a> {
         }
     }
 
+    pub fn moves(&self) -> &[Move] {
+        &self.moves
+    }
+
+    /// Where the file at `path` is after the moves.
+    pub fn after(&self, path: &Path) -> PathBuf {
+        after_moves(&self.moves, path)
+    }
+
+    /// Whether the file is in one of the opened folders.
+    pub fn is_opened(&self, path: &Path) -> bool {
+        self.roots.iter().any(|root| path.starts_with(root))
+    }
+
     /// The edits that keep every link of the note at `path` (as it is now) leading where it led.
     /// The error is the link for which no spelling does that.
     pub fn note(&self, text: &str, path: &Path) -> Result<Edits, String> {
@@ -571,7 +585,7 @@ pub fn list_fate(from: &Path, to: &Path, is_file: &dyn Fn(&Path) -> bool) -> Lis
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const NOTHING_ELSEWHERE: &dyn Fn(&Path) -> bool = &|_| false;
@@ -611,7 +625,12 @@ mod tests {
         files
     }
 
-    fn renaming(paths: &[&str], roots: &[&str], from: &str, to: &str) -> Renaming<'static> {
+    pub(crate) fn renaming(
+        paths: &[&str],
+        roots: &[&str],
+        from: &str,
+        to: &str,
+    ) -> Renaming<'static> {
         let moves = vec![Move {
             from: Path::new("/v").join(from),
             to: Path::new("/v").join(to),

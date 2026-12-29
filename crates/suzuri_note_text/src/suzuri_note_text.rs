@@ -5,6 +5,7 @@
 
 mod links;
 mod rename;
+mod rename_decision;
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -12,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 pub use links::*;
 pub use rename::*;
+pub use rename_decision::*;
 
 const QUARTO_EXTENSION: &str = "qmd";
 
