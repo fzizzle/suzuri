@@ -150,7 +150,8 @@ fn moved_files(files: &Files, moves: &[Move], roots: &[PathBuf], searched: &Path
                 .iter()
                 .enumerate()
                 .find_map(|(index, root)| Some((index, full.strip_prefix(root).ok()?)))?;
-            is_note(&full).then(|| (root, slashed(inside), full))
+            let inside = slashed(inside);
+            is_note(&full).then(|| (root, inside, full))
         })
         .collect::<Vec<_>>();
     // In the order in which a folder is listed: part by part.
