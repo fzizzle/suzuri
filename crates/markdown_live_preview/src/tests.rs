@@ -10610,6 +10610,112 @@ fn set_code_font(cx: &mut EditorTestContext, family: Option<&'static str>) {
     cx.executor().run_until_parked();
 }
 
+/// Bold words and code in a wider font, side by side in one narrow paragraph. The code's family
+/// and the bold words each move where the rows break, and each is told to the wrapping on its own
+/// way, so neither may hide that the other was forgotten.
+fn bold_words_and_wide_code_in_one_paragraph(cx: &mut EditorTestContext) {
+    cx.cx.update(|_window, cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |content| {
+                let defaults = &mut content.project.all_languages.defaults;
+                defaults.soft_wrap = Some(language::language_settings::SoftWrap::Bounded);
+                defaults.preferred_line_length = Some(24);
+            });
+        });
+    });
+    cx.set_state("ˇtop\n\naa bbbb cccc `dddd eeee` ffff gggg\n");
+    cx.executor().run_until_parked();
+    let character = cx.update_editor(|editor, window, cx| {
+        let font_id = window
+            .text_system()
+            .resolve_font(&editor.style(cx).text.font());
+        let font_size = theme_settings::ThemeSettings::get_global(cx).buffer_font_size(cx);
+        f32::from(window.text_system().layout_width(font_id, font_size, 'm'))
+    });
+
+    let mut wrong = Vec::new();
+    // Each row of the paragraph, with its width in characters of the note font. The test font
+    // draws each hidden marker one column wide, which no real font does.
+    let mut expect = |step: &str, expected: &[(&str, f32)], cx: &mut EditorTestContext| {
+        cx.executor().run_until_parked();
+        let rows = display_rows(cx)
+            .into_iter()
+            .skip(2)
+            .map(|(text, width)| (text.replace('\u{200b}', ""), (width / character).round()))
+            .filter(|(text, _)| !text.is_empty())
+            .collect::<Vec<_>>();
+        let is_right = rows.len() == expected.len()
+            && rows
+                .iter()
+                .zip(expected)
+                .all(|((text, width), expected)| (text.as_str(), *width) == *expected);
+        if !is_right {
+            wrong.push(format!("{step}: {rows:?}, expected {expected:?}"));
+        }
+    };
+    let edit = |edits: &[(usize, &str)], cx: &mut EditorTestContext| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.update_editor(|editor, window, cx| {
+            let edits = edits.iter().map(|(at, text)| {
+                (
+                    MultiBufferOffset(*at)..MultiBufferOffset(*at),
+                    text.to_string(),
+                )
+            });
+            editor.transact(window, cx, |editor, _, cx| editor.edit(edits, cx));
+        });
+    };
+    let show_source = |is_source: bool, cx: &mut EditorTestContext| {
+        cx.update_editor(|editor, _window, cx| {
+            if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+                addon.enabled_override = is_source.then_some(false);
+            }
+            recompute(editor, cx);
+        });
+    };
+    let at = |words: &str, cx: &mut EditorTestContext| {
+        cx.buffer_text().find(words).expect("it is in the note")
+    };
+
+    let plain = [("aa bbbb cccc dddd eeee ", 25.), ("ffff gggg", 9.)];
+    let wide_code = [("aa bbbb cccc dddd ", 24.), ("eeee ffff gggg", 19.)];
+    let bold_words = [("aa bbbb cccc ", 26.), ("dddd eeee ffff gggg", 21.)];
+    let both = [
+        ("aa bbbb cccc ", 26.),
+        ("dddd eeee ffff ", 26.),
+        ("gggg", 4.),
+    ];
+    expect("at first", &plain, cx);
+    set_code_font(cx, Some(WIDE_CODE_FONT));
+    expect("another family for code", &wide_code, cx);
+    let (start, end) = (at("bbbb", cx), at(" `dddd", cx));
+    edit(&[(start, "**"), (end, "**")], cx);
+    expect("bold words", &both, cx);
+    set_code_font(cx, None);
+    expect("the family of the note for code", &bold_words, cx);
+    set_code_font(cx, Some(WIDE_CODE_FONT));
+    expect("the other family again", &both, cx);
+    let start = at("aa ", cx);
+    edit(&[(start, "z ")], cx);
+    let moved = [
+        ("z aa bbbb cccc ", 28.),
+        ("dddd eeee ffff ", 26.),
+        ("gggg", 4.),
+    ];
+    expect("words before both", &moved, cx);
+    cx.update_editor(|editor, window, cx| editor.undo(&editor::actions::Undo, window, cx));
+    expect("undo", &both, cx);
+    show_source(true, cx);
+    let source = [("aa **bbbb cccc** `dddd ", 23.), ("eeee` ffff gggg", 15.)];
+    expect("the source", &source, cx);
+    show_source(false, cx);
+    expect("back from the source", &both, cx);
+    set_code_font(cx, None);
+
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}
+
 #[test]
 fn test_inline_code_is_drawn_and_wrapped_in_the_code_font() {
     let cx = TestAppContext::build_with_text_system(
@@ -10620,6 +10726,7 @@ fn test_inline_code_is_drawn_and_wrapped_in_the_code_font() {
     let mut test_cx = cx.clone();
     cx.foreground_executor().clone().block_test(async move {
         let mut cx = markdown_test_context(&mut test_cx).await;
+        bold_words_and_wide_code_in_one_paragraph(&mut cx);
         // Wide enough for the long line in the note font, but not in the code font.
         let columns = 36;
         cx.cx.update(|_window, cx| {
