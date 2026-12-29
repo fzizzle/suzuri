@@ -1120,6 +1120,48 @@ After. %%secret%%";
     }
 
     #[test]
+    fn spaced_path_quoted_sentences() {
+        let cases = [
+            (
+                "He wrote \"~/My notes/a.pdf shows the mass/length ratio of notes/b.pdf\" there.",
+                "He wrote \" shows the mass/length ratio of \" there.",
+            ),
+            (
+                "He wrote \"./Folder/my notes/a.pdf and notes/b.pdf\" there.",
+                "He wrote \" and \" there.",
+            ),
+            (
+                "He wrote \"./Folder/my notes/a.pdf/lecture draft notes/b.pdf\" there.",
+                "He wrote \"\" there.",
+            ),
+            (
+                r#"He wrote "C:\Folder\my notes\a.pdf\lecture draft notes\b.pdf" there."#,
+                "He wrote \"\" there.",
+            ),
+            (
+                "He wrote \"./Folder/my lecture notes/a.pdf shows mass/length notes/b.pdf\" there.",
+                "He wrote \" shows mass/length \" there.",
+            ),
+            (
+                "He wrote \"./Folder/my notes/a.pdf and then finished\" there.",
+                "He wrote \" and then finished\" there.",
+            ),
+        ];
+        let mut outcomes = Vec::new();
+        for (input, expected) in cases {
+            for (route, actual) in [("for_talk", for_talk(input)), ("asked", asked(input))] {
+                outcomes.push((input, route, expected, actual));
+            }
+        }
+        assert!(
+            outcomes
+                .iter()
+                .all(|(_, _, expected, actual)| *expected == actual.as_str()),
+            "input, route, expected, actual: {outcomes:#?}"
+        );
+    }
+
+    #[test]
     fn spaced_path_suffix_punctuation() {
         let cases = [
             (
