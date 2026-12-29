@@ -1,26 +1,7 @@
 //! Typed rule tables for what reaches the stand before a result is requested.
 use super::super::*;
 
-const SECOND_QUESTION: Check<'static> = Check::At(2, 1, 0);
 const UNRELATED: &str = "Given $k_{9} = 919$ kg.\n\n";
-
-#[derive(Clone, Copy, Debug)]
-enum Check<'a> {
-    At(usize, usize, usize),
-    Work(&'a str),
-    File(&'a str),
-    Giv(&'a str),
-    Exact(&'a str),
-    Cap(&'a str, &'a str),
-    From(&'a str, &'a str),
-    Found(usize, usize, &'a str, &'a str),
-    ResFormula(&'a str),
-    No(&'a str),
-    NoAll(&'a str),
-    NoLine(&'a str),
-    NoCap(&'a str),
-    Empty,
-}
 
 fn piece_has(p: &Piece, s: &str) -> bool {
     match &p.kind {
@@ -57,73 +38,100 @@ fn fail(rule: &str, case: &str, input: &str, exp: &str, obs: &str) -> ! {
     panic!("Rule {rule} | case {case} | input {input} | expected {exp} | observed {obs}");
 }
 
-fn check_side(rule: &str, name: &str, note: &str, checks: &[Check<'_>]) {
-    let (mut ex_n, mut ex_i, mut st_i, mut file, mut want_w) = (1, 0, 0, "", "");
-    for c in checks {
-        match *c {
-            Check::At(n, e, s) => (ex_n, ex_i, st_i) = (n, e, s),
-            Check::File(f) => file = f,
-            Check::Work(w) => want_w = w,
-            _ => {}
-        }
+struct Side<'a> {
+    all: &'a [Need],
+}
+
+impl Side<'_> {
+    fn before(&self) -> impl Iterator<Item = &Need> {
+        self.all.iter().filter(|need| !need.with_result)
     }
+
+    fn given(&self, text: &str, exact: bool) -> bool {
+        self.before()
+            .any(|need| matches!(need.key, NeedKey::Given(_)) && has_line(need, text, exact))
+    }
+
+    fn captioned_given(&self, caption: &str, text: &str) -> bool {
+        self.before().any(|need| {
+            matches!(need.key, NeedKey::Given(_))
+                && need.caption == caption
+                && has_line(need, text, true)
+        })
+    }
+
+    fn taken(&self, caption: &str, formula: &str) -> bool {
+        self.before().any(|need| {
+            matches!(need.key, NeedKey::Taken(_))
+                && need.caption.starts_with(caption)
+                && has_formula(need, formula)
+        })
+    }
+
+    fn found(&self, step: usize, piece: usize, caption: &str, formula: &str) -> bool {
+        self.before().any(|need| {
+            need.key == NeedKey::Found(step, piece)
+                && need.caption == caption
+                && has_formula(need, formula)
+        })
+    }
+
+    fn result_formula(&self, formula: &str) -> bool {
+        self.all
+            .iter()
+            .any(|need| need.with_result && has_formula(need, formula))
+    }
+
+    fn excludes(&self, text: &str) -> bool {
+        !self.before().any(|need| need_has(need, text))
+    }
+
+    fn excludes_everywhere(&self, text: &str) -> bool {
+        !self.all.iter().any(|need| need_has(need, text))
+    }
+
+    fn excludes_line(&self, text: &str) -> bool {
+        !self.before().any(|need| has_line(need, text, true))
+    }
+
+    fn excludes_caption(&self, text: &str) -> bool {
+        !self.all.iter().any(|need| need.caption.contains(text))
+    }
+}
+
+fn check_side(
+    rule: &str,
+    name: &str,
+    note: &str,
+    location: (usize, usize, usize),
+    worked: &str,
+    file: &str,
+    expected: &str,
+    predicate: impl Fn(&Side<'_>) -> bool,
+) {
+    let (count, exercise_index, step_index) = location;
     let check_note = |case: &str, input: &str| {
         let all = exercises(input);
-        let exercise = all.get(ex_i);
-        let step = exercise.and_then(|exercise| exercise.steps.get(st_i));
+        let step = all
+            .get(exercise_index)
+            .and_then(|exercise| exercise.steps.get(step_index));
         assert!(
-            all.len() == ex_n
+            all.len() == count
                 && step
-                    .is_some_and(|step| step.worked.iter().any(|piece| piece_has(piece, want_w))),
-            "Rule {rule} | case {case} | input {input} | expected {ex_n} exercises, step ({ex_i},{st_i}) worked {want_w} | observed {all:?}"
+                    .is_some_and(|step| step.worked.iter().any(|piece| piece_has(piece, worked))),
+            "Rule {rule} | case {case} | input {input} | expected {count} exercises, step ({exercise_index},{step_index}) worked {worked} | observed {all:?}"
         );
-        let exercise = &all[ex_i];
-        let rows = needs_for(input, file, exercise, &all, &Default::default());
-        let Some(all_needs) = rows.get(st_i) else {
+        let rows = needs_for(input, file, &all[exercise_index], &all, &Default::default());
+        let Some(row) = rows.get(step_index) else {
             panic!(
-                "Rule {rule} | case {case} | input {input} | expected row {st_i} | observed {rows:?}"
+                "Rule {rule} | case {case} | input {input} | expected row {step_index} | observed {rows:?}"
             );
         };
-        let before: Vec<_> = all_needs.iter().filter(|need| !need.with_result).collect();
-        for check in checks {
-            let given = |text, exact| {
-                before.iter().any(|need| {
-                    matches!(need.key, NeedKey::Given(_)) && has_line(need, text, exact)
-                })
-            };
-            let ok = match *check {
-                Check::At(..) | Check::File(_) | Check::Work(_) => continue,
-                Check::Giv(text) => given(text, false),
-                Check::Exact(text) => given(text, true),
-                Check::Cap(caption, text) => before.iter().any(|need| {
-                    matches!(need.key, NeedKey::Given(_))
-                        && need.caption == caption
-                        && has_line(need, text, true)
-                }),
-                Check::From(caption, formula) => before.iter().any(|need| {
-                    matches!(need.key, NeedKey::Taken(_))
-                        && need.caption.starts_with(caption)
-                        && has_formula(need, formula)
-                }),
-                Check::Found(step, piece, caption, formula) => before.iter().any(|need| {
-                    need.key == NeedKey::Found(step, piece)
-                        && need.caption == caption
-                        && has_formula(need, formula)
-                }),
-                Check::ResFormula(formula) => all_needs
-                    .iter()
-                    .any(|need| need.with_result && has_formula(need, formula)),
-                Check::No(text) => !before.iter().any(|need| need_has(need, text)),
-                Check::NoAll(text) => !all_needs.iter().any(|need| need_has(need, text)),
-                Check::NoLine(text) => !before.iter().any(|need| has_line(need, text, true)),
-                Check::NoCap(text) => !all_needs.iter().any(|need| need.caption.contains(text)),
-                Check::Empty => before.is_empty(),
-            };
-            assert!(
-                ok,
-                "Rule {rule} | case {case} | input {input} | expected {check:?} | observed before={before:?}, all={all_needs:?}"
-            );
-        }
+        let side = Side { all: row };
+        assert!(
+            predicate(&side),
+            "Rule {rule} | case {case} | input {input} | expected {expected} | observed {row:?}"
+        );
     };
     check_note(name, note);
     if file.is_empty() && note.starts_with("## Question") {
@@ -144,7 +152,6 @@ fn check_side(rule: &str, name: &str, note: &str, checks: &[Check<'_>]) {
 
 #[test]
 fn side_view_scope_and_correction() {
-    use Check::*;
     let new_radius = "## Question 1\n\nFind the radius.\n\n### Step 1: Divide\n\n$$\nR = 71\n$$\n\n## Question 2\n\nGiven $R = 13$ Ω, find the voltage.\n\n### Step 1: Multiply\n\n$$\nV = R I = 26\n$$";
     for old in ["18", "32"] {
         let name = format!("correction_replaces_unit_{old}");
@@ -155,12 +162,15 @@ fn side_view_scope_and_correction() {
             "N1",
             &name,
             &note,
-            &[
-                Work("D = 2L = 64"),
-                Exact("$L = 32$ mm"),
-                No("18"),
-                NoLine("$L = 32$ m"),
-            ],
+            (1, 0, 0),
+            "D = 2L = 64",
+            "",
+            "given $L = 32$ mm, no 18 or $L = 32$ m",
+            |side| {
+                side.given("$L = 32$ mm", true)
+                    && side.excludes("18")
+                    && side.excludes_line("$L = 32$ m")
+            },
         );
     }
     let later_value_same_point = "## Question\n\nStart with $M(0)=13$ Nm.\n\nNow $M(0)=17$ Nm.\n\n### Step 1: Transfer\n\n$$\nM(x)=M(0)+Fx\n$$";
@@ -202,7 +212,11 @@ fn side_view_scope_and_correction() {
             "N1",
             name,
             note,
-            &[SECOND_QUESTION, Work(worked), No(forbidden)],
+            (2, 1, 0),
+            worked,
+            "",
+            &format!("no {forbidden}"),
+            |side| side.excludes(forbidden),
         );
     }
     for (name, note, worked) in [
@@ -213,7 +227,11 @@ fn side_view_scope_and_correction() {
             "N1",
             name,
             note,
-            &[SECOND_QUESTION, Work(worked), Giv("$R = 13$ Ω"), No("71")],
+            (2, 1, 0),
+            worked,
+            "",
+            "given $R = 13$ Ω, no 71",
+            |side| side.given("$R = 13$ Ω", false) && side.excludes("71"),
         );
     }
     for (name, note, worked, given, forbidden) in [
@@ -230,14 +248,17 @@ fn side_view_scope_and_correction() {
             "N1",
             name,
             note,
-            &[Work(worked), Exact(given), No(forbidden)],
+            (1, 0, 0),
+            worked,
+            "",
+            &format!("given {given}, no {forbidden}"),
+            |side| side.given(given, true) && side.excludes(forbidden),
         );
     }
 }
 
 #[test]
 fn side_view_units_and_locations() {
-    use Check::*;
     if Left::new("w(L)").place.is_none() || Left::new("w(x)").place.is_some() {
         fail(
             "N2",
@@ -258,7 +279,11 @@ fn side_view_units_and_locations() {
             "N2",
             "compound_units",
             &note,
-            &[Work("Q = 2P"), Exact(&want)],
+            (1, 0, 0),
+            "Q = 2P",
+            "",
+            &format!("given {want}"),
+            |side| side.given(&want, true),
         );
     }
     for c in [
@@ -274,7 +299,11 @@ fn side_view_units_and_locations() {
             "N2",
             "starting_conditions",
             &note,
-            &[Work("v = 2 u"), Empty],
+            (1, 0, 0),
+            "v = 2 u",
+            "",
+            "no needs before result",
+            |side| side.before().next().is_none(),
         );
     }
     let unit_in_cell = "## Question\n\n| $L$ (mm) | $H$ (m) |\n| --- | --- |\n| 35 mm | 48 |\n\n### Step 1: Double\n\n$$\nD=2L\n$$";
@@ -285,13 +314,21 @@ fn side_view_units_and_locations() {
         "N2",
         "point_vs_function_step1",
         pt,
-        &[Work("y=2w(x)"), No("37")],
+        (1, 0, 0),
+        "y=2w(x)",
+        "",
+        "no 37 before result",
+        |side| side.excludes("37"),
     );
     check_side(
         "N2",
         "point_vs_function_step2",
         pt,
-        &[At(1, 0, 1), Work("z=2w(L)"), Exact("$w(L) = 37$ mm")],
+        (1, 0, 1),
+        "z=2w(L)",
+        "",
+        "given $w(L) = 37$ mm",
+        |side| side.given("$w(L) = 37$ mm", true),
     );
     let multiline_no_heading =
         "Given $a=31$ m and $b=19$ m.\n\n**Step 1: Add.**\n\n$$\nc = a +\n b\n = 50\n$$";
@@ -299,7 +336,11 @@ fn side_view_units_and_locations() {
         "N2",
         "multiline_no_heading",
         multiline_no_heading,
-        &[Work("c = a +"), Giv("$a = 31$ m"), Giv("$b = 19$ m")],
+        (1, 0, 0),
+        "c = a +",
+        "",
+        "givens $a = 31$ m and $b = 19$ m",
+        |side| side.given("$a = 31$ m", false) && side.given("$b = 19$ m", false),
     );
     for (name, note, worked, given, forbidden) in [
         ("unit_in_cell", unit_in_cell, "D=2L", "$L$ = 35 mm", "mm mm"),
@@ -315,14 +356,17 @@ fn side_view_units_and_locations() {
             "N2",
             name,
             note,
-            &[Work(worked), Exact(given), No(forbidden)],
+            (1, 0, 0),
+            worked,
+            "",
+            &format!("given {given}, no {forbidden}"),
+            |side| side.given(given, true) && side.excludes(forbidden),
         );
     }
 }
 
 #[test]
 fn side_view_ambiguity_and_captions() {
-    use Check::*;
     let r = "## Question\n\nGiven $R=18$ mm, find the diameter.\n\n### Step 1: Double\n\n$$\nD=2R=36\n$$";
     let f2 = serde_json::json!({"list":["R  resistance  value: 82 ohm","R  radius  value: 18 mm"]})
         .to_string();
@@ -333,7 +377,11 @@ fn side_view_ambiguity_and_captions() {
         "N3",
         "two_column_table_ambiguous",
         two_column_table_ambiguous,
-        &[Work("D = 2L"), No("$L$ = 35")],
+        (1, 0, 0),
+        "D = 2L",
+        "",
+        "no $L$ = 35 before result",
+        |side| side.excludes("$L$ = 35"),
     );
     for (name, file) in [
         ("two_study_names_no_first_pick", &f2),
@@ -343,12 +391,13 @@ fn side_view_ambiguity_and_captions() {
             "N3",
             name,
             r,
-            &[
-                File(file),
-                Work("D=2R=36"),
-                Cap("given", "$R = 18$ mm"),
-                NoCap("resistance"),
-            ],
+            (1, 0, 0),
+            "D=2R=36",
+            file,
+            "given $R = 18$ mm, no resistance caption",
+            |side| {
+                side.captioned_given("given", "$R = 18$ mm") && side.excludes_caption("resistance")
+            },
         );
     }
     let study_caption_hides_answer = "## Question\n\nGiven $L=18$ mm, find the diameter.\n\n### Step 1: Divide\n\n$$\nD=L/2=9\n$$";
@@ -356,18 +405,16 @@ fn side_view_ambiguity_and_captions() {
         "N3",
         "study_caption_hides_answer",
         study_caption_hides_answer,
-        &[
-            File(&fh),
-            Work("D=L/2=9"),
-            Cap("given", "$L = 18$ mm"),
-            NoCap("D=9"),
-        ],
+        (1, 0, 0),
+        "D=L/2=9",
+        &fh,
+        "given $L = 18$ mm, no D=9 caption",
+        |side| side.captioned_given("given", "$L = 18$ mm") && side.excludes_caption("D=9"),
     );
 }
 
 #[test]
 fn side_view_future_result_leakage() {
-    use Check::*;
     let fa = serde_json::json!({"list":["S  area  value: 759"]}).to_string();
     let table_cell_smuggled_answer = "## Question\n\n| Sign | Value |\n| --- | --- |\n| $L$ | 13 mm ($D=733$) |\n\n### Step 1: Measure\n\n$$\nP = 2L\n$$\n\n### Step 2: Count\n\n$$\nD=733\n$$";
     let later_warning = "## Question\n\nFind the area.\n\n> [!warning] Check\n> The result is $S=759$.\n\n### Step 1: Begin\n\n$$\nx=2S\n$$\n\n### Step 2: Count\n\n$$\nS=759\n$$";
@@ -376,7 +423,11 @@ fn side_view_future_result_leakage() {
         "N4",
         "table_and_study_label",
         table_and_study_label,
-        &[File(&fa), Work("x=2S=1518"), NoAll("759")],
+        (1, 0, 0),
+        "x=2S=1518",
+        &fa,
+        "no 759 in any need",
+        |side| side.excludes_everywhere("759"),
     );
     let split_equation_table_given = "## Question\n\n| Sign | Value |\n| --- | --- |\n| $S$ | 244 |\n\n### Step 1: Begin\n\n$$\nP = 2 S\n$$\n\n### Step 2: Find the area\n\n$$\nS=244\n$$";
     let caption_proof_target = "## Question\n\nShow that $V = 526$.\n\n> [!note] Rule for $V = 526$\n> $$\n> V = R I\n> $$\n\n### Step 1: Multiply\n\n$$\nV = 263 \\cdot 2 = 526\n$$";
@@ -384,7 +435,11 @@ fn side_view_future_result_leakage() {
         "N4",
         "caption_proof_target",
         caption_proof_target,
-        &[Work("526"), No("526"), ResFormula("V = R I")],
+        (1, 0, 0),
+        "526",
+        "",
+        "no 526 before result; V = R I with result",
+        |side| side.excludes("526") && side.result_formula("V = R I"),
     );
     for (name, note, worked, forbidden) in [
         (
@@ -401,39 +456,48 @@ fn side_view_future_result_leakage() {
             "244",
         ),
     ] {
-        check_side("N4", name, note, &[Work(worked), NoAll(forbidden)]);
+        check_side(
+            "N4",
+            name,
+            note,
+            (1, 0, 0),
+            worked,
+            "",
+            &format!("no {forbidden} in any need"),
+            |side| side.excludes_everywhere(forbidden),
+        );
     }
 }
 
 #[test]
 fn side_view_earlier_reuse() {
-    use Check::*;
     let earlier_section_answer_reused = "## Question\n\nFind the area.\n\n### Step 1: Work\n\n$$\nL=13\n$$\n\n## Question 2\n\nGiven $h=29$, find the total.\n\n### Step 1: Work\n\n$$\nS=hL\n$$";
     check_side(
         "N5",
         "earlier_section_answer_reused",
         earlier_section_answer_reused,
-        &[
-            SECOND_QUESTION,
-            Work("S=hL"),
-            Cap("given", "$h = 29$"),
-            From("from Step 1", "L=13"),
-        ],
+        (2, 1, 0),
+        "S=hL",
+        "",
+        "given $h = 29$ and L=13 from Step 1",
+        |side| side.captioned_given("given", "$h = 29$") && side.taken("from Step 1", "L=13"),
     );
     let product_replaces_factors = "## Given\n\nTake $F=21$ N, $L=15$ mm, $E=40$ MPa and $A=11$ mm².\n\n## Solution\n\n### Step 1: Law\n\n$$\nu = \\frac{F L}{E A}\n$$\n\n### Step 2: Stiffness\n\n$$\nE A = 440\\,\\mathrm{N}\n$$\n\n### Step 3: Insert numbers\n\n$$\nu = \\frac{21 \\cdot 15}{440} = 0.716\n$$";
     check_side(
         "N5",
         "product_replaces_factors",
         product_replaces_factors,
-        &[
-            At(1, 0, 2),
-            Work("440"),
-            Found(1, 0, "from Step 2", "440"),
-            Giv("$F = 21$ N"),
-            Giv("$L = 15$ mm"),
-            No("40$"),
-            No("11$"),
-        ],
+        (1, 0, 2),
+        "440",
+        "",
+        "440 from Step 2, givens F=21 and L=15, no 40 or 11",
+        |side| {
+            side.found(1, 0, "from Step 2", "440")
+                && side.given("$F = 21$ N", false)
+                && side.given("$L = 15$ mm", false)
+                && side.excludes("40$")
+                && side.excludes("11$")
+        },
     );
 }
 
