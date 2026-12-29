@@ -68,50 +68,21 @@ fn check_side(rule: &str, name: &str, note: &str, checks: &[C<'_>]) {
             _ => {}
         }
     }
-    let mut runs = vec![(name.to_string(), note.to_string())];
-    if extra {
-        let Some(at) = note
-            .starts_with("## Question")
-            .then(|| note.find("\n\n"))
-            .flatten()
-        else {
-            fail(rule, name, note, "## Question heading", "missing");
-        };
-        let at = at + 2;
-        runs.push((
-            format!("{name}+unrelated"),
-            format!("{}{UNRELATED}{}", &note[..at], &note[at..]),
-        ));
-    }
-    for (case, note) in runs {
-        let all = exercises(&note);
-        if all.len() != ex_n || ex_i >= all.len() || st_i >= all[ex_i].steps.len() {
-            fail(
-                rule,
-                &case,
-                &note,
-                &format!("{ex_n} ex ({ex_i},{st_i})"),
-                &format!("{} ex", all.len()),
-            );
-        }
-        let ex = &all[ex_i];
-        if !want_w.is_empty() && !ex.steps[st_i].worked.iter().any(|p| piece_has(p, want_w)) {
-            fail(
-                rule,
-                &case,
-                &note,
-                &format!("worked {want_w}"),
-                &format!("{:?}", ex.steps[st_i].worked),
-            );
-        }
-        let rows = needs_for(&note, file, ex, &all, &Default::default());
+    let check_note = |case: &str, input: &str| {
+        let all = exercises(input);
+        let exercise = all.get(ex_i);
+        let step = exercise.and_then(|exercise| exercise.steps.get(st_i));
+        assert!(
+            all.len() == ex_n
+                && step
+                    .is_some_and(|step| step.worked.iter().any(|piece| piece_has(piece, want_w))),
+            "Rule {rule} | case {case} | input {input} | expected {ex_n} exercises, step ({ex_i},{st_i}) worked {want_w} | observed {all:?}"
+        );
+        let exercise = &all[ex_i];
+        let rows = needs_for(input, file, exercise, &all, &Default::default());
         let Some(all_needs) = rows.get(st_i) else {
-            fail(
-                rule,
-                &case,
-                &note,
-                &format!("row {st_i}"),
-                &format!("{} rows", rows.len()),
+            panic!(
+                "Rule {rule} | case {case} | input {input} | expected row {st_i} | observed {rows:?}"
             );
         };
         let before: Vec<_> = all_needs.iter().filter(|need| !need.with_result).collect();
@@ -149,16 +120,26 @@ fn check_side(rule: &str, name: &str, note: &str, checks: &[C<'_>]) {
                 C::NoCap(text) => !all_needs.iter().any(|need| need.caption.contains(text)),
                 C::Empty => before.is_empty(),
             };
-            if !ok {
-                fail(
-                    rule,
-                    &case,
-                    &note,
-                    &format!("{check:?}"),
-                    &format!("before={before:?}, all={all_needs:?}"),
-                );
-            }
+            assert!(
+                ok,
+                "Rule {rule} | case {case} | input {input} | expected {check:?} | observed before={before:?}, all={all_needs:?}"
+            );
         }
+    };
+    check_note(name, note);
+    if extra {
+        let Some((heading, rest)) = note
+            .split_once("\n\n")
+            .filter(|(heading, _)| heading.starts_with("## Question"))
+        else {
+            panic!(
+                "Rule {rule} | case {name} | input {note} | expected Question heading | observed missing"
+            );
+        };
+        check_note(
+            &format!("{name}+unrelated"),
+            &format!("{heading}\n\n{UNRELATED}{rest}"),
+        );
     }
 }
 
@@ -441,51 +422,35 @@ fn lookup_in_three_thousand_lines() {
                 "### Step {i}: Double\n\n$$\nb_{{{i}}} = 2 a_{{{i}}}\n$$\n\n"
             ));
         }
-        if note.lines().count() != 3000 {
-            fail(
-                "N5",
-                "lookup_in_three_thousand_lines",
-                &format!("count={count}"),
-                "3000 lines",
-                &format!("{} lines", note.lines().count()),
-            );
-        }
-        let ex = exercises(&note);
-        let Some(exercise) = ex.first() else {
-            fail(
-                "N5",
-                "lookup_in_three_thousand_lines",
-                &note,
-                "exercise",
-                "none",
-            );
-        };
-        let rows = needs_for(&note, "", exercise, &ex, &Default::default());
-        if rows.len() != count {
-            fail(
-                "N5",
-                "lookup_in_three_thousand_lines",
-                &format!("count={count}"),
-                &format!("{count} rows"),
-                &format!("{} rows", rows.len()),
-            );
-        }
-        for i in 1..=count {
-            let want = format!("$a_{{{i}}} = {i}$");
-            let ns = &rows[i - 1];
-            let own = ns.iter().any(|n| {
-                !n.with_result && matches!(n.key, NeedKey::Given(_)) && has_line(n, &want, false)
+        let exercises = exercises(&note);
+        let lines = note.lines().count();
+        assert!(
+            lines == 3000
+                && exercises.len() == 1
+                && exercises
+                    .first()
+                    .is_some_and(|exercise| exercise.steps.len() == count),
+            "Rule N5 | case lookup_in_three_thousand_lines | input count={count} | expected 3000 lines, one exercise, {count} steps | observed {lines} lines, {exercises:?}"
+        );
+        let rows = needs_for(&note, "", &exercises[0], &exercises, &Default::default());
+        assert!(
+            rows.len() == count,
+            "Rule N5 | case lookup_in_three_thousand_lines | input count={count} | expected {count} rows | observed {} rows",
+            rows.len()
+        );
+        for (index, row) in rows.iter().enumerate() {
+            let step = index + 1;
+            let want = format!("$a_{{{step}}} = {step}$");
+            let own = row.iter().any(|need| {
+                !need.with_result
+                    && matches!(need.key, NeedKey::Given(_))
+                    && has_line(need, &want, false)
             });
-            let other = ns.iter().any(|n| matches!(&n.content, NeedContent::Lines(ls) if ls.iter().any(|l| l.contains("$a_{") && !l.contains(&want))));
-            if !own || other {
-                fail(
-                    "N5",
-                    "lookup_in_three_thousand_lines",
-                    &format!("count={count}, step={i}"),
-                    &format!("only {want}"),
-                    &format!("{ns:?}"),
-                );
-            }
+            let other = row.iter().any(|need| matches!(&need.content, NeedContent::Lines(lines) if lines.iter().any(|line| line.contains("$a_{") && !line.contains(&want))));
+            assert!(
+                own && !other,
+                "Rule N5 | case lookup_in_three_thousand_lines | input count={count}, step={step} | expected only {want} | observed {row:?}"
+            );
         }
     }
 }
