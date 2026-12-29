@@ -27,7 +27,7 @@ pub struct Block {
     /// there was white space; a formula has no dollars.
     pub text: String,
     /// How deep in quotes it stands.
-    depth: usize,
+    pub depth: usize,
     /// The titles of the callouts that it stands in, or that it is, the outer one first.
     pub callouts: Vec<usize>,
     /// In [`Blocks::exercises`].

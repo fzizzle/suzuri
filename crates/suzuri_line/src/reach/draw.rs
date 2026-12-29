@@ -396,13 +396,13 @@ impl Scene {
     ) -> Pose {
         let measures = self.measures;
         let aside = self.shares.aside;
-        let inset = if measures.is_narrow {
-            px(0.)
+        let (left_inset, right_inset) = if measures.is_narrow {
+            (px(0.), px(0.))
         } else {
-            self.inset(&note.callouts, cx)
+            self.insets(&note.around, window, cx)
         };
-        let width = measures.note_width - inset * 2.;
-        let side_left = measures.note_left() + inset;
+        let width = measures.note_width - left_inset - right_inset;
+        let side_left = measures.note_left() + left_inset;
         let top_of = |own_middle: Pixels, height: Pixels, first_row: Pixels| {
             if measures.is_narrow {
                 return OVER_LINE;
@@ -605,10 +605,11 @@ impl Scene {
         let above = note.above.iter().filter(is_shown).collect::<Vec<_>>();
         let below = note.below.iter().filter(is_shown).collect::<Vec<_>>();
         let (gap, band, under) = self.band(
-            &note.callouts,
+            &note.around,
             &below,
             side.height,
             !pose.rows.is_empty(),
+            window,
             cx,
         );
         div()
