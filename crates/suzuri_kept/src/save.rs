@@ -136,6 +136,15 @@ impl Unseen {
     }
 }
 
+/// The file put in place by an atomic save. Either name can be gone by the
+/// time the list of files looks again.
+pub struct PlacedNote {
+    pub path: PathBuf,
+    pub inode: u64,
+    pub file: Option<Arc<dyn FileHandle>>,
+    pub folder: Option<Arc<dyn FileHandle>>,
+}
+
 /// What came of saving a note.
 #[must_use]
 pub struct Saved {
@@ -146,6 +155,7 @@ pub struct Saved {
     /// was not saved after all.
     pub kept: Vec<Kept>,
     pub recorded: bool,
+    pub placed: Option<PlacedNote>,
 }
 
 /// Whatever goes wrong, the page is to keep what it has, and the file has its old text or the new
@@ -160,6 +170,7 @@ pub async fn save(
 ) -> Saved {
     let mut kept = Vec::new();
     let mut recorded = true;
+    let mut placed = None;
     let mtime = async {
         let bytes = new.format.write(&new.text)?;
         let last_saved = store.last_saved(note).await;
@@ -173,6 +184,7 @@ pub async fn save(
             store,
             note,
             folder: None,
+            placed: &mut placed,
             bytes: &bytes,
             new: &new,
             last_saved: &last_saved,
@@ -194,6 +206,7 @@ pub async fn save(
         mtime,
         kept,
         recorded,
+        placed,
     }
 }
 
@@ -212,6 +225,7 @@ struct Saving<'a> {
     note: &'a Path,
     /// Held open, so that it is found under another name too.
     folder: Option<Arc<dyn FileHandle>>,
+    placed: &'a mut Option<PlacedNote>,
     new: &'a NewText,
     bytes: &'a [u8],
     last_saved: &'a LastSaved,
@@ -264,10 +278,21 @@ impl Saving<'_> {
         };
         // Afterwards the note can have another name at once, and nobody could ask for its number.
         let placed = self.fs.metadata(&beside).await.ok().flatten();
+        let handle = if self.store.placed.is_some() {
+            self.fs.open_handle(&beside).await.ok()
+        } else {
+            None
+        };
         match self.fs.change_places(&beside, self.note).await {
             Ok(()) => {
                 if let (Some(tell), Some(file)) = (&self.store.placed, placed) {
                     tell(file.inode, mtime);
+                    *self.placed = Some(PlacedNote {
+                        path: self.note.to_owned(),
+                        inode: file.inode,
+                        file: handle,
+                        folder: self.folder.clone(),
+                    });
                 }
                 self.look_at_old(beside, mtime, kept).await
             }
