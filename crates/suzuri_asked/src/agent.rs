@@ -54,9 +54,10 @@ headings, lists or bold words. If the note does not settle it, write only: UNSUR
 /// In both texts, before how to write: a box that may be closed on the student's page.
 pub(crate) const CLOSED_BOX: &str = "\
 A box in the note whose first line has `]-`, such as `> [!solution]- Answer`, may still be closed on \
-the student's page. Do not give away the answer that stands in it: guide the student towards it with a \
-hint or the next step. You may tell it if the row they ask about stands in that box, if they say that \
-they have opened it, or if they ask for it outright.
+the student's page. What can be said without giving away the solution in it, answer as always. Where \
+your answer would give it away, guide the student instead with a hint or the next step, in the same \
+form and length. You may tell it if the row they ask about stands in that box, if they say that they \
+have opened it, or if they ask for it outright.
 
 ";
 
