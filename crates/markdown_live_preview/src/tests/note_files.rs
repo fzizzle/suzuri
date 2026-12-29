@@ -2083,3 +2083,51 @@ async fn test_of_two_copied_files_one_gone_the_one_there_is_linked(cx: &mut Test
     );
     assert_eq!(new, expected, "one link, to the file that is there");
 }
+
+/// A note on another computer: its file is not a local one, but the project can write beside it.
+#[gpui::test]
+async fn probe_note_on_another_computer(cx: &mut TestAppContext) {
+    for is_local in [true, false] {
+        for by_paste_item in [false, true] {
+            let mut vault = Vault::open(
+                cx,
+                &[("Note.md", "top\n\nsome words here\n")],
+                "Note.md",
+                "",
+            )
+            .await;
+            if is_local {
+                // The local way to `paste_item`, for comparison: the folder cannot be made.
+                std::fs::write(vault.folder.join("attachments"), "a file, not a folder")
+                    .expect("a file");
+            }
+            vault.editor.update(vault.cx, |editor, cx| {
+                let buffer = editor.buffer().read(cx).as_singleton().expect("one text");
+                let file = buffer.read(cx).file().cloned();
+                let mut file = project::File::from_dyn(file.as_ref())
+                    .expect("a file")
+                    .clone();
+                file.is_local = is_local;
+                buffer.update(cx, |buffer, cx| buffer.file_updated(Arc::new(file), cx));
+            });
+            draw(&mut vault);
+            mark_words(&vault.editor, vault.cx, &[(10..15, false)]);
+            draw(&mut vault);
+            let item = ClipboardItem::new_image(&picture(gpui::ImageFormat::Png, (30, 40)));
+            if by_paste_item {
+                vault.editor.update_in(vault.cx, |editor, window, cx| {
+                    editor.paste_item(&item, window, cx)
+                });
+            } else {
+                paste_item(&mut vault, item);
+            }
+            vault.cx.run_until_parked();
+            draw(&mut vault);
+            eprintln!(
+                "probe remote ~ local {is_local} ~ straight to paste_item {by_paste_item} ~ {:?}",
+                note_text(&vault.editor, vault.cx)
+            );
+        }
+    }
+    panic!("only to read the log");
+}
