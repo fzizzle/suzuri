@@ -165,6 +165,66 @@ pub fn check_note_link(page: &Entity<Buffer>, cx: &App) -> Option<Task<Result<Pa
             Err(_) if deleted => None,
             result => result?,
         };
+        // A link whose target came back is a file again, as before the target went away.
+        let missing = page.read_with(cx, |page, _| {
+            File::from_dyn(page.file()).is_some_and(|file| file.disk_state.is_deleted())
+        });
+        if linked
+            && missing
+            && let Some(resolved) = target.clone()
+        {
+            let metadata = fs.metadata(&resolved).await;
+            // Read the link once more after the metadata, and apply nothing unless it still
+            // leads to the file that was resolved.
+            let current = worktree::read_link_target(fs.as_ref(), &name).await;
+            match current {
+                Ok(Some(current)) if current == resolved => match metadata {
+                    Ok(Some(metadata)) => page.update(cx, |page, cx| {
+                        let same_file = File::from_dyn(page.file()) == Some(&file)
+                            && page.read_link_target == target;
+                        if same_file
+                            && let Some(mut file) = File::from_dyn(page.file())
+                                .filter(|file| file.disk_state.is_deleted())
+                                .cloned()
+                        {
+                            file.disk_state = DiskState::Present {
+                                mtime: metadata.mtime,
+                                size: metadata.len,
+                            };
+                            page.file_updated(Arc::new(file), cx);
+                        }
+                    }),
+                    _ => {
+                        page.update(cx, |page, cx| {
+                            if File::from_dyn(page.file()) == Some(&file)
+                                && page.read_link_target == target
+                            {
+                                file.disk_state = DiskState::Deleted;
+                                page.file_updated(Arc::new(file), cx);
+                                page.check_link(&None, cx).ok();
+                            }
+                        });
+                        anyhow::bail!("Suzuri cannot find the linked file. Use Save As.");
+                    }
+                },
+                Ok(current) => {
+                    page.update(cx, |page, cx| page.check_link(&current, cx))?;
+                    return Ok(current.unwrap_or(name));
+                }
+                Err(_) => {
+                    page.update(cx, |page, cx| {
+                        if File::from_dyn(page.file()) == Some(&file)
+                            && page.read_link_target == target
+                        {
+                            file.disk_state = DiskState::Deleted;
+                            page.file_updated(Arc::new(file), cx);
+                            page.check_link(&None, cx).ok();
+                        }
+                    });
+                    anyhow::bail!("Suzuri cannot find the linked file. Use Save As.");
+                }
+            }
+        }
         page.update(cx, |page, cx| page.check_link(&target, cx))?;
         Ok(target.unwrap_or(name))
     }))
@@ -1018,5 +1078,318 @@ mod tests {
             }
         }
         assert!(faults.is_empty(), "{faults:#?}");
+    }
+
+    /// A folder that holds open notes is dragged into a folder that is a link to somewhere else.
+    /// Each page follows its own file, with the version that was kept under its old name.
+    #[gpui::test(iterations = 5)]
+    async fn a_folder_of_open_notes_moves_into_an_unread_linked_folder(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use suzuri_kept::Why;
+        use util::rel_path::rel_path;
+        let fs = FakeFs::new(cx.executor());
+        let notes = serde_json::json!({
+            "A.md": "First.", "B.md": "Second.",
+            "sub": { "A.md": "First.", "B.md": "Second." },
+        });
+        fs.insert_tree(path!("/notes"), notes).await;
+        fs.insert_tree(path!("/elsewhere"), serde_json::json!({ "C.md": "Third." }))
+            .await;
+        fs.insert_symlink(path!("/notes/away"), path!("/elsewhere").into())
+            .await;
+        cx.update(|cx| {
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+            KeptVersions::init(path!("/kept").into(), fs.clone(), cx);
+        });
+        let (store, _) = cx.update(|cx| KeptVersions::store(cx)).unwrap();
+        let old = Path::new(path!("/notes/sub"));
+        let new = Path::new(path!("/elsewhere/sub"));
+        let mut older = Vec::new();
+        for name in ["A.md", "B.md"] {
+            let text = format!("An older {name}.");
+            let old_note = old.join(name);
+            let keep = store.keep(fs.as_ref(), &old_note, text.as_bytes(), None, Why::GaveWay);
+            keep.await.unwrap();
+            older.push(text);
+        }
+        let project = crate::Project::test(fs.clone(), [Path::new(path!("/notes"))], cx).await;
+        cx.run_until_parked();
+        let mut pages = Vec::new();
+        for name in ["A.md", "B.md"] {
+            let page = project
+                .update(cx, |project, cx| {
+                    project.open_local_buffer(old.join(name), cx)
+                })
+                .await
+                .unwrap();
+            page.update(cx, |page, cx| page.set_text(format!("New in {name}."), cx));
+            pages.push((name, page));
+        }
+        cx.run_until_parked();
+        let tree = project.read_with(cx, |project, cx| project.worktrees(cx).next().unwrap());
+        assert!(tree.read_with(cx, |tree, _| {
+            tree.entry_for_path(rel_path("away"))
+                .unwrap()
+                .kind
+                .is_unloaded()
+        }));
+        project
+            .update(cx, |project, cx| {
+                let tree = project.worktrees(cx).next().unwrap().read(cx);
+                let worktree_id = tree.id();
+                let entry = tree.entry_for_path(rel_path("sub")).unwrap().id;
+                let path = rel_path("away/sub").into();
+                project.rename_entry(entry, crate::ProjectPath { worktree_id, path }, cx)
+            })
+            .await
+            .unwrap();
+        cx.run_until_parked();
+        let mut faults = Vec::new();
+        for ((name, page), older) in pages.into_iter().zip(older) {
+            let new_note = new.join(name);
+            let saved = project.update(cx, |project, cx| project.save_buffer(page.clone(), cx));
+            let saved = saved.await.map_err(|error| error.to_string());
+            cx.run_until_parked();
+            let there = fs.load(&new_note).await.ok();
+            let left = fs.load(&old.join(name)).await.ok();
+            let versions = store.versions(fs.as_ref(), &new_note).await.unwrap();
+            let mut moved_older = Vec::new();
+            for kept in versions.iter().filter(|kept| !kept.is_left) {
+                moved_older.push(fs.load(&kept.path).await.unwrap());
+            }
+            let old_versions = store.versions(fs.as_ref(), &old.join(name)).await.unwrap();
+            let (read, link_changed) = page.read_with(cx, |page, _| {
+                (page.read_link_target.clone(), page.link_changed)
+            });
+            if saved.is_err()
+                || there.as_deref() != Some(&format!("New in {name}."))
+                || left.is_some()
+                || moved_older != [older]
+                || !old_versions.is_empty()
+                || read.as_deref() != Some(new_note.as_path())
+                || link_changed
+            {
+                faults.push(format!(
+                    "{name}: saved {saved:?}, there {there:?}, left {left:?}, versions \
+                     {moved_older:?}, old versions {}, read {read:?}, link changed {link_changed}",
+                    old_versions.len()
+                ));
+            }
+        }
+        for (name, text) in [("A.md", "First."), ("B.md", "Second.")] {
+            assert_eq!(
+                fs.load(&Path::new(path!("/notes")).join(name))
+                    .await
+                    .unwrap(),
+                text
+            );
+        }
+        assert_eq!(
+            fs.load(Path::new(path!("/elsewhere/C.md"))).await.unwrap(),
+            "Third."
+        );
+        assert!(faults.is_empty(), "{faults:#?}");
+    }
+
+    /// The link led to A.md, A.md went away, and the link now leads to B.md. While the worktree
+    /// has not heard of either change, checking the link must fail and must not take B.md's place.
+    #[gpui::test]
+    async fn a_link_retargeted_while_its_file_is_missing_is_not_taken_back(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let fs = FakeFs::new(cx.executor());
+        let notes = Path::new(path!("/notes"));
+        fs.insert_tree(
+            notes,
+            serde_json::json!({"A.md": "First.", "B.md": "Second, longer."}),
+        )
+        .await;
+        fs.insert_symlink(notes.join("link.md"), "A.md".into())
+            .await;
+        cx.update(|cx| {
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+            KeptVersions::init(path!("/kept").into(), fs.clone(), cx);
+        });
+        let project = crate::Project::test(fs.clone(), [notes], cx).await;
+        let page = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer(notes.join("link.md"), cx)
+            })
+            .await
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(page.read_with(cx, |page, _| page.text()), "First.");
+        assert_eq!(
+            page.read_with(cx, |page, _| page.read_link_target.clone()),
+            Some(notes.join("A.md"))
+        );
+        let reloads = std::rc::Rc::new(std::cell::Cell::new(0));
+        let _subscription = {
+            let reloads = reloads.clone();
+            cx.update(|cx| {
+                cx.subscribe(&page, move |_, event, _| {
+                    if matches!(
+                        event,
+                        language::BufferEvent::ReloadNeeded | language::BufferEvent::Reloaded
+                    ) {
+                        reloads.set(reloads.get() + 1);
+                    }
+                })
+            })
+        };
+        fs.pause_events();
+        fs.remove_file(&notes.join("A.md"), Default::default())
+            .await
+            .unwrap();
+        let gone = cx
+            .update(|cx| check_note_link(&page, cx))
+            .expect("a note")
+            .await;
+        assert!(
+            gone.unwrap_err()
+                .to_string()
+                .contains("cannot find the linked file"),
+            "the missing file was not reported"
+        );
+        let second = fs.metadata(&notes.join("B.md")).await.unwrap().unwrap();
+        fs.insert_symlink(notes.join("link.md"), "B.md".into())
+            .await;
+        let moved = cx
+            .update(|cx| check_note_link(&page, cx))
+            .expect("a note")
+            .await;
+        let error = moved.expect_err("the link no longer leads to the file that was read");
+        assert!(
+            error.to_string().contains("leads to another file"),
+            "{error:#}"
+        );
+        let (state, read, link_changed, text, file) = page.read_with(cx, |page, _| {
+            (
+                page.file().map(|file| file.disk_state()),
+                page.read_link_target.clone(),
+                page.link_changed,
+                page.text(),
+                page.file().map(|file| file.path().clone()),
+            )
+        });
+        assert_eq!(
+            state,
+            Some(DiskState::Deleted),
+            "{state:?}, B has {second:?}"
+        );
+        assert_eq!(read, Some(notes.join("A.md")));
+        assert!(link_changed);
+        assert_eq!(text, "First.");
+        assert_eq!(
+            file.as_deref().map(|path| path.as_unix_str()),
+            Some("link.md")
+        );
+        assert_eq!(reloads.get(), 0, "the page was asked to reload");
+        fs.unpause_events_and_flush();
+    }
+
+    /// A.md is back and the link still leads to it when the check reads it. The link is pointed at
+    /// B.md while the check awaits its metadata; the page must not end up with B.md's state.
+    #[gpui::test]
+    async fn a_link_pointed_elsewhere_while_checking_never_takes_its_metadata(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        for ticks in 0..=20 {
+            let fs = FakeFs::new(cx.executor());
+            let notes = Path::new(path!("/notes"));
+            fs.insert_tree(
+                notes,
+                serde_json::json!({"A.md": "First.", "B.md": "Second, longer."}),
+            )
+            .await;
+            fs.insert_symlink(notes.join("link.md"), "A.md".into())
+                .await;
+            cx.update(|cx| {
+                let settings = SettingsStore::test(cx);
+                cx.set_global(settings);
+                KeptVersions::init(path!("/kept").into(), fs.clone(), cx);
+            });
+            let project = crate::Project::test(fs.clone(), [notes], cx).await;
+            let page = project
+                .update(cx, |project, cx| {
+                    project.open_local_buffer(notes.join("link.md"), cx)
+                })
+                .await
+                .unwrap();
+            cx.run_until_parked();
+            let reloads = std::rc::Rc::new(std::cell::Cell::new(0));
+            let _subscription = {
+                let reloads = reloads.clone();
+                cx.update(|cx| {
+                    cx.subscribe(&page, move |_, event, _| {
+                        if matches!(
+                            event,
+                            language::BufferEvent::ReloadNeeded | language::BufferEvent::Reloaded
+                        ) {
+                            reloads.set(reloads.get() + 1);
+                        }
+                    })
+                })
+            };
+            fs.pause_events();
+            fs.remove_file(&notes.join("A.md"), Default::default())
+                .await
+                .unwrap();
+            let gone = cx
+                .update(|cx| check_note_link(&page, cx))
+                .expect("a note")
+                .await;
+            assert!(gone.is_err());
+            fs.write(&notes.join("A.md"), b"First.").await.unwrap();
+            let check = cx.update(|cx| check_note_link(&page, cx)).expect("a note");
+            for _ in 0..ticks {
+                cx.dispatcher.tick(false);
+            }
+            fs.insert_symlink(notes.join("link.md"), "B.md".into())
+                .await;
+            cx.run_until_parked();
+            let result = check.await;
+            let (state, read, link_changed, text) = page.read_with(cx, |page, _| {
+                (
+                    page.file().map(|file| file.disk_state()),
+                    page.read_link_target.clone(),
+                    page.link_changed,
+                    page.text(),
+                )
+            });
+            let first = fs.metadata(&notes.join("A.md")).await.unwrap().unwrap();
+            let second = fs.metadata(&notes.join("B.md")).await.unwrap().unwrap();
+            eprintln!(
+                "RESULT ticks {ticks}: result {result:?}, state {state:?}, read {read:?}, \
+                 changed {link_changed}, reloads {}, text {text:?}, A {:?}, B {:?}",
+                reloads.get(),
+                (first.mtime, first.len),
+                (second.mtime, second.len),
+            );
+            match state {
+                Some(DiskState::Present { mtime, size }) => {
+                    assert_eq!(
+                        (mtime, size),
+                        (first.mtime, first.len),
+                        "took another file's state after {ticks} ticks"
+                    );
+                    assert_eq!(text, "First.");
+                }
+                _ => {
+                    assert_eq!(state, Some(DiskState::Deleted), "after {ticks} ticks");
+                    assert!(
+                        link_changed,
+                        "the change of link was lost after {ticks} ticks"
+                    );
+                    assert_eq!(reloads.get(), 0, "the page was asked to reload");
+                }
+            }
+            assert_eq!(read, Some(notes.join("A.md")));
+            fs.unpause_events_and_flush();
+            cx.run_until_parked();
+        }
     }
 }
