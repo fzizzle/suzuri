@@ -1117,6 +1117,45 @@ After. %%secret%%";
     }
 
     #[test]
+    fn spaced_path_suffix_punctuation() {
+        let cases = [
+            (
+                "Read ./Folder/my notes/a.pdf?at=10:30, then go.",
+                "Read , then go.",
+            ),
+            ("Read ./Folder/a.pdf?at=10:30, then go.", "Read , then go."),
+            (
+                "Read ./Folder/my notes/a.pdf?items=1,2;3, then go.",
+                "Read , then go.",
+            ),
+            (
+                "Read ./Folder/a.pdf?items=1,2;3, then go.",
+                "Read , then go.",
+            ),
+            (
+                "Read ./Folder/my notes/a.pdf#part:one,two;three. Next.",
+                "Read . Next.",
+            ),
+            (
+                "Read ./Folder/a.pdf#part:one,two;three. Next.",
+                "Read . Next.",
+            ),
+        ];
+        let mut outcomes = Vec::new();
+        for (input, expected) in cases {
+            for (route, actual) in [("for_talk", for_talk(input)), ("asked", asked(input))] {
+                outcomes.push((input, route, expected, actual));
+            }
+        }
+        assert!(
+            outcomes
+                .iter()
+                .all(|(_, _, expected, actual)| *expected == actual.as_str()),
+            "input, route, expected, actual: {outcomes:#?}"
+        );
+    }
+
+    #[test]
     fn spaced_path_boundaries() {
         let cases = [
             (
