@@ -153,6 +153,8 @@ async fn test_files_dragged_together_all_arrive(cx: &mut TestAppContext) {
         "Three.md": "[[One]]\n",
         "Reader.md": "[a](One.md) [b](Two.md) [c](Three.md)\n",
         "sub": {},
+        // A bare name that no longer says where its file is would now open one of these.
+        "a": { "One.md": "", "Two.md": "", "Three.md": "" },
     });
     let (folder, _kept, workspace, mut cx) = open_vault(files, cx).await;
     let cx = &mut cx;
@@ -177,12 +179,21 @@ async fn test_files_dragged_together_all_arrive(cx: &mut TestAppContext) {
         read("Reader.md").as_deref(),
         Some("[a](sub/One.md) [b](sub/Two.md) [c](sub/Three.md)\n")
     );
-    for (file, words) in [
-        ("sub/One.md", "[[Two]] [t](Three.md)\n"),
-        ("sub/Two.md", "[t](One.md)\n"),
-        ("sub/Three.md", "[[One]]\n"),
+    // Which of them moved first decides how these are spelled. Each still says its file.
+    for (file, links) in [
+        ("sub/One.md", &["Two]]", "Three.md)"][..]),
+        ("sub/Two.md", &["One.md)"]),
+        ("sub/Three.md", &["One]]"]),
     ] {
-        assert_eq!(read(file).as_deref(), Some(words), "{file}");
+        let words = read(file).unwrap();
+        for link in links {
+            let beside = [format!("[{link}"), format!("({link}")];
+            let by_folder = format!("sub/{link}");
+            assert!(
+                beside.iter().any(|link| words.contains(link)) || words.contains(&by_folder),
+                "{file}: {words:?}"
+            );
+        }
     }
 }
 
