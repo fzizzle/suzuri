@@ -1073,6 +1073,17 @@ mod tests {
         }
     }
 
+    /// A wikilink cannot hold `#`. Where no spelling says the new place, what still leads right is
+    /// left as it is: nothing is refused, and no folder is dropped for nothing.
+    #[test]
+    fn a_folder_that_a_link_cannot_spell_holds_up_no_move() {
+        let renaming = renaming(&["Flow/Notes.md", "R.md"], &["/v"], "Flow", "C#/Flow");
+        assert_eq!(
+            after(&renaming, "R.md", "[[Flow/Notes]] [t](Flow/Notes.md)"),
+            Ok("[[Flow/Notes]] [t](C%23/Flow/Notes.md)".to_string())
+        );
+    }
+
     /// The harm of a link that leads right by its name alone: the next note of that name takes it.
     #[test]
     fn a_later_note_of_the_name_takes_no_link_that_was_moved_and_moved_back() {
