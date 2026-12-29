@@ -1597,7 +1597,7 @@ pub(crate) mod tests {
         assert_eq!(moved.near_book("$x = y$", note), Ok(()));
         assert!(moved.book_changes().is_empty());
         assert_eq!(moved.near_book("$a = b$", note), Ok(()));
-        let change = (in_use.clone(), Some("/v/Heat/Formulas.md".into()));
+        let change = (in_use, Some("/v/Heat/Formulas.md".into()));
         let changes = BTreeMap::from([(change, vec![note.to_path_buf()])]);
         assert_eq!(moved.book_changes(), changes);
         // The book has none of the formulas of this one.
