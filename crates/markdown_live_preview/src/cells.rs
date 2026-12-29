@@ -36,7 +36,7 @@ use std::{ops::Range, rc::Rc};
 use util::ResultExt as _;
 
 /// Blanks around a cell's words are spaces and tabs; a no-break space is a word.
-fn trim_blanks(text: &str) -> &str {
+pub(super) fn trim_blanks(text: &str) -> &str {
     text.trim_matches([' ', '\t'])
 }
 

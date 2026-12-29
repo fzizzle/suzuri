@@ -1475,6 +1475,35 @@ async fn a_no_break_space_in_a_cell_can_be_taken_away(cx: &mut TestAppContext) {
     }
 }
 
+/// Undo in an open cell puts back a no-break space that was there before the typing.
+#[gpui::test]
+async fn a_no_break_space_survives_undo_in_an_open_cell(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    for cell in ["word\u{a0}", "\u{a0}word", "\u{a0}"] {
+        for letter in [true, false] {
+            let note = format!("top\n\n| a | b |\n| - | - |\n| {cell} | 2 |\n| 3 | 4 |\n\nend\n");
+            set_note(&mut vault, &note);
+            click(&mut vault, "mdlp-cell-0-0");
+            act(&mut vault, editor::actions::MoveToEndOfLine::default());
+            assert_eq!(active_text(&mut vault).as_deref(), Some(cell));
+            if letter {
+                type_text(&mut vault, "x");
+            } else {
+                act(&mut vault, Backspace);
+            }
+            act(&mut vault, Undo);
+            assert_eq!(active_text(&mut vault).as_deref(), Some(cell), "{cell:?}");
+            act(&mut vault, Newline);
+            assert_eq!(note_text(&mut vault), note, "{cell:?} letter: {letter}");
+            assert_eq!(
+                super::deleting::save_and_read(&mut vault).await,
+                note,
+                "saved {cell:?} letter: {letter}"
+            );
+        }
+    }
+}
+
 /// Blanks around a cell's words mean nothing; a no-break space is a word.
 #[gpui::test]
 async fn opening_and_leaving_a_cell_with_blanks_writes_nothing(cx: &mut TestAppContext) {
