@@ -50,11 +50,69 @@ impl Destination {
                 plain.push(character);
             }
         }
-        match urlencoding::decode(&plain) {
-            Ok(decoded) => decoded.into_owned(),
-            Err(_) => plain,
-        }
+        decoded(plain)
     }
+}
+
+/// With `%20` as a space.
+fn decoded(address: String) -> String {
+    match urlencoding::decode(&address) {
+        Ok(decoded) => decoded.into_owned(),
+        Err(_) => address,
+    }
+}
+
+/// What stands where a link is.
+#[derive(Debug, PartialEq)]
+pub enum LinkAt {
+    /// A file, by the name or path that the link gives it.
+    File(String, Written),
+    /// A heading or a block of a note, or an address that is no file.
+    Part,
+}
+
+/// The link of a note at the byte `offset`. `None` where no link stands.
+pub fn link_at(note: &str, offset: usize) -> Option<LinkAt> {
+    let plain = without_prices(note, parsed_as());
+    let (link, written, range) = Parser::new_ext(&plain, parsed_as())
+        .into_offset_iter()
+        .filter_map(|(event, range)| {
+            let (link_type, destination, is_picture) = match event {
+                Event::Start(Tag::Link {
+                    link_type,
+                    dest_url,
+                    ..
+                }) => (link_type, dest_url, false),
+                Event::Start(Tag::Image {
+                    link_type,
+                    dest_url,
+                    ..
+                }) => (link_type, dest_url, true),
+                _ => return None,
+            };
+            let written = match link_type {
+                LinkType::WikiLink { .. } if is_picture => Written::Embed,
+                LinkType::WikiLink { .. } => Written::Wiki,
+                _ => Written::Address,
+            };
+            range
+                .contains(&offset)
+                .then(|| (destination.to_string(), written, range))
+        })
+        // The innermost, as of a picture that is a link.
+        .last()?;
+    let (file, part) = link.split_once('#').unwrap_or((&link, ""));
+    if !part.is_empty() && note.get(range.start..offset)?.contains('#') {
+        return Some(LinkAt::Part);
+    }
+    if file.is_empty() || written == Written::Address && has_scheme(file) {
+        return Some(LinkAt::Part);
+    }
+    let file = match written {
+        Written::Address => decoded(file.to_string()),
+        _ => file.trim_end_matches('\\').trim().to_string(),
+    };
+    Some(LinkAt::File(file, written))
 }
 
 /// Every link of a note that can lead to a file, in the order in which they stand. Code and math
@@ -164,14 +222,19 @@ pub fn is_page_ending(ending: &str) -> bool {
     ending.eq_ignore_ascii_case("html") || ending.eq_ignore_ascii_case("htm")
 }
 
-/// The links of Markdown that stands at the byte `at` of its note.
-fn in_markdown(text: &str, at: usize, found: &mut Vec<Destination>) {
-    let options = Options::ENABLE_WIKILINKS
+/// What of Markdown can hold a link or hide one.
+fn parsed_as() -> Options {
+    Options::ENABLE_WIKILINKS
         | Options::ENABLE_TABLES
         | Options::ENABLE_MATH
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_STRIKETHROUGH
-        | Options::ENABLE_TASKLISTS;
+        | Options::ENABLE_TASKLISTS
+}
+
+/// The links of Markdown that stands at the byte `at` of its note.
+fn in_markdown(text: &str, at: usize, found: &mut Vec<Destination>) {
+    let options = parsed_as();
     let plain = without_prices(text, options);
     let events = Parser::new_ext(&plain, options).into_offset_iter();
     for (_, definition) in events.reference_definitions().iter() {
@@ -796,6 +859,28 @@ mod tests {
                 line(notes.iter(), target, here),
             );
             assert_eq!(some, all, "{target:?}");
+        }
+    }
+
+    #[test]
+    fn the_link_under_the_cursor() {
+        let file = |name: &str, written| Some(LinkAt::File(name.to_string(), written));
+        let note = "[[Old#Part|shown]] ![[pic.png]] [t](my%20note.md#a) [w](https://x.org) [[#Own]]\n\n`[[code]]` plain\n";
+        for (at, wanted) in [
+            ("Old", file("Old", Written::Wiki)),
+            ("shown", file("Old", Written::Wiki)),
+            ("Part", Some(LinkAt::Part)),
+            ("pic", file("pic.png", Written::Embed)),
+            ("t](", file("my note.md", Written::Address)),
+            ("note.md", file("my note.md", Written::Address)),
+            ("a) [w", Some(LinkAt::Part)),
+            ("x.org", Some(LinkAt::Part)),
+            ("Own", Some(LinkAt::Part)),
+            ("code", None),
+            ("plain", None),
+        ] {
+            let offset = note.find(at).unwrap_or_default();
+            assert_eq!(link_at(note, offset), wanted, "{at}");
         }
     }
 }

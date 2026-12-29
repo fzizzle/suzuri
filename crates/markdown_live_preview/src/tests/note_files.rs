@@ -118,6 +118,41 @@ impl<'a> Vault<'a> {
         file.await
     }
 
+    /// What the box holds after F2 with the cursor in these words.
+    async fn press_f2(&mut self, at: &str) -> Result<Option<String>, String> {
+        let asked = self.editor.update_in(self.cx, |editor, window, cx| {
+            let place = editor.text(cx).find(at).expect("it is in the note") + 1;
+            let place = MultiBufferOffset(place);
+            editor.change_selections(Default::default(), window, cx, |selections| {
+                selections.select_ranges([place..place])
+            });
+            editor.rename(&editor::actions::Rename, window, cx)
+        });
+        if let Some(asked) = asked {
+            asked.await.map_err(|error| error.to_string())?;
+        }
+        self.cx.run_until_parked();
+        Ok(self.editor.update(self.cx, |editor, cx| {
+            let rename = editor.pending_rename()?;
+            Some(rename.editor.read(cx).text(cx))
+        }))
+    }
+
+    /// Types a name into the box and presses Enter.
+    async fn enter(&mut self, name: &str) {
+        let renamed = self.editor.update_in(self.cx, |editor, window, cx| {
+            let rename = editor.pending_rename().expect("the box is open");
+            let field = rename.editor.clone();
+            field.update(cx, |field, cx| field.set_text(name, window, cx));
+            editor.confirm_rename(&editor::actions::ConfirmRename, window, cx)
+        });
+        renamed
+            .expect("there is something to rename")
+            .await
+            .expect("the file is renamed");
+        self.cx.run_until_parked();
+    }
+
     fn scans(&mut self) -> usize {
         self.cx.update(|_, cx| scan_count(cx))
     }
@@ -151,6 +186,48 @@ fn images_in(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Vec<Lookup>
         images.sort_by_key(|(start, _)| *start);
         images.into_iter().map(|(_, file)| file).collect()
     })
+}
+
+/// F2 on a link renames the file that it leads to, on plain words the note that is open. The box
+/// holds the name of that file.
+#[gpui::test]
+async fn test_f2_renames_the_note_that_is_meant(cx: &mut TestAppContext) {
+    let mut vault = Vault::open(
+        cx,
+        &[
+            (
+                "Reader.md",
+                "# Reader\n\nSee [[Old|that one]], [[None]] and #tag here.\n",
+            ),
+            ("sub/Old.md", "old\n"),
+            ("sub/Old.study", "{}"),
+        ],
+        "Reader.md",
+        "",
+    )
+    .await;
+    for (at, box_holds) in [
+        ("that one", Ok(Some("Old"))),
+        ("here", Ok(Some("Reader"))),
+        ("None", Err("There is no note “None” yet.")),
+        ("tag", Ok(None)),
+        ("# Reader", Ok(None)),
+    ] {
+        let held = vault.press_f2(at).await;
+        let held = held.as_ref().map(Option::as_deref).map_err(String::as_str);
+        assert_eq!(held, box_holds, "{at}");
+    }
+    for (at, name, renamed) in [
+        ("that one", "New", &["sub/New.md", "sub/New.study"][..]),
+        ("here", "Writer.md", &["Writer.md"]),
+    ] {
+        assert!(vault.press_f2(at).await.is_ok(), "{at}");
+        vault.enter(name).await;
+        for file in renamed {
+            let path = vault.folder.join(file);
+            assert!(vault.fs.is_file(&path).await, "{at}: {file}");
+        }
+    }
 }
 
 /// What asks about many links at once reads the files first and must then answer as a click does.

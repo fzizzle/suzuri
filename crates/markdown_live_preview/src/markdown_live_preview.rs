@@ -31,7 +31,7 @@ use extraction::extract_markers;
 use formulas::{MathCache, MathKey};
 use gpui::{
     App, Context, Entity, Focusable as _, Resource, RetainAllImageCache, SharedString,
-    Subscription, Window, actions,
+    Subscription, Task, Window, actions,
 };
 use highlights::{apply_emphasis_highlights, apply_heading_line_styles, recolor_highlights};
 use keys::KeysAt;
@@ -1105,6 +1105,15 @@ impl Addon for LivePreviewAddon {
         reading::selected_for_search(editor, cx)
     }
 
+    fn file_to_rename(
+        &self,
+        editor: &Editor,
+        at: Anchor,
+        cx: &App,
+    ) -> Option<Task<anyhow::Result<editor::FileRename>>> {
+        rename_key::file_to_rename(editor, at, cx)
+    }
+
     fn link_at(
         &self,
         offset: MultiBufferOffset,
@@ -1373,6 +1382,7 @@ mod property_card;
 mod question_strip;
 mod quiet_letter;
 mod references;
+mod rename_key;
 mod table_block;
 mod tables;
 /// How the question strip reads a note, for others that look for its questions.
