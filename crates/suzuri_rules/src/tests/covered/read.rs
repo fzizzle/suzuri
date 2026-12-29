@@ -195,17 +195,17 @@ fn empty_clipboard(desk: &mut Desk) {
 
 fn act(action: impl Action, desk: &mut Desk) {
     desk.cx.dispatch_action(action);
-    desk.pause(600);
+    desk.pause(300);
 }
 
 fn keys(keys: &str, desk: &mut Desk) {
     desk.cx.simulate_keystrokes(keys);
-    desk.pause(600);
+    desk.pause(300);
 }
 
 fn text(words: &str, desk: &mut Desk) {
     desk.cx.simulate_input(words);
-    desk.pause(1200);
+    desk.pause(600);
 }
 
 /// The other editors of the window, oldest first.
@@ -268,7 +268,10 @@ fn covers(cover: Cover, place: Place, desk: &mut Desk) {
             keys("enter", desk);
         }
     }
-    desk.pause(5000);
+    if cover != Cover::None {
+        // Reduced motion is on, so a cover settles in a few frames.
+        desk.pause(600);
+    }
 }
 
 /// Where a row of the formula is drawn.
@@ -297,7 +300,7 @@ fn look_at(number: usize, desk: &mut Desk) {
         is_held: false,
         prefer_character_input: false,
     });
-    desk.pause(3000);
+    desk.pause(600);
 }
 
 fn clipboard(desk: &mut Desk) -> String {
@@ -647,12 +650,14 @@ pub(super) async fn read(
             let mut shown = String::new();
             let mut is_open = false;
             keys("?", &mut desk);
+            desk.pause(300);
             // From each sign of the row to the next.
             for _ in 0..7 {
                 let card = marked(&["asked", "asked-kept"], &mut desk);
                 is_open |= !card.is_empty();
                 shown += &painted_where(&mut desk, touching(&card));
                 keys("tab", &mut desk);
+                desk.pause(300);
             }
             if is_open {
                 once_each(&shown)
@@ -670,7 +675,7 @@ pub(super) async fn read(
             // The names come at the first Tab.
             for _ in 0..if place == Place::Look { 3 } else { 1 } {
                 keys("tab", &mut desk);
-                desk.pause(3000);
+                desk.pause(600);
                 shown += &appeared(&before, &mut desk);
             }
             if !is_open {
