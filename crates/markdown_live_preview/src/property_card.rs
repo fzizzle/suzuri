@@ -652,9 +652,15 @@ pub(super) fn render_frontmatter_block(
             if LOGS.fetch_add(1, Ordering::Relaxed) < 4000 {
                 eprintln!(
                     "CARD_GEOMETRY editor={:?} block={:?} measuring={} active={} room={:?} rem={:?} key={:?}",
-                    editor.upgrade().map(|e| e.entity_id()), block_cx.block_id,
-                    editor.upgrade().is_some_and(|e| e.read(block_cx.app).is_measuring_ahead()),
-                    active.is_some(), room.width, block_cx.window.rem_size(), key_width
+                    editor.upgrade().map(|e| e.entity_id()),
+                    block_cx.block_id,
+                    editor
+                        .upgrade()
+                        .is_some_and(|e| e.read(block_cx.app).is_measuring_ahead()),
+                    active.is_some(),
+                    room.width,
+                    block_cx.window.rem_size(),
+                    key_width
                 );
             }
         }
