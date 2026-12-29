@@ -1107,6 +1107,56 @@ After. %%secret%%";
     }
 
     #[test]
+    fn spaced_path_quoted_names() {
+        let cases = [
+            (
+                "Read \"./Folder/my Dr. Delta notes/a.pdf\", then go.",
+                "Read \"\", then go.",
+            ),
+            (
+                "Read \"./Folder/my Vol. 2 notes/a.pdf\", then go.",
+                "Read \"\", then go.",
+            ),
+            (
+                "Read \"./Folder/my Heat & Mass/a.pdf\", then go.",
+                "Read \"\", then go.",
+            ),
+            (
+                "Read \"./Folder/my R&D/a.pdf\", then go.",
+                "Read \"\", then go.",
+            ),
+            (
+                "Read \"./Folder/my a=b/a.pdf\", then go.",
+                "Read \"\", then go.",
+            ),
+            (
+                "Read \"./Folder/my  notes/a.pdf\", then go.",
+                "Read \"\", then go.",
+            ),
+            (
+                "Read \"./Folder/my Dr. Delta notes/a.pdf then see notes/b.pdf\", go.",
+                "Read \" then see \", go.",
+            ),
+            (
+                "Run `open(\"./Folder/my Heat & Mass/a.pdf\")` now.",
+                "Run `open(\"\")` now.",
+            ),
+        ];
+        let mut outcomes = Vec::new();
+        for (input, expected) in cases {
+            for (route, actual) in [("for_talk", for_talk(input)), ("asked", asked(input))] {
+                outcomes.push((input, route, expected, actual));
+            }
+        }
+        assert!(
+            outcomes
+                .iter()
+                .all(|(_, _, expected, actual)| *expected == actual.as_str()),
+            "input, route, expected, actual: {outcomes:#?}"
+        );
+    }
+
+    #[test]
     fn spaced_path_quoted_sentences() {
         let cases = [
             ("\"./Folder/my mass/length notes/a.pdf\"", "\"\""),
