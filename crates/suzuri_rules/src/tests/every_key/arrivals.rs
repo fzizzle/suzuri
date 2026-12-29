@@ -585,6 +585,49 @@ async fn a_key_deletes_no_closed_part(cx: &mut TestAppContext) {
                 }
             }
         }
+        let line_start = note[..title].rfind('\n').unwrap() + 1;
+        for (command, place) in [
+            ("editor::DeleteToPreviousWordStart", end + 1..end + 1),
+            (
+                "editor::DeleteToNextWordEnd",
+                line_start - 1..line_start - 1,
+            ),
+        ] {
+            let left = [false, true].map(|is_closed| {
+                desk.does(editor::actions::UnfoldAll);
+                desk.start_again(&note, &[line_start..end]);
+                if is_closed {
+                    desk.does(editor::actions::FoldSelectedRanges);
+                }
+                let is_folded = desk.editor.update(&mut desk.cx, |editor, cx| {
+                    let row = note[..end].matches('\n').count() as u32;
+                    let map = editor.display_snapshot(cx);
+                    map.is_line_folded(MultiBufferRow(row))
+                });
+                if is_folded != is_closed {
+                    wrong.push(format!("{part:?} is closed: {is_folded}"));
+                }
+                desk.select(&[place.clone()]);
+                let params = json!({"ignore_newlines": true});
+                desk.cx.update(|window, cx| {
+                    let command = cx.build_action(command, Some(params)).unwrap();
+                    window.dispatch_action(command, cx)
+                });
+                desk.pause(200);
+                page(&desk.editor, &desk.cx)
+            });
+            if left[0] == note {
+                wrong.push(format!(
+                    "{command} ignoring newlines at {place:?} does nothing"
+                ));
+            }
+            if left[0] != left[1] {
+                let gone = left.map(|text| note.len() - text.len());
+                wrong.push(format!(
+                    "{command} ignoring newlines at {place:?}: {gone:?} gone, open and closed"
+                ));
+            }
+        }
         // The key and the click that end a line leave the cursor behind the dots.
         for way in ["the key", "a click"] {
             desk.does(editor::actions::UnfoldAll);

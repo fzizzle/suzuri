@@ -20,6 +20,7 @@ use crate::{
 use collections::HashSet;
 use editor::{
     DisplayPoint, Editor, FoldPlaceholder, SelectionEffects,
+    actions::{DeleteToNextWordEnd, DeleteToPreviousWordStart},
     display_map::{DisplaySnapshot, ToDisplayPoint as _},
     movement,
 };
@@ -90,12 +91,30 @@ fn deletes_to(command: &dyn Action, map: &DisplaySnapshot, at: DisplayPoint) -> 
     match command.name() {
         "editor::Backspace" => movement::left(map, at),
         "editor::Delete" => movement::right(map, at),
-        "editor::DeleteToPreviousWordStart" | "editor::DeleteToPreviousSubwordStart" => {
-            movement::previous_word_start_or_newline(map, at)
+        "editor::DeleteToPreviousWordStart" => {
+            let ignore_newlines = command
+                .as_any()
+                .downcast_ref::<DeleteToPreviousWordStart>()
+                .is_some_and(|action| action.ignore_newlines);
+            if ignore_newlines {
+                movement::previous_word_start(map, at, true)
+            } else {
+                movement::previous_word_start_or_newline(map, at)
+            }
         }
-        "editor::DeleteToNextWordEnd" | "editor::DeleteToNextSubwordEnd" => {
-            movement::next_word_end_or_newline(map, at)
+        "editor::DeleteToPreviousSubwordStart" => movement::previous_word_start_or_newline(map, at),
+        "editor::DeleteToNextWordEnd" => {
+            let ignore_newlines = command
+                .as_any()
+                .downcast_ref::<DeleteToNextWordEnd>()
+                .is_some_and(|action| action.ignore_newlines);
+            if ignore_newlines {
+                movement::next_word_end(map, at, true)
+            } else {
+                movement::next_word_end_or_newline(map, at)
+            }
         }
+        "editor::DeleteToNextSubwordEnd" => movement::next_word_end_or_newline(map, at),
         "editor::DeleteToBeginningOfLine" => movement::line_beginning(map, at),
         "editor::DeleteToEndOfLine" | "editor::CutToEndOfLine" | "editor::KillRingCut" => {
             movement::line_end(map, at, false)
