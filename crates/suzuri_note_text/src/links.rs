@@ -102,7 +102,16 @@ pub fn link_at(note: &str, offset: usize) -> Option<LinkAt> {
         // The innermost, as of a picture that is a link.
         .last()?;
     let (file, part) = link.split_once('#').unwrap_or((&link, ""));
-    if !part.is_empty() && note.get(range.start..offset)?.contains('#') {
+    // On the `#` part itself, and not on the words that `|` or `[…]` show for the link.
+    let before = note.get(range.start..offset)?;
+    let target = match written {
+        Written::Address => before.split_once("](").map_or("", |(_, target)| target),
+        _ => before,
+    };
+    let in_part = target
+        .rsplit_once('#')
+        .is_some_and(|(_, part)| !part.contains('|'));
+    if !part.is_empty() && in_part {
         return Some(LinkAt::Part);
     }
     if file.is_empty() || written == Written::Address && has_scheme(file) {

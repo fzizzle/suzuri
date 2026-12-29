@@ -524,12 +524,15 @@ async fn every_command_acts_in_sight_or_not_at_all_language_server(cx: &mut Test
     lay_over_end(&desk.editor.clone(), NOTE.find("| x |").unwrap(), &mut desk);
     let before = desk.see();
     send(&mut desk, "editor::Rename");
+    desk.settle(400);
     let after = desk.see();
     if after.field.is_some() || after.text != before.text || after.covered != before.covered {
         faults.push(format!("Rename reached the hidden cursor: {after:?}"));
     }
 
-    desk.reset_field_note(NOTE);
+    // On a heading it is the server's symbol that is renamed. Elsewhere F2 renames the note.
+    let headed = NOTE.replace("  Alpha", "# Alpha");
+    desk.reset_field_note(&headed);
     desk.select(&[word..word + 5]);
     send(&mut desk, "editor::Rename");
     desk.settle(400);
@@ -537,7 +540,7 @@ async fn every_command_acts_in_sight_or_not_at_all_language_server(cx: &mut Test
     desk.one_key("ctrl-a");
     desk.cx.simulate_input("Alder");
     send(&mut desk, "editor::ConfirmRename");
-    assert_eq!(desk.see().text, NOTE.replace("Alpha", "Alder"));
+    assert_eq!(desk.see().text, headed.replace("Alpha", "Alder"));
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
