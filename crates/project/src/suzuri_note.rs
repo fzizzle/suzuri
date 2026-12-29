@@ -487,6 +487,216 @@ mod tests {
     use util::path;
 
     #[gpui::test]
+    async fn a_replaced_save_stays_in_conflict_when_a_folder_link_returns(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut faults = Vec::new();
+        for typed_more in [false, true] {
+            for redirected in [false, true] {
+                if let Err(error) = folder_link_returns(Some(typed_more), redirected, cx).await {
+                    faults.push(format!(
+                        "further typing {typed_more}, redirected {redirected}: {error:#}"
+                    ));
+                }
+            }
+        }
+        assert!(faults.is_empty(), "{faults:#?}");
+    }
+
+    #[gpui::test]
+    async fn a_clean_page_reloads_when_a_folder_link_returns(cx: &mut gpui::TestAppContext) {
+        folder_link_returns(None, false, cx).await.unwrap();
+    }
+
+    async fn folder_link_returns(
+        typed_more: Option<bool>,
+        redirected: bool,
+        cx: &mut gpui::TestAppContext,
+    ) -> Result<()> {
+        use anyhow::{Context as _, ensure};
+
+        let fs = FakeFs::new(cx.executor());
+        let notes = Path::new(path!("/notes"));
+        let away = Path::new(path!("/away"));
+        let one = away.join("one");
+        let two = away.join("two");
+        let original = one.join("Beam.md");
+        let other = two.join("Beam.md");
+        let link = notes.join("linked");
+        fs.create_dir(notes).await?;
+        fs.insert_tree(
+            away,
+            serde_json::json!({
+                "one": {"Beam.md": "Before."},
+                "two": {"Beam.md": "Another note."}
+            }),
+        )
+        .await;
+        fs.insert_symlink(&link, one.clone()).await;
+        cx.update(|cx| {
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+            KeptVersions::init(path!("/kept").into(), fs.clone(), cx);
+        });
+        let project = crate::Project::test(fs.clone(), [notes], cx).await;
+        let page = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer(link.join("Beam.md"), cx)
+            })
+            .await?;
+        cx.run_until_parked();
+        let settle = |cx: &mut gpui::TestAppContext| {
+            for _ in 0..2 {
+                cx.executor()
+                    .advance_clock(std::time::Duration::from_secs(1));
+                cx.run_until_parked();
+            }
+        };
+        let check_page = |expected: &str, edited: bool, cx: &gpui::TestAppContext| {
+            page.read_with(cx, |page, _| -> Result<()> {
+                ensure!(page.text() == expected, "page contains {:?}", page.text());
+                ensure!(
+                    page.read_link_target.as_ref() == Some(&original),
+                    "page target {:?}",
+                    page.read_link_target
+                );
+                ensure!(
+                    page.has_conflict() && page.is_dirty(),
+                    "the conflict or dirty indication disappeared"
+                );
+                ensure!(
+                    page.has_unsaved_edits() == edited,
+                    "unexpected edits since the write"
+                );
+                Ok(())
+            })
+        };
+        ensure!(
+            page.read_with(cx, |page, _| page.text() == "Before."
+                && page.read_link_target.as_ref() == Some(&original)),
+            "wrong initial target"
+        );
+        let typed = if typed_more == Some(true) {
+            "Mine, and more."
+        } else {
+            "Mine."
+        };
+        if let Some(more) = typed_more {
+            page.update(cx, |page, cx| page.set_text("Mine.", cx));
+            // Change the inode after the guarded write and before its refresh completes.
+            fs.pause_events();
+            let saved = project.update(cx, |project, cx| project.save_buffer(page.clone(), cx));
+            while fs.read_file_sync(&original)? != b"Mine." {
+                ensure!(
+                    cx.dispatcher.tick(false),
+                    "save stopped before writing the linked note"
+                );
+            }
+            fs.insert_file(&original, b"Replacement.".to_vec()).await;
+            ensure!(
+                page.read_with(cx, |page, _| page.is_being_saved()),
+                "replacement came too late"
+            );
+            let result = saved.await;
+            fs.unpause_events_and_flush();
+            cx.run_until_parked();
+            ensure!(
+                result.as_ref().is_err_and(|e| e.is::<FileReplaced>()),
+                "expected a replaced save, got {result:?}"
+            );
+            check_page("Mine.", false, cx).context("after replacement")?;
+            if more {
+                page.update(cx, |page, cx| page.set_text(typed, cx));
+            }
+            check_page(typed, more, cx).context("before losing the link")?;
+            ensure!(
+                fs.read_file_sync(&original)? == b"Replacement.",
+                "replacement changed"
+            );
+        }
+        fs.remove_file(&link, Default::default()).await?;
+        settle(cx);
+        ensure!(
+            page.read_with(cx, |p, _| p
+                .file()
+                .is_some_and(|f| f.disk_state().is_deleted())),
+            "link loss was not observed"
+        );
+        if let Some(more) = typed_more {
+            check_page(typed, more, cx).context("while the link was missing")?;
+        }
+        fs.write(&original, b"Changed while away.").await?;
+        fs.insert_symlink(&link, if redirected { two } else { one })
+            .await;
+        settle(cx);
+        let target = fs.canonicalize(&link.join("Beam.md")).await?;
+        ensure!(
+            &target == if redirected { &other } else { &original },
+            "link returned to {target:?}"
+        );
+        if !redirected {
+            ensure!(
+                page.read_with(cx, |p, _| p
+                    .file()
+                    .is_some_and(|f| matches!(f.disk_state(), DiskState::Present { .. }))),
+                "original file still missing after return"
+            );
+        }
+        let check_files = || -> Result<()> {
+            ensure!(
+                fs.read_file_sync(&original)? == b"Changed while away.",
+                "original target changed"
+            );
+            ensure!(
+                fs.read_file_sync(&other)? == b"Another note.",
+                "other target changed"
+            );
+            Ok(())
+        };
+        check_files()?;
+        if let Some(more) = typed_more {
+            check_page(typed, more, cx).context("after the link returned")?;
+            if redirected {
+                let saved = project
+                    .update(cx, |p, cx| p.save_buffer(page.clone(), cx))
+                    .await;
+                settle(cx);
+                check_files()?;
+                check_page(typed, more, cx).context("after manual save")?;
+                ensure!(
+                    saved
+                        .as_ref()
+                        .is_err_and(|error| error.to_string().contains("leads to another file")),
+                    "redirected save returned {saved:?}"
+                );
+            } else {
+                // Check the save destination without authorizing an overwrite of the changed note.
+                let check = cx
+                    .update(|cx| check_note_link(&page, cx))
+                    .context("missing link check")?;
+                ensure!(check.await? == original, "save destination changed");
+                settle(cx);
+                check_files()?;
+                check_page(typed, more, cx).context("after checking the original target")?;
+            }
+        } else {
+            page.read_with(cx, |page, _| -> Result<()> {
+                ensure!(
+                    page.text() == "Changed while away.",
+                    "clean page contains {:?}",
+                    page.text()
+                );
+                ensure!(
+                    !page.is_dirty() && !page.has_conflict(),
+                    "clean reload left a conflict"
+                );
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    #[gpui::test]
     async fn two_notes_move_into_an_unread_folder(cx: &mut gpui::TestAppContext) {
         use suzuri_kept::Why;
         use util::rel_path::rel_path;
