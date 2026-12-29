@@ -19566,6 +19566,7 @@ dependencies = [
  "smol",
  "suzuri_clock",
  "suzuri_evening",
+ "suzuri_kept",
  "suzuri_paper",
  "suzuri_study",
  "suzuri_voice",

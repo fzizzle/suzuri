@@ -39,6 +39,7 @@ use crate::{
 };
 
 mod covers;
+mod linked_covers;
 mod place;
 mod privacy;
 mod sent;

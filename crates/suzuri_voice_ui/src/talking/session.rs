@@ -4,7 +4,7 @@
 use editor::Editor;
 use futures::StreamExt as _;
 use gpui::{AppContext as _, Context, Entity, Task};
-use markdown_live_preview::{NoteKey, covered_files};
+use markdown_live_preview::NoteKey;
 use multi_buffer::ToPoint as _;
 use suzuri_voice::{
     context::TalkContext,
@@ -16,7 +16,7 @@ use util::ResultExt as _;
 use super::Talking;
 use crate::{
     covers::Covers,
-    gather::{gather, note_view},
+    gather::{covered_names, gather, note_view},
     sentences::Condition,
 };
 
@@ -126,7 +126,7 @@ impl Talking {
         self.sessions += 1;
         let number = self.sessions;
         let edits = note.read(cx).buffer().read(cx).snapshot(cx).edit_count();
-        let covered_notes = covered_files(cx);
+        let covered_notes = covered_names(cx);
         let covers = Covers::of(note.read(cx), cx);
         let source = gather(&note, cx);
         let note = note.downgrade();
@@ -152,7 +152,7 @@ impl Talking {
                     return;
                 };
                 if current.downgrade() != note
-                    || covered_files(cx) != covered_notes
+                    || covered_names(cx) != covered_notes
                     || Covers::of(current.read(cx), cx) != covers
                     || current.read(cx).buffer().read(cx).snapshot(cx).edit_count() != edits
                 {
