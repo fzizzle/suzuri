@@ -1979,7 +1979,7 @@ mod tests {
                         .max_h(px(96.))
                         .overflow_y_scroll()
                         .track_scroll(&self.scroll_handle)
-                        .children((0..20).map(|_| gpui::div().h(px(24.)).w_full())),
+                        .children((0..20).map(|_| gpui::div().h(px(24.)).w_full().flex_shrink_0())),
                 )
         }
     }
@@ -2018,11 +2018,6 @@ mod tests {
         });
         let (_, cx) = cx.add_window_view(|_, _| BarBeforeListView {
             scroll_handle: ScrollHandle::new(),
-        });
-        // The first frame: the bar is laid out before its list, so it does not know its height yet.
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear(cx);
         });
         // Then only the frames that something asks for, as the app draws them.
         let deadline = Instant::now() + Duration::from_secs(10);
