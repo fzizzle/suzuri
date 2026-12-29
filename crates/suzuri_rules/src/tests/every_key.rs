@@ -247,6 +247,10 @@ impl<F: project::Fs + 'static> Desk<F> {
         let mut keystroke = Keystroke::parse(match key {
             "ctrl-y" if is_mac => "cmd-shift-z",
             "alt-b" if is_mac => "cmd-ctrl-b",
+            "ctrl-alt-shift-up" if is_mac => "alt-shift-up",
+            "ctrl-alt-shift-down" if is_mac => "alt-shift-down",
+            "ctrl-alt-shift-up" if cfg!(target_os = "windows") => "shift-alt-up",
+            "ctrl-alt-shift-down" if cfg!(target_os = "windows") => "shift-alt-down",
             _ => key,
         })
         .unwrap();
