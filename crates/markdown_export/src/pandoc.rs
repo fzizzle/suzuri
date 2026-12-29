@@ -1554,6 +1554,7 @@ svg { --ink: #e4e3ec; --page: #121314; fill: none; stroke: var(--ink); }
         let vault = crate::ProjectVault::for_directory(directory.path());
         let mut missing = Vec::new();
         for (name, note) in [
+            ("short", "> First paragraph.\n"),
             (
                 "quote",
                 "> First paragraph.\n>\n> Second paragraph.\n>\n> Third paragraph.\n",
@@ -1617,8 +1618,9 @@ svg { --ink: #e4e3ec; --page: #121314; fill: none; stroke: var(--ink); }
                 missing.push(format!("{name} lost first paragraph: {texts:?}"));
                 continue;
             };
-            if !texts[quote_page].contains("Second paragraph")
-                || !texts[quote_page].contains("Third paragraph")
+            if (name != "short"
+                && (!texts[quote_page].contains("Second paragraph")
+                    || !texts[quote_page].contains("Third paragraph")))
                 || (name == "metadata" && marker_page.is_none())
             {
                 missing.push(format!("{name} lost text: {texts:?}"));
@@ -1656,7 +1658,9 @@ svg { --ink: #e4e3ec; --page: #121314; fill: none; stroke: var(--ink); }
             let right = (text_left as usize).saturating_sub(2);
             for x in left..right {
                 let mut run = 0;
-                for y in (text_top as usize)..(text_bottom as usize).min(height) {
+                for y in (text_top as usize).saturating_sub(12)
+                    ..((text_bottom as usize) + 12).min(height)
+                {
                     let pixel = &pixels[(y * 800 + x) * 4..][..4];
                     if pixel[0] < 230 && pixel[1] < 230 && pixel[2] < 230 {
                         run += 1;
@@ -1666,9 +1670,21 @@ svg { --ink: #e4e3ec; --page: #121314; fill: none; stroke: var(--ink); }
                     }
                 }
             }
-            if longest < 25 {
+            let required = if name == "short" {
+                (quote_glyphs
+                    .iter()
+                    .map(|glyph| glyph.font_size)
+                    .fold(0.0, f32::max)
+                    * 800.0
+                    / page.width)
+                    .ceil() as usize
+                    + 1
+            } else {
+                25
+            };
+            if longest < required {
                 missing.push(format!(
-                    "{name}: longest vertical stroke was {longest} pixels"
+                    "{name}: longest vertical stroke was {longest} pixels; need {required}"
                 ));
             }
         }
@@ -1721,6 +1737,17 @@ svg { --ink: #e4e3ec; --page: #121314; fill: none; stroke: var(--ink); }
         assert!(
             text.contains("Unique Body") && text.contains("Unique Attribution"),
             "lost quote text: {text}"
+        );
+        let attribution = pages.pages[0]
+            .glyphs
+            .iter()
+            .find(|glyph| glyph.character == "A")
+            .expect("attribution");
+        assert!(
+            attribution.x > pages.pages[0].width / 2.0,
+            "attribution starts at {} on page width {}",
+            attribution.x,
+            pages.pages[0].width
         );
     }
 
