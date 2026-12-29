@@ -1742,8 +1742,8 @@ async fn cell_paste_with_a_short_delimiter_and_no_outer_bars(cx: &mut TestAppCon
 async fn opening_and_closing_a_long_cell_keeps_the_first_draw_still(cx: &mut TestAppContext) {
     let mut failures = Vec::new();
     let mut vault = open(cx, "").await;
-    for words in [1, 8, 40] {
-        let long = "long value ".repeat(words);
+    for repetitions in [1, 8, 40] {
+        let long = "long value ".repeat(repetitions);
         let source =
             format!("top\n\n| a | b |\n| - | - |\n| {long} | 2 |\n| 3 | 4 |\n\nThe end.\n");
         for width in [900., 400., 240.] {
@@ -1776,7 +1776,7 @@ async fn opening_and_closing_a_long_cell_keeps_the_first_draw_still(cx: &mut Tes
                         ("x", _) => vault.cx.simulate_input("x"),
                         (_, Some(place)) => vault.cx.simulate_click(place, Modifiers::none()),
                         _ => {
-                            failures.push(format!("{words} {width} {way}: missing {step}"));
+                            failures.push(format!("{repetitions} {width} {way}: missing {step}"));
                             continue;
                         }
                     }
@@ -1799,11 +1799,14 @@ async fn opening_and_closing_a_long_cell_keeps_the_first_draw_still(cx: &mut Tes
                         _ => unreachable!(),
                     };
                     let state_ok = match step {
-                        "x" => field.is_some(),
+                        "x" => field.as_deref().is_some_and(|text| {
+                            text.matches('x').count() == 1
+                                && text.replace('x', "").trim() == long.trim()
+                        }),
                         _ => field.as_deref().map(str::trim) == expected,
                     };
                     if count != Some(0) || !state_ok {
-                        failures.push(format!("{words} {width} [{way}] {step}: corrections={count:?} state_ok={state_ok}"));
+                        failures.push(format!("{repetitions} {width} [{way}] {step}: corrections={count:?} state_ok={state_ok}"));
                     }
                     draw(&mut vault);
                 }
