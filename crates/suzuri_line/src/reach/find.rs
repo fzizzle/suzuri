@@ -622,7 +622,8 @@ fn is_numbered_letter(word: &str) -> bool {
 }
 
 /// The words of a book's name that say what it is the book of, as `FLM` in "FLM_FormulaBook":
-/// those that are left without the ones that make it a book, the small ones, numbers and versions.
+/// those that are left without the ones that make it a book, the small ones, numbers, versions and
+/// kinds of work.
 fn subject_of(name: &str) -> Vec<String> {
     const OF_A_BOOK: [&str; 7] = [
         "formula",
@@ -650,8 +651,10 @@ fn subject_of(name: &str) -> Vec<String> {
         let is_version =
             is_numbered && (word.starts_with('v') || at >= after_the_book && !subject.is_empty());
         let is_number = word.chars().all(|sign| sign.is_ascii_digit());
-        let says_nothing =
-            OF_A_BOOK.contains(&word.as_str()) || SMALL.contains(&word.as_str()) || is_number;
+        let says_nothing = OF_A_BOOK.contains(&word.as_str())
+            || SMALL.contains(&word.as_str())
+            || is_kind_of_work(&word)
+            || is_number;
         if !says_nothing && !is_version {
             subject.push(word);
         }
@@ -659,26 +662,40 @@ fn subject_of(name: &str) -> Vec<String> {
     subject
 }
 
-/// The code that a note's name begins with, as `FLM` in "FLM_Week1" and `S08` in "S08-3", and
-/// whether the name alone says that it is the note's subject. Before a space it does where a kind
-/// of work follows: "FLM Week 1", but not "DC circuits".
+/// The code that a note's name begins with, or that follows the kinds of work it begins with, as
+/// `FLM` in "FLM_Week1" and "TD3_FLM" and `S08` in "S08-3", and whether the name alone says that it
+/// is the note's subject. Before a space it does where a number or a kind of work follows: "FLM 3"
+/// and "FLM Week 1", but not "DC circuits".
 fn code_of(name: &str) -> Option<(String, bool)> {
-    let (code, rest) = name.split_at(name.find([' ', '_', '-'])?);
+    const SIGNS: [char; 3] = [' ', '_', '-'];
+    // Each word, and whether the sign after it is one that ties it to the next.
+    let mut parts = name.split_inclusive(SIGNS).map(|part| {
+        let word = part.trim_end_matches(SIGNS);
+        (word, part[word.len()..].contains(['_', '-']))
+    });
+    let is_number = |word: &str| word.chars().all(|sign| sign.is_ascii_digit());
+    let (mut is_after_a_kind, mut is_tied_to_a_kind) = (false, false);
+    let (code, mut is_tied) = parts.find(|&(word, is_tied)| {
+        let is_before = is_kind_of_work(word) || is_after_a_kind && is_number(word);
+        is_after_a_kind |= is_before;
+        is_tied_to_a_kind |= is_before && is_tied;
+        !is_before
+    })?;
     let is_capitals = (2..=6).contains(&code.chars().count())
         && code.starts_with(char::is_uppercase)
         && code
             .chars()
             .all(|sign| sign.is_uppercase() || sign.is_ascii_digit());
-    if !is_capitals || is_kind_of_work(code) {
+    if !is_capitals {
         return None;
     }
-    let after_signs = rest.trim_start_matches([' ', '_', '-']);
-    let has_sign = rest[..rest.len() - after_signs.len()].contains(['_', '-']);
-    let mut words = words_in(after_signs).into_iter().peekable();
-    words.next_if(|word| word.len() == 4 && word.chars().all(|sign| sign.is_ascii_digit()));
-    let says_subject = words
-        .next()
-        .is_some_and(|word| has_sign || is_kind_of_work(&word));
+    let next = parts.find_map(|(word, is_tied_on)| {
+        let next = words_in(word).into_iter().next();
+        is_tied |= next.is_none() && is_tied_on;
+        next
+    });
+    let says_subject = is_tied_to_a_kind
+        || next.is_some_and(|word| is_tied || is_number(&word) || is_kind_of_work(&word));
     Some((code.to_lowercase(), says_subject))
 }
 
@@ -710,10 +727,7 @@ fn book_among<T: Copy>(
     let code = code_of(name).filter(|(code, says_subject)| {
         *says_subject || books.iter().any(|(_, subject)| subject.contains(code))
     });
-    let shared = |subject: &[String]| {
-        let of_a_subject = subject.iter().filter(|word| !is_kind_of_work(word));
-        of_a_subject.filter(|word| words.contains(word)).count()
-    };
+    let shared = |subject: &[String]| subject.iter().filter(|word| words.contains(word)).count();
     let is_a_word_shared = books.iter().any(|(_, subject)| shared(subject) > 0);
     let is_its_own = |subject: &[String]| {
         subject.is_empty()

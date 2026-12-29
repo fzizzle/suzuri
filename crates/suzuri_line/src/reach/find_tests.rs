@@ -577,6 +577,25 @@ fn test_each_subject_has_its_book() {
         ),
         // One book serves a note without a subject.
         ("Week 1", &["FLM_formulabook"], Some("FLM_formulabook")),
+        // A year or a number after a code makes it one, also before a space.
+        ("FLM_2027", &["ML_FormulaBook"], None),
+        ("FLM 2027", &["ML_FormulaBook"], None),
+        ("FLM 3", &["ML_FormulaBook"], None),
+        ("FLM 3", &["Thermo Formula Book"], None),
+        // The kind of work may stand before the code.
+        ("TD3_FLM", &["ML_FormulaBook"], None),
+        ("TD_3_FLM", &["ML_FormulaBook"], None),
+        ("TD_FLM", &["ML_FormulaBook"], None),
+        ("TD_FLM_3", &["ML_FormulaBook"], None),
+        ("TD FLM 3", &["ML_FormulaBook"], None),
+        ("TD_FLM_3", flm_and_ml, Some("FLM_FormulaBook")),
+        // A kind of work in the name of a book is no subject of it.
+        ("FLM_TD3", &["TD Formula Book"], Some("TD Formula Book")),
+        (
+            "Thermo/Heat loss 3",
+            &["Thermo/TD formulas", "Heat formulas"],
+            Some("Thermo/TD formulas"),
+        ),
     ] {
         let mut books = books.iter().map(|book| at(book)).collect::<Vec<_>>();
         // A book of something else far above changes nothing.
