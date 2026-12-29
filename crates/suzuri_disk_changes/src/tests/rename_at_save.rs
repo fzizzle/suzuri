@@ -755,3 +755,151 @@ async fn a_backspace_during_a_replaced_save_keeps_the_page_and_the_moved_file(
     );
     cx.update(|window, _| window.remove_window());
 }
+
+/// Change a folder link while the new text is being flushed beside its original note.
+/// A following save may check the name, but must never write through the changed link.
+#[gpui::test]
+async fn a_folder_link_redirected_during_the_write(cx: &mut TestAppContext) {
+    init_test(cx);
+    cx.update(|cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.workspace.autosave = Some(AutosaveSetting::Off);
+            })
+        })
+    });
+    let mut faults = Vec::new();
+    for redirect in [false, true] {
+        for more in [false, true] {
+            let fs = FakeFs::new(cx.executor());
+            let root = Path::new(path!("/notes"));
+            let away = Path::new(path!("/away"));
+            let link = root.join("linked");
+            let one = away.join("one/note.md");
+            let two = away.join("two/note.md");
+            fs.create_dir(root).await.unwrap();
+            fs.insert_tree(
+                away,
+                json!({"one":{"note.md":NOTE},"two":{"note.md":ANOTHER}}),
+            )
+            .await;
+            fs.insert_symlink(&link, away.join("one")).await;
+            cx.update(|cx| KeptVersions::init(path!("/kept").into(), fs.clone(), cx));
+            let (workspace, editor, mut window) =
+                open_window(fs.clone(), root, "linked/note.md", cx).await;
+            let cx = &mut window;
+            let project = workspace.read_with(cx, |w, _| w.project().clone());
+            let buffer = cx.read(|cx| note_buffer(&editor, cx).unwrap());
+            assert_eq!(
+                buffer.read_with(cx, |p, cx| p.file_read(cx)),
+                Some(one.clone())
+            );
+            write(&editor, "Second.", "Mine.", cx);
+            let written = NOTE.replace("Second.", "Mine.");
+            assert_eq!(page(&editor, cx), written);
+
+            fs.pause_events();
+            fs.set_flushing_takes(Duration::from_secs(1));
+            let save = project.update(cx, |p, cx| p.save_buffer(buffer.clone(), cx));
+            cx.run_until_parked();
+            let staged = || {
+                fs.paths(false).iter().any(|path| {
+                    path.parent() == one.parent()
+                        && path != &one
+                        && fs
+                            .read_file_sync(path)
+                            .is_ok_and(|bytes| bytes == written.as_bytes())
+                })
+            };
+            for _ in 0..10 {
+                if staged() {
+                    break;
+                }
+                wait(Duration::from_secs(1), cx);
+            }
+            assert!(staged(), "the write did not reach the temporary file");
+            if redirect {
+                fs.insert_symlink(&link, away.join("two")).await;
+            }
+            if more {
+                write(&editor, "Mine.", "Mine, and more.", cx);
+            }
+            assert!(buffer.read_with(cx, |p, _| p.is_being_saved()));
+            assert_eq!(fs.read_file_sync(&one).unwrap(), NOTE.as_bytes());
+            assert!(staged());
+            let alias = link.join("note.md");
+            assert_eq!(
+                fs.read_file_sync(&alias).unwrap(),
+                if redirect { ANOTHER } else { NOTE }.as_bytes()
+            );
+            fs.set_flushing_takes(Duration::ZERO);
+            wait(Duration::from_secs(1), cx);
+            let saved = save.await;
+            fs.unpause_events_and_flush();
+            cx.run_until_parked();
+            wait(SETTLED, cx);
+            wait(SETTLED, cx);
+
+            let expected = if more {
+                NOTE.replace("Second.", "Mine, and more.")
+            } else {
+                written.clone()
+            };
+            let text = page(&editor, cx);
+            let dirty = editor.read_with(cx, |editor, cx| editor.is_dirty(cx));
+            let (target, edits, conflict, changed) = buffer.read_with(cx, |p, cx| {
+                (
+                    p.file_read(cx),
+                    p.has_unsaved_edits(),
+                    p.has_conflict(),
+                    p.link_changed,
+                )
+            });
+            let notice = is_told(&workspace, &editor, cx);
+            let resolved = fs.canonicalize(&alias).await.unwrap();
+            let files = || {
+                (
+                    fs.read_file_sync(&one).unwrap(),
+                    fs.read_file_sync(&two).unwrap(),
+                )
+            };
+            let before = files();
+            // The same check as an ordinary save, without authorizing any overwrite.
+            let next = cx
+                .read(|cx| project::check_note_link(&buffer, cx).unwrap())
+                .await;
+            wait(SETTLED, cx);
+            let after = files();
+            let following = page(&editor, cx);
+            let report = format!(
+                "redirect={redirect} more={more} saved={saved:?} text={text:?} dirty={dirty} edits={edits} conflict={conflict} link_changed={changed} notice={notice} target={target:?} resolved={resolved:?} next={next:?} following={following:?} original={:?} other={:?} files_unchanged={}",
+                String::from_utf8_lossy(&before.0),
+                String::from_utf8_lossy(&before.1),
+                after == before
+            );
+            eprintln!("LINK_WRITE {report}");
+            let correct_next = if redirect {
+                next.as_ref()
+                    .is_err_and(|e| e.to_string().contains("leads to another file"))
+            } else {
+                next.as_ref().ok() == Some(&one) && dirty == more && !conflict && !changed
+            };
+            if saved.is_err()
+                || !correct_next
+                || edits != more
+                || (more && !dirty)
+                || target.as_ref() != Some(&one)
+                || &resolved != if redirect { &two } else { &one }
+                || text != expected
+                || following != expected
+                || before.0 != written.as_bytes()
+                || before.1 != ANOTHER.as_bytes()
+                || after != before
+            {
+                faults.push(report);
+            }
+            cx.update(|window, _| window.remove_window());
+        }
+    }
+    assert!(faults.is_empty(), "{faults:#?}");
+}
