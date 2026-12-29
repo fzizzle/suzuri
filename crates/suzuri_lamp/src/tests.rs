@@ -137,6 +137,20 @@ fn look(theme: &Theme) -> String {
     format!("{:?}", theme.styles)
 }
 
+/// Closes the app and opens it again, from the light that was saved.
+fn restart(page: &mut Page, lit: Option<f32>, kept: &str) {
+    page.lamp.update(page.cx, |lamp, _| lamp.end());
+    page.cx.update(|_, cx| theme_settings::reload_theme(cx));
+    if lit.is_some() {
+        assert_ne!(look(&page.theme()), kept);
+    }
+    page.cx.update(|_, cx| {
+        let again = Lamp::init(cx);
+        assert_eq!(again.read(cx).lit(), lit);
+        assert_eq!(look(cx.theme()), kept);
+    });
+}
+
 #[gpui::test]
 fn test_the_two_usual_places_have_the_themes_as_they_are(cx: &mut TestAppContext) {
     init(LIGHT, cx);
@@ -322,14 +336,43 @@ async fn test_what_was_kept_is_there_after_a_restart(cx: &mut TestAppContext) {
     assert_eq!(user(&mut page), before);
     let kept = look(&page.theme());
 
-    page.lamp.update(page.cx, |lamp, _| lamp.end());
-    page.cx.update(|_, cx| theme_settings::reload_theme(cx));
-    assert_ne!(look(&page.theme()), kept);
-    page.cx.update(|_, cx| {
-        let again = Lamp::init(cx);
-        assert_eq!(again.read(cx).lit(), Some(DAY_EDGE));
-        assert_eq!(look(cx.theme()), kept);
-    });
+    restart(&mut page, Some(DAY_EDGE), &kept);
+}
+
+#[gpui::test]
+async fn test_what_was_kept_is_back_after_escape_and_a_restart(cx: &mut TestAppContext) {
+    let mut page = open(LIGHT, cx).await;
+    let noon = look(&page.theme());
+    page.open_lamp();
+    for _ in 0..2 {
+        page.press("down");
+        page.wait(1000);
+    }
+    page.press("enter");
+    page.wait(1500);
+    assert_eq!(page.at(), DAY_EDGE);
+    let kept = look(&page.theme());
+    assert_ne!(kept, noon);
+
+    // Across the horizon, then back to noon: Escape returns to what was kept.
+    for (keys, to) in [
+        (&["down", "down", "down"][..], NIGHT),
+        (&["up", "up"][..], NOON),
+    ] {
+        page.open_lamp();
+        for key in keys {
+            page.press(key);
+            page.wait(2000);
+        }
+        assert_eq!(page.at(), to);
+        assert_ne!(look(&page.theme()), kept);
+        page.press("escape");
+        page.wait(2000);
+        assert!(!page.lamp.read_with(page.cx, |lamp, _| lamp.is_open()));
+        assert_eq!(page.at(), DAY_EDGE, "after {keys:?}");
+        assert_eq!(look(&page.theme()), kept, "after {keys:?}");
+    }
+    restart(&mut page, Some(DAY_EDGE), &kept);
 }
 
 #[gpui::test]
