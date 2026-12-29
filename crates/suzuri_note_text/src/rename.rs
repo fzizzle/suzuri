@@ -6,6 +6,7 @@ use std::{
     collections::{HashMap, HashSet},
     ops::Range,
     path::{Component, Path, PathBuf},
+    rc::Rc,
 };
 
 use unicode_normalization::UnicodeNormalization as _;
@@ -72,8 +73,8 @@ pub struct Renaming<'a> {
     moves: Vec<Move>,
     /// The opened folders.
     roots: Vec<PathBuf>,
-    /// The folder under which names are looked up.
-    searched: PathBuf,
+    /// The folder under which a note looks its names up.
+    searched: &'a dyn Fn(&Path) -> PathBuf,
     before: World,
     after: World,
     /// Whether the disk has a file at a path.
@@ -85,6 +86,8 @@ struct World {
     files: Files,
     /// Filled once the notes are settled.
     names: NoteNames,
+    /// What a search by name finds under each folder that was asked about.
+    under: RefCell<HashMap<PathBuf, Rc<Files>>>,
     /// The book near a note of each folder that was asked about.
     near: RefCell<HashMap<PathBuf, Option<PathBuf>>>,
     /// The files that are listed.
@@ -107,6 +110,7 @@ impl World {
         Self {
             names: NoteNames::new(&files.notes),
             near: RefCell::default(),
+            under: RefCell::default(),
             files,
             present,
             links,
@@ -131,6 +135,26 @@ impl World {
         (!self.gone.contains(&path) && on_disk(&before)).then_some(path)
     }
 
+    /// The files, without the notes, that a search by name under `folder` finds.
+    fn found_under(&self, folder: &Path) -> Rc<Files> {
+        let mut under = self.under.borrow_mut();
+        let files = under.entry(folder.to_path_buf()).or_insert_with(|| {
+            let named = self.files.named.iter().filter_map(|(name, paths)| {
+                let found = paths
+                    .iter()
+                    .filter(|path| path.starts_with(folder) && !is_hidden_in(path, folder))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                (!found.is_empty()).then(|| (name.clone(), found))
+            });
+            Rc::new(Files {
+                notes: Vec::new(),
+                named: named.collect(),
+            })
+        });
+        files.clone()
+    }
+
     /// The file itself, where `path` is a link to it.
     fn real(&self, path: PathBuf) -> PathBuf {
         self.links.get(&path).cloned().unwrap_or(path)
@@ -138,7 +162,7 @@ impl World {
 }
 
 /// The notes and names of `files` once `moves` are made.
-fn moved_files(files: &Files, moves: &[Move], roots: &[PathBuf], searched: &Path) -> Files {
+fn moved_files(files: &Files, moves: &[Move], roots: &[PathBuf]) -> Files {
     let is_note = |path: &Path| {
         path.extension()
             .and_then(|ending| ending.to_str())
@@ -176,7 +200,7 @@ fn moved_files(files: &Files, moves: &[Move], roots: &[PathBuf], searched: &Path
     let mut named: HashMap<String, Vec<PathBuf>> = HashMap::new();
     for full in files.named.values().flatten() {
         let full = after_moves(moves, full);
-        if let Some(name) = full.file_name().filter(|_| !is_hidden_in(&full, searched)) {
+        if let Some(name) = full.file_name() {
             let name = name_key(&name.to_string_lossy());
             named.entry(name).or_default().push(full);
         }
@@ -240,7 +264,13 @@ struct Link<'a> {
 }
 
 impl World {
-    fn answers(&self, link: &Link, note: &Path, on_disk: &dyn Fn(&Path) -> bool) -> Answers {
+    fn answers(
+        &self,
+        link: &Link,
+        note: &Path,
+        searched: &Path,
+        on_disk: &dyn Fn(&Path) -> bool,
+    ) -> Answers {
         let folder = note.parent();
         let there = |path: &Path| self.there(path, on_disk);
         let named = self.names.answering(link.target);
@@ -252,7 +282,7 @@ impl World {
         let click = (!link.only_line)
             .then(|| {
                 let (target, written) = (link.target, link.written);
-                self.files
+                self.found_under(searched)
                     .follow_among(notes(), target, written, folder, &there)
             })
             .flatten();
@@ -270,8 +300,8 @@ impl World {
 }
 
 impl<'a> Renaming<'a> {
-    /// `files` are those that links can find now, `roots` the opened folders, and `searched` says
-    /// under which folder a note looks its names up.
+    /// `files` are the notes of the opened folders and every file that any note can find by its
+    /// name, `roots` the opened folders, and `searched` says under which folder a note looks.
     pub fn new(
         files: Files,
         links: HashMap<PathBuf, PathBuf>,
@@ -281,9 +311,7 @@ impl<'a> Renaming<'a> {
         on_disk: &'a dyn Fn(&Path) -> bool,
         rules: LineRules<'a>,
     ) -> Self {
-        let searched = moves.first().map(|moved| searched(&moved.from));
-        let searched = searched.unwrap_or_default();
-        let notes = moved_files(&files, &moves, &roots, &searched);
+        let notes = moved_files(&files, &moves, &roots);
         // A link that stays while its file goes leads nowhere.
         let is_dangling = |link: &Path, real: &Path| {
             after_moves(&moves, real) != real && after_moves(&moves, link) == link
@@ -305,10 +333,6 @@ impl<'a> Renaming<'a> {
             after.files.notes.retain(|(_, full)| full != link);
         }
         after.names = NoteNames::new(&after.files.notes);
-        let mut files = files;
-        for paths in files.named.values_mut() {
-            paths.retain(|full| !is_hidden_in(full, &searched));
-        }
         Self {
             before: World::new(files, links),
             after,
@@ -328,11 +352,12 @@ impl<'a> Renaming<'a> {
         let shorter = ending
             .is_some_and(is_note_ending)
             .then(|| key(&file.with_extension("")));
+        let searched = (self.searched)(note);
         let mut folders = note
             .parent()
             .into_iter()
             .chain(self.roots.iter().map(PathBuf::as_path))
-            .chain([self.searched.as_path()]);
+            .chain([searched.as_path()]);
         folders.any(|folder| {
             let named = key(&normalize_path(&folder.join(target.trim())));
             named == key(file) || Some(named) == shorter
@@ -438,7 +463,7 @@ impl<'a> Renaming<'a> {
                 only_line: is_book,
                 target,
             };
-            world.answers(&link, note, self.on_disk)
+            world.answers(&link, note, &(self.searched)(note), self.on_disk)
         };
         let before = answers(&self.before, path, target, followed);
         let real = |file: &Option<PathBuf>| {
@@ -528,7 +553,7 @@ impl<'a> Renaming<'a> {
             .map(|name| name.to_string_lossy().into_owned());
         let inside = |folder: &Path| Some(slashed(file.strip_prefix(folder).ok()?));
         let in_root = self.roots.iter().find_map(|root| inside(root));
-        let in_searched = inside(&self.searched);
+        let in_searched = inside(&(self.searched)(note));
         let from_note = note.parent().map(|folder| {
             let way = way_from(folder, file);
             if old.starts_with("./") && !way.starts_with("../") {
