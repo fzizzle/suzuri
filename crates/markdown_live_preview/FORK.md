@@ -96,19 +96,19 @@ A folder in `src/` belongs to the file of the same name.
 | `cells.rs`, `table_arrows.rs`, `copied_cells.rs`, `cell_bars.rs` | Writing in a table and selecting in it, also changing its rows and columns; arrows at the edge of a cell; cells through the clipboard; bars `\|` in a cell |
 | `field_source.rs`, `cell_steps.rs` | An open cell or property writes to the note, and leaving it; Undo and Redo in an open field |
 | `property_card.rs` | The properties of a note: reading, drawing, changing |
-| `formulas.rs`, `display_lines.rs`, `formula_ink.rs`, `formula_text.rs` | Formulas: set, kept, drawn as blocks, the room their lines take; which `$$` belong together; the colour a formula is painted in; words and formulas for a layer; `display_key` and `MathKey` (public) for a formula drawn by the canvas |
+| `formulas.rs`, `display_lines.rs`, `formula_ink.rs`, `formula_text.rs` | Formulas: set, kept, drawn as blocks, the room their lines take; which `$$` belong together; the colour a formula is painted in; words and formulas for a layer; public for the canvas |
 | `math_rows.rs`, `heights.rs`, `equation_numbers.rs`, `number_check.rs` | The height of a row with formulas; how high formulas and widgets are before they are drawn; numbers of formulas; the line under numbers that disagree |
 | `open_row.rs`, `aim.rs` | A formula edited where it is drawn; a press on a sign of a formula |
 | `callout_text.rs`, `callout_block.rs`, `callout_title.rs`, `reading/callout.rs` | The text of a callout; the callout as drawn, the editors of its body; its title line; its box, colour and icon on a page being read |
 | `markdown_block.rs` | Blocks drawn as plain Markdown, and the line across the page |
 | `pictures.rs`, `line_pictures.rs`, `svg_block.rs`, `book_picture.rs` | Pictures: finding, drawing, sizing, moving; pictures in a line of text; a drawing written as `<svg>`; a formula book's formula kept as a picture |
 | `pdf_page.rs`, `diagram_tab.rs`, `frames_page.rs` | Pages of PDF files; a Mermaid diagram in a tab of its own; diagrams with a slider (the width and other words of a line: `frames_page/wish.rs`) |
-| `links.rs`, `missing_links.rs`, `note_files.rs` | Links and what they name; links that lead nowhere; the files a note names; `wikilink_link_text` (public) rewrites `[[X]]` for the canvas cards |
+| `links.rs`, `missing_links.rs`, `note_files.rs` | Links and what they name; links that lead nowhere; the files a note names; public for the canvas |
 | `embeds.rs`, `sections.rs`, `references.rs` | Notes inside a note; a note's own section inside it; quoted sources |
 | `reading.rs` | Reading mode. `reading/place.rs` finds the line to keep and resolves the offsets inside a widget before scrolling |
 | `frame_wait.rs` | How long a frame waits for text and formulas that are new on it |
 | `awaited.rs` | What a page still waits for, asked by tests only |
-| `page.rs`, `page_layer.rs`, `found_piece.rs` | What a note is made of and where it is on screen; how other crates draw over a note; a piece of a note drawn on another page; `card_column` (public) is a column for a canvas card; `PieceFormulas::show_keys` (public) |
+| `page.rs`, `page_layer.rs`, `found_piece.rs` | What a note is made of and where it is on screen; how other crates draw over a note; a piece of a note drawn on another page; public for the canvas |
 | `covered.rs` | What of a note is covered now. Every cover is laid here, and every reader asks here |
 | `sheet.rs`, `other_views.rs` | The sheet over what is below the cursor; how views of a note share covers and pictures |
 | `question_strip.rs`, `ask_again.rs` | The question kept at the top; a question asked again a week later |
