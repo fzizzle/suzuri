@@ -3106,13 +3106,20 @@ pub fn save_clipboard_image(editor: &mut Editor, cx: &mut Context<Editor>) -> Im
         return ImagePaste::NotMine;
     };
     let Some(note_directory) = markdown_note_directory(editor, cx) else {
-        // A note never saved has no folder for a picture: a picture alone is left out and the
-        // note stays as it is. Text on the clipboard is pasted as text, as before.
+        // A note with no file has no folder for a picture: a picture alone is left out and the
+        // note stays as it is. A saved note on another computer has no folder here either, and
+        // goes on to the regular paste, which saves the picture beside it through the project.
+        // Text on the clipboard is pasted as text, as before.
+        let no_file = editor
+            .buffer()
+            .read(cx)
+            .as_singleton()
+            .is_some_and(|buffer| buffer.read(cx).file().is_none());
         let picture = item.entries().iter().any(
             |entry| matches!(entry, gpui::ClipboardEntry::Image(image) if !image.bytes.is_empty()),
         );
         let text = item.text().is_some_and(|text| !text.is_empty());
-        return if picture && !text {
+        return if no_file && picture && !text {
             ImagePaste::NothingSaved
         } else {
             ImagePaste::NotMine

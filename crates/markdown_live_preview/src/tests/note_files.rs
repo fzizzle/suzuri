@@ -2055,6 +2055,51 @@ async fn test_a_failed_paste_beside_a_table_or_the_properties_leaves_the_note(
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// A saved note on another computer: its folder is not here, so this path saves nothing. The
+/// regular paste saves the picture beside the note through the project, and the marked words
+/// become its link.
+#[gpui::test]
+async fn test_a_picture_over_words_in_a_note_on_another_computer(cx: &mut TestAppContext) {
+    let mut vault = Vault::open(
+        cx,
+        &[("Note.md", "top\n\nsome words here\n")],
+        "Note.md",
+        "",
+    )
+    .await;
+    vault.editor.update(vault.cx, |editor, cx| {
+        let buffer = editor.buffer().read(cx).as_singleton().expect("one text");
+        let file = buffer.read(cx).file().cloned();
+        let mut file = project::File::from_dyn(file.as_ref())
+            .expect("a file")
+            .clone();
+        file.is_local = false;
+        buffer.update(cx, |buffer, cx| buffer.file_updated(Arc::new(file), cx));
+    });
+    draw(&mut vault);
+    mark_words(&vault.editor, vault.cx, &[(10..15, false)]);
+    draw(&mut vault);
+    paste_item(
+        &mut vault,
+        ClipboardItem::new_image(&picture(gpui::ImageFormat::Png, (30, 40))),
+    );
+    vault.cx.run_until_parked();
+    draw(&mut vault);
+    let new = note_text(&vault.editor, vault.cx);
+    let link = new
+        .strip_prefix("top\n\nsome ![](")
+        .and_then(|rest| rest.split_once(')'));
+    match link {
+        Some((target, after)) if after.contains(" here") => {
+            assert!(
+                vault.fs.is_file(&vault.folder.join(target)).await,
+                "no file was saved for {target:?}"
+            );
+        }
+        _ => panic!("the words are not replaced by a link: {new:?}"),
+    }
+}
+
 /// Two copied files, one in the note's folder and one that has gone: the marked words become one
 /// link, to the file that is there.
 #[gpui::test]
