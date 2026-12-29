@@ -3,7 +3,7 @@
 use crate::{
     LivePreviewAddon, PageClick as _,
     callout_block::{CalloutBodyEditor, note_editor},
-    links::{open_wikilink, resolve_embed_target},
+    links::{WikilinkTarget, open_wikilink, resolve_embed_target},
     note_files::{self, OpenIn},
     reading, recompute, sections,
 };
@@ -20,15 +20,21 @@ use ui::prelude::*;
 /// Drops the cached transclusions a set of changed notes invalidates, and
 /// reports whether anything was dropped. Creating a note also drops every
 /// `Missing` entry: that creation may be exactly what an unresolved target
-/// was waiting for.
+/// was waiting for. The name of an embed can lead to the new note as well, in
+/// place of one of that name in another folder.
 pub(super) fn evict_embeds(changed: &[PathBuf], note_created: bool, cx: &mut App) -> bool {
     let cache = cx.default_global::<EmbedCache>();
     let before = cache.entries.len();
-    cache.entries.retain(|_, entry| match entry {
+    cache.entries.retain(|key, entry| match entry {
         EmbedEntry::Ready { absolute, .. }
         | EmbedEntry::MissingSection { absolute }
         | EmbedEntry::MissingBlock { absolute }
-        | EmbedEntry::Unreadable { absolute } => !changed.contains(absolute),
+        | EmbedEntry::Unreadable { absolute } => {
+            let target = WikilinkTarget::new(&key.target).filter(|_| note_created);
+            !changed.iter().any(|path| {
+                path == absolute || target.as_ref().is_some_and(|name| name.can_lead_to(path))
+            })
+        }
         EmbedEntry::Missing => !note_created,
         EmbedEntry::Pending(_) => true,
     });

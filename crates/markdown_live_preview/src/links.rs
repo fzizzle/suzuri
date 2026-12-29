@@ -114,6 +114,14 @@ impl WikilinkTarget {
             None
         }
     }
+
+    /// Whether this target can lead to the note at this path from the root of the disk.
+    pub(crate) fn can_lead_to(&self, absolute: &Path) -> bool {
+        let path = absolute.to_string_lossy();
+        let stem = absolute.file_stem().and_then(|stem| stem.to_str());
+        self.rank(&path, stem, || false).is_some()
+            || Path::new(&Self::key(&path)).ends_with(&self.path)
+    }
 }
 
 pub(super) fn buffer_base_directory(editor: &Editor, cx: &App) -> Option<PathBuf> {
