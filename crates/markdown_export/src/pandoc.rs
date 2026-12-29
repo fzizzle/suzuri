@@ -394,7 +394,7 @@ pub async fn convert(
     if conversion.format == Format::Pdf && conversion.pdf_engine == "typst" {
         let filter = staging.path().join("quote.lua");
         std::fs::write(&filter, r#"function Pandoc(doc)
-  table.insert(doc.blocks, 1, pandoc.RawBlock('typst', '#show quote.where(block: true): block.with(stroke: (left: 1.2pt + luma(150)))'))
+  table.insert(doc.blocks, 1, pandoc.RawBlock('typst', '#show quote.where(block: true): block.with(width: 100%, outset: (y: 3pt), stroke: (left: 1.2pt + luma(150)))'))
   return doc
 end
 "#).context("writing the PDF quote style")?;
