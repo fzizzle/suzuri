@@ -53,6 +53,7 @@ gpui_platform = { workspace = true, features = ["test-support", "bench-support"]
 grammars.workspace = true
 imara-diff.workspace = true
 language = { workspace = true, features = ["test-support"] }
+lsp.workspace = true
 menu.workspace = true
 project = { workspace = true, features = ["test-support"] }
 session.workspace = true

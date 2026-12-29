@@ -2,7 +2,11 @@
 //! are read from the disk.
 
 use super::*;
-use std::fs;
+use futures::StreamExt as _;
+use std::{
+    fs,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 /// Renames `Old.md` to `New.md`.
 async fn rename(
@@ -319,6 +323,86 @@ async fn test_a_folder_moved_and_moved_back_leaves_no_loose_link(cx: &mut TestAp
     cx.run_until_parked();
     let found = clicked(&workspace, folder.path(), "Reader.md", cx).await;
     assert_eq!(found, ["Flow/Notes.md"]);
+}
+
+/// The app writes the links of a note. The notes server, which would write them too, is not asked.
+#[gpui::test]
+async fn test_f2_on_a_link_leaves_the_writing_to_the_app(cx: &mut TestAppContext) {
+    init_test(cx);
+    cx.executor().allow_parking();
+    cx.update(markdown_live_preview::init);
+    let folder = TempTree::new(json!({ "Old.md": "old\n", "Reader.md": "see [[Old]]\n" }));
+    let kept = keep_elsewhere(cx);
+    cx.update(|cx| crate::rename_links::init(kept.path().join("unfinished.json"), cx));
+    let fs = RealFs::new(None, cx.executor());
+    let (workspace, editor, mut cx) = open_window(fs, folder.path(), "Reader.md", cx).await;
+    let cx = &mut cx;
+    let asked = Arc::new(AtomicUsize::new(0));
+    let languages = workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).languages().clone()
+    });
+    let renames = lsp::FileOperationRegistrationOptions {
+        filters: vec![lsp::FileOperationFilter {
+            scheme: Some("file".into()),
+            pattern: lsp::FileOperationPattern {
+                glob: "**/*".into(),
+                matches: None,
+                options: None,
+            },
+        }],
+    };
+    let mut servers = languages.register_fake_lsp(
+        "Markdown",
+        language::FakeLspAdapter {
+            name: "markdown-oxide",
+            capabilities: lsp::ServerCapabilities {
+                workspace: Some(lsp::WorkspaceServerCapabilities {
+                    workspace_folders: None,
+                    file_operations: Some(lsp::WorkspaceFileOperationsServerCapabilities {
+                        will_rename: Some(renames),
+                        ..Default::default()
+                    }),
+                }),
+                ..Default::default()
+            },
+            initializer: Some(Box::new({
+                let asked = asked.clone();
+                move |server| {
+                    let asked = asked.clone();
+                    server.set_request_handler::<lsp::request::WillRenameFiles, _, _>(
+                        move |_, _| {
+                            asked.fetch_add(1, Ordering::SeqCst);
+                            async { Ok(None) }
+                        },
+                    );
+                }
+            })),
+            ..Default::default()
+        },
+    );
+    languages.add(language::markdown_lang());
+    let _server = servers.next().await.unwrap();
+    cx.run_until_parked();
+
+    let pressed = editor.update_in(cx, |editor, window, cx| {
+        let place = editor::MultiBufferOffset(editor.text(cx).find("Old").unwrap());
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([place..place])
+        });
+        editor.rename(&editor::actions::Rename, window, cx)
+    });
+    pressed.unwrap().await.unwrap();
+    cx.run_until_parked();
+    let entered = editor.update_in(cx, |editor, window, cx| {
+        let field = editor.pending_rename().unwrap().editor.clone();
+        field.update(cx, |field, cx| field.set_text("New", window, cx));
+        editor.confirm_rename(&editor::actions::ConfirmRename, window, cx)
+    });
+    entered.unwrap().await.unwrap();
+    cx.run_until_parked();
+    let reader = fs::read_to_string(folder.path().join("Reader.md")).unwrap();
+    assert_eq!(reader, "see [[New]]\n");
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
 }
 
 /// A mark at the start of a file and a lone return are not on its page.
