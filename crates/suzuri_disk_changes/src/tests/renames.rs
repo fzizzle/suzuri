@@ -144,18 +144,54 @@ async fn open_vault(
     (folder, kept, workspace, cx)
 }
 
-/// The list of files starts a rename for each file that is dragged, all at once.
-#[gpui::test]
-async fn test_files_dragged_together_all_arrive(cx: &mut TestAppContext) {
-    let files = json!({
+/// Where a click leads from each link of a note, in the order of the links.
+async fn clicked(
+    workspace: &Entity<Workspace>,
+    folder: &Path,
+    note: &str,
+    cx: &mut VisualTestContext,
+) -> Vec<String> {
+    let editor = workspace
+        .update_in(cx, |workspace, window, cx| {
+            let project = workspace.project().read(cx);
+            let worktree = project.worktrees(cx).next().unwrap().read(cx).id();
+            workspace.open_path((worktree, rel_path(note)), None, true, window, cx)
+        })
+        .await
+        .unwrap()
+        .downcast::<Editor>()
+        .unwrap();
+    let words = page(&editor, cx);
+    let mut targets = Vec::new();
+    for link in suzuri_note_text::destinations(&words) {
+        let written = words[link.range].to_string();
+        let link = match link.written {
+            suzuri_note_text::Written::Wiki => markdown_live_preview::LinkedFile::Note(written),
+            _ => markdown_live_preview::LinkedFile::File(written),
+        };
+        let found = cx
+            .update(|_, cx| markdown_live_preview::find_linked_file(&editor, link, cx))
+            .await;
+        let found = found.and_then(|path| Some(path.strip_prefix(folder).ok()?.to_path_buf()));
+        targets.push(found.unwrap_or_default().to_string_lossy().into_owned());
+    }
+    targets
+}
+
+/// The list of files starts a rename for each file that is dragged, all at once. `others` are
+/// further files of the vault.
+async fn drag_three_together(others: serde_json::Value, reader: &str, cx: &mut TestAppContext) {
+    let mut files = json!({
         "One.md": "[[Two]] [t](Three.md)\n",
         "Two.md": "[t](One.md)\n",
         "Three.md": "[[One]]\n",
         "Reader.md": "[a](One.md) [b](Two.md) [c](Three.md)\n",
         "sub": {},
-        // A bare name that no longer says where its file is would now open one of these.
-        "a": { "One.md": "", "Two.md": "", "Three.md": "" },
     });
+    files
+        .as_object_mut()
+        .unwrap()
+        .extend(others.as_object().unwrap().clone());
     let (folder, _kept, workspace, mut cx) = open_vault(files, cx).await;
     let cx = &mut cx;
     let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
@@ -174,27 +210,35 @@ async fn test_files_dragged_together_all_arrive(cx: &mut TestAppContext) {
         renamed.await.unwrap();
     }
     cx.run_until_parked();
-    let read = |file: &str| fs::read_to_string(folder.path().join(file)).ok();
-    assert_eq!(
-        read("Reader.md").as_deref(),
-        Some("[a](sub/One.md) [b](sub/Two.md) [c](sub/Three.md)\n")
-    );
-    // Which of them moved first decides how these are spelled. Each still says its file.
-    for (file, links) in [
-        ("sub/One.md", &["Two]]", "Three.md)"][..]),
-        ("sub/Two.md", &["One.md)"]),
-        ("sub/Three.md", &["One]]"]),
+    let written = fs::read_to_string(folder.path().join("Reader.md")).unwrap();
+    assert_eq!(written, reader);
+    // Which of them moved first decides how the moved notes are spelled, not where they lead.
+    for (note, targets) in [
+        (
+            "Reader.md",
+            &["sub/One.md", "sub/Two.md", "sub/Three.md"][..],
+        ),
+        ("sub/One.md", &["sub/Two.md", "sub/Three.md"]),
+        ("sub/Two.md", &["sub/One.md"]),
+        ("sub/Three.md", &["sub/One.md"]),
     ] {
-        let words = read(file).unwrap();
-        for link in links {
-            let beside = [format!("[{link}"), format!("({link}")];
-            let by_folder = format!("sub/{link}");
-            assert!(
-                beside.iter().any(|link| words.contains(link)) || words.contains(&by_folder),
-                "{file}: {words:?}"
-            );
-        }
+        let found = clicked(&workspace, folder.path(), note, cx).await;
+        assert_eq!(found, targets, "{note}");
     }
+}
+
+#[gpui::test]
+async fn test_files_dragged_together_all_arrive(cx: &mut TestAppContext) {
+    // Each name is the only one of its kind, so a bare link still finds its file.
+    let kept = "[a](One.md) [b](Two.md) [c](Three.md)\n";
+    drag_three_together(json!({}), kept, cx).await;
+}
+
+#[gpui::test]
+async fn test_dragged_files_keep_their_links_beside_files_of_their_names(cx: &mut TestAppContext) {
+    let others = json!({ "a": { "One.md": "", "Two.md": "", "Three.md": "" } });
+    let rewritten = "[a](sub/One.md) [b](sub/Two.md) [c](sub/Three.md)\n";
+    drag_three_together(others, rewritten, cx).await;
 }
 
 /// A mark at the start of a file and a lone return are not on its page.
