@@ -25,6 +25,8 @@ mod emphasis;
 mod list_depth;
 mod next_row;
 mod word_count;
+#[cfg(test)]
+mod word_count_readers_tests;
 
 pub use next_row::{NextRow, Offer};
 pub use word_count::{WordCount, WordCountSettings};

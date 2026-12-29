@@ -52,10 +52,12 @@ suzuri_kept.workspace = true
 suzuri_lamp.workspace = true
 suzuri_line.workspace = true
 suzuri_lines.workspace = true
+suzuri_note_text = { workspace = true, features = ["test-support"] }
 suzuri_paper.workspace = true
 suzuri_recent_files.workspace = true
 suzuri_stand.workspace = true
 suzuri_study.workspace = true
+suzuri_voice.workspace = true
 suzuri_voice_ui.workspace = true
 theme = { workspace = true, features = ["test-support"] }
 theme_settings.workspace = true

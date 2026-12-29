@@ -98,7 +98,55 @@ fn section(book: &str, heading: &str) -> Option<Range<usize>> {
 
 #[cfg(test)]
 mod tests {
+    use suzuri_note_text::awkward::{AwkwardNote, ExpectKind, KnownFailure, check_table};
+
     use super::section;
+
+    const KNOWN_STAND_BOOK: &[KnownFailure] = &[KnownFailure {
+        note: "14-comments-obsidian-and-html",
+        tool: "stand_book",
+        failure: r#"returned Some for fake heading "Hidden Obsidian Heading""#,
+        reason: "book::section does not strip Obsidian %% comments, so it matches Hidden Obsidian Heading.",
+    }];
+
+    const FAKE_HEADINGS: &[&str] = &[
+        "Fake Heading",
+        "Fake Heading Inside",
+        "Fake Inside Quote",
+        "comment in code",
+        "Hidden Obsidian Heading",
+        "Hidden Html Heading",
+        "fake heading",
+    ];
+
+    fn check_stand_book(note: &AwkwardNote) -> Vec<String> {
+        let mut issues = Vec::new();
+        for expect in &note.expected {
+            match expect.kind {
+                ExpectKind::Heading => {
+                    if section(note.text, &expect.text).is_none() {
+                        issues.push(format!("missing real heading {:?}", expect.text));
+                    }
+                }
+                // `section` only resolves heading titles.
+                ExpectKind::Formula
+                | ExpectKind::Question
+                | ExpectKind::Step
+                | ExpectKind::AnswerHidden
+                | ExpectKind::Link
+                | ExpectKind::Words
+                | ExpectKind::OutgoingAbsent
+                | ExpectKind::OutgoingPresent
+                | ExpectKind::LookupAbsent => {}
+            }
+        }
+        for fake in FAKE_HEADINGS {
+            if note.text.contains(fake) && section(note.text, fake).is_some() {
+                issues.push(format!("returned Some for fake heading {fake:?}"));
+            }
+        }
+        issues
+    }
 
     #[test]
     fn text_between_two_rules_shows_in_formula_book() {
@@ -106,5 +154,10 @@ mod tests {
         assert_eq!(section(book, "Ignored"), None);
         let range = section(book, "Hooke").expect("heading between two rules must be found");
         assert!(book[range].contains("![[hooke.png]]"));
+    }
+
+    #[test]
+    fn readers_stand_book() {
+        check_table("stand_book", KNOWN_STAND_BOOK, check_stand_book);
     }
 }

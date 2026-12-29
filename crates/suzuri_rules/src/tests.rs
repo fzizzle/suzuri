@@ -10,3 +10,4 @@ mod keys;
 mod letting_go;
 #[cfg(not(target_os = "macos"))]
 mod page_stays;
+mod readers;
