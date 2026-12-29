@@ -1798,6 +1798,8 @@
     "bindings": {
       "right": "pdf_viewer::NextPage",
       "left": "pdf_viewer::PreviousPage",
+      "alt-left": "pane::GoBack",
+      "alt-right": "pane::GoForward",
       "home": "pdf_viewer::FirstPage",
       "end": "pdf_viewer::LastPage",
       "ctrl-shift-up": "pdf_viewer::FirstPage",

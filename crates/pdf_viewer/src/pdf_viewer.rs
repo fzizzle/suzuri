@@ -49,7 +49,7 @@ use project::Project;
 use ui::WithScrollbar;
 use ui::prelude::*;
 use workspace::{
-    Pane, ToolbarItemLocation, WorkspaceId,
+    ItemNavHistory, Pane, ToolbarItemLocation, WorkspaceId,
     invalid_item_view::InvalidItemView,
     item::{HighlightedText, Item, ProjectItem, TabContentParams},
     searchable::{SearchEvent, SearchableItemHandle},
@@ -188,6 +188,7 @@ pub struct PdfViewer {
     requested_page: Option<(usize, f32)>,
     /// See `restart.rs`.
     place_in_last_frame: Option<restart::PdfPlace>,
+    nav_history: Option<ItemNavHistory>,
     _page_input_subscription: Subscription,
 }
 
@@ -332,6 +333,7 @@ impl PdfViewer {
             shown_page: None,
             requested_page: None,
             place_in_last_frame: None,
+            nav_history: None,
             _page_input_subscription: page_input_subscription,
         };
         this.load_metadata(cx);
@@ -1578,6 +1580,7 @@ impl Item for PdfViewer {
                 shown_page: None,
                 requested_page: None,
                 place_in_last_frame: None,
+                nav_history: None,
                 _page_input_subscription: page_input_subscription,
             }
         })))
@@ -1585,6 +1588,21 @@ impl Item for PdfViewer {
 
     fn buffer_kind(&self, _cx: &App) -> workspace::item::ItemBufferKind {
         workspace::item::ItemBufferKind::Singleton
+    }
+
+    fn set_nav_history(
+        &mut self,
+        history: ItemNavHistory,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        self.nav_history = Some(history);
+    }
+
+    fn deactivated(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(nav_history) = self.nav_history.as_mut() {
+            nav_history.push::<()>(None, None, cx);
+        }
     }
 
     fn as_searchable(
