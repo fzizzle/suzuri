@@ -12,25 +12,13 @@ pub(super) fn current(intent: CloseIntent, cx: &App) -> Option<Rc<Quitting>> {
     cx.try_global::<ActiveQuit>()?.0.upgrade()
 }
 
-impl Pane {
-    pub(super) fn at_risk(&self, item: &dyn ItemHandle, disconnected: bool, cx: &App) -> bool {
-        // A disconnected buffer is read-only, so is_dirty no longer tells us.
-        self.would_be_lost(item, cx)
-            || disconnected
-                && item
-                    .read_only_toggle_buffer(cx)
-                    .is_some_and(|buffer| buffer.read(cx).has_unsaved_edits())
-    }
-}
-
 impl Workspace {
     pub(super) fn at_risk<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = &'a dyn ItemHandle> {
-        let disconnected = self.project.read(cx).is_disconnected(cx);
         self.panes.iter().flat_map(move |pane| {
             let pane = pane.read(cx);
             pane.items()
                 .map(Box::as_ref)
-                .filter(move |item| pane.at_risk(*item, disconnected, cx))
+                .filter(move |item| pane.would_be_lost(*item, cx))
         })
     }
 }

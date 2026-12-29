@@ -151,6 +151,11 @@ mod nothing_is_closed_unasked_and_nothing_asked_twice {
     }
 
     #[gpui::test]
+    fn of_a_dropped_connection(cx: &mut TestAppContext) {
+        check(cx, &[after_a_drop]);
+    }
+
+    #[gpui::test]
     fn when_a_link_changes(cx: &mut TestAppContext) {
         check(cx, &[changed_link]);
     }
@@ -1707,6 +1712,111 @@ fn projects_at_quit(table: &mut Table) {
         app.answer("Close Without Saving");
         has_gone(&mut app)
     });
+}
+
+/// A project that lost its connection cannot write, so closing a tab or the window asks first.
+fn after_a_drop(table: &mut Table) {
+    let mine = format!("{MINE}{NOTE}");
+
+    for way in [Way::Tab, Way::Window] {
+        table.row(
+            format!("typed, the connection drops, {way:?}, Cancel then Close Without Saving"),
+            |cx| {
+                let mut app = two_notes(AutosaveSetting::Off, cx);
+                type_mine(&mut app)?;
+                app.disconnect();
+                way.go(&mut app);
+                asked(&mut app, "could not be saved")?;
+                asked(&mut app, "note.md")?;
+                app.answer("Cancel");
+                not_asked(&mut app)?;
+                if way == Way::Tab {
+                    has_tabs(&mut app, &["other.md", "note.md"])?;
+                }
+                has_page(&mut app, "note.md", &mine)?;
+                has_text(&app, "note.md", NOTE)?;
+                way.go(&mut app);
+                asked(&mut app, "could not be saved")?;
+                app.answer("Close Without Saving");
+                way.has_closed(&mut app)?;
+                has_text(&app, "note.md", NOTE)
+            },
+        );
+    }
+
+    table.row(
+        "typed in two notes, the connection drops, Everything, Cancel",
+        |cx| {
+            let mut app = two_notes(AutosaveSetting::Off, cx);
+            type_in_both(&mut app)?;
+            app.disconnect();
+            app.press(keys::EVERYTHING);
+            asked(&mut app, "could not be saved")?;
+            app.answer("Cancel");
+            asked(&mut app, "could not be saved")?;
+            app.answer("Cancel");
+            not_asked(&mut app)?;
+            has_tabs(&mut app, &["other.md", "note.md"])?;
+            has_page(&mut app, "note.md", &mine)?;
+            has_page(&mut app, "other.md", &format!("{MINE}{OTHER}"))
+        },
+    );
+
+    table.row("the connection drops while Tab asks to save", |cx| {
+        let mut app = two_notes(AutosaveSetting::Off, cx);
+        type_mine(&mut app)?;
+        app.press(keys::TAB);
+        asked(&mut app, "note.md")?;
+        app.disconnect();
+        app.answer("Save");
+        asked(&mut app, "could not be saved")?;
+        app.answer("Cancel");
+        has_tabs(&mut app, &["other.md", "note.md"])?;
+        has_page(&mut app, "note.md", &mine)
+    });
+
+    table.row(
+        "the connection drops while Tab asks to save, Don't Save",
+        |cx| {
+            let mut app = two_notes(AutosaveSetting::Off, cx);
+            type_mine(&mut app)?;
+            app.press(keys::TAB);
+            asked(&mut app, "note.md")?;
+            app.disconnect();
+            app.answer("Don't Save");
+            not_asked(&mut app)?;
+            has_tabs(&mut app, &["other.md"])?;
+            has_text(&app, "note.md", NOTE)
+        },
+    );
+
+    table.row("the connection drops while Window asks to save", |cx| {
+        let mut app = two_notes_without_drafts(cx);
+        type_mine(&mut app)?;
+        app.press(keys::WINDOW);
+        asked(&mut app, "note.md")?;
+        app.disconnect();
+        app.answer("Save");
+        asked(&mut app, "could not be saved")?;
+        app.answer("Cancel");
+        not_asked(&mut app)?;
+        has_tabs(&mut app, &["other.md", "note.md"])?;
+        has_page(&mut app, "note.md", &mine)
+    });
+
+    table.row(
+        "the same note in two tabs, the connection drops, Tab",
+        |cx| {
+            let mut app = two_notes(AutosaveSetting::Off, cx);
+            app.press(keys::SPLIT);
+            type_mine(&mut app)?;
+            app.disconnect();
+            app.press(keys::TAB);
+            not_asked(&mut app)?;
+            has_tabs(&mut app, &["other.md", "note.md"])?;
+            has_page(&mut app, "note.md", &mine)
+        },
+    );
 }
 
 /// Until the last answer, even a draft on disk still belongs to the student.

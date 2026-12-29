@@ -1974,8 +1974,17 @@ impl Pane {
 
     // SUZURI: The one answer to whether closing this would lose something: unsaved words, or the
     // only copy of a note that was deleted elsewhere. The tab, the pane and the window ask it.
+    // A disconnected buffer is read-only, so `is_dirty` no longer tells us.
     pub(crate) fn would_be_lost(&self, item: &dyn ItemHandle, cx: &App) -> bool {
-        item.is_dirty(cx) || self.deleted_elsewhere(item, cx)
+        item.is_dirty(cx)
+            || self.deleted_elsewhere(item, cx)
+            || (self
+                .project
+                .upgrade()
+                .is_some_and(|project| project.read(cx).is_disconnected(cx))
+                && item
+                    .read_only_toggle_buffer(cx)
+                    .is_some_and(|buffer| buffer.read(cx).has_unsaved_edits()))
     }
 
     // SUZURI: The last tab may have the only copy of a clean note.
@@ -1989,6 +1998,16 @@ impl Pane {
     // save it. That said, if you still have the buffer open in a different pane
     // we can close this one without fear of losing data.
     pub fn skip_save_on_close(item: &dyn ItemHandle, workspace: &Workspace, cx: &App) -> bool {
+        // SUZURI: A buffer that lost its connection is read-only, so `is_dirty` no longer says.
+        if let Some(buffer) = item.read_only_toggle_buffer(cx)
+            && (buffer.read(cx).is_dirty()
+                || buffer.read(cx).read_only() && buffer.read(cx).has_unsaved_edits())
+        {
+            return workspace.items(cx).any(|open_item| {
+                open_item.item_id() != item.item_id()
+                    && open_item.read_only_toggle_buffer(cx) == Some(buffer.clone())
+            });
+        }
         let mut dirty_project_item_ids = Vec::new();
         item.for_each_project_item(cx, &mut |project_item_id, project_item| {
             if project_item.is_dirty() {
@@ -2158,15 +2177,33 @@ impl Pane {
                     let Some(pane_handle) = pane.upgrade() else {
                         return Ok(());
                     };
-                    match Self::save_item(
+                    let discarded = std::cell::Cell::new(false);
+                    let result = Self::save_item_and_note_discard(
                         project.clone(),
                         pane_handle,
                         &*item_to_close,
                         item_intent,
+                        &discarded,
                         cx,
                     )
-                    .await
-                    {
+                    .await;
+                    // SUZURI: A disconnect during the question makes an unsaved page look clean.
+                    let result = match result {
+                        Ok(true)
+                            if !discarded.get()
+                                && project
+                                    .read_with(cx, |project, cx| project.is_disconnected(cx))
+                                && pane
+                                    .read_with(cx, |pane, cx| {
+                                        pane.would_be_lost(item_to_close.as_ref(), cx)
+                                    })
+                                    .unwrap_or(false) =>
+                        {
+                            Err(anyhow::anyhow!("The connection to the project was lost."))
+                        }
+                        result => result,
+                    };
+                    match result {
                         Ok(success) => {
                             if !success {
                                 should_close = false;
@@ -2418,7 +2455,19 @@ impl Pane {
         save_intent: SaveIntent,
         cx: &mut AsyncWindowContext,
     ) -> Result<bool> {
-        Self::save_or_discard(project, pane, item, save_intent, None, cx).await
+        let discarded = std::cell::Cell::new(false);
+        Self::save_item_and_note_discard(project, pane, item, save_intent, &discarded, cx).await
+    }
+
+    async fn save_item_and_note_discard(
+        project: Entity<Project>,
+        pane: Entity<Pane>,
+        item: &dyn ItemHandle,
+        save_intent: SaveIntent,
+        discarded: &std::cell::Cell<bool>,
+        cx: &mut AsyncWindowContext,
+    ) -> Result<bool> {
+        Self::save_or_discard(project, pane, item, save_intent, discarded, false, cx).await
     }
 
     // SUZURI: A discard at Quit waits for all the other windows.
@@ -2427,14 +2476,13 @@ impl Pane {
         pane: Entity<Pane>,
         item: &dyn ItemHandle,
         save_intent: SaveIntent,
-        discard_on_quit: Option<&std::cell::Cell<bool>>,
+        discarded: &std::cell::Cell<bool>,
+        wait_for_other_windows: bool,
         cx: &mut AsyncWindowContext,
     ) -> Result<bool> {
         let defer_discard = || {
-            discard_on_quit.is_some_and(|discard| {
-                discard.set(true);
-                true
-            })
+            discarded.set(true);
+            wait_for_other_windows
         };
         // SUZURI: begin. Says first what is safe, and names what each button keeps.
         const CONFLICT_MESSAGE: &str = "What you wrote is safe on this page. It was also changed somewhere else. Which one do you want to keep?";
@@ -2735,7 +2783,8 @@ impl Pane {
                         pane,
                         item,
                         SaveIntent::SaveAll,
-                        discard_on_quit,
+                        discarded,
+                        wait_for_other_windows,
                         cx,
                     ))
                     .await;
