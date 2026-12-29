@@ -2684,4 +2684,44 @@ mod tests {
             Some(Length::Definite(px(6.).into()))
         );
     }
+
+    /// Red on purpose: prints how far a 60-letter word reaches past the content of a narrow card,
+    /// alone in a plain paragraph and beside a formula. Not for the commit.
+    #[gpui::test]
+    async fn a_long_word_in_a_narrow_card_reaches_how_far(cx: &mut TestAppContext) {
+        let long = "m".repeat(60);
+        let canvas = json!({"nodes": [
+            {"id":"plain","type":"text","x":0,"y":0,"width":160,"height":400,"text": long},
+            {"id":"beside","type":"text","x":200,"y":0,"width":160,"height":400,
+             "text": format!("{long} $x$")}
+        ]})
+        .to_string();
+        let Fixture { view, cx, .. } = open_canvas_in(json!({"map.canvas": canvas}), cx).await;
+        view.update(cx, |view, cx| {
+            view.zoom = 1.0;
+            view.fitted = true;
+            cx.notify();
+        });
+        redraw(cx);
+        let words = painted_words(cx);
+        let mut report = Vec::new();
+        for id in ["plain", "beside"] {
+            let card = content_bounds(id, cx);
+            let inside: Vec<&(Bounds<Pixels>, String)> = words
+                .iter()
+                .filter(|(bounds, text)| card.contains(&bounds.center()) && text.contains('m'))
+                .collect();
+            let right = inside
+                .iter()
+                .map(|(bounds, _)| f32::from(bounds.right()))
+                .fold(f32::MIN, f32::max);
+            let content_right = f32::from(card.right());
+            report.push(format!(
+                "{id}: {} pieces, the word reaches {:.1}px past the content (content right {content_right:.1}, word right {right:.1})",
+                inside.len(),
+                right - content_right
+            ));
+        }
+        panic!("{}", report.join("\n"));
+    }
 }
