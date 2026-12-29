@@ -1343,6 +1343,51 @@ pub(crate) mod tests {
         );
     }
 
+    #[test]
+    fn a_working_suffix_survives_an_unspellable_folder() {
+        let paths = &["R.md", "old/Flow/pic.png", "old/Flow/Notes.md"];
+        let moved = renaming(paths, &["/v"], "old", "C#");
+        let text = "![[Flow/pic.png|300]] [t](<Flow/Notes.md#Part>) [t](Flow/Notes.md)";
+        assert_eq!(
+            after(&moved, "R.md", text),
+            Ok("![[Flow/pic.png|300]] [t](<Flow/Notes.md#Part>) [t](C%23/Flow/Notes.md)".into())
+        );
+        let bar = renaming(paths, &["/v"], "old", "A|B");
+        let embed = "![[Flow/pic.png]]";
+        assert_eq!(after(&bar, "R.md", embed), Ok(embed.into()));
+    }
+
+    #[test]
+    fn a_broken_picture_path_can_still_use_its_name() {
+        let moved = renaming(&["R.md", "old/Flow/pic.png"], &["/v"], "old", "C#");
+        assert_eq!(
+            after(&moved, "R.md", "![[old/Flow/pic.png]]"),
+            Ok("![[pic.png]]".into())
+        );
+    }
+
+    #[test]
+    fn a_picture_moved_back_can_keep_its_direct_spelling() {
+        let there = renaming(
+            &["sub/notes/R.md", "sub/Flow/pic.png"],
+            &["/v"],
+            "sub/Flow",
+            "Flow",
+        );
+        let back = renaming(
+            &["sub/notes/R.md", "Flow/pic.png"],
+            &["/v"],
+            "Flow",
+            "sub/Flow",
+        );
+        let link = after(&there, "sub/notes/R.md", "![[Flow/pic.png]]").unwrap();
+        assert_eq!(link, "![[../../Flow/pic.png]]");
+        assert_eq!(
+            after(&back, "sub/notes/R.md", &link),
+            Ok("![[../Flow/pic.png]]".into())
+        );
+    }
+
     /// The harm of a link that leads right by its name alone: the next note of that name takes it.
     #[test]
     fn a_later_note_of_the_name_takes_no_link_that_was_moved_and_moved_back() {

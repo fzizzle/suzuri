@@ -322,3 +322,34 @@ async fn moved_picture_direct_control(
 ) {
     check_moved_picture_embed(&[""], "png", true, cx, after_move, after_duplicate).await;
 }
+
+#[gpui::test]
+async fn moved_picture_under_a_hash_keeps_its_folder(
+    cx: &mut TestAppContext,
+    after_move: &mut TestAppContext,
+    after_duplicate: &mut TestAppContext,
+) {
+    let words = "![[Flow/pic.png]]\n";
+    let folder = TempTree::new(json!({"R.md": words, "old": {"Flow": {}}}));
+    let root = folder.path();
+    let reader = root.join("R.md");
+    let old = root.join("old/Flow/pic.png");
+    let moved = root.join("C#/Flow/pic.png");
+    let nearer = root.join("pic.png");
+    fs::write(&old, MOVED_PNG).unwrap();
+    let mut vault = Vault::open(root, &[""], cx).await;
+    let editor = vault.reader(&reader).await;
+    vault.check(&editor, &reader, &old, MOVED_PNG).await;
+    vault.move_entry(&root.join("old"), &root.join("C#")).await;
+    let mut reopened = Vault::open(root, &[""], after_move).await;
+    let current = reopened.reader(&reader).await;
+    reopened.check(&current, &reader, &moved, MOVED_PNG).await;
+
+    vault.duplicate(&nearer, LATER_PNG).await;
+    assert_eq!(fs::read(&moved).unwrap(), MOVED_PNG);
+    let mut fresh = Vault::open(root, &[""], after_duplicate).await;
+    let current = fresh.reader(&reader).await;
+    fresh.check(&current, &reader, &moved, MOVED_PNG).await;
+    assert_eq!(page(&current, &fresh.cx), words);
+    assert_eq!(page(&editor, &vault.cx), words);
+}
