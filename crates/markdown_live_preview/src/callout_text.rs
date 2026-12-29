@@ -221,6 +221,10 @@ pub(super) const TITLED_BLOCK_ROWS: u32 = 2;
 /// A callout of the writing view has no room beside its title and its body.
 pub(super) const CALLOUT_TITLE_ROWS: u32 = 1;
 
+/// The deepest chain of quotes, callouts and embeds drawn as boxes. Past it
+/// the inner text stays as it is written.
+pub(super) const MAX_BOX_DEPTH: usize = 6;
+
 /// The rows a callout is drawn in, leaving out what is collapsed inside it
 /// and counting a line that wraps once.
 ///
@@ -228,6 +232,15 @@ pub(super) const CALLOUT_TITLE_ROWS: u32 = 1;
 /// another, and the editor only allows a few such passes per frame, while one
 /// that grows pushes the blocks below it away.
 pub(super) fn callout_height_estimate(source: &str, syntax: CalloutSyntax, collapsed: bool) -> u32 {
+    callout_height_estimate_at(source, syntax, collapsed, 0)
+}
+
+fn callout_height_estimate_at(
+    source: &str,
+    syntax: CalloutSyntax,
+    collapsed: bool,
+    depth: usize,
+) -> u32 {
     if collapsed {
         return FOLDED_CALLOUT_ROWS;
     }
@@ -242,7 +255,7 @@ pub(super) fn callout_height_estimate(source: &str, syntax: CalloutSyntax, colla
             (quarto_callout_body(source, title_from_heading).1, true)
         }
     };
-    CALLOUT_TITLE_ROWS + body_height_estimate(&body, quarto)
+    CALLOUT_TITLE_ROWS + body_height_estimate_at(&body, quarto, depth)
 }
 
 /// Count display math as one paragraph even when its terms start with
@@ -279,43 +292,56 @@ fn adds_row(line: &str) -> bool {
 }
 
 pub(super) fn body_height_estimate(body: &str, quarto: bool) -> u32 {
+    body_height_estimate_at(body, quarto, 0)
+}
+
+fn body_height_estimate_at(body: &str, quarto: bool, depth: usize) -> u32 {
     let mut rows = 0u32;
     let mut in_paragraph = false;
     let mut lines = body_lines_for_height(body).peekable();
+    let deeper = depth + 1 < MAX_BOX_DEPTH;
     while let Some(line) = lines.next() {
-        if let Some((_, _, collapse)) = parse_callout_header(line) {
+        if deeper && let Some((_, _, collapse)) = parse_callout_header(line) {
             let mut nested = line.to_string();
             while let Some(line) = lines.next_if(|line| !line.trim().is_empty()) {
                 nested.push('\n');
                 nested.push_str(line);
             }
-            rows +=
-                callout_height_estimate(&nested, CalloutSyntax::Quote, collapse.unwrap_or(false));
+            rows += callout_height_estimate_at(
+                &nested,
+                CalloutSyntax::Quote,
+                collapse.unwrap_or(false),
+                depth + 1,
+            );
             in_paragraph = false;
             continue;
         }
-        if quarto && let Some(Some(callout)) = parse_quarto_div_opener(line) {
-            let mut depth = 1usize;
+        if deeper
+            && quarto
+            && let Some(Some(callout)) = parse_quarto_div_opener(line)
+        {
+            let mut open = 1usize;
             let mut nested = vec![line];
             for inner in lines.by_ref() {
                 nested.push(inner);
                 if is_quarto_div_closer(inner) {
-                    depth -= 1;
-                    if depth == 0 {
+                    open -= 1;
+                    if open == 0 {
                         break;
                     }
                 } else if parse_quarto_div_opener(inner).is_some() {
-                    depth += 1;
+                    open += 1;
                 }
             }
             let title_from_heading = callout.title.is_none()
                 && nested
                     .get(1..nested.len().saturating_sub(1))
                     .is_some_and(|inner| quarto_heading_title(inner.iter().copied()).is_some());
-            rows += callout_height_estimate(
+            rows += callout_height_estimate_at(
                 &nested.join("\n"),
                 CalloutSyntax::QuartoDiv { title_from_heading },
                 callout.collapse.unwrap_or(false),
+                depth + 1,
             );
             in_paragraph = false;
             continue;
@@ -370,6 +396,10 @@ pub(super) fn plain_quote_body(source: &str, indent_columns: u32) -> (u32, Strin
 /// nested collapsed callouts so a sequence of quotes settles within the
 /// editor's prepaint budget.
 pub(super) fn quote_height_estimate(source: &str, indent_columns: u32) -> u32 {
+    quote_height_estimate_at(source, indent_columns, 0)
+}
+
+fn quote_height_estimate_at(source: &str, indent_columns: u32, depth: usize) -> u32 {
     let (_, body) = plain_quote_body(source, indent_columns);
     if body.trim().is_empty() {
         return 1;
@@ -378,15 +408,20 @@ pub(super) fn quote_height_estimate(source: &str, indent_columns: u32) -> u32 {
     let mut in_paragraph = false;
     let mut in_blank_run = false;
     let mut lines = body_lines_for_height(&body).peekable();
+    let deeper = depth + 1 < MAX_BOX_DEPTH;
     while let Some(line) = lines.next() {
-        if let Some((_, _, collapse)) = parse_callout_header(line) {
+        if deeper && let Some((_, _, collapse)) = parse_callout_header(line) {
             let mut nested = line.to_string();
             while let Some(line) = lines.next_if(|line| !line.trim().is_empty()) {
                 nested.push('\n');
                 nested.push_str(line);
             }
-            rows +=
-                callout_height_estimate(&nested, CalloutSyntax::Quote, collapse.unwrap_or(false));
+            rows += callout_height_estimate_at(
+                &nested,
+                CalloutSyntax::Quote,
+                collapse.unwrap_or(false),
+                depth + 1,
+            );
             in_paragraph = false;
             in_blank_run = false;
             continue;

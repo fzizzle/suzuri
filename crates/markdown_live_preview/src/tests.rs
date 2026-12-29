@@ -4,9 +4,9 @@ use crate::{
     blocks::selection_offset_ranges,
     callout_block::toggle_callout,
     callout_text::{
-        CALLOUT_TITLE_ROWS, CalloutKind, CalloutSyntax, QuartoCallout, body_height_estimate,
-        callout_bodies, callout_body, callout_height_estimate, parse_callout_header,
-        parse_quarto_div_opener, quarto_attribute_spans, quarto_callout_body,
+        CALLOUT_TITLE_ROWS, CalloutKind, CalloutSyntax, MAX_BOX_DEPTH, QuartoCallout,
+        body_height_estimate, callout_bodies, callout_body, callout_height_estimate,
+        parse_callout_header, parse_quarto_div_opener, quarto_attribute_spans, quarto_callout_body,
         quote_height_estimate,
     },
     cell_text::{CellSegment, split_cell_math},
@@ -4876,6 +4876,149 @@ fn only_callout_body(cx: &mut EditorTestContext) -> Entity<Editor> {
     let mut bodies = callout_body_editors(&editor, &mut cx.cx);
     assert_eq!(bodies.len(), 1, "one callout body is on screen");
     bodies.remove(0)
+}
+
+/// The body at each level of a note made only of boxes, from the outermost in.
+fn nested_body_editors(
+    editor: &Entity<Editor>,
+    cx: &mut gpui::VisualTestContext,
+) -> Vec<Entity<Editor>> {
+    let mut bodies = Vec::new();
+    let mut current = editor.clone();
+    loop {
+        let mut next = callout_body_editors(&current, cx);
+        assert!(
+            next.len() <= 1,
+            "one box at each level, found {}",
+            next.len()
+        );
+        let Some(body) = next.pop() else {
+            break;
+        };
+        bodies.push(body.clone());
+        current = body;
+    }
+    bodies
+}
+
+/// Runs a test with more stack than a test thread has, so a note nested too
+/// deep fails on its box count rather than on the stack.
+fn on_a_roomy_stack(name: &'static str, test: fn(&mut TestAppContext)) {
+    let done = std::thread::Builder::new()
+        .name(name.into())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || {
+            gpui::run_test(
+                1,
+                &[0],
+                0,
+                &mut |dispatcher, _seed| {
+                    let mut cx = gpui::TestAppContext::build(dispatcher.clone(), Some(name));
+                    let _entity_refcounts = cx.app.borrow().ref_counts_drop_handle();
+                    test(&mut cx);
+                    cx.run_until_parked();
+                    cx.update(|cx| {
+                        cx.background_executor().forbid_parking();
+                        cx.quit();
+                    });
+                    cx.run_until_parked();
+                    drop(cx);
+                    dispatcher.drain_tasks();
+                },
+                None,
+            );
+        })
+        .expect("a thread")
+        .join();
+    if let Err(panic) = done {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+fn quoted_deeply(depth: usize) -> String {
+    format!("{}Deep words", "> ".repeat(depth))
+}
+
+fn callouts_deeply(depth: usize) -> String {
+    let mut note = String::new();
+    for level in 1..=depth {
+        note.push_str(&format!("{}[!note] Level {level}\n", "> ".repeat(level)));
+    }
+    note.push_str(&format!("{}Deep words\n", "> ".repeat(depth)));
+    note
+}
+
+async fn deep_boxes_leave_inner_text_as_written(cx: &mut TestAppContext) {
+    for (name, note, expected) in [
+        (
+            "quotes",
+            quoted_deeply(MAX_BOX_DEPTH + 3),
+            "> > > Deep words",
+        ),
+        (
+            "callouts",
+            callouts_deeply(MAX_BOX_DEPTH + 3),
+            "> [!note] Level 7\n> > [!note] Level 8\n> > > [!note] Level 9\n> > > Deep words",
+        ),
+    ] {
+        let mut case = cx.clone();
+        let mut cx = markdown_test_context(&mut case).await;
+        cx.set_state(&format!("ˇStart\n\n{note}\n\nEnd"));
+        let editor = cx.editor.clone();
+        let bodies = nested_body_editors(&editor, &mut cx.cx);
+        assert_eq!(bodies.len(), MAX_BOX_DEPTH, "{name}: boxes drawn");
+        let deepest = bodies.last().expect("a deepest body");
+        let shown = deepest.update(&mut cx.cx, |body, cx| body.display_text(cx));
+        assert!(
+            shown.contains(expected),
+            "{name}: the inner text stays as written: {shown:?}"
+        );
+    }
+}
+
+#[test]
+fn test_deep_boxes_stop_at_the_limit_and_leave_source_text() {
+    fn run(cx: &mut TestAppContext) {
+        let executor = cx.foreground_executor.clone();
+        executor.block_test(deep_boxes_leave_inner_text_as_written(cx));
+    }
+    on_a_roomy_stack("deep_boxes", run);
+}
+
+async fn deep_embed_stops_at_the_limit(cx: &mut TestAppContext) {
+    const NOTE: &str = indoc::indoc! {"
+        Start
+
+        > > [!note] One
+        > > > [!note] Two
+        > > > > [!note] Three
+        > > > > > [!note] Four
+        > > > > > > [!note] Five
+        > > > > > > ![[Other]]
+    "};
+    let (editor, _fs, visual) = markdown_vault_test_context(
+        cx,
+        &[("Note.md", NOTE), ("Other.md", "Other words\n")],
+        "Note.md",
+    )
+    .await;
+    let bodies = nested_body_editors(&editor, visual);
+    assert_eq!(bodies.len(), MAX_BOX_DEPTH, "the embed is past the limit");
+    let deepest = bodies.last().expect("a deepest body");
+    let shown = deepest.update(visual, |body, cx| body.display_text(cx));
+    assert!(
+        shown.contains("![[Other]]") && !shown.contains("Other words"),
+        "the embed stays as written: {shown:?}"
+    );
+}
+
+#[test]
+fn test_a_deep_embed_stays_as_written_past_the_limit() {
+    fn run(cx: &mut TestAppContext) {
+        let executor = cx.foreground_executor.clone();
+        executor.block_test(deep_embed_stops_at_the_limit(cx));
+    }
+    on_a_roomy_stack("deep_embed", run);
 }
 
 #[gpui::test]

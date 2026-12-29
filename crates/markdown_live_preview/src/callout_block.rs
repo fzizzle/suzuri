@@ -928,6 +928,24 @@ pub(super) fn callout_parent(editor: &WeakEntity<Editor>, cx: &App) -> Option<Ca
         .clone()
 }
 
+/// How many quotes, callouts and embeds surround this editor.
+pub(super) fn box_depth(editor: &Editor, cx: &App) -> usize {
+    let mut depth = 0;
+    let mut next = editor
+        .addon::<LivePreviewAddon>()
+        .and_then(|addon| addon.callout.as_ref())
+        .map(|parent| parent.editor.clone());
+    while let Some(parent) = next.and_then(|weak| weak.upgrade()) {
+        depth += 1;
+        next = parent
+            .read(cx)
+            .addon::<LivePreviewAddon>()
+            .and_then(|addon| addon.callout.as_ref())
+            .map(|parent| parent.editor.clone());
+    }
+    depth
+}
+
 /// The editor of the note itself, for an editor that may draw one of its
 /// callouts. Only the note's editor belongs to a workspace.
 pub(super) fn note_editor(editor: &WeakEntity<Editor>, cx: &App) -> WeakEntity<Editor> {
