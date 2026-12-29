@@ -121,7 +121,6 @@ impl Page<'_> {
         self.cx.update(|_, cx| cx.theme().clone())
     }
 
-    /// The theme that the settings of the user say.
     fn theme_of_the_user(&mut self) -> String {
         self.cx.update(|_, cx| {
             let store = cx.global::<SettingsStore>();
@@ -132,7 +131,7 @@ impl Page<'_> {
         })
     }
 
-    /// Closes the app and opens it again: the light that was kept is there, and looks the same.
+    /// Starts a second lamp in the same process from what was stored.
     fn assert_kept_after_a_restart(&mut self, at: f32, kept: &str) {
         self.lamp.update(self.cx, |lamp, _| lamp.end());
         self.cx.update(|_, cx| theme_settings::reload_theme(cx));
@@ -344,30 +343,28 @@ async fn test_what_was_kept_is_back_after_escape_and_a_restart(cx: &mut TestAppC
     let mut page = open(LIGHT, cx).await;
     let noon = look(&page.theme());
     page.open_lamp();
-    for _ in 0..2 {
-        page.press("down");
-        page.wait(1000);
-    }
+    page.press("down");
+    page.press("down");
+    page.wait(1200);
     page.press("enter");
-    page.wait(1500);
+    page.wait(400);
     assert_eq!(page.at(), DAY_EDGE);
     let kept = look(&page.theme());
     assert_ne!(kept, noon);
 
-    // Across the horizon, then back to noon: Escape returns to what was kept.
-    for (keys, to) in [
-        (&["down", "down", "down"][..], NIGHT),
-        (&["up", "up"][..], NOON),
+    for (keys, to, to_wait, back_wait) in [
+        (&["down", "down", "down"][..], NIGHT, 1800, 1500),
+        (&["up", "up"][..], NOON, 1200, 1000),
     ] {
         page.open_lamp();
         for key in keys {
             page.press(key);
-            page.wait(2000);
         }
+        page.wait(to_wait);
         assert_eq!(page.at(), to);
         assert_ne!(look(&page.theme()), kept);
         page.press("escape");
-        page.wait(2000);
+        page.wait(back_wait);
         assert!(!page.lamp.read_with(page.cx, |lamp, _| lamp.is_open()));
         assert_eq!(page.at(), DAY_EDGE, "after {keys:?}");
         assert_eq!(look(&page.theme()), kept, "after {keys:?}");
@@ -400,8 +397,6 @@ async fn test_a_theme_chosen_the_ordinary_way_wins(cx: &mut TestAppContext) {
     assert!(page.lamp.read_with(page.cx, |lamp, _| lamp.lit().is_none()));
 }
 
-/// Looking at another theme in the selector is not choosing it: leaving with Escape brings the
-/// kept light back, and it stays kept.
 #[gpui::test]
 async fn test_a_theme_only_looked_at_leaves_the_kept_light(cx: &mut TestAppContext) {
     let mut page = open(LIGHT, cx).await;
@@ -442,7 +437,6 @@ async fn test_a_theme_only_looked_at_leaves_the_kept_light(cx: &mut TestAppConte
         .cx
         .update(|_, cx| ThemeRegistry::global(cx).get("One Dark"));
     let preview = look(&dark.expect("a theme"));
-    // The other theme is on the page, while the user's settings are unchanged.
     assert_eq!(look(&page.theme()), preview);
     assert_ne!(preview, kept);
     assert_eq!(page.theme_of_the_user(), before);
