@@ -377,3 +377,290 @@ fn a_rename_can_ask_what_the_line_takes_for_a_book() {
     assert_eq!(book_near_path(here, &[above]), Some(above.into()));
     assert_eq!(book_near_path(here, &[above, near, second]), None);
 }
+
+/// Several books stand in reach, and a note takes that of its subject, by the names of the files.
+#[test]
+fn test_each_subject_has_its_book() {
+    let at = |name: &str| PathBuf::from(format!("/course/{name}.md"));
+    let flm_and_ml: &[&str] = &["FLM_FormulaBook", "ML_FormulaBook"];
+    for (here, books, wanted) in [
+        ("FLM_Week1", flm_and_ml, Some("FLM_FormulaBook")),
+        ("ML_Week1", flm_and_ml, Some("ML_FormulaBook")),
+        // No subject, or one that no book has: none is taken for another.
+        ("Week 1", flm_and_ml, None),
+        ("FLM_Week1", &["Thermo_FormulaBook", "ML_FormulaBook"], None),
+        (
+            "FLM_Week1",
+            &["FLM_FormulaBook_2027", "ML_FormulaBook"],
+            Some("FLM_FormulaBook_2027"),
+        ),
+        (
+            "FLM_Week1",
+            &["FLM_FormulaBook", "FLM_FormulaBook_2027"],
+            None,
+        ),
+        (
+            "Thermo week",
+            &["Thermo Formula-Book", "ml formula_book"],
+            Some("Thermo Formula-Book"),
+        ),
+        (
+            "Heat exercise 3",
+            &["Formula Book - Heat", "Formula Book - Mechanics"],
+            Some("Formula Book - Heat"),
+        ),
+        // The book of its subject, higher up, goes before a nearer one of another.
+        (
+            "Labs/FLM_Week1",
+            &["FLM_FormulaBook", "Labs/ML_FormulaBook"],
+            Some("FLM_FormulaBook"),
+        ),
+        // A lone book of another subject is not it, also where it stands nearer.
+        ("FLM_Week1", &["ML_FormulaBook"], None),
+        (
+            "FLM_Week1",
+            &["ML_FormulaBook", "Labs/FLM_FormulaBook"],
+            None,
+        ),
+        ("ML-Week1", &["FLM_FormulaBook"], None),
+        // A lone book serves a note whose name holds no code, and a book without a subject all.
+        ("TD_3", &["FLM_FormulaBook"], Some("FLM_FormulaBook")),
+        ("TP1", &["FLM_FormulaBook"], Some("FLM_FormulaBook")),
+        ("Intro_Week1", &["FLM_FormulaBook"], Some("FLM_FormulaBook")),
+        ("FLM_Week1", &["Formula Book"], Some("Formula Book")),
+        (
+            "FLM_Week1",
+            &["Formula Book", "ML_FormulaBook"],
+            Some("Formula Book"),
+        ),
+        // Words that say nothing of the subject do not count against a book.
+        (
+            "FLM_Week1",
+            &["FLM_FormulaBook_v2", "ML_FormulaBook"],
+            Some("FLM_FormulaBook_v2"),
+        ),
+        (
+            "FLM_Week1",
+            &["My FLM Formula Book", "ML_FormulaBook"],
+            Some("My FLM Formula Book"),
+        ),
+        (
+            "FLM_Week1",
+            &["FLM_FormulaBook_final"],
+            Some("FLM_FormulaBook_final"),
+        ),
+        (
+            "Lois de Thermo",
+            &["Formulaire de Thermo", "Formulaire de ML"],
+            Some("Formulaire de Thermo"),
+        ),
+        // The own book of a course folder goes before one above that shares a word.
+        (
+            "Thermo/Heat loss 3",
+            &["Thermo/Formula Book", "Heat Formula Book"],
+            Some("Thermo/Formula Book"),
+        ),
+        // A code before a space, a year or other words of the name changes nothing.
+        ("FLM Week 1", &["ML Formula Book"], None),
+        (
+            "FLM Week 1",
+            &["FLM Formula Book", "ML Formula Book"],
+            Some("FLM Formula Book"),
+        ),
+        ("FLM_2027_Week1", &["ML_FormulaBook"], None),
+        (
+            "Labs/FLM_Heat loss",
+            &["FLM_FormulaBook", "Labs/Heat formulas"],
+            Some("FLM_FormulaBook"),
+        ),
+        (
+            "FLM_Heat loss",
+            &["FLM_FormulaBook", "Heat formulas"],
+            Some("FLM_FormulaBook"),
+        ),
+        // A number on a code is part of it, and a version only after the words of the book.
+        (
+            "S08_Week1",
+            &["S08_FormulaBook", "S09_FormulaBook"],
+            Some("S08_FormulaBook"),
+        ),
+        ("S08_Week1", &["S09_FormulaBook"], None),
+        (
+            "M1_Week1",
+            &["FormulaBook_M1", "FormulaBook_M2"],
+            Some("FormulaBook_M1"),
+        ),
+        (
+            "FLM_Week1",
+            &["FLM_FormulaBook_S1", "ML_FormulaBook"],
+            Some("FLM_FormulaBook_S1"),
+        ),
+        // What may name a kind of work keeps its book, and so does a word before a space where no
+        // book goes by a code.
+        (
+            "TD Correction",
+            &["ML Formula Book"],
+            Some("ML Formula Book"),
+        ),
+        (
+            "TP1_Correction",
+            &["ML_FormulaBook"],
+            Some("ML_FormulaBook"),
+        ),
+        ("TD_Heat", &["Heat Formula Book"], Some("Heat Formula Book")),
+        (
+            "DC circuits",
+            &["Physics Formula Book"],
+            Some("Physics Formula Book"),
+        ),
+        // The name of a kind of work is no subject, with a number or without.
+        (
+            "TD_Correction",
+            &["FLM_FormulaBook"],
+            Some("FLM_FormulaBook"),
+        ),
+        ("W1_Notes", &["FLM_FormulaBook"], Some("FLM_FormulaBook")),
+        ("L3_Fluids", &["FLM_FormulaBook"], Some("FLM_FormulaBook")),
+        (
+            "EX2_Solutions",
+            &["FLM_FormulaBook"],
+            Some("FLM_FormulaBook"),
+        ),
+        ("LAB1_Report", &["FLM_FormulaBook"], Some("FLM_FormulaBook")),
+        ("Week_2", &["FLM_FormulaBook"], Some("FLM_FormulaBook")),
+        ("CC1_2024", &["FLM_FormulaBook"], Some("FLM_FormulaBook")),
+        // A code stays one before a number, and before a space where a kind of work follows.
+        ("FLM_3", &["ML_FormulaBook"], None),
+        ("M1_3", &["ML_FormulaBook"], None),
+        ("FLM TD 3", &["ML_FormulaBook"], None),
+        ("FLM Exercise 2", &["ML_FormulaBook"], None),
+        ("FLM W1", &["ML_FormulaBook"], None),
+        ("FLM lab", &["ML_FormulaBook"], None),
+        ("FLM 2027 Week 1", &["ML_FormulaBook"], None),
+        ("FLM Week 1", &["Thermo Formula Book"], None),
+        ("DC Lab 1", &["Physics Formula Book"], None),
+        // Of the books of a code, the one that shares the most words.
+        (
+            "FLM_Heat loss",
+            &["FLM Heat Formula Book", "FLM Flow Formula Book"],
+            Some("FLM Heat Formula Book"),
+        ),
+        (
+            "FLM_Week1",
+            &["FLM Heat Formula Book", "FLM Flow Formula Book"],
+            None,
+        ),
+        (
+            "FLM_Heat loss",
+            &["FLM Flow Formula Book"],
+            Some("FLM Flow Formula Book"),
+        ),
+        (
+            "FLM Heat loss",
+            &["FLM Formula Book", "Heat formulas"],
+            Some("FLM Formula Book"),
+        ),
+        // A version is no subject, also where the name says no other.
+        ("FLM_Week1", &["Formula Book v2"], Some("Formula Book v2")),
+        ("FLM_Week1", &["FormulaBook_v2"], Some("FormulaBook_v2")),
+        // Before a space a word alone is no code, whatever stands higher up, until a book has it.
+        (
+            "Physics/DC circuits",
+            &["Physics/Physics Formula Book", "ML_FormulaBook"],
+            Some("Physics/Physics Formula Book"),
+        ),
+        ("DC circuits", &["ML Formula Book"], Some("ML Formula Book")),
+        (
+            "DC circuits",
+            &["DC Formula Book", "Physics Formula Book"],
+            Some("DC Formula Book"),
+        ),
+        // One book serves a note without a subject.
+        ("Week 1", &["FLM_formulabook"], Some("FLM_formulabook")),
+        // A year or a number after a code makes it one, also before a space.
+        ("FLM_2027", &["ML_FormulaBook"], None),
+        ("FLM 2027", &["ML_FormulaBook"], None),
+        ("FLM 3", &["ML_FormulaBook"], None),
+        ("FLM 3", &["Thermo Formula Book"], None),
+        // The kind of work may stand before the code.
+        ("TD3_FLM", &["ML_FormulaBook"], None),
+        ("TD_3_FLM", &["ML_FormulaBook"], None),
+        ("TD_FLM", &["ML_FormulaBook"], None),
+        ("TD_FLM_3", &["ML_FormulaBook"], None),
+        ("TD FLM 3", &["ML_FormulaBook"], None),
+        ("TD_FLM_3", flm_and_ml, Some("FLM_FormulaBook")),
+        // Short capitals need not name a subject. Where they are read as one, no book of another
+        // is taken.
+        ("TD_SOL", &["FLM_FormulaBook"], None),
+        ("CH 3", &["FLM_FormulaBook"], None),
+        (
+            "Physics/TD 3 - DC circuits",
+            &["Physics/Physics Formula Book", "Formula Book"],
+            Some("Physics/Physics Formula Book"),
+        ),
+        // After a kind of work, a sign makes a code at the end one, but not one with a title.
+        ("TD 3 - FLM", &["ML_FormulaBook"], None),
+        ("TD3_FLM_Heat", &["ML_FormulaBook"], None),
+        (
+            "Physics/TD 3 - DC circuits",
+            &["Physics/Physics Formula Book"],
+            Some("Physics/Physics Formula Book"),
+        ),
+        (
+            "Physics/TD 3 - DC circuits",
+            &["Physics/Physics Formula Book", "ML_FormulaBook"],
+            Some("Physics/Physics Formula Book"),
+        ),
+        // A kind of work in the name of a book is no subject of it.
+        ("FLM_TD3", &["TD Formula Book"], Some("TD Formula Book")),
+        (
+            "Thermo/Heat loss 3",
+            &["Thermo/TD formulas", "Heat formulas"],
+            Some("Thermo/TD formulas"),
+        ),
+    ] {
+        let mut books = books.iter().map(|book| at(book)).collect::<Vec<_>>();
+        // A book of something else far above changes nothing.
+        for above in [None, Some(PathBuf::from("/XYZ_FormulaBook.md"))] {
+            books.extend(above);
+            let paths = books.iter().map(PathBuf::as_path).collect::<Vec<_>>();
+            let found = book_near_path(&at(here), &paths);
+            assert_eq!(found, wanted.map(at), "{here} {paths:?}");
+        }
+    }
+    // A folder that is called so is no book.
+    let notes = at("FormulaBook/Notes");
+    assert_eq!(book_near_path(&at("FormulaBook/Week 1"), &[&notes]), None);
+}
+
+/// The same formula stands in two books, and another only in one of them.
+#[test]
+fn test_a_formula_is_not_taken_from_another_subject() {
+    let shared = "$$\nq = -\\lambda \\frac{dT}{dx}\n$$\n";
+    let other = "$$\nF = \\rho g h A\n$$\n";
+    let flm = format!("# Heat\n\n{shared}");
+    let ml = format!("# Heat\n\n{shared}\n# Walls\n\n{other}");
+    let books = course(&[
+        ("/course/FLM_FormulaBook.md", &flm),
+        ("/course/ML_FormulaBook.md", &ml),
+    ]);
+    let chosen = format!("---\nbook: ML_FormulaBook\n---\n{shared}");
+    for (name, note, wanted) in [
+        ("FLM_Week1", shared, Some("FLM_FormulaBook")),
+        ("ML_Week1", shared, Some("ML_FormulaBook")),
+        ("Week 1", shared, None),
+        ("Week 1", other, None),
+        ("FLM_Week1", other, None),
+        ("ML_Week1", other, Some("ML_FormulaBook")),
+        // What the note names is taken, whatever its own name says.
+        ("FLM_Week1", chosen.as_str(), Some("ML_FormulaBook")),
+    ] {
+        let reach = Reach::new(name, note.into(), None);
+        let wish = (0..reach.blocks.all.len()).find_map(|block| reach.wishes(block).book);
+        let here = format!("/course/{name}.md");
+        let place = reach.in_book(&wish.expect("a formula"), Path::new(&here), &books);
+        let found = place.map(|place| place.note.path.to_path_buf());
+        let wanted = wanted.map(|book| PathBuf::from(format!("/course/{book}.md")));
+        assert_eq!(found, wanted, "{name}: {note}");
+    }
+}

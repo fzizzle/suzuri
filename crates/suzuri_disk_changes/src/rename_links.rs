@@ -456,6 +456,7 @@ async fn read_and_decide(
     let rules = LineRules {
         names_a_book: &suzuri_line::names_a_book,
         finds_formulas: &finds_formulas,
+        is_book_file: &suzuri_line::is_book_file,
         book_near: &suzuri_line::book_near_path,
     };
     // A note that is written through its real path looks where its link does.

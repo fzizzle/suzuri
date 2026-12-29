@@ -101,7 +101,7 @@ async fn test_unsaved_words_are_asked_about_before_a_rename(cx: &mut TestAppCont
 
 /// The formula is in the page of the book and not yet in its file. The Line reads the page.
 #[gpui::test]
-async fn test_a_formula_book_in_use_keeps_its_name(cx: &mut TestAppContext) {
+async fn test_a_formula_book_in_use_is_asked_about(cx: &mut TestAppContext) {
     init_test(cx);
     cx.executor().allow_parking();
     let folder = TempTree::new(json!({
@@ -127,9 +127,14 @@ async fn test_a_formula_book_in_use_keeps_its_name(cx: &mut TestAppContext) {
     let formula = "Heat\n\n$$\nq = -\\lambda \\frac{dT}{dx}\n$$";
     write(&book, "Heat", formula, cx);
 
-    let refused = rename_file(&workspace, ("Formulas.md", "Heat.md"), &[], cx).await;
-    let sentence = "“Reader” would no longer find its formulas in “Formulas”.";
-    assert_eq!(refused.as_deref(), Some(sentence));
+    let kept = rename_file(
+        &workspace,
+        ("Formulas.md", "Heat.md"),
+        &["Don't rename"],
+        cx,
+    )
+    .await;
+    assert_eq!(kept.as_deref(), Some("Nothing was renamed."));
     assert!(folder.path().join("Formulas.md").is_file());
 }
 
@@ -246,6 +251,56 @@ async fn test_explicit_book_rewrites_with_the_most_folders_when_the_book_folder_
         wanted
     );
     assert_eq!(fresh_book(&workspace, "R.md", cx).await, Some(book));
+}
+
+/// Two subjects have a book each, with the same formula. A book that keeps its subject is renamed
+/// without a word. One that loses it is asked about, and the other book never takes over.
+#[gpui::test]
+async fn test_the_books_of_two_subjects_stay_apart(cx: &mut TestAppContext) {
+    let formula = "$$\nq = -\\lambda \\frac{dT}{dx}\n$$\n";
+    let book = format!("# Heat\n\n{formula}");
+    let files = json!({
+        "Reader.md": "x\n",
+        "FLM_FormulaBook.md": book,
+        "ML_FormulaBook.md": book,
+        "FLM_Week1.md": formula,
+        "ML_Week1.md": formula,
+    });
+    let (folder, _kept, workspace, mut cx) = open_vault(files, cx).await;
+    let cx = &mut cx;
+    let books_of_weeks = || {
+        let notes = fs::read_dir(folder.path()).unwrap();
+        let notes = notes.map(|note| note.unwrap().path()).collect::<Vec<_>>();
+        let notes = notes.iter().map(PathBuf::as_path).collect::<Vec<_>>();
+        ["FLM_Week1.md", "ML_Week1.md"].map(|week| {
+            let book = suzuri_line::book_near_path(&folder.path().join(week), &notes);
+            book.map(|book| book.file_name().unwrap().to_string_lossy().into_owned())
+        })
+    };
+    let ml = || Some("ML_FormulaBook.md".to_string());
+
+    let renamed = ("FLM_FormulaBook.md", "FLM_FormulaBook_2027.md");
+    assert_eq!(rename_file(&workspace, renamed, &[], cx).await, None);
+    let flm = Some("FLM_FormulaBook_2027.md".to_string());
+    assert_eq!(books_of_weeks(), [flm.clone(), ml()]);
+
+    let renamed = ("FLM_FormulaBook_2027.md", "Thermo_FormulaBook.md");
+    let refused = rename_file(&workspace, renamed, &["Don't rename"], cx).await;
+    assert_eq!(refused.as_deref(), Some("Nothing was renamed."));
+    assert_eq!(books_of_weeks(), [flm, ml()]);
+    let asked = rename_file(&workspace, renamed, &["Rename anyway"], cx).await;
+    assert_eq!(asked, None);
+    assert_eq!(books_of_weeks(), [None, ml()]);
+
+    // A book that is one no longer leaves its subject without, and not with the other's.
+    let renamed = ("Thermo_FormulaBook.md", "FLM_FormulaBook.md");
+    assert_eq!(rename_file(&workspace, renamed, &[], cx).await, None);
+    let renamed = ("FLM_FormulaBook.md", "FLM laws.md");
+    let asked = rename_file(&workspace, renamed, &["Rename anyway"], cx).await;
+    assert_eq!(asked, None);
+    assert_eq!(books_of_weeks(), [None, ml()]);
+    let week = fs::read_to_string(folder.path().join("FLM_Week1.md")).unwrap();
+    assert_eq!(week, formula);
 }
 
 /// A vault with real files and the hook of the app, open on `Reader.md`.
@@ -618,6 +673,156 @@ async fn test_a_move_in_one_opened_folder_leaves_the_links_of_another(cx: &mut T
         let reader = fs::read_to_string(folder.path().join("one/Week 1/Reader.md")).unwrap();
         assert_eq!(reader, start, "{name}");
     }
+}
+
+/// A note that is renamed for another subject is asked about once, and may change its book. What it
+/// names itself stays, and a note without a formula in either has nothing to ask.
+#[gpui::test]
+async fn test_a_note_may_be_renamed_for_another_subject(cx: &mut TestAppContext) {
+    let formula = "$$\nq = -\\lambda \\frac{dT}{dx}\n$$\n";
+    let book = format!("# Heat\n\n{formula}");
+    let chosen = format!("---\nbook: ML_FormulaBook\n---\n{formula}");
+    let files = json!({
+        "Reader.md": "x\n",
+        "FLM_FormulaBook.md": book,
+        "ML_FormulaBook.md": book,
+        "ML_Week1.md": formula,
+        "ML_Week2.md": chosen,
+        "ML_Week3.md": "words\n",
+    });
+    let (folder, _kept, workspace, mut cx) = open_vault(files, cx).await;
+    let cx = &mut cx;
+
+    for (from, to) in [
+        ("ML_Week2.md", "FLM_Week2.md"),
+        ("ML_Week3.md", "FLM_Week3.md"),
+    ] {
+        assert_eq!(rename_file(&workspace, (from, to), &[], cx).await, None);
+    }
+    let renamed = ("ML_Week1.md", "FLM_Week1.md");
+    let refused = rename_file(&workspace, renamed, &["Don't rename"], cx).await;
+    assert_eq!(refused.as_deref(), Some("Nothing was renamed."));
+    assert!(folder.path().join("ML_Week1.md").is_file());
+    let asked = rename_file(&workspace, renamed, &["Rename anyway"], cx).await;
+    assert_eq!(asked, None);
+    let week = fs::read_to_string(folder.path().join("FLM_Week1.md")).unwrap();
+    assert_eq!(week, formula);
+}
+
+/// A folder and one that lies in it are both opened, so that a file is listed twice. It is one
+/// file: a book is asked about as ever, and a note that names its book keeps it.
+#[gpui::test]
+async fn test_the_inner_folder_opened_first(cx: &mut TestAppContext) {
+    one_folder_in_another(true, cx).await;
+}
+
+#[gpui::test]
+async fn test_the_outer_folder_opened_first(cx: &mut TestAppContext) {
+    one_folder_in_another(false, cx).await;
+}
+
+async fn one_folder_in_another(is_inner_first: bool, cx: &mut TestAppContext) {
+    let formula = "$$\nq = -\\lambda \\frac{dT}{dx}\n$$\n";
+    let book = format!("# Heat\n\n{formula}");
+    init_test(cx);
+    cx.executor().allow_parking();
+    let folder = TempTree::new(json!({
+        "Reader.md": "x\n",
+        "sub": {
+            "Reader.md": "x\n",
+            "R.md": "---\nbook: Flow/Notes\n---\n",
+            "Flow": { "Notes.md": "x\n" },
+            "Course": {
+                "Formula Book.md": book,
+                "Labs": { "Laws.md": book, "Week 1.md": formula },
+            },
+            "Weeks": {
+                "FLM_FormulaBook.md": book,
+                "ML_FormulaBook.md": book,
+                "ML_Week1.md": formula,
+                "FLM_Week2.md": formula,
+            },
+        },
+    }));
+    let kept = keep_elsewhere(cx);
+    cx.update(|cx| crate::rename_links::init(kept.path().join("unfinished.json"), cx));
+    let fs = RealFs::new(None, cx.executor());
+    let outer = folder.path().to_path_buf();
+    let inner = outer.join("sub");
+    let (first, second, under) = if is_inner_first {
+        (&inner, &outer, "")
+    } else {
+        (&outer, &inner, "sub/")
+    };
+    let (workspace, _reader, mut cx) = open_window(fs, first, "Reader.md", cx).await;
+    let cx = &mut cx;
+    let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+    project
+        .update(cx, |project, cx| {
+            project.find_or_create_worktree(second, true, cx)
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    let within = |path: &str| format!("{under}{path}");
+
+    let (from, to) = (
+        within("Course/Labs/Laws.md"),
+        within("Course/Labs/Formulas.md"),
+    );
+    let refused = rename_file(&workspace, (&from, &to), &[], cx).await;
+    let sentence = "“Week 1” would look up its formulas in “Formulas” instead of “Formula Book”.";
+    assert_eq!(refused.as_deref(), Some(sentence));
+
+    let (from, to) = (
+        within("Weeks/FLM_FormulaBook.md"),
+        within("Weeks/FLM laws.md"),
+    );
+    let kept_name = rename_file(&workspace, (&from, &to), &["Don't rename"], cx).await;
+    assert_eq!(kept_name.as_deref(), Some("Nothing was renamed."));
+
+    let (from, to) = (within("Weeks/ML_Week1.md"), within("Weeks/FLM_Week1.md"));
+    let kept_name = rename_file(&workspace, (&from, &to), &["Don't rename"], cx).await;
+    assert_eq!(kept_name.as_deref(), Some("Nothing was renamed."));
+    assert!(inner.join("Weeks/ML_Week1.md").is_file());
+    let switched = rename_file(&workspace, (&from, &to), &["Rename anyway"], cx).await;
+    assert_eq!(switched, None);
+    let weeks = inner.join("Weeks");
+    let notes = fs::read_dir(&weeks)
+        .unwrap()
+        .map(|note| note.unwrap().path())
+        .collect::<Vec<_>>();
+    let notes = notes.iter().map(PathBuf::as_path).collect::<Vec<_>>();
+    let found = suzuri_line::book_near_path(&weeks.join("FLM_Week1.md"), &notes);
+    assert_eq!(found, Some(weeks.join("FLM_FormulaBook.md")));
+
+    // The other opened folder hears of it from the disk, a moment later.
+    let gone = weeks.join("ML_Week1.md");
+    for _ in 0..200 {
+        let is_listed = project.read_with(cx, |project, cx| {
+            project.worktrees(cx).any(|worktree| {
+                let worktree = worktree.read(cx);
+                let mut entries = worktree.entries(false, 0);
+                entries.any(|entry| worktree.absolutize(&entry.path) == gone)
+            })
+        });
+        if !is_listed {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+    }
+    let (from, to) = (within("Flow"), within("Thermal"));
+    assert_eq!(rename_file(&workspace, (&from, &to), &[], cx).await, None);
+    let note = fs::read_to_string(inner.join("R.md")).unwrap();
+    let named = note.lines().find_map(|line| line.strip_prefix("book: "));
+    let notes = [inner.join("Thermal/Notes.md"), inner.join("R.md")];
+    let found =
+        suzuri_note_text::named_by_line(named.unwrap(), &inner.join("R.md"), &notes, |note| {
+            note.as_path()
+        });
+    assert_eq!(found, Some(&notes[0]), "{note}");
 }
 
 /// A mark at the start of a file and a lone return are not on its page.
