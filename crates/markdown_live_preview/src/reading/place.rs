@@ -301,6 +301,21 @@ pub(crate) fn show_line(
     field: Option<EntityId>,
     cx: &mut Context<Editor>,
 ) {
+    show_line_keeping_room(editor, position, field, false, cx);
+}
+
+/// The caret after a paste keeps the room under it that typing keeps, so the next letter moves nothing.
+pub(crate) fn show_pasted_caret(editor: &mut Editor, caret: Anchor, cx: &mut Context<Editor>) {
+    show_line_keeping_room(editor, caret, None, true, cx);
+}
+
+fn show_line_keeping_room(
+    editor: &mut Editor,
+    position: Anchor,
+    field: Option<EntityId>,
+    typing_room: bool,
+    cx: &mut Context<Editor>,
+) {
     let keep = is_reading(editor) && field.is_none();
     let cursor = editor.selections.newest_anchor().head();
     let arrived = std::cell::Cell::new(None);
@@ -327,7 +342,12 @@ pub(crate) fn show_line(
         );
         let foot = page_layer::covered_foot(editor);
         // Keep the text clear of the layer's top rule.
-        let below = if foot > px(0.) { foot + px(1.) } else { foot };
+        let mut below = if foot > px(0.) { foot + px(1.) } else { foot };
+        if typing_room {
+            let (_, room) =
+                editor.fit_autoscroll_margins(page.lines(page.bounds.size.height), 1., 0);
+            below += page.line_height * room as f32;
+        }
         // Find the match with the least scroll. If the lines wrap again,
         // keep those same words at the height where the reader found them.
         let top = span.start;

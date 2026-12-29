@@ -356,7 +356,14 @@ fn attach_live_preview(
                     room.make(editor, window, cx);
                 }
                 // Saving a picture is part of pasting it, so it too must wait for the gate.
-                editor::items::paste_clipboard_image(editor, cx)
+                let pasted = editor::items::paste_clipboard_image(editor, cx);
+                if pasted {
+                    // The picture gets its height after the paste: show_pasted_caret keeps the caret
+                    // in sight as it comes, where a plain request is used up before that.
+                    let caret = editor.selections.newest_anchor().head();
+                    crate::reading::show_pasted_caret(editor, caret, cx);
+                }
+                pasted
             })
             .unwrap_or(false)
         },

@@ -243,9 +243,9 @@ Files: `crates/editor/src/unsaved.rs`, `crates/editor/src/editor.rs`, `crates/ed
 
 ### The line that is written, or the one in the middle of a page that is read
 
-The line that is written, or the one in the middle of a page that is read, stays where it is on the screen when text comes into the note from elsewhere, also while the formulas in it get their height. While a line is held, a page set like a book does not put its top back (`holds_line`, asked by `held_in` and `keep` in `reading/place.rs`). `test_a_held_line_stays_when_text_comes_in_above_it` and `the_line_in_the_middle_of_a_page_stays` fail if a merge drops it
+The line that is written, or the one in the middle of a page that is read, stays where it is on the screen when text comes into the note from elsewhere, also while the formulas in it get their height. While a line is held, a page set like a book does not put its top back (`holds_line`, asked by `held_in` and `keep` in `reading/place.rs`). `test_a_held_line_stays_when_text_comes_in_above_it` and `the_line_in_the_middle_of_a_page_stays` fail if a merge drops it. After a paste of a picture, the caret is held the same way, with the room below it that typing keeps (`show_pasted_caret`, which asks `fit_autoscroll_margins`); `test_a_pasted_picture_and_the_caret_are_seen` and `test_a_reader_who_leaves_before_the_height_stays` fail if a merge drops it
 
-Files: `crates/editor/src/held_line.rs`, `crates/editor/src/scroll.rs` (`hold`), `crates/editor/src/scroll/autoscroll.rs` (`apply_hold`)
+Files: `crates/editor/src/held_line.rs`, `crates/editor/src/scroll.rs` (`hold`), `crates/editor/src/scroll/autoscroll.rs` (`apply_hold`, `fit_autoscroll_margins`)
 
 ### The place in a note
 

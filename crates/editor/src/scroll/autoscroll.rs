@@ -343,7 +343,8 @@ impl Editor {
         (NeedsHorizontalAutoscroll(true), was_scrolled)
     }
 
-    fn fit_autoscroll_margins(
+    // SUZURI: Also asked by the page after a paste.
+    pub fn fit_autoscroll_margins(
         &self,
         visible_lines: ScrollOffset,
         target_height: ScrollOffset,

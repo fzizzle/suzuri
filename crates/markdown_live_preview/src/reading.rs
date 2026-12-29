@@ -66,6 +66,7 @@ pub(crate) use place::remember_top;
 pub use place::{WayBack, show_text};
 pub(crate) use place::{
     first_text_on_screen, hold_page, line_height, measured_text, screen_y, show_line,
+    show_pasted_caret,
 };
 #[cfg(test)]
 pub(crate) use screens::{TestScreen, test_screens};
