@@ -19081,11 +19081,13 @@ dependencies = [
  "settings",
  "tempfile",
  "theme",
+ "theme_selector",
  "theme_settings",
  "tree-sitter-md",
  "ui",
  "util",
  "workspace",
+ "zed_actions",
  "zlog",
 ]
 
