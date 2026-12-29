@@ -18,6 +18,7 @@ use workspace::{
 
 mod arrivals;
 mod drafts;
+mod moved_links;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod rename_at_save;
 mod renames;
