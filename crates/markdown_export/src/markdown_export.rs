@@ -38,7 +38,7 @@ pub use pandoc::{not_fetched, offer};
 
 use output::Place;
 use pandoc::CslInput;
-use preprocess::{Drawing, Picture, Preprocessed, Vault};
+use preprocess::{Drawing, MissingEmbed, Picture, Preprocessed, Vault};
 
 /// Typst rather than a LaTeX engine: the live preview already provisions it,
 /// so a PDF export on a machine with no TeX costs one small download instead
@@ -171,7 +171,7 @@ struct Request {
     bibliography: Option<PathBuf>,
     csl: Option<CslInput>,
     pdf_engine: String,
-    missing_embeds: Vec<String>,
+    missing_embeds: Vec<MissingEmbed>,
 }
 
 fn export(
@@ -452,7 +452,7 @@ fn announce_success(
     workspace: &mut Workspace,
     format: Format,
     output: &Path,
-    missing_embeds: &[String],
+    missing_embeds: &[MissingEmbed],
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
@@ -470,13 +470,14 @@ fn announce_success(
     } else {
         // Silence here would mean a section is simply absent from the paper
         // with nothing to indicate it ever existed.
+        let (one, many) = if missing_embeds.iter().any(|embed| embed.part.is_some()) {
+            ("one embedded item", "some embedded items")
+        } else {
+            ("one embedded note", "some embedded notes")
+        };
         format!(
             "Exported {name}, without {}: {}.",
-            plural(
-                missing_embeds.len(),
-                "one embedded note",
-                "some embedded notes"
-            ),
+            plural(missing_embeds.len(), one, many),
             summarize(missing_embeds)
         )
     };
@@ -496,12 +497,15 @@ fn plural(count: usize, one: &str, many: &str) -> String {
 
 /// Names the first few missing embeds; a document that lost twenty sections
 /// has a different problem than a toast can help with.
-fn summarize(missing: &[String]) -> String {
+fn summarize(missing: &[MissingEmbed]) -> String {
     const SHOWN: usize = 3;
     let listed = missing
         .iter()
         .take(SHOWN)
-        .cloned()
+        .map(|embed| match embed.part {
+            Some(reason) => format!("{} ({reason})", embed.label),
+            None => embed.label.clone(),
+        })
         .collect::<Vec<_>>()
         .join(", ");
     if missing.len() > SHOWN {
@@ -736,9 +740,12 @@ mod tests {
 
     #[test]
     fn summary_lists_a_few_and_counts_the_rest() {
-        let missing: Vec<String> = ["a", "b", "c", "d", "e"]
+        let missing: Vec<MissingEmbed> = ["a", "b", "c", "d", "e"]
             .iter()
-            .map(|name| (*name).to_string())
+            .map(|name| MissingEmbed {
+                label: (*name).to_string(),
+                part: None,
+            })
             .collect();
         assert_eq!(summarize(&missing), "a, b, c and 2 more");
         assert_eq!(summarize(&missing[..2]), "a, b");
@@ -1148,6 +1155,7 @@ mod tests {
         files_beside_the_note(&week);
         std::fs::write(root.join("Other.Markdown"), "A separate note.").expect("a note");
         std::fs::write(root.join("Part.MD"), "The last step.").expect("a note");
+        std::fs::write(root.join("Method.md"), "# A\nPresent.\n").expect("a note");
         let quarto = root.join("Code.QMD");
         std::fs::write(
             &quarto,
@@ -1226,6 +1234,38 @@ print(answer)
             || !said.contains("Code.qmd (Quarto notes can’t be exported yet)")
         {
             wrong.push(format!("embedded notes: {said}\n{document}"));
+        }
+
+        for (note, expected, unexpected) in [
+            (
+                "![[Other#Absent]]\n\n![[Other#^absent]]\n\n![[Missing#Absent]]\n",
+                &[
+                    "Other#Absent (This note has no such section.)",
+                    "Other#^absent (This note has no such block.)",
+                    "Missing#Absent",
+                ][..],
+                "Missing#Absent (This note has no such section.)",
+            ),
+            (
+                "![[Method#A#^gone]]\n",
+                &["Method#A#^gone (This note has no such block.)"][..],
+                "This note has no such section.",
+            ),
+            (
+                "![[#Absent]]\n",
+                &["#Absent (This note has no such section.)"][..],
+                "This note has no such block.",
+            ),
+        ] {
+            write_note(note, cx);
+            start(Format::Latex, cx);
+            let said = ended(cx);
+            if expected.iter().any(|part| !said.contains(part))
+                || said.contains(unexpected)
+                || said.contains("embedded note")
+            {
+                wrong.push(format!("missing embeds for {note:?}: {said}"));
+            }
         }
 
         // A file of somebody else has the name an export takes.

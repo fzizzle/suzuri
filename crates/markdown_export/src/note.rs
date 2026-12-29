@@ -115,11 +115,7 @@ impl<'a> Note<'a> {
     /// (`^id`).
     pub fn section(&self, section: &str) -> Option<Range<usize>> {
         let section = section.trim();
-        if let Some(id) = section
-            .rsplit('#')
-            .next()
-            .and_then(|last| last.trim().strip_prefix('^'))
-        {
+        if let Some(id) = block_id(section) {
             return self.block_range(id);
         }
         let path = section
@@ -735,6 +731,11 @@ fn paragraph_break(text: &str, lines: &[Line], cut: &Range<usize>, whole_lines: 
     } else {
         String::new()
     }
+}
+
+/// The final fragment names a block when it starts with a caret.
+pub(crate) fn block_id(section: &str) -> Option<&str> {
+    section.rsplit('#').next()?.trim().strip_prefix('^')
 }
 
 /// The `^id` a line ends with, which names the block it ends or follows.

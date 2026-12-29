@@ -391,6 +391,15 @@ pub async fn convert(
         // artifact; a folder of loose assets is not.
         command.arg("--embed-resources");
     }
+    if conversion.format == Format::Pdf && conversion.pdf_engine == "typst" {
+        let filter = staging.path().join("quote.lua");
+        std::fs::write(&filter, r#"function Pandoc(doc)
+  table.insert(doc.blocks, 1, pandoc.RawBlock('typst', '#show quote.where(block: true): block.with(width: 100%, outset: (y: 3pt), stroke: (left: 1.2pt + luma(150)))'))
+  return doc
+end
+"#).context("writing the PDF quote style")?;
+        command.arg("--lua-filter").arg(filter);
+    }
     if conversion.format == Format::Pdf {
         match &tools.pdf_engine {
             // Pandoc recognizes Typst by the program name it is given, and
@@ -1534,6 +1543,212 @@ svg { --ink: #e4e3ec; --page: #121314; fill: none; stroke: var(--ink); }
             .expect("docx export");
             assert_eq!(list_names(dir.path()), ["cart.svg"]);
         }
+    }
+
+    #[test]
+    fn quotes_and_callouts_have_visible_left_rules_in_pdf() {
+        let (Some(pandoc), Some(typst)) = (tool("pandoc"), tool("typst")) else {
+            return;
+        };
+        let directory = tempfile::tempdir().expect("note directory");
+        let vault = crate::ProjectVault::for_directory(directory.path());
+        let mut missing = Vec::new();
+        for (name, note) in [
+            ("short", "> First paragraph.\n"),
+            (
+                "quote",
+                "> First paragraph.\n>\n> Second paragraph.\n>\n> Third paragraph.\n",
+            ),
+            (
+                "callout",
+                "> [!note] Title\n> First paragraph.\n>\n> Second paragraph.\n>\n> Third paragraph.\n",
+            ),
+            (
+                "metadata",
+                "---\nheader-includes: |\n  ```{=typst}\n  #text[UniqueHeaderMarker]\n  ```\n---\n\n> First paragraph.\n>\n> Second paragraph.\n>\n> Third paragraph.\n",
+            ),
+        ] {
+            let processed = crate::preprocess::preprocess(
+                note,
+                Some(directory.path()),
+                &vault,
+                &Default::default(),
+            );
+            let output = directory.path().join(format!("{name}.pdf"));
+            let conversion = Conversion {
+                format: Format::Pdf,
+                source: processed.text,
+                drawings: processed.drawings,
+                pictures: processed.pictures,
+                svg_renderer: test_svg_renderer(),
+                output: output.clone(),
+                resource_directory: directory.path().to_path_buf(),
+                bibliography: None,
+                csl: None,
+                pdf_engine: "typst".to_string(),
+            };
+            smol::block_on(convert(
+                conversion,
+                Tools {
+                    pandoc: pandoc.clone(),
+                    pdf_engine: Some(typst.clone()),
+                },
+                |_| true,
+            ))
+            .expect("PDF typeset");
+            let pdf = std::fs::read(output).expect("read PDF");
+            let pages = pdf_viewer::page_glyphs(&pdf, 0..usize::MAX).expect("read PDF text");
+            let texts: Vec<String> = pages
+                .pages
+                .iter()
+                .map(|page| {
+                    page.glyphs
+                        .iter()
+                        .map(|glyph| glyph.character.as_str())
+                        .collect()
+                })
+                .collect();
+            let quote_page = texts
+                .iter()
+                .position(|text| text.contains("First paragraph"));
+            let marker_page = texts
+                .iter()
+                .position(|text| text.contains("UniqueHeaderMarker"));
+            let Some(quote_page) = quote_page else {
+                missing.push(format!("{name} lost first paragraph: {texts:?}"));
+                continue;
+            };
+            if (name != "short"
+                && (!texts[quote_page].contains("Second paragraph")
+                    || !texts[quote_page].contains("Third paragraph")))
+                || (name == "metadata" && marker_page.is_none())
+            {
+                missing.push(format!("{name} lost text: {texts:?}"));
+            }
+            let page = pdf_viewer::render_page_image(&pdf, quote_page, 800).expect("render PDF");
+            let glyphs = &pages.pages[quote_page].glyphs;
+            let quote_top = glyphs
+                .iter()
+                .find(|glyph| glyph.character.contains('F'))
+                .expect("quote text")
+                .y;
+            let quote_glyphs: Vec<_> = glyphs.iter().filter(|glyph| glyph.y >= quote_top).collect();
+            let text_left = quote_glyphs
+                .iter()
+                .map(|glyph| glyph.x)
+                .fold(f32::INFINITY, f32::min)
+                * 800.0
+                / page.width;
+            let text_top = quote_glyphs
+                .iter()
+                .map(|glyph| glyph.y)
+                .fold(f32::INFINITY, f32::min)
+                * 800.0
+                / page.width;
+            let text_bottom = quote_glyphs
+                .iter()
+                .map(|glyph| glyph.y + glyph.font_size)
+                .fold(0.0, f32::max)
+                * 800.0
+                / page.width;
+            let pixels = page.image.as_bytes(0).expect("page pixels");
+            let height = pixels.len() / (800 * 4);
+            let mut longest = 0;
+            let left = (text_left as usize).saturating_sub(60);
+            let right = (text_left as usize).saturating_sub(2);
+            for x in left..right {
+                let mut run = 0;
+                for y in (text_top as usize).saturating_sub(12)
+                    ..((text_bottom as usize) + 12).min(height)
+                {
+                    let pixel = &pixels[(y * 800 + x) * 4..][..4];
+                    if pixel[0] < 230 && pixel[1] < 230 && pixel[2] < 230 {
+                        run += 1;
+                        longest = longest.max(run);
+                    } else {
+                        run = 0;
+                    }
+                }
+            }
+            let required = if name == "short" {
+                (quote_glyphs
+                    .iter()
+                    .map(|glyph| glyph.font_size)
+                    .fold(0.0, f32::max)
+                    * 800.0
+                    / page.width)
+                    .ceil() as usize
+                    + 1
+            } else {
+                25
+            };
+            if longest < required {
+                missing.push(format!(
+                    "{name}: longest vertical stroke was {longest} pixels; need {required}"
+                ));
+            }
+        }
+        assert!(missing.is_empty(), "{}", missing.join("\n"));
+    }
+
+    #[test]
+    fn attributed_typst_quote_keeps_its_body_and_attribution() {
+        let (Some(pandoc), Some(typst)) = (tool("pandoc"), tool("typst")) else {
+            return;
+        };
+        let directory = tempfile::tempdir().expect("note directory");
+        let vault = crate::ProjectVault::for_directory(directory.path());
+        let note = "```{=typst}\n#quote(block: true, attribution: [Unique Attribution])[Unique Body]\n```\n";
+        let processed = crate::preprocess::preprocess(
+            note,
+            Some(directory.path()),
+            &vault,
+            &Default::default(),
+        );
+        let output = directory.path().join("attribution.pdf");
+        let conversion = Conversion {
+            format: Format::Pdf,
+            source: processed.text,
+            drawings: processed.drawings,
+            pictures: processed.pictures,
+            svg_renderer: test_svg_renderer(),
+            output: output.clone(),
+            resource_directory: directory.path().to_path_buf(),
+            bibliography: None,
+            csl: None,
+            pdf_engine: "typst".to_string(),
+        };
+        smol::block_on(convert(
+            conversion,
+            Tools {
+                pandoc,
+                pdf_engine: Some(typst),
+            },
+            |_| true,
+        ))
+        .expect("PDF typeset");
+        let pdf = std::fs::read(output).expect("read PDF");
+        let pages = pdf_viewer::page_glyphs(&pdf, 0..1).expect("read PDF text");
+        let text = pages.pages[0]
+            .glyphs
+            .iter()
+            .map(|glyph| glyph.character.as_str())
+            .collect::<String>();
+        assert!(
+            text.contains("Unique Body") && text.contains("Unique Attribution"),
+            "lost quote text: {text}"
+        );
+        let attribution = pages.pages[0]
+            .glyphs
+            .iter()
+            .find(|glyph| glyph.character == "A")
+            .expect("attribution");
+        assert!(
+            attribution.x > pages.pages[0].width / 2.0,
+            "attribution starts at {} on page width {}",
+            attribution.x,
+            pages.pages[0].width
+        );
     }
 
     #[test]

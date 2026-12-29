@@ -177,7 +177,10 @@ fn convert_media_embeds(segment: &str, aside: &mut Vec<String>, state: &mut Stat
         }
         if !is_media(target) {
             // A note embedded mid-sentence is a reference, not a splice.
-            state.missing_embeds.push(target.to_string());
+            state.missing_embeds.push(super::MissingEmbed {
+                label: target.to_string(),
+                part: None,
+            });
             return Some(escape_text(target));
         }
         // Dollar signs in the name of a file are no formula. The name is then kept from the

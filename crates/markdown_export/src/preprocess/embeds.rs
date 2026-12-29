@@ -63,6 +63,7 @@ pub(super) fn place_drawing(page: ExportedPage, source: &Source, state: &mut Sta
 enum Embedded {
     Text(String),
     Missing,
+    MissingPart(&'static str),
     Quarto,
     /// It is inside itself, or too deep.
     Endless,
@@ -82,7 +83,7 @@ pub(super) fn expand_embed(
     };
     let converted = match embedded {
         Embedded::Text(converted) => converted,
-        Embedded::Missing | Embedded::Quarto | Embedded::Endless => {
+        Embedded::Missing | Embedded::MissingPart(_) | Embedded::Quarto | Embedded::Endless => {
             let label = match section {
                 Some(section) => format!("{target}#{section}"),
                 None => target.to_string(),
@@ -91,10 +92,17 @@ pub(super) fn expand_embed(
             output.push_str(&escape_text(&label));
             output.push('\n');
             match embedded {
-                Embedded::Missing => state.missing_embeds.push(label),
-                Embedded::Quarto => state
+                Embedded::Missing => state
                     .missing_embeds
-                    .push(format!("{label} ({QUARTO_WAITS})")),
+                    .push(super::MissingEmbed { label, part: None }),
+                Embedded::MissingPart(reason) => state.missing_embeds.push(super::MissingEmbed {
+                    label,
+                    part: Some(reason),
+                }),
+                Embedded::Quarto => state.missing_embeds.push(super::MissingEmbed {
+                    label: format!("{label} ({QUARTO_WAITS})"),
+                    part: None,
+                }),
                 _ => {}
             }
             return;
@@ -151,7 +159,7 @@ fn embed_note(
     let (body, sections) = match section {
         Some(section) => match note.section(section) {
             Some(section) => (note.shown_section(section.clone()), vec![section]),
-            None => return Embedded::Missing,
+            None => return missing_part(section),
         },
         None => (note.shown(), Vec::new()),
     };
@@ -170,7 +178,7 @@ fn embed_note(
 /// `![[#Heading]]` and `![[#^id]]`.
 fn embed_own_section(section: &str, source: &Source, state: &mut State) -> Embedded {
     let Some(section) = source.note.section(section) else {
-        return Embedded::Missing;
+        return missing_part(section);
     };
     if source.sections.contains(&section) || state.depth >= MAX_EMBED_DEPTH {
         return Embedded::Endless;
@@ -191,4 +199,12 @@ fn convert_embedded(body: &str, source: &Source, state: &mut State) -> String {
     let converted = convert_body(body, source, state);
     state.depth -= 1;
     converted
+}
+
+fn missing_part(section: &str) -> Embedded {
+    Embedded::MissingPart(if crate::note::block_id(section).is_some() {
+        "This note has no such block."
+    } else {
+        "This note has no such section."
+    })
 }
