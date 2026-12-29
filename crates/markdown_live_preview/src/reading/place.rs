@@ -15,7 +15,7 @@ use super::{book, is_reading, journey::Spot, page::Look};
 use crate::{
     LivePreviewAddon,
     blocks::AppliedBlock,
-    callout_block::{BodyMapping, CalloutParent},
+    callout_block::{BodyMapping, CalloutParent, unfold_callouts_around},
     diagram_tab,
     markers::BlockRenderKind,
     note_style::block_markdown_style,
@@ -360,8 +360,18 @@ pub(crate) fn show_line(
 pub struct WayBack(Option<Place>);
 
 impl WayBack {
-    pub fn take(editor: &mut Editor, window: &Window, cx: &mut Context<Editor>) -> Self {
-        Self(Place::take(editor, window, cx))
+    pub fn visit(
+        editor: &mut Editor,
+        position: Anchor,
+        window: &mut Window,
+        cx: &mut Context<Editor>,
+    ) -> Self {
+        let way_back = Self(Place::take(editor, window, cx));
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let row = position.to_point(&snapshot).row;
+        unfold_callouts_around(editor, row, false, window, cx);
+        bring_into_view(editor, position, window, cx);
+        way_back
     }
 
     pub fn follow(self, editor: &mut Editor, _window: &Window, cx: &mut Context<Editor>) {

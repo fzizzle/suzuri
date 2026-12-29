@@ -324,7 +324,8 @@ fn written_value(original: &str, text: &str) -> String {
     // A bare word must be text under both YAML schemas. Non-letter starts
     // include timestamps, octal, binary and numbers with separators in 1.1.
     if !quoted
-        && text.starts_with(char::is_alphabetic)
+        && (text.starts_with(char::is_alphabetic)
+            || (text.starts_with(|c: char| c.is_ascii_digit()) && text.contains(' ')))
         && !text.contains(':')
         && !matches!(
             text.to_ascii_lowercase().as_str(),

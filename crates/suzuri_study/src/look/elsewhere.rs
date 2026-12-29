@@ -5,7 +5,7 @@
 //! file alone, and where that has nothing and no row is meant, the page turns. Where Claude can be
 //! asked, such a held key answers for the row that ? would ask about, and only a tap turns the page.
 
-use markdown_live_preview::{on_a_click_in_window, reading::show_text};
+use markdown_live_preview::on_a_click_in_window;
 
 use super::{
     leans::{CardLook, Lit, anchors, bounds_of_line, in_page},
@@ -503,9 +503,7 @@ impl NoteStudy {
         if let Some(range) = &place {
             let way_back = editor.update(cx, |editor, cx| {
                 let snapshot = editor.buffer().read(cx).snapshot(cx);
-                let way_back = WayBack::take(editor, window, cx);
-                show_text(editor, anchors(&snapshot, range).start, window, cx);
-                way_back
+                WayBack::visit(editor, anchors(&snapshot, range).start, window, cx)
             });
             self.ways_back.push(way_back);
         }

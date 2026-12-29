@@ -6,9 +6,7 @@
 use editor::DrawnWords;
 use gpui::prelude::FluentBuilder as _;
 use markdown_live_preview::{
-    TextOnPage, display_formula, on_a_click_in_window,
-    reading::{WayBack, show_text},
-    text_on_page,
+    TextOnPage, display_formula, on_a_click_in_window, reading::WayBack, text_on_page,
 };
 use multi_buffer::{MultiBufferOffset, MultiBufferSnapshot};
 
@@ -516,9 +514,7 @@ impl NoteStudy {
         let range = place.range(&study.formulas);
         let way_back = editor.update(cx, |editor, cx| {
             let snapshot = editor.buffer().read(cx).snapshot(cx);
-            let way_back = WayBack::take(editor, window, cx);
-            show_text(editor, anchors(&snapshot, &range).start, window, cx);
-            way_back
+            WayBack::visit(editor, anchors(&snapshot, &range).start, window, cx)
         });
         self.ways_back.push(way_back);
         self.drop_look(cx);

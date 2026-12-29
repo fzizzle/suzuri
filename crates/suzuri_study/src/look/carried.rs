@@ -7,7 +7,7 @@
 //! Space held means the place where it was found: the page shows that until the key is let go.
 
 use gpui::prelude::FluentBuilder as _;
-use markdown_live_preview::{is_page_on_its_way, reading::show_text, text_on_page};
+use markdown_live_preview::{is_page_on_its_way, text_on_page};
 use multi_buffer::MultiBufferOffset;
 
 use super::{
@@ -449,10 +449,8 @@ impl NoteStudy {
             let way_back = handle.update(cx, |_, window, cx| {
                 editor.update(cx, |editor, cx| {
                     let snapshot = editor.buffer().read(cx).snapshot(cx);
-                    let way_back = WayBack::take(editor, window, cx);
                     let range = from.range(&study.formulas);
-                    show_text(editor, anchors(&snapshot, &range).start, window, cx);
-                    way_back
+                    WayBack::visit(editor, anchors(&snapshot, &range).start, window, cx)
                 })
             });
             note.update(cx, |note, cx| {
