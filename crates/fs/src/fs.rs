@@ -1719,6 +1719,14 @@ pub struct FakeFs {
     poll_watcher: Arc<fs_watcher::OsWatcher>,
 }
 
+// SUZURI: begin. Change a link on either side of one lookup in a test.
+#[cfg(feature = "test-support")]
+struct LookupHooks {
+    before: BoxFuture<'static, ()>,
+    after: BoxFuture<'static, ()>,
+}
+// SUZURI: end
+
 #[cfg(feature = "test-support")]
 struct FakeFsState {
     root: FakeFsEntry,
@@ -1731,6 +1739,10 @@ struct FakeFsState {
     metadata_call_count: usize,
     read_dir_call_count: usize,
     read_dir_hooks: BTreeMap<PathBuf, BoxFuture<'static, ()>>,
+    // SUZURI: begin. Test-only observation of a change during one alias lookup.
+    lookup_hooks: BTreeMap<PathBuf, LookupHooks>,
+    lookups: Option<Vec<(PathBuf, PathBuf)>>,
+    // SUZURI: end
     path_write_counts: std::collections::HashMap<PathBuf, usize>,
     job_event_subscribers: Arc<Mutex<Vec<JobEventSender>>>,
     trash: Mutex<SlotMap<TrashId, (TrashedEntry, FakeFsEntry)>>,
@@ -2246,6 +2258,8 @@ impl FakeFs {
             read_dir_call_count: 0,
             metadata_call_count: 0,
             read_dir_hooks: Default::default(),
+            lookup_hooks: Default::default(), // SUZURI
+            lookups: None,                    // SUZURI
             path_write_counts: Default::default(),
             job_event_subscribers: Arc::new(Mutex::new(Vec::new())),
             trash: Mutex::new(SlotMap::with_key()),
@@ -2524,6 +2538,25 @@ impl FakeFs {
     pub fn registered_watch_paths(&self) -> Vec<PathBuf> {
         self.state.lock().watches.registered_paths.clone()
     }
+
+    // SUZURI: begin. Only FakeFs has these one-shot lookup hooks.
+    pub fn around_lookup(
+        &self,
+        path: &Path,
+        before: BoxFuture<'static, ()>,
+        after: BoxFuture<'static, ()>,
+    ) {
+        let mut state = self.state.lock();
+        state.lookups.get_or_insert_default();
+        state
+            .lookup_hooks
+            .insert(normalize_path(path), LookupHooks { before, after });
+    }
+
+    pub fn take_lookups(&self) -> Vec<(PathBuf, PathBuf)> {
+        self.state.lock().lookups.take().unwrap_or_default()
+    }
+    // SUZURI: end
 
     /// Runs once, immediately before the next `read_dir` resolves `path`.
     pub fn before_read_dir(&self, path: impl AsRef<Path>, hook: BoxFuture<'static, ()>) {
@@ -3906,11 +3939,29 @@ impl Fs for FakeFs {
     async fn canonicalize(&self, path: &Path) -> Result<PathBuf> {
         let path = normalize_path(path);
         self.simulate_random_delay().await;
-        let state = self.state.lock();
-        let canonical_path = state
-            .canonicalize(&path, true)
-            .with_context(|| format!("path does not exist: {path:?}"))?;
+        // SUZURI: begin. Pause only the requested FakeFs lookup.
+        let hooks = self.state.lock().lookup_hooks.remove(&path);
+        let after = if let Some(LookupHooks { before, after }) = hooks {
+            before.await;
+            Some(after)
+        } else {
+            None
+        };
+        let canonical_path = {
+            let mut state = self.state.lock();
+            let resolved = state
+                .canonicalize(&path, true)
+                .with_context(|| format!("path does not exist: {path:?}"))?;
+            if let Some(trace) = state.lookups.as_mut() {
+                trace.push((path, resolved.clone()));
+            }
+            resolved
+        };
+        if let Some(after) = after {
+            after.await;
+        }
         Ok(canonical_path)
+        // SUZURI: end
     }
 
     async fn is_file(&self, path: &Path) -> bool {

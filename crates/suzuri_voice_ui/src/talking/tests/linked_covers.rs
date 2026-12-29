@@ -511,3 +511,247 @@ async fn lifting_a_cover_sends_the_hidden_words_again(cx: &mut TestAppContext) {
     let next = question(&mut desk);
     assert!(next.contains("hidden-1"), "{next}");
 }
+
+#[derive(Clone, Copy, Debug)]
+enum Target {
+    First,
+    Middle,
+    Last,
+}
+
+impl Target {
+    fn folder<'a>(self, first: &'a Path, middle: &'a Path, last: &'a Path) -> &'a Path {
+        match self {
+            Self::First => first,
+            Self::Middle => middle,
+            Self::Last => last,
+        }
+    }
+
+    fn beam(self, first: &Path, middle: &Path, last: &Path) -> PathBuf {
+        self.folder(first, middle, last).join("Beam.md")
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum LookupAction {
+    Keep,
+    Switch(Target),
+    RemoveLinked,
+    RemoveRequested,
+}
+
+async fn during_lookup(
+    cx: &mut TestAppContext,
+    covered: bool,
+    before: Option<Target>,
+    after: LookupAction,
+) {
+    use fs::Fs as _;
+    use futures::future::BoxFuture;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let mut desk = with_keys(cx).await;
+    let fs = desk.desk.file_system.clone();
+    let notes = Path::new(path!("/notes"));
+    let first = Path::new(path!("/shared"));
+    let middle = Path::new(path!("/middle"));
+    let last = Path::new(path!("/last"));
+    for folder in [first, middle, last] {
+        fs.insert_tree(folder, json!({"Beam.md": STEPS})).await;
+    }
+    let linked = notes.join("linked");
+    let requested = notes.join("Second.md");
+    let name = linked.join("Beam.md");
+    fs.insert_symlink(&linked, first.into()).await;
+    fs.insert_symlink(&requested, name.clone()).await;
+    desk.wait(2);
+    desk.note = desk.desk.open("linked/Beam.md", desk.cx).await;
+    read(&mut desk);
+    if covered {
+        cover(&mut desk, "Step 1");
+    }
+    let page = desk.note.clone();
+    desk.note = desk
+        .desk
+        .open_text("Reading.md", "See [[Second]] and [[Note]].\n", desk.cx)
+        .await;
+    fs.pause_events();
+    let (note, view) = (desk.note.clone(), desk.desk.view.clone());
+    view.update(desk.cx, |view, cx| view.write(&note, "Why?".into(), cx));
+    assert_eq!(desk.sessions(), 0);
+    let changes = Arc::new(AtomicUsize::new(0));
+    let hook = |action: LookupAction| -> BoxFuture<'static, ()> {
+        let file_system = Arc::downgrade(&fs);
+        let linked = linked.clone();
+        let requested = requested.clone();
+        let changes = changes.clone();
+        let target = match action {
+            LookupAction::Switch(target) => Some(target.folder(first, middle, last).to_path_buf()),
+            _ => None,
+        };
+        Box::pin(async move {
+            let Some(fs) = file_system.upgrade() else {
+                return;
+            };
+            match action {
+                LookupAction::Keep => return,
+                LookupAction::Switch(_) => {
+                    fs.insert_symlink(&linked, target.expect("a switch has a target"))
+                        .await;
+                }
+                LookupAction::RemoveLinked => {
+                    fs.remove_file(&linked, Default::default())
+                        .await
+                        .expect("the linked folder is removed");
+                }
+                LookupAction::RemoveRequested => {
+                    fs.remove_file(&requested, Default::default())
+                        .await
+                        .expect("the requested alias is removed");
+                }
+            }
+            changes.fetch_add(1, Ordering::SeqCst);
+        })
+    };
+    let before_action = match before {
+        Some(target) => LookupAction::Switch(target),
+        None => LookupAction::Keep,
+    };
+    fs.around_lookup(&requested, hook(before_action), hook(after));
+    settle(&mut desk);
+    let trace = fs.take_lookups();
+    let relevant: Vec<_> = trace
+        .iter()
+        .filter(|(path, _)| path == &requested || path == &name)
+        .cloned()
+        .collect();
+    let sent = format!("{}{}", opening(&mut desk), question(&mut desk));
+    let case =
+        format!("covered={covered}, before={before:?}, after={after:?}, lookups={trace:?}\n{sent}");
+    assert!(sent.contains("The plate cools."), "{case}");
+    assert_eq!(sent.contains("hidden-1"), !covered, "{case}");
+    let expected_changes =
+        usize::from(before.is_some()) + usize::from(!matches!(after, LookupAction::Keep));
+    assert_eq!(changes.load(Ordering::SeqCst), expected_changes, "{case}");
+    assert_eq!((desk.sessions(), desk.questions()), (1, 1), "{case}");
+    assert_eq!(
+        buffer_flags(&page, desk.cx).3,
+        Some(first.join("Beam.md")),
+        "{case}"
+    );
+    assert_eq!(
+        page.read_with(desk.cx, |note, _| is_partly_off_page(note)),
+        covered,
+        "{case}"
+    );
+    let initial = before.unwrap_or(Target::First);
+    let mut expected = vec![(requested.clone(), initial.beam(first, middle, last))];
+    let covered_target = match after {
+        LookupAction::RemoveLinked => None,
+        LookupAction::Switch(target) => Some(target),
+        LookupAction::Keep | LookupAction::RemoveRequested => Some(initial),
+    };
+    if covered && let Some(target) = covered_target {
+        expected.push((name, target.beam(first, middle, last)));
+    }
+    assert!(relevant.starts_with(&expected), "{case}");
+    let rest = &relevant[expected.len()..];
+    if !rest.is_empty() {
+        assert!(
+            covered && !matches!(after, LookupAction::RemoveRequested),
+            "{case}"
+        );
+        let target = covered_target.expect("the linked folder is still there");
+        assert_eq!(
+            rest,
+            &[(requested, target.beam(first, middle, last))],
+            "{case}"
+        );
+    }
+    fs.unpause_events_and_flush();
+}
+
+#[gpui::test]
+async fn during_gathering_covered_stable(cx: &mut TestAppContext) {
+    during_lookup(cx, true, None, LookupAction::Keep).await;
+}
+
+#[gpui::test]
+async fn during_gathering_ordinary_stable(cx: &mut TestAppContext) {
+    during_lookup(cx, false, None, LookupAction::Keep).await;
+}
+
+#[gpui::test]
+async fn during_gathering_covered_switch_before(cx: &mut TestAppContext) {
+    during_lookup(cx, true, Some(Target::Middle), LookupAction::Keep).await;
+}
+
+#[gpui::test]
+async fn during_gathering_ordinary_switch_before(cx: &mut TestAppContext) {
+    during_lookup(cx, false, Some(Target::Middle), LookupAction::Keep).await;
+}
+
+#[gpui::test]
+async fn during_gathering_covered_switch_after(cx: &mut TestAppContext) {
+    during_lookup(cx, true, None, LookupAction::Switch(Target::Last)).await;
+}
+
+#[gpui::test]
+async fn during_gathering_ordinary_switch_after(cx: &mut TestAppContext) {
+    during_lookup(cx, false, None, LookupAction::Switch(Target::Last)).await;
+}
+
+#[gpui::test]
+async fn during_gathering_covered_switch_both(cx: &mut TestAppContext) {
+    during_lookup(
+        cx,
+        true,
+        Some(Target::Middle),
+        LookupAction::Switch(Target::Last),
+    )
+    .await;
+}
+
+#[gpui::test]
+async fn during_gathering_ordinary_switch_both(cx: &mut TestAppContext) {
+    during_lookup(
+        cx,
+        false,
+        Some(Target::Middle),
+        LookupAction::Switch(Target::Last),
+    )
+    .await;
+}
+
+#[gpui::test]
+async fn during_gathering_covered_away_and_back(cx: &mut TestAppContext) {
+    during_lookup(
+        cx,
+        true,
+        Some(Target::Middle),
+        LookupAction::Switch(Target::First),
+    )
+    .await;
+}
+
+#[gpui::test]
+async fn during_gathering_covered_alias_disappears_after_lookup(cx: &mut TestAppContext) {
+    during_lookup(cx, true, Some(Target::Middle), LookupAction::RemoveLinked).await;
+}
+
+#[gpui::test]
+async fn during_gathering_covered_requested_alias_disappears_after_lookup(cx: &mut TestAppContext) {
+    during_lookup(
+        cx,
+        true,
+        Some(Target::Middle),
+        LookupAction::RemoveRequested,
+    )
+    .await;
+}
+
+#[cfg(unix)]
+mod earlier_lookup;
