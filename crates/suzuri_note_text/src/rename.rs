@@ -999,6 +999,79 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_folder_in_a_link_goes_on_saying_where_the_file_is() {
+        for (files, from, to, text, wanted) in [
+            // Alone of its name, the file is still found by the old path. A bare name stays.
+            (
+                &["Flow/Notes.md", "R.md"][..],
+                "Flow",
+                "sub/Flow",
+                "[[Flow/Notes]] [[Notes]]",
+                "[[sub/Flow/Notes]] [[Notes]]",
+            ),
+            // And moved back, as by an undo, the words are what they were.
+            (
+                &["sub/One.md", "sub/Flow/Notes.md", "R.md"],
+                "sub",
+                "",
+                "[[sub/One]] ![[sub/Flow/Notes]] [t](sub/One.md)",
+                "[[One]] ![[Flow/Notes]] [t](One.md)",
+            ),
+            (
+                &["Heat/Notes.md", "R.md"],
+                "Heat",
+                "Archive/Heat",
+                "[h](Heat/Notes.md)",
+                "[h](Archive/Heat/Notes.md)",
+            ),
+            // It did not say where the file was before.
+            (
+                &["sub/Flow/Notes.md", "R.md"],
+                "sub/Flow",
+                "Flow",
+                "[[Old/Flow/Notes]]",
+                "[[Old/Flow/Notes]]",
+            ),
+        ] {
+            let renaming = renaming(files, &["/v"], from, to);
+            assert_eq!(
+                after(&renaming, "R.md", text),
+                Ok(wanted.to_string()),
+                "{from} to {to}: {text}"
+            );
+        }
+    }
+
+    /// The harm of a link that leads right by its name alone: the next note of that name takes it.
+    #[test]
+    fn a_later_note_of_the_name_takes_no_link_that_was_moved_and_moved_back() {
+        let start = "[[Flow/Notes]]";
+        let there = renaming(
+            &["Flow/Notes.md", "Heat/Notes.md", "R.md"],
+            &["/v"],
+            "Flow",
+            "sub/Flow",
+        );
+        let there = after(&there, "R.md", start).unwrap();
+        let back = renaming(
+            &["sub/Flow/Notes.md", "Heat/Notes.md", "R.md"],
+            &["/v"],
+            "sub/Flow",
+            "Flow",
+        );
+        let back = after(&back, "R.md", &there).unwrap();
+        let later = files(
+            &["Algebra/Notes.md", "Flow/Notes.md", "Heat/Notes.md", "R.md"],
+            &["/v"],
+        );
+        for text in [start, &back] {
+            let target = destinations(text)[0].target(text);
+            let meant = later.note(&target, Some(Path::new("/v")), &|_| None);
+            assert_eq!(meant, Some("/v/Flow/Notes.md".into()), "{text}");
+        }
+    }
+
+    #[test]
     fn a_rename_that_no_spelling_can_keep_is_told() {
         // Of two opened folders, a path cannot say which `New` of the two it means.
         let two = renaming(
