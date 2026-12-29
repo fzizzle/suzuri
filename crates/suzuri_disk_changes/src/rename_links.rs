@@ -9,6 +9,7 @@ use fs::Fs;
 use gpui::{App, AppContext as _, AsyncApp, Entity, Global, PromptLevel, Task, WeakEntity};
 use project::{AfterRename, Project};
 use std::{
+    cell::RefCell,
     collections::BTreeSet,
     path::{Path, PathBuf},
     rc::{Rc, Weak},
@@ -39,7 +40,7 @@ pub(crate) fn init(record: PathBuf, cx: &mut App) {
         ..Renames::default()
     });
     // A rename that was cut short is seen to when the first window opens.
-    let mut cut_short = Record::read(&record);
+    let cut_short = RefCell::new(Record::read(&record));
     cx.observe_new(move |workspace: &mut Workspace, _, cx| {
         let Some(cut_short) = cut_short.take() else {
             return;
