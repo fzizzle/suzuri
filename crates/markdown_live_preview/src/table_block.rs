@@ -23,19 +23,15 @@ use crate::{
     note_style::block_markdown_style,
     number_check, page,
     pictures::{EmptyDragPreview, resolve_image_source},
-    reading::{
-        self,
-        measures::{Measures, TABLE_HEADER_WEIGHT},
-        page::Look,
-    },
+    reading::{self, measures::Measures, page::Look},
     table_scroll,
     tables::{CellAlignment, TableBoundary, TableStructure, TableUnit, fresh_table_at},
 };
 use collections::HashMap;
 use editor::{Editor, display_map::RenderBlock};
 use gpui::{
-    App, Edges, ElementId, Entity, Focusable as _, FontWeight, Hsla, MouseButton,
-    RetainAllImageCache, SharedString, WeakEntity, Window, rems,
+    App, Edges, ElementId, Entity, Focusable as _, Hsla, MouseButton, RetainAllImageCache,
+    SharedString, WeakEntity, Window, rems,
 };
 use markdown::{Markdown, MarkdownElement, MarkdownStyle};
 use multi_buffer::{Anchor, ToOffset as _};
@@ -674,12 +670,13 @@ pub(super) fn render_table_block(
             }
             style
         };
-        let header_style = measures.is_some().then(|| {
+        let header_style = {
             let mut style = style.clone();
-            style.base_text_style.font_weight = TABLE_HEADER_WEIGHT;
-            style.container_style.text.font_weight = Some(TABLE_HEADER_WEIGHT);
+            let weight = look.table_header_weight();
+            style.base_text_style.font_weight = weight;
+            style.container_style.text.font_weight = Some(weight);
             style
-        });
+        };
         // A table wider than the text scrolls inside the block: replace
         // blocks never extend the editor's own scroll range, so content past
         // the viewport would be unreachable.
@@ -882,7 +879,7 @@ pub(super) fn render_table_block(
                     // for the source where it fits, or let the editor wrap it.
                     let mut font = look.font(block_cx.app);
                     if is_header {
-                        font.weight = FontWeight::BOLD;
+                        font.weight = look.table_header_weight();
                     }
                     let size = look.text_size(block_cx.app);
                     for line in text.lines() {
@@ -1076,11 +1073,7 @@ pub(super) fn render_table_block(
                 .border_b_1()
                 .when(column == 0, |this| this.border_l_1())
                 .when(is_header, |this| this.border_t_1())
-                .border_color(if look.is_reading() {
-                    reading::page::line_color(&editor, block_cx.app)
-                } else {
-                    colors.border_variant
-                })
+                .border_color(reading::page::line_color(&editor, block_cx.app))
                 .flex()
                 .items_center()
                 .map(|this| match alignment {
@@ -1088,11 +1081,12 @@ pub(super) fn render_table_block(
                     CellAlignment::Right => this.justify_end(),
                     _ => this,
                 })
-                .when(is_header, |this| match look {
-                    Look::Writing => this
-                        .bg(colors.elevated_surface_background)
-                        .font_weight(FontWeight::BOLD),
-                    Look::Reading => this.font_weight(TABLE_HEADER_WEIGHT),
+                .when(is_header, |this| {
+                    let this = match look {
+                        Look::Writing => this.bg(colors.elevated_surface_background),
+                        Look::Reading => this,
+                    };
+                    this.font_weight(look.table_header_weight())
                 })
                 .when(in_selected_unit, |this| {
                     this.bg(colors.element_selected)
@@ -1315,16 +1309,17 @@ pub(super) fn render_table_block(
                             alignment,
                             &editor,
                             &|markdown| {
-                                let style = header_style.as_ref().filter(|_| is_header);
-                                let style = aligned(style.unwrap_or(&style_of_rows), alignment);
+                                let style = if is_header {
+                                    &header_style
+                                } else {
+                                    &style_of_rows
+                                };
+                                let style = aligned(style, alignment);
                                 let style = &style;
                                 let cx = &*block_cx.app;
                                 let mut font = look.font(cx);
                                 if is_header {
-                                    font.weight = match look {
-                                        Look::Writing => FontWeight::BOLD,
-                                        Look::Reading => TABLE_HEADER_WEIGHT,
-                                    };
+                                    font.weight = look.table_header_weight();
                                 }
                                 let source = markdown.read(cx).source();
                                 level_text::on_baseline(
