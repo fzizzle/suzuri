@@ -474,7 +474,11 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
         let link = match block.embed.as_deref() {
             Some(EmbedState::Loading) => Some(Status::Pending),
             Some(
-                EmbedState::Missing | EmbedState::MissingSection | EmbedState::Recursive { .. },
+                EmbedState::Missing
+                | EmbedState::MissingSection
+                | EmbedState::MissingBlock
+                | EmbedState::Unreadable
+                | EmbedState::Recursive { .. },
             ) => Some(Status::Failed),
             Some(EmbedState::Ready { .. } | EmbedState::OwnSection { .. }) => Some(Status::Ready),
             Some(EmbedState::Covered { .. }) => None,

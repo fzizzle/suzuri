@@ -25,9 +25,10 @@ pub(super) fn evict_embeds(changed: &[PathBuf], note_created: bool, cx: &mut App
     let cache = cx.default_global::<EmbedCache>();
     let before = cache.entries.len();
     cache.entries.retain(|_, entry| match entry {
-        EmbedEntry::Ready { absolute, .. } | EmbedEntry::Unreadable { absolute } => {
-            !changed.contains(absolute)
-        }
+        EmbedEntry::Ready { absolute, .. }
+        | EmbedEntry::MissingSection { absolute }
+        | EmbedEntry::MissingBlock { absolute }
+        | EmbedEntry::Unreadable { absolute } => !changed.contains(absolute),
         EmbedEntry::Missing => !note_created,
         EmbedEntry::Pending(_) => true,
     });
@@ -57,7 +58,11 @@ pub(super) enum EmbedEntry {
         note_text: SharedString,
         absolute: PathBuf,
     },
-    /// The target resolved, but could not be read or has no such heading.
+    /// The target resolved, but has no such heading.
+    MissingSection { absolute: PathBuf },
+    /// The target resolved, but has no such block.
+    MissingBlock { absolute: PathBuf },
+    /// The target resolved, but could not be read.
     Unreadable { absolute: PathBuf },
     /// No note in the project answers to this target.
     Missing,
@@ -118,6 +123,8 @@ pub(super) enum EmbedState {
         body: SharedString,
     },
     MissingSection,
+    MissingBlock,
+    Unreadable,
 }
 
 impl EmbedState {
@@ -135,7 +142,9 @@ impl EmbedState {
             | Self::Missing
             | Self::Recursive { .. }
             | Self::OwnSection { .. }
-            | Self::MissingSection => embedding_directory.map(Path::to_path_buf),
+            | Self::MissingSection
+            | Self::MissingBlock
+            | Self::Unreadable => embedding_directory.map(Path::to_path_buf),
         }
     }
 }
@@ -161,7 +170,10 @@ pub(super) fn embed_state(
                 }
                 EmbedState::Loading
             }
-            EmbedEntry::Missing | EmbedEntry::Unreadable { .. } => EmbedState::Missing,
+            EmbedEntry::Missing => EmbedState::Missing,
+            EmbedEntry::MissingSection { .. } => EmbedState::MissingSection,
+            EmbedEntry::MissingBlock { .. } => EmbedState::MissingBlock,
+            EmbedEntry::Unreadable { .. } => EmbedState::Unreadable,
             EmbedEntry::Ready {
                 body,
                 note_text,
@@ -240,8 +252,15 @@ pub(super) fn embed_state(
                             body: SharedString::from(body),
                             absolute,
                         },
-                        // The note exists but has no such section.
-                        None => EmbedEntry::Unreadable { absolute },
+                        None if key
+                            .section
+                            .as_deref()
+                            .and_then(sections::block_id)
+                            .is_some() =>
+                        {
+                            EmbedEntry::MissingBlock { absolute }
+                        }
+                        None => EmbedEntry::MissingSection { absolute },
                     }
                 }
                 Err(_) => EmbedEntry::Unreadable { absolute },
@@ -364,7 +383,9 @@ pub(super) fn render_embed_block(
             EmbedState::Loading
             | EmbedState::Missing
             | EmbedState::OwnSection { .. }
-            | EmbedState::MissingSection => None,
+            | EmbedState::MissingSection
+            | EmbedState::MissingBlock
+            | EmbedState::Unreadable => None,
         };
         // The label of a section of the same note is the section's name.
         let own_section = matches!(
@@ -438,25 +459,20 @@ pub(super) fn render_embed_block(
                         (EmbedState::Ready { .. } | EmbedState::OwnSection { .. }, element) => {
                             this.children(element)
                         }
-                        (EmbedState::Covered { .. }, _) => this.child(
-                            div()
-                                .text_color(muted_color)
-                                .child("Part of this note is covered."),
-                        ),
-                        (EmbedState::Recursive { .. }, _) => {
-                            this.child(div().text_color(muted_color).child("Recursive embed."))
+                        (state, _) => {
+                            let message = match state {
+                                EmbedState::Covered { .. } => "Part of this note is covered.",
+                                EmbedState::Recursive { .. } => "Recursive embed.",
+                                EmbedState::Missing => {
+                                    "No note in this project answers to that name."
+                                }
+                                EmbedState::MissingSection => "This note has no such section.",
+                                EmbedState::MissingBlock => "This note has no such block.",
+                                EmbedState::Unreadable => "This note cannot be read.",
+                                _ => "Loading\u{2026}",
+                            };
+                            this.child(div().text_color(muted_color).child(message))
                         }
-                        (EmbedState::Missing, _) => this.child(
-                            div()
-                                .text_color(muted_color)
-                                .child("No note in this project answers to that name."),
-                        ),
-                        (EmbedState::MissingSection, _) => this.child(
-                            div()
-                                .text_color(muted_color)
-                                .child("This note has no such section."),
-                        ),
-                        _ => this.child(div().text_color(muted_color).child("Loading\u{2026}")),
                     }),
             )
             .into_any_element()
