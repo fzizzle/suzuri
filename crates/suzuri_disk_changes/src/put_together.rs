@@ -207,7 +207,7 @@ impl Versions {
         let (page, saved_version, can_be_joined) = buffer.read_with(cx, |buffer, cx| {
             (
                 buffer.text_snapshot(),
-                buffer.saved_version().clone(),
+                buffer.join_base_version(),
                 can_be_joined(buffer, cx) && buffer.encoding() == other.encoding,
             )
         });

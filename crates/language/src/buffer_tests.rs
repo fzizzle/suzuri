@@ -6068,3 +6068,41 @@ fn keyword_and_function_theme() -> SyntaxTheme {
 fn theme_highlight_id(theme: &SyntaxTheme, capture_name: &str) -> HighlightId {
     HighlightId::new(theme.highlight_id(capture_name).unwrap())
 }
+
+#[gpui::test]
+fn a_replaced_save_keeps_the_prior_version_for_an_identical_retry(cx: &mut TestAppContext) {
+    let original = "One.\n\nTwo.\n\nThree.\n\nFour.\n";
+    let deleted = "One.\n\nTwo.\n\nThree.\n";
+    let buffer = cx.new(|cx| Buffer::local(original, cx));
+    buffer.update(cx, |buffer, cx| {
+        let cut = original.find("\nFour.").unwrap();
+        buffer.edit([(cut..original.len(), "")], None, cx);
+        assert_eq!(buffer.text(), deleted);
+        let (id, _) = buffer.begin_save(false).unwrap();
+        buffer.local_save_replaced(id, fs::MTime::from_seconds_and_nanos(1, 0), cx);
+        assert!(buffer.has_conflict());
+        assert_eq!(
+            buffer
+                .rope_for_version(&buffer.join_base_version())
+                .to_string(),
+            original
+        );
+        let (id, _) = buffer.begin_save(false).unwrap();
+        buffer.local_save_replaced(id, fs::MTime::from_seconds_and_nanos(2, 0), cx);
+        assert_eq!(
+            buffer
+                .rope_for_version(&buffer.join_base_version())
+                .to_string(),
+            original
+        );
+        buffer.edit([(buffer.len()..buffer.len(), "\nFive.")], None, cx);
+        let (id, _) = buffer.begin_save(false).unwrap();
+        buffer.local_save_replaced(id, fs::MTime::from_seconds_and_nanos(3, 0), cx);
+        assert_eq!(
+            buffer
+                .rope_for_version(&buffer.join_base_version())
+                .to_string(),
+            deleted
+        );
+    });
+}

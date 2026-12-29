@@ -513,6 +513,18 @@ impl LocalBufferStore {
             let (new_file, mtime, target) = match save.await {
                 Ok(saved) => saved,
                 Err(error) => {
+                    if !new_name
+                        && let Some(replaced) = error.downcast_ref::<suzuri_note::FileReplaced>()
+                    {
+                        let written_at = replaced.written_at;
+                        if buffer_handle.read_with(cx, |buffer, _| buffer.is_current_save(save_id))
+                        {
+                            buffer_handle.update(cx, |buffer, cx| {
+                                buffer.local_save_replaced(save_id, written_at, cx)
+                            });
+                        }
+                        return Err(error);
+                    }
                     let half_written = error.downcast_ref::<fs::HalfWritten>();
                     let half_written = half_written.filter(|_| !new_name).map(|half| half.at);
                     buffer_handle.update(cx, |buffer, cx| {

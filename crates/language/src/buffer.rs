@@ -111,6 +111,9 @@ struct SaveState {
     waiters: Vec<oneshot::Sender<()>>,
     // After a partial write even the last saved version needs saving again.
     half_written: bool,
+    // After a save wrote its bytes and another program replaced the file: the version before that
+    // save and the version it wrote.
+    replaced: Option<(clock::Global, clock::Global)>,
 }
 
 struct InFlightSave {
@@ -373,6 +376,8 @@ pub enum BufferEvent {
     DirtyChanged,
     /// The buffer was saved.
     Saved,
+    /// The buffer's save wrote its bytes, and another program replaced the file before it ended.
+    SaveReplaced,
     /// The buffer's file was changed on disk.
     FileHandleChanged,
     /// The buffer was reloaded.
@@ -1698,6 +1703,52 @@ impl Buffer {
         }
     }
 
+    /// A save wrote its bytes, and before it ended another program put another file at the name.
+    /// What reached the file is what was last saved here, and the page stays in conflict with the
+    /// other file, even when the page already has the text that was saved.
+    pub fn local_save_replaced(&mut self, id: u64, mtime: MTime, cx: &mut Context<Self>) {
+        let (was_dirty, had_conflict) = (self.is_dirty(), self.has_conflict());
+        let Some(saved) = self.save_state.take(id) else {
+            return;
+        };
+        self.reload_task.take();
+        let prior = self
+            .save_state
+            .replaced
+            .as_ref()
+            .filter(|(_, old_landed)| {
+                self.rope_for_version(old_landed).to_string()
+                    == self.rope_for_version(&saved.version).to_string()
+            })
+            .map_or_else(|| self.saved_version.clone(), |(prior, _)| prior.clone());
+        let landed = saved.version.clone();
+        self.saved_version = landed.clone();
+        self.saved_mtime = Some(mtime);
+        self.save_state.half_written = false;
+        self.save_state.replaced = Some((prior, landed));
+        self.has_conflict = true;
+        cx.emit(BufferEvent::SaveReplaced);
+        self.end_save(had_conflict, cx);
+        if was_dirty != self.is_dirty() {
+            cx.emit(BufferEvent::DirtyChanged);
+        }
+        self.was_changed();
+        cx.notify();
+    }
+
+    /// Which text the page and another file are compared with when joining their changes. When
+    /// the page still has what the last save wrote, the text before that save is used, so an
+    /// unrelated replacement cannot take the place of the page. Once the page changed since, the
+    /// saved text is the one both started from.
+    pub fn join_base_version(&self) -> clock::Global {
+        if let Some((prior, landed)) = &self.save_state.replaced
+            && self.rope_for_version(landed).to_string() == self.text()
+        {
+            return prior.clone();
+        }
+        self.saved_version.clone()
+    }
+
     /// The file is not the one that was last loaded or saved here. One that came from another
     /// computer keeps the time at which it was written there, which can be earlier.
     pub fn has_newer_file(&self) -> bool {
@@ -1790,6 +1841,7 @@ impl Buffer {
         self.link_changed = false; // SUZURI
         self.saved_mtime = mtime;
         self.save_state.half_written = false; // SUZURI
+        self.save_state.replaced = None; // SUZURI
         self.end_save(had_conflict, cx); // SUZURI
         self.was_changed();
         cx.emit(BufferEvent::Saved);
@@ -1962,6 +2014,7 @@ impl Buffer {
         self.count_unsaved_edits(); // SUZURI
         self.text.set_line_ending(line_ending);
         self.saved_mtime = mtime;
+        self.save_state.replaced = None; // SUZURI
         self.was_changed();
         cx.emit(BufferEvent::Reloaded);
         cx.notify();

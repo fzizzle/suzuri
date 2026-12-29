@@ -237,6 +237,22 @@ async fn written_file_identity(
     }
 }
 
+/// The file took the bytes of a save, and another program put another file in its place before the
+/// save ended. The page must not take that file as its own, but what the save wrote is still the
+/// last text that reached the note.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FileReplaced {
+    pub(crate) written_at: MTime,
+}
+
+impl std::fmt::Display for FileReplaced {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Another program changed the file while it was being saved.")
+    }
+}
+
+impl std::error::Error for FileReplaced {}
+
 /// Resolves to the file and the time at which the page was written into it. None if it is no note,
 /// or if there is no place for kept versions, as on a server.
 pub(crate) fn save(
@@ -331,8 +347,17 @@ pub(crate) fn save(
             let written = written.lock();
             (written.0.clone(), written.1, written.2)
         };
-        let replaced =
-            || anyhow::anyhow!("Another program changed the file while it was being saved.");
+        let replaced = || {
+            if !is_new_note
+                && !is_saved_as
+                && written_inode.is_some()
+                && let Some(written_at) = written_at
+            {
+                anyhow::Error::new(FileReplaced { written_at })
+            } else {
+                anyhow::anyhow!("Another program changed the file while it was being saved.")
+            }
+        };
         let mut known_mismatch = false;
         if let Ok((file, _)) = &saved
             && written_file_identity(
