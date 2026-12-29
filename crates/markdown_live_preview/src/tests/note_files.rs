@@ -1281,6 +1281,7 @@ async fn test_a_picture_takes_the_place_of_words_marked_right_to_left(cx: &mut T
 #[gpui::test]
 async fn test_a_letter_typed_before_the_paste_stays_after_one_undo(cx: &mut TestAppContext) {
     let mut vault = open_note(cx, 700.).await;
+    group_edits(&mut vault);
     put_caret(&mut vault, 58);
     vault.editor.update_in(vault.cx, |editor, window, cx| {
         editor.insert("Q", window, cx)
@@ -1387,6 +1388,30 @@ async fn picture_without_bytes(cx: &mut TestAppContext) -> Result<(), String> {
     }
 }
 
+/// An attachments folder that cannot be made, in a note with no folder beside it: nothing can
+/// be saved, and the words stay.
+async fn folder_blocked_beside_no_folder(cx: &mut TestAppContext) -> Result<(), String> {
+    let mut vault = open_note(cx, 700.).await;
+    std::fs::write(vault.folder.join("attachments"), "a file, not a folder").expect("a file");
+    let marked = MARKED[0];
+    mark_words(&vault.editor, vault.cx, &[(marked.from..marked.to, false)]);
+    draw(&mut vault);
+    let old = note_text(&vault.editor, vault.cx);
+    let marks = newest_mark(&vault.editor, vault.cx);
+    paste_item(
+        &mut vault,
+        ClipboardItem::new_image(&picture(gpui::ImageFormat::Png, (300, 400))),
+    );
+    vault.cx.run_until_parked();
+    draw(&mut vault);
+    let problems = kept(&vault.editor, vault.cx, &old, marks);
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join(", "))
+    }
+}
+
 async fn marked_cell(cx: &mut TestAppContext) -> Result<(), String> {
     use crate::cells::start_cell_edit;
     const TABLE: &str = "top\n\n| a | b |\n| --- | --- |\n| word | 2 |\n";
@@ -1441,6 +1466,10 @@ async fn test_no_words_are_lost_when_a_paste_fails(cx: &mut TestAppContext) {
         ("a copied file that is gone", missing_file(cx).await),
         ("a picture without bytes", picture_without_bytes(cx).await),
         ("marked words in a table cell", marked_cell(cx).await),
+        (
+            "an attachments folder that cannot be made, in a note with no folder beside it",
+            folder_blocked_beside_no_folder(cx).await,
+        ),
     ] {
         if let Err(failure) = result {
             failures.push(format!("{what}: {failure}"));
@@ -1453,7 +1482,8 @@ async fn test_no_words_are_lost_when_a_paste_fails(cx: &mut TestAppContext) {
 async fn test_the_words_become_a_saved_link_when_the_attachments_folder_cannot_be_made(
     cx: &mut TestAppContext,
 ) {
-    let mut vault = open_note(cx, 700.).await;
+    let note = LINE.repeat(60);
+    let mut vault = Vault::open(cx, &[("Note.md", &note)], "Note.md", "").await;
     std::fs::write(vault.folder.join("attachments"), "a file, not a folder").expect("a file");
     let marked = MARKED[0];
     mark_words(&vault.editor, vault.cx, &[(marked.from..marked.to, false)]);
@@ -1610,96 +1640,73 @@ fn with_link_replaced(text: &str, with: &str) -> Option<String> {
     Some(format!("{}{with}{}", &text[..start], &text[end..]))
 }
 
-/// A caret beside a drawing: the picture is one link and the letters are all still there.
-async fn caret_beside_drawing(cx: &mut TestAppContext, offset: usize) -> Result<(), String> {
-    let mut vault = open_drawn(cx).await;
-    put_caret_at(&mut vault, offset);
-    draw(&mut vault);
-    let old = note_text(&vault.editor, vault.cx);
+/// In a test nothing is joined by time; the app joins edits made within 300 ms. A row that
+/// means two steps must therefore be two steps here, and a row about one step is not joined.
+fn group_edits(vault: &mut Vault) {
+    vault.editor.update(vault.cx, |editor, cx| {
+        editor.buffer().update(cx, |buffer, cx| {
+            buffer.set_group_interval(std::time::Duration::from_secs(60), cx)
+        });
+    });
+}
+
+/// Pastes a small picture, and undoes it. The text it made, or the error when one Undo does not
+/// give the old text back.
+fn picture_step(vault: &mut Vault, old: &str) -> Result<String, String> {
     paste_item(
-        &mut vault,
-        ClipboardItem::new_image(&picture(gpui::ImageFormat::Png, (300, 400))),
+        vault,
+        ClipboardItem::new_image(&picture(gpui::ImageFormat::Png, (30, 40))),
     );
-    draw(&mut vault);
+    draw(vault);
     let new = note_text(&vault.editor, vault.cx);
-
-    let mut problems = Vec::new();
-    if new.matches("pasted-image-").count() != 1 {
-        problems.push(format!("the link is not once in {new:?}"));
-    }
-    match with_link_replaced(&new, "") {
-        Some(rest) if letters_of(&rest) == letters_of(&old) => {}
-        _ => problems.push(format!("the letters changed beyond the link: {new:?}")),
-    }
     vault.cx.dispatch_action(editor::actions::Undo);
-    draw(&mut vault);
+    draw(vault);
     if note_text(&vault.editor, vault.cx) != old {
-        problems.push("one Undo did not give the old text".to_string());
+        return Err(format!(
+            "one Undo did not give the old text: the paste made {new:?}"
+        ));
     }
-    if problems.is_empty() {
-        Ok(())
-    } else {
-        Err(problems.join(", "))
-    }
+    Ok(new)
 }
 
-/// Words marked beside or over a drawing: the picture takes out what pasting the text `X` over
-/// the same marks takes out, and one Undo gives the old text back.
-async fn marks_beside_drawing(
-    cx: &mut TestAppContext,
-    marks: std::ops::Range<usize>,
-    backwards: bool,
-) -> Result<(), String> {
-    let (old, with_picture, undo_problems) = {
-        let mut vault = open_drawn(cx).await;
-        mark_words(&vault.editor, vault.cx, &[(marks.clone(), backwards)]);
-        draw(&mut vault);
-        let old = note_text(&vault.editor, vault.cx);
-        paste_item(
-            &mut vault,
-            ClipboardItem::new_image(&picture(gpui::ImageFormat::Png, (300, 400))),
-        );
-        draw(&mut vault);
-        let new = note_text(&vault.editor, vault.cx);
-        vault.cx.dispatch_action(editor::actions::Undo);
-        draw(&mut vault);
-        let undo_problems = if note_text(&vault.editor, vault.cx) == old {
-            Vec::new()
-        } else {
-            vec!["one Undo did not give the old text".to_string()]
-        };
-        (old, new, undo_problems)
-    };
-    let typed = {
-        let mut vault = open_drawn(cx).await;
-        mark_words(&vault.editor, vault.cx, &[(marks, backwards)]);
-        draw(&mut vault);
-        paste_item(&mut vault, ClipboardItem::new_string("X".to_string()));
-        draw(&mut vault);
-        note_text(&vault.editor, vault.cx)
-    };
-
-    let mut problems = undo_problems;
-    match with_link_replaced(&with_picture, "X") {
-        Some(as_x) if letters_of(&as_x) == letters_of(&typed) => {}
-        _ => problems.push(format!(
-            "the picture takes out other than the text X does: {with_picture:?} against {typed:?}, from {old:?}"
-        )),
+/// Pastes the text `X` over the marks, and undoes it. The text it made.
+fn typed_step(vault: &mut Vault, old: &str) -> Result<String, String> {
+    paste_item(vault, ClipboardItem::new_string("X".to_string()));
+    draw(vault);
+    let typed = note_text(&vault.editor, vault.cx);
+    vault.cx.dispatch_action(editor::actions::Undo);
+    draw(vault);
+    if note_text(&vault.editor, vault.cx) != old {
+        return Err("one Undo did not give the old text after X".to_string());
     }
-    if problems.is_empty() {
-        Ok(())
-    } else {
-        Err(problems.join(", "))
-    }
+    Ok(typed)
 }
 
+/// Each drawing in one note, with its rows run in turn: a caret at its start and its end, and
+/// words marked from the line above, into the line below, and over all of it. Each row's picture
+/// is compared with the text `X` pasted over the same marks, in the same note.
 #[gpui::test]
 async fn test_a_picture_beside_a_drawing_takes_only_what_is_marked(cx: &mut TestAppContext) {
     let mut failures = Vec::new();
     for (name, range) in drawings() {
+        let mut vault = open_drawn(cx).await;
+        group_edits(&mut vault);
+        let old = note_text(&vault.editor, vault.cx);
         for offset in [range.start, range.end] {
-            if let Err(failure) = caret_beside_drawing(cx, offset).await {
-                failures.push(format!("a caret at {offset}, {name}: {failure}"));
+            put_caret_at(&mut vault, offset);
+            draw(&mut vault);
+            match picture_step(&mut vault, &old) {
+                Ok(new) => {
+                    let one_link = new.matches("pasted-image-").count() == 1;
+                    let kept = with_link_replaced(&new, "")
+                        .is_some_and(|rest| letters_of(&rest) == letters_of(&old));
+                    if !one_link || !kept {
+                        failures.push(format!(
+                            "{name}, a caret at {offset}: the letters changed beyond the link: {new:?}"
+                        ));
+                    }
+                }
+                Err(problem) => failures.push(format!("{name}, a caret at {offset}: {problem}")),
             }
         }
         let above = range.start.saturating_sub(5)..range.start;
@@ -1712,8 +1719,30 @@ async fn test_a_picture_beside_a_drawing_takes_only_what_is_marked(cx: &mut Test
             ("over all of it, backwards", over, true),
         ];
         for (what, marks, backwards) in rows {
-            if let Err(failure) = marks_beside_drawing(cx, marks, backwards).await {
-                failures.push(format!("{name}, {what}: {failure}"));
+            mark_words(&vault.editor, vault.cx, &[(marks.clone(), backwards)]);
+            draw(&mut vault);
+            let with_picture = match picture_step(&mut vault, &old) {
+                Ok(new) => new,
+                Err(problem) => {
+                    failures.push(format!("{name}, {what}: {problem}"));
+                    continue;
+                }
+            };
+            mark_words(&vault.editor, vault.cx, &[(marks, backwards)]);
+            draw(&mut vault);
+            let typed = match typed_step(&mut vault, &old) {
+                Ok(typed) => typed,
+                Err(problem) => {
+                    failures.push(format!("{name}, {what}: {problem}"));
+                    continue;
+                }
+            };
+            let same = with_link_replaced(&with_picture, "X")
+                .is_some_and(|as_x| letters_of(&as_x) == letters_of(&typed));
+            if !same {
+                failures.push(format!(
+                    "{name}, {what}: the picture takes out other than the text X does: {with_picture:?} against {typed:?}"
+                ));
             }
         }
     }
