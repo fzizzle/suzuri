@@ -277,7 +277,16 @@ impl FoundPiece {
                             div()
                                 .text_color(color)
                                 .when_some(width, |this, width| this.w(width))
-                                .child(draw_piece(piece, look, font, font_size, color, window, cx))
+                                .child(draw_piece(
+                                    piece,
+                                    look,
+                                    font,
+                                    font_size,
+                                    color,
+                                    Pixels::MAX,
+                                    window,
+                                    cx,
+                                ))
                         }))
                 }))
         };
@@ -522,7 +531,8 @@ impl PieceFormulas {
         self.show_keys(keys, cx);
     }
 
-    pub(super) fn show_keys(&mut self, keys: HashSet<MathKey>, cx: &mut App) {
+    /// Those of `keys` instead of the ones before, for pieces that are drawn elsewhere.
+    pub fn show_keys(&mut self, keys: HashSet<MathKey>, cx: &mut App) {
         if keys == self.keys {
             return;
         }

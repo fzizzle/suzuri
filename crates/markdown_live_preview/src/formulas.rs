@@ -121,7 +121,7 @@ pub(super) fn apply_math_line_styles(editor: &mut Editor, cx: &mut Context<Edito
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
-pub(super) struct MathKey {
+pub struct MathKey {
     pub(super) source: SharedString,
     pub(super) style: MathStyle,
 }

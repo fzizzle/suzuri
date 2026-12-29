@@ -1,6 +1,8 @@
 //! Words and formulas for a [`PageLayer`](crate::PageLayer), drawn as the note
 //! draws its own.
 
+use crate::links::wikilink_words;
+use crate::tables::loose_dollars;
 use crate::{
     LivePreviewAddon,
     formula_ink::FormulaInk,
@@ -14,6 +16,7 @@ use crate::{
 use editor::Editor;
 use gpui::{App, Context, Empty, Font, Hsla, SharedString, Window};
 use math_render::MathStyle;
+use pulldown_cmark::{Event, LinkType, Tag, TagEnd};
 use ui::prelude::*;
 
 /// A piece of what is said about a note, with the formulas already told apart
@@ -64,6 +67,78 @@ impl FormulaText {
         }
     }
 
+    /// The lines of a paragraph, written from the events the parser read for the whole text, one
+    /// line per break. Words, code, emphasis, formulas and wikilinks are written; anything else
+    /// (a picture, a link to an address, a footnote, HTML, struck words) gives `None`, and so does
+    /// a paragraph without a formula, which stays as Markdown. The events are those inside the
+    /// paragraph.
+    pub fn lines_of(events: &[Event<'_>]) -> Option<Vec<Self>> {
+        let mut lines = Vec::new();
+        let mut writer = WordWriter::default();
+        let (mut bold, mut italic) = (0, 0);
+        // The text of a wikilink without an alias is its target, drawn as its names.
+        let mut bare_target = false;
+        let mut formulas = 0;
+        for (index, event) in events.iter().enumerate() {
+            match event {
+                Event::Start(Tag::Paragraph) | Event::End(TagEnd::Paragraph) => {}
+                Event::Text(text) => {
+                    // A bare address is made a link by the card's Markdown, so it stays there.
+                    if text.contains("://") {
+                        return None;
+                    }
+                    let style = words_style(bold, italic, false);
+                    if std::mem::take(&mut bare_target) {
+                        writer.write(&wikilink_words(text), style);
+                    } else {
+                        writer.write(text, style);
+                    }
+                }
+                Event::Code(code) => writer.write(code, words_style(bold, italic, true)),
+                Event::InlineMath(latex) | Event::DisplayMath(latex) => {
+                    // A closing `$` before a digit is a price, as on a page: the paragraph stays
+                    // as it is written. The text after it is the next text past any emphasis.
+                    let after = events[index + 1..].iter().find(|event| {
+                        !matches!(
+                            event,
+                            Event::Start(Tag::Emphasis | Tag::Strong)
+                                | Event::End(TagEnd::Emphasis | TagEnd::Strong)
+                        )
+                    });
+                    let after = match after {
+                        Some(Event::Text(text)) => &text[..],
+                        _ => "",
+                    };
+                    if matches!(event, Event::InlineMath(_)) && loose_dollars(after, latex, 0) {
+                        return None;
+                    }
+                    writer.push(Piece::Math(math_key(latex, MathStyle::Inline)?));
+                    formulas += 1;
+                }
+                Event::SoftBreak | Event::HardBreak => lines.push(std::mem::take(&mut writer)),
+                Event::Start(Tag::Emphasis) => italic += 1,
+                Event::End(TagEnd::Emphasis) => italic -= 1,
+                Event::Start(Tag::Strong) => bold += 1,
+                Event::End(TagEnd::Strong) => bold -= 1,
+                Event::Start(Tag::Link {
+                    link_type: LinkType::WikiLink { has_pothole },
+                    ..
+                }) => bare_target = !*has_pothole,
+                Event::End(TagEnd::Link) => {}
+                _ => return None,
+            }
+        }
+        lines.push(writer);
+        (formulas > 0).then(|| {
+            lines
+                .into_iter()
+                .map(|writer| Self {
+                    words: writer.words,
+                })
+                .collect()
+        })
+    }
+
     pub fn is_empty(&self) -> bool {
         self.words.is_empty()
     }
@@ -93,7 +168,33 @@ impl FormulaText {
         window: &Window,
         cx: &App,
     ) -> AnyElement {
-        self.words_of(column, font, font_size, color, word_gap, window, cx)
+        self.words_of(
+            column,
+            font,
+            font_size,
+            color,
+            word_gap,
+            Pixels::MAX,
+            window,
+            cx,
+        )
+        .into_any_element()
+    }
+
+    /// As [`Self::render`], but a formula is drawn no wider than the column, as a formula on its
+    /// own line is; for a card, whose text is drawn in its column.
+    pub fn render_within(
+        &self,
+        column: TextColumn,
+        font: &Font,
+        font_size: Pixels,
+        color: Hsla,
+        word_gap: Pixels,
+        window: &Window,
+        cx: &App,
+    ) -> AnyElement {
+        let widest = column.width;
+        self.words_of(column, font, font_size, color, word_gap, widest, window, cx)
             .into_any_element()
     }
 
@@ -108,9 +209,18 @@ impl FormulaText {
         window: &Window,
         cx: &App,
     ) -> AnyElement {
-        self.words_of(column, font, font_size, color, word_gap, window, cx)
-            .justify_center()
-            .into_any_element()
+        self.words_of(
+            column,
+            font,
+            font_size,
+            color,
+            word_gap,
+            Pixels::MAX,
+            window,
+            cx,
+        )
+        .justify_center()
+        .into_any_element()
     }
 
     fn words_of(
@@ -120,6 +230,7 @@ impl FormulaText {
         font_size: Pixels,
         color: Hsla,
         word_gap: Pixels,
+        widest: Pixels,
         window: &Window,
         cx: &App,
     ) -> gpui::Div {
@@ -130,17 +241,29 @@ impl FormulaText {
             font_size,
             color,
             word_gap,
+            widest,
             window,
             cx,
         )
         .text_color(color)
     }
 
-    fn math_keys(&self) -> impl Iterator<Item = &MathKey> {
+    /// The formulas of the text, for typesetting them before they are drawn.
+    pub fn math_keys(&self) -> impl Iterator<Item = &MathKey> {
         self.words.iter().flatten().filter_map(|piece| match piece {
             Piece::Math(key) => Some(key),
             Piece::Text { .. } => None,
         })
+    }
+}
+
+/// The style of words in a line: bold and italic while the parser is inside them.
+fn words_style(bold: i32, italic: i32, code: bool) -> PieceStyle {
+    PieceStyle {
+        bold: bold > 0,
+        italic: italic > 0,
+        code,
+        raised: false,
     }
 }
 
@@ -190,6 +313,12 @@ pub fn formula_in_text(
         .pb(layout.pad_bottom)
         .child(drawing);
     Some(formula.into_any_element())
+}
+
+/// The key under which [`display_formula`] typesets `latex`, for
+/// [`PieceFormulas`](crate::PieceFormulas) to ask for it.
+pub fn display_key(latex: &str) -> Option<MathKey> {
+    math_key(latex, MathStyle::Display)
 }
 
 /// A formula on its own line, its LaTeX until [`set_layer_formulas`] has had it
@@ -366,5 +495,27 @@ mod tests {
         );
         // What only looks like one.
         assert_eq!(seen("Write `[^1]` or \\[^2] so."), "Write [^1] or [^2] so.");
+    }
+
+    /// The sources of the formulas that the parser reads in a text, in order, as a card draws them.
+    fn formula_sources(markdown: &str) -> Vec<String> {
+        let options = markdown::parser::PARSE_OPTIONS.union(
+            pulldown_cmark::Options::ENABLE_MATH | pulldown_cmark::Options::ENABLE_WIKILINKS,
+        );
+        let events: Vec<Event> = pulldown_cmark::Parser::new_ext(markdown, options).collect();
+        FormulaText::lines_of(&events)
+            .expect("a paragraph with a formula")
+            .iter()
+            .flat_map(|line| line.math_keys())
+            .map(|key| key.source.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn test_lines_of_takes_the_formulas_the_parser_reads() {
+        // A price is text when the parser says so; the formulas are the ones it pairs.
+        assert_eq!(formula_sources("It costs $5, and $x$ is free."), ["x"]);
+        assert_eq!(formula_sources("\\$5 beside $x$"), ["x"]);
+        assert_eq!(formula_sources("From $5 to $6 with $x$."), ["x"]);
     }
 }

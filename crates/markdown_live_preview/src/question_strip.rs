@@ -902,7 +902,20 @@ fn draw(
         .cursor_pointer()
         .block_mouse_except_scroll()
         .on_click(on_a_click(on_click))
-        .child(draw_words(words, look, &font, font_size, color, space, window, cx).w(column.width))
+        .child(
+            draw_words(
+                words,
+                look,
+                &font,
+                font_size,
+                color,
+                space,
+                Pixels::MAX,
+                window,
+                cx,
+            )
+            .w(column.width),
+        )
         .into_any_element()
 }
 
@@ -915,17 +928,35 @@ pub(crate) fn draw_words(
     font_size: Pixels,
     color: Hsla,
     word_gap: Pixels,
+    widest: Pixels,
     window: &Window,
     cx: &App,
 ) -> gpui::Div {
+    // With a real width, a word too wide for it breaks as Markdown breaks it; each piece is given
+    // that width, so that a piece of text breaks inside itself.
+    let breaks = widest < Pixels::MAX;
     h_flex()
         .flex_wrap()
         .gap_x(word_gap)
         .children(words.iter().map(|word| {
-            h_flex().flex_none().whitespace_nowrap().children(
-                word.iter()
-                    .map(|piece| draw_piece(piece, look, font, font_size, color, window, cx)),
-            )
+            if breaks {
+                h_flex()
+                    .flex_none()
+                    .max_w(widest)
+                    .flex_wrap()
+                    .children(word.iter().map(|piece| {
+                        div().max_w(widest).min_w_0().child(draw_piece(
+                            piece, look, font, font_size, color, widest, window, cx,
+                        ))
+                    }))
+            } else {
+                h_flex()
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .children(word.iter().map(|piece| {
+                        draw_piece(piece, look, font, font_size, color, widest, window, cx)
+                    }))
+            }
         }))
 }
 
@@ -935,6 +966,7 @@ pub(crate) fn draw_piece(
     font: &Font,
     font_size: Pixels,
     color: Hsla,
+    widest: Pixels,
     window: &Window,
     cx: &App,
 ) -> AnyElement {
@@ -986,7 +1018,7 @@ pub(crate) fn draw_piece(
                         height_em,
                         ..
                     }) => {
-                        let layout = InlineMathLayout::new(
+                        let natural = InlineMathLayout::new(
                             *baseline_fraction,
                             *width_em,
                             *height_em,
@@ -994,7 +1026,23 @@ pub(crate) fn draw_piece(
                             look,
                             cx,
                         );
+                        // A formula wider than the widest it may be is drawn at the size that fits,
+                        // as a formula on its own line is; its baseline follows from its height.
+                        let layout = if natural.width > widest {
+                            let fit = (widest / natural.width).clamp(0.0, 1.0);
+                            InlineMathLayout::new(
+                                *baseline_fraction,
+                                *width_em * fit,
+                                *height_em * fit,
+                                font_size,
+                                look,
+                                cx,
+                            )
+                        } else {
+                            natural
+                        };
                         div()
+                            .debug_selector(|| "mdlp-inline-formula".into())
                             .pt(layout.pad_top)
                             .pb(layout.pad_bottom)
                             .child(ink.element(color, cx).h(layout.height).w(layout.width))

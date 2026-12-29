@@ -11,6 +11,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use anyhow::Result;
 use editor::Editor;
@@ -23,10 +24,14 @@ use gpui::{
     StyledImage as _, Subscription, Task, Window, actions, canvas, div, img, point, px, relative,
     rems, rgb, size,
 };
-use language::{Buffer, BufferEvent};
+use language::{Buffer, BufferEvent, LanguageRegistry};
 use markdown::{Markdown, MarkdownElement, MarkdownFont, MarkdownStyle};
-use markdown_live_preview::{NoteCovers, text_is_covered};
+use markdown_live_preview::{
+    FormulaText, NoteCovers, PieceFormulas, card_column, display_formula, display_key,
+    text_is_covered, wikilink_link_text,
+};
 use project::{Project, ProjectEntryId, ProjectItem, ProjectPath};
+use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 use theme::ActiveTheme as _;
 use ui::utils::WithRemSize;
 use ui::{
@@ -134,12 +139,174 @@ impl ProjectItem for CanvasItem {
     }
 }
 
+/// The text of a card. A paragraph that is one formula is drawn as a formula, as on a page; the
+/// rest goes to the markdown renderer, with each `[[link]]` drawn as the name it links to.
+struct CardBody {
+    source: SharedString,
+    languages: Arc<LanguageRegistry>,
+    blocks: Vec<CardBlock>,
+}
+
+enum CardBlock {
+    Markdown(Entity<Markdown>),
+    Formula(SharedString),
+    /// A paragraph of words and formulas, one entry per line.
+    Sentence(Vec<FormulaText>),
+}
+
+/// One part of a card's text, before it is made into a block.
+enum Part {
+    Markdown(SharedString),
+    Formula(SharedString),
+    Sentence(Vec<FormulaText>),
+}
+
+impl CardBody {
+    fn new(source: SharedString, languages: Arc<LanguageRegistry>, cx: &mut App) -> Self {
+        let mut body = Self {
+            source: SharedString::default(),
+            languages,
+            blocks: Vec::new(),
+        };
+        body.reset(source, cx);
+        body
+    }
+
+    fn reset(&mut self, source: SharedString, cx: &mut App) {
+        // Markdown is parsed in the background, so a new one is empty for a moment. The old markdown
+        // keeps its text in view until the new text is parsed, so it goes to the new markdown in order.
+        let mut old =
+            std::mem::take(&mut self.blocks)
+                .into_iter()
+                .filter_map(|block| match block {
+                    CardBlock::Markdown(markdown) => Some(markdown),
+                    CardBlock::Formula(_) | CardBlock::Sentence(_) => None,
+                });
+        let languages = self.languages.clone();
+        for part in card_parts(&source) {
+            let block = match part {
+                Part::Markdown(text) => match old.next() {
+                    Some(markdown) => {
+                        markdown.update(cx, |markdown, cx| markdown.reset(text, cx));
+                        CardBlock::Markdown(markdown)
+                    }
+                    None => CardBlock::Markdown(
+                        cx.new(|cx| Markdown::new(text, Some(languages.clone()), None, cx)),
+                    ),
+                },
+                Part::Formula(latex) => CardBlock::Formula(latex),
+                Part::Sentence(lines) => CardBlock::Sentence(lines),
+            };
+            self.blocks.push(block);
+        }
+        self.source = source;
+    }
+}
+
+/// The parts of a card's text: each paragraph of words and formulas or one formula, and between them
+/// the markdown. The parser reads the whole text once; its events are the words.
+fn card_parts(source: &str) -> Vec<Part> {
+    let options =
+        markdown::parser::PARSE_OPTIONS.union(Options::ENABLE_MATH | Options::ENABLE_WIKILINKS);
+    let (events, ranges): (Vec<_>, Vec<_>) =
+        Parser::new_ext(source, options).into_offset_iter().unzip();
+    let mut parts = Vec::new();
+    let mut markdown = String::new();
+    let mut copied = 0;
+    let mut depth = 0;
+    let mut index = 0;
+    while index < events.len() {
+        let range = ranges[index].clone();
+        // A top-level paragraph is taken whole, so its events are not read again.
+        if let Event::Start(Tag::Paragraph) = events[index]
+            && depth == 0
+            && let Some(offset) = events[index..]
+                .iter()
+                .position(|event| matches!(event, Event::End(TagEnd::Paragraph)))
+            && let Some(part) = paragraph_part(&events[index + 1..index + offset])
+        {
+            markdown.push_str(&source[copied..range.start]);
+            push_markdown(&mut markdown, &mut parts, options);
+            parts.push(part);
+            copied = ranges[index + offset].end;
+            index += offset + 1;
+            continue;
+        }
+        match &events[index] {
+            Event::Start(tag) => {
+                if let Tag::Link {
+                    link_type: LinkType::WikiLink { .. },
+                    ..
+                } = tag
+                {
+                    // Only what the parser reads as a link: code keeps its brackets.
+                    markdown.push_str(&source[copied..range.start]);
+                    markdown.push_str(&wikilink_link_text(&source[range.clone()]));
+                    copied = range.end;
+                }
+                depth += 1;
+            }
+            Event::End(_) => depth -= 1,
+            _ => {}
+        }
+        index += 1;
+    }
+    markdown.push_str(&source[copied..]);
+    push_markdown(&mut markdown, &mut parts, options);
+    if parts.len() > 1 {
+        with_definitions(source, options, &mut parts);
+    }
+    parts
+}
+
+/// The part of a top-level paragraph: one display formula is a formula; words with formulas in
+/// them are a sentence, when [`FormulaText::lines_of`] reads them; anything else is Markdown.
+fn paragraph_part(events: &[Event<'_>]) -> Option<Part> {
+    if let [Event::DisplayMath(latex)] = events {
+        return Some(Part::Formula(latex.to_string().into()));
+    }
+    FormulaText::lines_of(events).map(Part::Sentence)
+}
+
+/// Adds the markdown gathered so far as a part, unless it draws nothing: blank, or only
+/// definitions of links.
+fn push_markdown(markdown: &mut String, parts: &mut Vec<Part>, options: Options) {
+    if Parser::new_ext(markdown.as_str(), options).next().is_some() {
+        parts.push(Part::Markdown(markdown.as_str().into()));
+    }
+    markdown.clear();
+}
+
+/// Puts the definitions of the whole text in front of each markdown part, so that a link in one
+/// part is known in the others. A definition draws nothing. They are sorted by place, because
+/// the parser keeps them in a map whose order changes at each parse.
+fn with_definitions(source: &str, options: Options, parts: &mut [Part]) {
+    let mut spans: Vec<std::ops::Range<usize>> = Parser::new_ext(source, options)
+        .reference_definitions()
+        .iter()
+        .map(|(_, definition)| definition.span.clone())
+        .collect();
+    spans.sort_by_key(|span| span.start);
+    let definitions: String = spans
+        .iter()
+        .map(|span| format!("{}\n", &source[span.clone()]))
+        .collect();
+    if definitions.is_empty() {
+        return;
+    }
+    for part in parts {
+        if let Part::Markdown(text) = part {
+            *text = format!("{definitions}\n{text}").into();
+        }
+    }
+}
+
 /// What a card shows besides its frame, built once per node and rebuilt
 /// only when the node's own content changes.
 enum CardContent {
-    Text(Entity<Markdown>),
+    Text(Entity<CardBody>),
     Note {
-        markdown: Entity<Markdown>,
+        body: Entity<CardBody>,
         project_path: ProjectPath,
         _load: Task<()>,
     },
@@ -204,6 +371,9 @@ pub struct CanvasView {
     /// project holds buffers weakly, so without this handle a note would be
     /// dropped once loaded and its edits would never arrive.
     note_buffers: HashMap<String, (Entity<Buffer>, Subscription)>,
+    formulas: PieceFormulas,
+    /// Holds the reader of formulas, which has no text: it is only told when one is ready.
+    _formula_reader: Entity<Editor>,
     _buffer_subscription: Subscription,
     nav_history: Option<ItemNavHistory>,
 }
@@ -216,10 +386,12 @@ impl CanvasView {
     fn new(
         item: Entity<CanvasItem>,
         project: Entity<Project>,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let buffer = item.read(cx).buffer.clone();
+        let formula_reader = cx.new(|cx| Editor::single_line(window, cx));
+        cx.observe(&formula_reader, |_, _, cx| cx.notify()).detach();
         let buffer_subscription =
             // A reload from disk applies the change as edits, so `Edited`
             // covers agents writing the file as well as typing in the JSON.
@@ -243,6 +415,8 @@ impl CanvasView {
             viewport: Rc::default(),
             drag: None,
             note_buffers: HashMap::new(),
+            formulas: PieceFormulas::new(formula_reader.downgrade()),
+            _formula_reader: formula_reader,
             _buffer_subscription: buffer_subscription,
             nav_history: None,
         };
@@ -305,9 +479,9 @@ impl CanvasView {
     fn card_content(&self, node: &Node, cx: &mut Context<Self>) -> CardContent {
         let languages = self.project.read(cx).languages().clone();
         match &node.kind {
-            NodeKind::Text { text } => CardContent::Text(
-                cx.new(|cx| Markdown::new(text.clone().into(), Some(languages), None, cx)),
-            ),
+            NodeKind::Text { text } => {
+                CardContent::Text(cx.new(|cx| CardBody::new(text.clone().into(), languages, cx)))
+            }
             NodeKind::File { path, subpath } => {
                 self.file_content(&node.id, path, subpath.clone(), cx)
             }
@@ -348,27 +522,28 @@ impl CanvasView {
         match extension.as_str() {
             "md" | "markdown" => {
                 let languages = project.languages().clone();
-                let markdown =
-                    cx.new(|cx| Markdown::new(SharedString::default(), Some(languages), None, cx));
+                let body = cx.new(|cx| CardBody::new(SharedString::default(), languages, cx));
                 let open_buffer = self.project.update(cx, |project, cx| {
                     project.open_buffer(project_path.clone(), cx)
                 });
                 let load = cx.spawn({
-                    let markdown = markdown.clone();
+                    let body = body.clone();
                     let node_id = node_id.to_string();
                     async move |this, cx| {
                         let Some(buffer) = open_buffer.await.log_err() else {
                             return;
                         };
                         this.update(cx, |this, cx| {
-                            show_note(&markdown, &buffer, subpath.as_deref(), cx);
+                            show_note(&body, &buffer, subpath.as_deref(), cx);
                             // Follow edits to the note, so a note being
                             // written shows its current text.
                             let subscription = cx.subscribe(&buffer, {
-                                let markdown = markdown.clone();
+                                let body = body.clone();
                                 move |_, buffer, event: &BufferEvent, cx| {
                                     if let BufferEvent::Edited { .. } = event {
-                                        show_note(&markdown, &buffer, subpath.as_deref(), cx);
+                                        show_note(&body, &buffer, subpath.as_deref(), cx);
+                                        // The body changes, not the view's own state.
+                                        cx.notify();
                                     }
                                 }
                             });
@@ -378,7 +553,7 @@ impl CanvasView {
                     }
                 });
                 CardContent::Note {
-                    markdown,
+                    body,
                     project_path,
                     _load: load,
                 }
@@ -436,13 +611,13 @@ fn nfc(text: &str) -> String {
 }
 
 fn show_note(
-    markdown: &Entity<Markdown>,
+    body: &Entity<CardBody>,
     buffer: &Entity<Buffer>,
     subpath: Option<&str>,
     cx: &mut App,
 ) {
     let excerpt = canvas_model::note_excerpt(&buffer.read(cx).text(), subpath);
-    markdown.update(cx, |markdown, cx| markdown.reset(excerpt.into(), cx));
+    body.update(cx, |body, cx| body.reset(excerpt.into(), cx));
 }
 
 /// Obsidian's shades for the six preset colors.
@@ -716,6 +891,7 @@ impl CanvasView {
     ) -> AnyElement {
         let colors = cx.theme().colors();
         let accent = node.color.map(canvas_color);
+        let border = px((2.0 * self.zoom).clamp(1.0, 3.0));
         let content = self.cards.get(&node.id).map(|card| &card.content);
         let opens = matches!(node.kind, NodeKind::Link { .. })
             || matches!(
@@ -744,14 +920,62 @@ impl CanvasView {
                 "Part of this note is covered.".into(),
                 colors.text_muted,
             ),
-            (_, Some(CardContent::Text(markdown)) | Some(CardContent::Note { markdown, .. })) => {
+            (_, Some(CardContent::Text(body)) | Some(CardContent::Note { body, .. })) => {
+                // The card's padding and its border are on both sides of the text.
+                let width = (bounds.size.width - window.rem_size() * self.zoom * 2. - border * 2.)
+                    .max(px(0.));
+                // The words of a sentence are the card's text: its font, at this zoom, and a space
+                // as wide as the font's own.
+                let font = markdown_style.base_text_style.font();
+                let font_size = markdown_style
+                    .base_text_style
+                    .font_size
+                    .to_pixels(window.rem_size() * self.zoom);
+                let font_id = window.text_system().resolve_font(&font);
+                let space = window.text_system().layout_width(font_id, px(100.), ' ') / px(100.);
+                let word_gap = font_size * space;
+                let blocks = body.read(cx).blocks.iter().map(|block| match block {
+                    CardBlock::Markdown(markdown) => {
+                        MarkdownElement::new(markdown.clone(), markdown_style.clone())
+                            .into_any_element()
+                    }
+                    // Sized by the card's text.
+                    CardBlock::Formula(latex) => h_flex()
+                        .w_full()
+                        .justify_center()
+                        .text_size(markdown_style.base_text_style.font_size)
+                        .child(display_formula(latex, card_column(width), colors.text))
+                        .into_any_element(),
+                    CardBlock::Sentence(lines) => v_flex()
+                        .w_full()
+                        .line_height(markdown_style.base_text_style.line_height)
+                        .children(lines.iter().map(|line| {
+                            div()
+                                .w_full()
+                                .child(line.render_within(
+                                    card_column(width),
+                                    &font,
+                                    font_size,
+                                    colors.text,
+                                    word_gap,
+                                    window,
+                                    cx,
+                                ))
+                                .into_any_element()
+                        }))
+                        .into_any_element(),
+                });
                 div()
                     .size_full()
                     .p(rems(1.0))
-                    .child(MarkdownElement::new(
-                        markdown.clone(),
-                        markdown_style.clone(),
-                    ))
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .debug_selector(|| format!("canvas-content-{}", node.id))
+                            // Between two blocks one paragraph space, and none at the edges.
+                            .gap(markdown_style.paragraph_spacing)
+                            .children(blocks),
+                    )
                     .into_any_element()
             }
             (_, Some(CardContent::Image { abs_path, .. })) => img(abs_path.clone())
@@ -810,7 +1034,7 @@ impl CanvasView {
                 div()
                     .size_full()
                     .rounded(px(8.0 * self.zoom))
-                    .border(px((2.0 * self.zoom).clamp(1.0, 3.0)))
+                    .border(border)
                     .border_color(accent.unwrap_or(colors.border))
                     .bg(colors.editor_background)
                     .overflow_hidden()
@@ -969,7 +1193,8 @@ impl Render for CanvasView {
         if !self.fitted {
             self.zoom_to_fit();
         }
-        let colors = cx.theme().colors();
+        let theme = cx.theme().clone();
+        let colors = theme.colors();
         let viewport_size = self.viewport.get().size;
         // Cards just outside the view are kept so their labels, which sit
         // above them, do not pop in late.
@@ -989,6 +1214,8 @@ impl Render for CanvasView {
 
         let mut groups = Vec::new();
         let mut cards = Vec::new();
+        // Only the formulas of cards in sight are typeset.
+        let mut formula_keys = Vec::new();
         for node in &self.canvas.nodes {
             let bounds = self.to_view_bounds(node.bounds);
             if !bounds.intersects(&visible) {
@@ -997,9 +1224,24 @@ impl Render for CanvasView {
             if matches!(node.kind, NodeKind::Group { .. }) {
                 groups.push(self.render_group(node, bounds, cx));
             } else {
+                if let Some(CardContent::Text(body) | CardContent::Note { body, .. }) =
+                    self.cards.get(&node.id).map(|card| &card.content)
+                {
+                    for block in &body.read(cx).blocks {
+                        if let CardBlock::Formula(latex) = block {
+                            formula_keys.extend(display_key(latex));
+                        }
+                        if let CardBlock::Sentence(lines) = block {
+                            formula_keys
+                                .extend(lines.iter().flat_map(|line| line.math_keys().cloned()));
+                        }
+                    }
+                }
                 cards.push(self.render_card(node, bounds, &markdown_style, window, cx));
             }
         }
+        self.formulas
+            .show_keys(formula_keys.into_iter().collect(), cx);
 
         let mut edges = Vec::new();
         let mut edge_labels = Vec::new();
@@ -1280,7 +1522,8 @@ mod tests {
     use super::*;
     use fs::FakeFs;
     use gpui::{
-        Modifiers, ScrollDelta, ScrollSource, TestAppContext, TouchPhase, VisualTestContext,
+        Bounds, Modifiers, Pixels, ScrollDelta, ScrollSource, TestAppContext, TouchPhase,
+        VisualTestContext,
     };
     use serde_json::json;
     use std::sync::Arc;
@@ -1408,7 +1651,7 @@ mod tests {
             card_center(id, cx);
         }
         let shown = view.read_with(cx, |view, cx| match &view.cards["note"].content {
-            CardContent::Note { markdown, .. } => markdown.read(cx).source().to_string(),
+            CardContent::Note { body, .. } => body.read(cx).source.to_string(),
             _ => panic!("a markdown file is shown as a note"),
         });
         assert_eq!(
@@ -1421,6 +1664,865 @@ mod tests {
                 CardContent::Missing { .. }
             ));
         });
+    }
+
+    fn painted_text(cx: &mut VisualTestContext) -> String {
+        cx.update(|window, _| {
+            window
+                .painted_text()
+                .into_iter()
+                .map(|(_, text, _)| text.to_string())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+    }
+
+    #[gpui::test]
+    async fn links_are_drawn_by_name_and_code_keeps_its_brackets(cx: &mut TestAppContext) {
+        let canvas = json!({
+            "nodes": [{"id":"text","type":"text","x":0,"y":0,"width":600,"height":500,
+                "text":"> A quote with $q = 1$.\n\n| Note | Value |\n| --- | --- |\n| [[Continuity]] | 2 |\n\nSee [[Continuity]], and `[[Inline]]`.\n\n```text\n[[Code]] and $x$\n```"}]
+        })
+        .to_string();
+        let Fixture { cx, .. } = open_canvas_in(json!({"map.canvas": canvas}), cx).await;
+        redraw(cx);
+        let painted = painted_text(cx);
+        assert!(cx.debug_bounds("markdown-quote").is_some());
+        assert!(painted.contains("$q = 1$"), "{painted}");
+        assert!(!painted.contains("[[Continuity]]"), "{painted}");
+        assert!(painted.contains("Continuity"), "{painted}");
+        assert!(painted.contains("[[Inline]]"), "{painted}");
+        assert!(painted.contains("[[Code]]"), "{painted}");
+        assert!(painted.contains("$x$"), "{painted}");
+    }
+
+    #[gpui::test]
+    async fn a_wikilink_is_drawn_by_name_only_where_it_is_a_link(cx: &mut TestAppContext) {
+        // (the text, what must be painted, what must not be painted)
+        let rows = [
+            ("```\n[[ -f a ]]\n```", "[[ -f a ]]", "suzuri-wikilink"),
+            ("~~~\n[[ -f a ]]\n~~~", "[[ -f a ]]", "suzuri-wikilink"),
+            ("Text.\n\n    [[ -f a ]]", "[[ -f a ]]", "suzuri-wikilink"),
+            ("```\n[[ -f a ]]", "[[ -f a ]]", "suzuri-wikilink"),
+            (
+                "| Note | Value |\n| --- | --- |\n| [[Note\\|words]] | 2 |",
+                "words",
+                "[[",
+            ),
+            ("> See [[Continuity]].", "Continuity", "[["),
+            ("- [[Continuity]]", "Continuity", "[["),
+            ("# [[Continuity]]", "Continuity", "[["),
+        ];
+        let nodes: Vec<serde_json::Value> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, (text, _, _))| {
+                json!({"id": format!("row{i}"), "type": "text", "x": i * 650, "y": 0,
+                    "width": 600, "height": 400, "text": text})
+            })
+            .collect();
+        let canvas = json!({ "nodes": nodes }).to_string();
+        let Fixture { cx, .. } = open_canvas_in(json!({"map.canvas": canvas}), cx).await;
+        redraw(cx);
+        let words = painted_words(cx);
+        let mut wrong = Vec::new();
+        for (i, (text, must, must_not)) in rows.iter().enumerate() {
+            let painted = painted_in(&words, content_bounds(&format!("row{i}"), cx));
+            if !painted.contains(must) || painted.contains(must_not) {
+                wrong.push(format!("{text:?}: {painted}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[gpui::test]
+    async fn a_link_does_not_change_the_content_height_at_any_zoom(cx: &mut TestAppContext) {
+        let canvas = json!({
+            "nodes": [
+                {"id":"plain","type":"text","x":0,"y":0,"width":600,"height":300,
+                 "text":"# Torricelli\n\nSee Continuity, with A v = Q."},
+                {"id":"linked","type":"text","x":650,"y":0,"width":600,"height":300,
+                 "text":"# Torricelli\n\nSee [[Continuity]], with A v = Q."}
+            ]
+        })
+        .to_string();
+        let Fixture { view, cx, .. } = open_canvas_in(json!({"map.canvas": canvas}), cx).await;
+        for zoom in [0.5, 1.0, 2.0] {
+            view.update(cx, |view, cx| {
+                view.zoom = zoom;
+                view.fitted = true;
+                cx.notify();
+            });
+            redraw(cx);
+            let plain = cx
+                .debug_bounds("canvas-content-plain")
+                .expect("plain content");
+            let linked = cx
+                .debug_bounds("canvas-content-linked")
+                .expect("linked content");
+            assert_eq!(plain.size.height, linked.size.height, "zoom {zoom}");
+        }
+    }
+
+    #[gpui::test]
+    async fn a_formula_on_its_own_line_is_drawn_and_follows_the_zoom(cx: &mut TestAppContext) {
+        let canvas = json!({
+            "nodes": [{"id":"text","type":"text","x":0,"y":0,"width":600,"height":400,
+                "text":"Before.\n\n$$v = \\sqrt{2 g h}$$\n\nAfter."}]
+        })
+        .to_string();
+        let Fixture { view, cx, .. } = open_canvas_in(json!({"map.canvas": canvas}), cx).await;
+        let mut heights = Vec::new();
+        for zoom in [0.5, 2.0] {
+            view.update(cx, |view, cx| {
+                view.zoom = zoom;
+                view.fitted = true;
+                cx.notify();
+            });
+            redraw(cx);
+            let formula = cx
+                .debug_bounds("mdlp-layer-formula")
+                .expect("the formula is typeset");
+            heights.push(formula.size.height);
+        }
+        assert!(heights[1] > heights[0], "{heights:?}");
+        assert!(!painted_text(cx).contains("$$"));
+    }
+
+    /// The words painted in the window, each with the box it is drawn in.
+    fn painted_words(cx: &mut VisualTestContext) -> Vec<(Bounds<Pixels>, String)> {
+        cx.update(|window, _| {
+            window
+                .painted_text()
+                .into_iter()
+                .map(|(bounds, text, _)| (bounds, text.to_string()))
+                .collect()
+        })
+    }
+
+    /// The box of the first word in `card` that contains `text`.
+    fn word_in(
+        words: &[(Bounds<Pixels>, String)],
+        card: Bounds<Pixels>,
+        text: &str,
+    ) -> Bounds<Pixels> {
+        words
+            .iter()
+            .find(|(bounds, painted)| painted.contains(text) && card.contains(&bounds.center()))
+            .unwrap_or_else(|| panic!("{text} is drawn in its card"))
+            .0
+    }
+
+    /// The words painted in `card`, in the order they were painted.
+    fn painted_in(words: &[(Bounds<Pixels>, String)], card: Bounds<Pixels>) -> String {
+        words
+            .iter()
+            .filter(|(bounds, _)| card.contains(&bounds.center()))
+            .map(|(_, text)| text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// The box of a card's content, which is the column of its blocks.
+    fn content_bounds(id: &str, cx: &mut VisualTestContext) -> Bounds<Pixels> {
+        // `debug_bounds` takes a `'static` selector.
+        let selector: &'static str = format!("canvas-content-{id}").leak();
+        cx.debug_bounds(selector)
+            .unwrap_or_else(|| panic!("card {id} is laid out"))
+    }
+
+    #[gpui::test]
+    async fn a_formula_stands_apart_from_the_text_around_it(cx: &mut TestAppContext) {
+        let canvas = json!({
+            "nodes": [
+                {"id":"formula","type":"text","x":0,"y":0,"width":600,"height":400,
+                 "text":"Before.\n\n$$v = \\sqrt{2 g h}$$\n\nAfter."},
+                {"id":"plain","type":"text","x":650,"y":0,"width":600,"height":400,
+                 "text":"Before.\n\nMiddle.\n\nAfter."}
+            ]
+        })
+        .to_string();
+        let Fixture { view, cx, .. } = open_canvas_in(json!({"map.canvas": canvas}), cx).await;
+        view.update(cx, |view, cx| {
+            view.zoom = 1.0;
+            view.fitted = true;
+            cx.notify();
+        });
+        redraw(cx);
+        let formula_card = cx
+            .debug_bounds("canvas-content-formula")
+            .expect("the formula card is laid out");
+        let plain_card = cx
+            .debug_bounds("canvas-content-plain")
+            .expect("the plain card is laid out");
+        let formula = cx
+            .debug_bounds("mdlp-layer-formula")
+            .expect("the formula is typeset");
+        let words = painted_words(cx);
+        let before = word_in(&words, formula_card, "Before.");
+        let after = word_in(&words, formula_card, "After.");
+        let plain_before = word_in(&words, plain_card, "Before.");
+        let middle = word_in(&words, plain_card, "Middle.");
+        let plain_gap = f32::from(middle.top()) - f32::from(plain_before.bottom());
+        let above = f32::from(formula.top()) - f32::from(before.bottom());
+        let below = f32::from(after.top()) - f32::from(formula.bottom());
+        assert_eq!(
+            (above, below),
+            (plain_gap, plain_gap),
+            "the formula is set off from the text above and below by the plain gap"
+        );
+    }
+
+    #[gpui::test]
+    async fn two_formulas_one_after_the_other_stand_a_plain_gap_apart(cx: &mut TestAppContext) {
+        let canvas = json!({
+            "nodes": [
+                {"id":"pair","type":"text","x":0,"y":0,"width":600,"height":400,
+                 "text":"$$a$$\n\n$$b$$"},
+                {"id":"a","type":"text","x":650,"y":0,"width":600,"height":400,"text":"$$a$$"},
+                {"id":"b","type":"text","x":1300,"y":0,"width":600,"height":400,"text":"$$b$$"},
+                {"id":"plain","type":"text","x":0,"y":500,"width":600,"height":400,
+                 "text":"Before.\n\nMiddle."}
+            ]
+        })
+        .to_string();
+        let Fixture { view, cx, .. } = open_canvas_in(json!({"map.canvas": canvas}), cx).await;
+        view.update(cx, |view, cx| {
+            view.zoom = 1.0;
+            view.fitted = true;
+            cx.notify();
+        });
+        redraw(cx);
+        // Each card holds one block, so its content is that block's height; the pair is both
+        // blocks and the gap between them.
+        let pair = content_bounds("pair", cx);
+        let a = content_bounds("a", cx);
+        let b = content_bounds("b", cx);
+        let plain = content_bounds("plain", cx);
+        let words = painted_words(cx);
+        let plain_gap = f32::from(word_in(&words, plain, "Middle.").top())
+            - f32::from(word_in(&words, plain, "Before.").bottom());
+        let between =
+            f32::from(pair.size.height) - f32::from(a.size.height) - f32::from(b.size.height);
+        assert_eq!(
+            between, plain_gap,
+            "two formulas are set apart by the plain gap"
+        );
+    }
+
+    #[gpui::test]
+    async fn a_formula_at_the_edge_of_a_card_takes_no_space_outside_it(cx: &mut TestAppContext) {
+        let canvas = json!({
+            "nodes": [{"id":"edge","type":"text","x":0,"y":0,"width":600,"height":400,
+                "text":"$$v = \\sqrt{2 g h}$$"}]
+        })
+        .to_string();
+        let Fixture { view, cx, .. } = open_canvas_in(json!({"map.canvas": canvas}), cx).await;
+        view.update(cx, |view, cx| {
+            view.zoom = 1.0;
+            view.fitted = true;
+            cx.notify();
+        });
+        redraw(cx);
+        let content = content_bounds("edge", cx);
+        let formula = cx
+            .debug_bounds("mdlp-layer-formula")
+            .expect("the formula is typeset");
+        assert_eq!(
+            formula.top(),
+            content.top(),
+            "no space above it at the top of a card"
+        );
+        assert_eq!(
+            formula.bottom(),
+            content.bottom(),
+            "no space below it at the foot of a card"
+        );
+    }
+
+    /// The width of the words painted in `card`, from the first to the last.
+    fn words_width(words: &[(Bounds<Pixels>, String)], card: Bounds<Pixels>) -> f32 {
+        let inside: Vec<Bounds<Pixels>> = words
+            .iter()
+            .filter(|(bounds, _)| card.contains(&bounds.center()))
+            .map(|(bounds, _)| *bounds)
+            .collect();
+        let left = inside
+            .iter()
+            .map(|b| f32::from(b.left()))
+            .fold(f32::MAX, f32::min);
+        let right = inside
+            .iter()
+            .map(|b| f32::from(b.right()))
+            .fold(f32::MIN, f32::max);
+        right - left
+    }
+
+    /// The painted pieces joined without spaces: a sign that is painted in pieces (`$` and `5`)
+    /// is one sign, as a reader sees it.
+    fn squeeze(painted: &str) -> String {
+        painted.split_whitespace().collect()
+    }
+
+    /// Whether `word` is one of the words in `painted`, with its punctuation set aside.
+    fn has_word(painted: &str, word: &str) -> bool {
+        painted
+            .split_whitespace()
+            .any(|token| token.trim_matches(|c: char| !c.is_alphanumeric()) == word)
+    }
+
+    #[gpui::test]
+    async fn a_sentence_shows_its_formulas(cx: &mut TestAppContext) {
+        // (the text, the words that must be painted, the signs that must be painted, the signs that
+        // must not be)
+        let rows: &[(&str, &[&str], &[&str], &[&str])] = &[
+            (
+                "The flow is $Q = A v$, so $$v$$ falls.",
+                &["The", "flow", "is", "so", "falls"],
+                &[],
+                &["$"],
+            ),
+            (
+                "$x$ starts the line.",
+                &["starts", "the", "line"],
+                &[],
+                &["$"],
+            ),
+            ("It ends with $x$.", &["It", "ends", "with"], &[], &["$"]),
+            (
+                "Two $a$ and $b$ formulas.",
+                &["Two", "and", "formulas"],
+                &[],
+                &["$"],
+            ),
+            (
+                "**Bold** words and [[Continuity]] beside $x$.",
+                &["Bold", "words", "Continuity", "beside"],
+                &[],
+                &["$", "*", "[["],
+            ),
+            (
+                "First line with $a$.\nSecond line with $b$ further down.",
+                &["First", "line", "Second", "further", "down"],
+                &[],
+                &["$"],
+            ),
+            // A price is text; the formula is the one the parser reads (see the tests below).
+            (
+                "It costs $5, and $x$ is free.",
+                &["It", "costs", "and", "is", "free"],
+                &["$5"],
+                &["$x"],
+            ),
+            ("\\$5 beside $x$", &["beside"], &["$5"], &["$x"]),
+            (
+                "From $5 to $6 with $x$.",
+                &["From", "with"],
+                &["$5", "$6"],
+                &["$x"],
+            ),
+            (
+                "See [[Note#Part]] and $x$.",
+                &["See", "Note", "Part", "and"],
+                &["›"],
+                &["#", "$"],
+            ),
+            (
+                "See [[a*b*c]] and $x$.",
+                &["See", "a*b*c", "and"],
+                &[],
+                &["$"],
+            ),
+            (
+                "Some **bold\nstill bold** $x$ here.",
+                &["Some", "bold", "still", "here"],
+                &[],
+                &["$", "*"],
+            ),
+            (
+                "Table line:\n| a | b |\nafter $x$.",
+                &["Table", "line", "a", "b", "after"],
+                &[],
+                &["$"],
+            ),
+            (
+                "Before $x$.\n[note]: see below\nAfter.",
+                &["Before", "note", "see", "below", "After"],
+                &[],
+                &["$"],
+            ),
+            (
+                "Step $x$\n2) second step.",
+                &["Step", "second", "step"],
+                &["2)"],
+                &["$", "2."],
+            ),
+            (
+                "A \"quoted\" word $x$.",
+                &["A", "word"],
+                &["“quoted”"],
+                &["\"", "$"],
+            ),
+            ("==marked== and $x$.", &["and"], &["==marked=="], &["$"]),
+        ];
+        let nodes: Vec<serde_json::Value> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, (text, _, _, _))| {
+                json!({"id": format!("row{i}"), "type": "text", "x": i * 650, "y": 0,
+                    "width": 600, "height": 400, "text": text})
+            })
+            .collect();
+        let canvas = json!({ "nodes": nodes }).to_string();
+        let Fixture { cx, .. } = open_canvas_in(json!({"map.canvas": canvas}), cx).await;
+        redraw(cx);
+        let words = painted_words(cx);
+        let mut wrong = Vec::new();
+        for (i, (text, expected, shows, hides)) in rows.iter().enumerate() {
+            let card = content_bounds(&format!("row{i}"), cx);
+            let painted = painted_in(&words, card);
+            let missing: Vec<&&str> = expected
+                .iter()
+                .filter(|word| !has_word(&painted, word))
+                .collect();
+            let absent: Vec<&&str> = shows
+                .iter()
+                .filter(|sign| !squeeze(&painted).contains(**sign))
+                .collect();
+            let shown: Vec<&&str> = hides
+                .iter()
+                .filter(|sign| squeeze(&painted).contains(**sign))
+                .collect();
+            if !(missing.is_empty() && absent.is_empty() && shown.is_empty()) {
+                wrong.push(format!(
+                    "{text:?}: painted {painted:?}, missing {missing:?}, not shown {absent:?}, shown {shown:?}"
+                ));
+            }
+        }
+        // The second line of a sentence begins under the first.
+        let card = content_bounds("row5", cx);
+        let first = word_in(&words, card, "First");
+        let second = word_in(&words, card, "Second");
+        if second.top() <= first.top() {
+            wrong.push(format!(
+                "the second line is not under the first: {first:?}, {second:?}"
+            ));
+        }
+        // The full stop of a sentence that ends in a formula stands on the line of its words.
+        let card = content_bounds("row2", cx);
+        let stop = f32::from(word_in(&words, card, ".").top())
+            - f32::from(word_in(&words, card, "ends").top());
+        if stop.abs() > 1.0 {
+            wrong.push(format!("the full stop is {stop}px from the line of ends"));
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// Opens one card with `text`. The price in it is painted as written, and the formula is drawn
+    /// rather than painted as text: the gap across it (`across`) is more than twice a gap between
+    /// two words of plain text on the card (`plain`).
+    async fn a_card_with_a_price_and_a_formula(
+        text: &str,
+        plain: (&str, &str),
+        across: (&str, &str),
+        price_after: Option<&str>,
+        cx: &mut TestAppContext,
+    ) {
+        let canvas = json!({"nodes": [{"id":"price","type":"text","x":0,"y":0,"width":600,
+            "height":200,"text": text}]})
+        .to_string();
+        let Fixture { cx, .. } = open_canvas_in(json!({"map.canvas": canvas}), cx).await;
+        redraw(cx);
+        let words = painted_words(cx);
+        let card = content_bounds("price", cx);
+        let painted = painted_in(&words, card);
+        assert!(
+            squeeze(&painted).contains("$5"),
+            "the price is painted: {painted}"
+        );
+        assert!(
+            !squeeze(&painted).contains("$x"),
+            "the formula is not painted as text: {painted}"
+        );
+        let gap = |(left, right): (&str, &str)| {
+            f32::from(word_in(&words, card, right).left())
+                - f32::from(word_in(&words, card, left).right())
+        };
+        let (plain_gap, formula_gap) = (gap(plain), gap(across));
+        assert!(
+            formula_gap > 2.0 * plain_gap,
+            "the formula takes room: {formula_gap} against a plain gap of {plain_gap}"
+        );
+        if let Some(before) = price_after {
+            // The `$` and the `5,` of a price are one word: one piece, or two pieces whose boxes
+            // touch on one line. The gap before the price is a real one, so the check sees gaps.
+            let box_of = |sign: &str| {
+                words
+                    .iter()
+                    .find(|(bounds, text)| card.contains(&bounds.center()) && text.as_str() == sign)
+                    .map(|(bounds, _)| *bounds)
+            };
+            let whole = words
+                .iter()
+                .any(|(bounds, text)| card.contains(&bounds.center()) && text.contains("$5"));
+            if !whole {
+                let dollar = box_of("$").expect("the $ of the price is painted");
+                let five = words
+                    .iter()
+                    .find(|(bounds, text)| card.contains(&bounds.center()) && text.starts_with('5'))
+                    .map(|(bounds, _)| *bounds)
+                    .expect("the 5 of the price is painted");
+                let across = f32::from(five.left()) - f32::from(dollar.right());
+                let lower = f32::from(five.top()) - f32::from(dollar.top());
+                assert!(
+                    across.abs() <= 1.0 && lower.abs() <= 1.0,
+                    "the $ and the 5 of the price are one word: {across} px apart, {lower} px lower"
+                );
+            }
+            let real_gap = f32::from(word_in(&words, card, "$").left())
+                - f32::from(word_in(&words, card, before).right());
+            assert!(real_gap > 1.0, "the gap before the price is {real_gap} px");
+        }
+    }
+
+    #[gpui::test]
+    async fn a_price_stays_text_and_its_formula_is_drawn(cx: &mut TestAppContext) {
+        a_card_with_a_price_and_a_formula(
+            "It costs $5, and $x$ is free.",
+            ("It", "costs"),
+            ("and", "is"),
+            Some("costs"),
+            cx,
+        )
+        .await;
+    }
+
+    #[gpui::test]
+    async fn an_escaped_dollar_stays_text_and_its_formula_is_drawn(cx: &mut TestAppContext) {
+        a_card_with_a_price_and_a_formula(
+            "\\$5 beside $x$ here.",
+            ("$5", "beside"),
+            ("beside", "here."),
+            None,
+            cx,
+        )
+        .await;
+    }
+
+    #[gpui::test]
+    async fn a_long_sentence_with_a_formula_keeps_its_last_word(cx: &mut TestAppContext) {
+        let mut words: Vec<String> = (1..=400).map(|n| format!("w{n:03}")).collect();
+        words.insert(200, "$x$".to_string());
+        let canvas = json!({
+            "nodes": [{"id":"text","type":"text","x":0,"y":0,"width":600,"height":8000,
+                "text": words.join(" ")}]
+        })
+        .to_string();
+        let Fixture { cx, .. } = open_canvas_in(json!({"map.canvas": canvas}), cx).await;
+        redraw(cx);
+        let painted = painted_text(cx);
+        assert!(painted.contains("w001"), "{painted}");
+        assert!(
+            painted.contains("w400"),
+            "the last word is painted: {painted}"
+        );
+    }
+
+    #[gpui::test]
+    async fn a_paragraph_that_cannot_be_set_in_words_stays_as_it_is(cx: &mut TestAppContext) {
+        // Each keeps its formula as Markdown, and its words: a picture, a web link, a footnote, a
+        // list, a quote, a table, a bare address, a link whose definition is elsewhere, and a
+        // formula that does not typeset (its source is kept).
+        let rows: &[(&str, &[&str], &[&str], &[&str])] = &[
+            (
+                "See ![pic](https://example.com/p.png) and $x$.",
+                &["See", "and"],
+                &[],
+                &[],
+            ),
+            (
+                "See [Docs](https://example.com/docs) and $x$.",
+                &["See", "Docs", "and"],
+                &[],
+                &[],
+            ),
+            (
+                "A note[^1] and $x$.\n\n[^1]: A footnote.",
+                &["A", "and"],
+                &["note[1]"],
+                &[],
+            ),
+            ("- item $x$", &["item"], &[], &[]),
+            ("> quote $x$", &["quote"], &[], &[]),
+            (
+                "| a | b |\n| - | - |\n| $x$ | 2 |",
+                &["a", "b", "2"],
+                &[],
+                &[],
+            ),
+            (
+                "See https://example.com and $x$.",
+                &["See", "and"],
+                &[],
+                &[],
+            ),
+            (
+                "See [words][a] with $x$.\n\n[a]: https://example.com",
+                &["See", "words", "with"],
+                &[],
+                &["["],
+            ),
+            (
+                "$0.20 / $0.80 ≈ **$1.00** and $x$.",
+                &["and"],
+                &["$0.20", "$0.80", "$1.00"],
+                &[],
+            ),
+            ("Pay $5/$6 for $x$.", &["Pay", "for"], &["$5", "$6"], &[]),
+            (
+                "Broken $\\frac{x}{$ here and words.",
+                &["Broken", "here", "and", "words"],
+                &["\\frac{x}{"],
+                &[],
+            ),
+        ];
+        let nodes: Vec<serde_json::Value> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, (text, _, _, _))| {
+                json!({"id": format!("row{i}"), "type": "text", "x": i * 650, "y": 0,
+                    "width": 600, "height": 400, "text": text})
+            })
+            .collect();
+        let canvas = json!({ "nodes": nodes }).to_string();
+        let Fixture { cx, .. } = open_canvas_in(json!({"map.canvas": canvas}), cx).await;
+        redraw(cx);
+        let words = painted_words(cx);
+        let mut wrong = Vec::new();
+        for (i, (text, expected, shows, hides)) in rows.iter().enumerate() {
+            let painted = painted_in(&words, content_bounds(&format!("row{i}"), cx));
+            let missing: Vec<&&str> = expected
+                .iter()
+                .filter(|word| !has_word(&painted, word))
+                .collect();
+            let absent: Vec<&&str> = shows
+                .iter()
+                .filter(|sign| !squeeze(&painted).contains(**sign))
+                .collect();
+            let shown: Vec<&&str> = hides
+                .iter()
+                .filter(|sign| squeeze(&painted).contains(**sign))
+                .collect();
+            if !painted.contains('$')
+                || !(missing.is_empty() && absent.is_empty() && shown.is_empty())
+            {
+                wrong.push(format!(
+                    "{text:?}: painted {painted:?}, missing {missing:?}, not shown {absent:?}, shown {shown:?}"
+                ));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[gpui::test]
+    async fn a_sentence_is_as_wide_at_half_zoom_as_half_its_width(cx: &mut TestAppContext) {
+        let canvas = json!({
+            "nodes": [{"id":"text","type":"text","x":0,"y":0,"width":600,"height":200,
+                "text":"The flow is $Q = A v$ here."}]
+        })
+        .to_string();
+        let Fixture { view, cx, .. } = open_canvas_in(json!({"map.canvas": canvas}), cx).await;
+        let mut widths = Vec::new();
+        for zoom in [1.0, 0.5] {
+            view.update(cx, |view, cx| {
+                view.zoom = zoom;
+                view.fitted = true;
+                cx.notify();
+            });
+            redraw(cx);
+            let words = painted_words(cx);
+            widths.push(words_width(&words, content_bounds("text", cx)));
+        }
+        let (full, half) = (widths[0], widths[1]);
+        assert!(
+            (full - 2.0 * half).abs() <= 2.0,
+            "zoom 1 {full}, zoom 0.5 {half}"
+        );
+    }
+
+    #[gpui::test]
+    async fn a_formula_on_a_later_line_leaves_the_line_above_as_it_is(cx: &mut TestAppContext) {
+        let canvas = json!({
+            "nodes": [
+                {"id":"plain","type":"text","x":0,"y":0,"width":600,"height":400,
+                 "text":"One.\nTwo."},
+                {"id":"sentence","type":"text","x":650,"y":0,"width":600,"height":400,
+                 "text":"One.\nTwo $x$."}
+            ]
+        })
+        .to_string();
+        let Fixture { cx, .. } = open_canvas_in(json!({"map.canvas": canvas}), cx).await;
+        redraw(cx);
+        let words = painted_words(cx);
+        let distance = |id: &str, cx: &mut VisualTestContext| {
+            let card = content_bounds(id, cx);
+            let one = word_in(&words, card, "One");
+            let two = word_in(&words, card, "Two");
+            f32::from(two.top()) - f32::from(one.top())
+        };
+        let plain = distance("plain", cx);
+        let sentence = distance("sentence", cx);
+        assert!(
+            (plain - sentence).abs() <= 1.0,
+            "plain {plain}, sentence {sentence}"
+        );
+    }
+
+    #[gpui::test]
+    async fn a_formula_in_a_quote_stays_as_text(cx: &mut TestAppContext) {
+        let canvas = json!({
+            "nodes": [{"id":"text","type":"text","x":0,"y":0,"width":600,"height":400,
+                "text":"A sentence with $$x$$ in it.\n\n> A quote with $$y$$.\n\nAlone:\n\n$$z$$"}]
+        })
+        .to_string();
+        let Fixture { cx, .. } = open_canvas_in(json!({"map.canvas": canvas}), cx).await;
+        redraw(cx);
+        let painted = painted_text(cx);
+        // The sentence is drawn with its formula (see a_sentence_shows_its_formulas).
+        assert!(!painted.contains("$$x$$"), "{painted}");
+        assert!(painted.contains("sentence"), "{painted}");
+        assert!(painted.contains("$$y$$"), "{painted}");
+        assert!(!painted.contains("$$z$$"), "{painted}");
+        assert!(cx.debug_bounds("mdlp-layer-formula").is_some());
+    }
+
+    #[gpui::test]
+    async fn a_note_card_follows_a_formula_from_wrong_to_right(cx: &mut TestAppContext) {
+        let canvas = json!({
+            "nodes": [{"id":"note","type":"file","x":0,"y":0,"width":500,"height":240,"file":"note.md"}]
+        })
+        .to_string();
+        let Fixture { fs, cx, .. } = open_canvas_in(
+            json!({"map.canvas": canvas, "note.md": "$$\\frac{1}{$$"}),
+            cx,
+        )
+        .await;
+        redraw(cx);
+        assert!(painted_text(cx).contains("\\frac{1}{"));
+        fs.insert_file(
+            Path::new(path!("/vault/note.md")),
+            b"$$v = \\sqrt{2 g h}$$".to_vec(),
+        )
+        .await;
+        redraw(cx);
+        assert!(cx.debug_bounds("mdlp-layer-formula").is_some());
+        assert!(!painted_text(cx).contains("$$"));
+    }
+
+    #[gpui::test]
+    async fn a_reference_link_keeps_its_words_across_a_formula(cx: &mut TestAppContext) {
+        let formula = "$$v = \\sqrt{2 g h}$$";
+        // One card per row: where the definition stands and where the links are.
+        let rows = [
+            format!("See [words][a].\n\n{formula}\n\n[a]: https://example.com"),
+            format!("[a]: https://example.com\n\n{formula}\n\nSee [words][a]."),
+            format!(
+                "See [words][a].\n\n{formula}\n\nAgain [words][a].\n\n[a]: https://example.com"
+            ),
+            format!("See [words].\n\n{formula}\n\n[words]: https://example.com"),
+        ];
+        let mut nodes: Vec<serde_json::Value> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, text)| {
+                json!({"id": format!("row{i}"), "type": "text", "x": i * 650, "y": 0,
+                    "width": 600, "height": 400, "text": text})
+            })
+            .collect();
+        // A definition after a formula takes no height of its own.
+        nodes.push(
+            json!({"id":"alone","type":"text","x":0,"y":500,"width":600,"height":400,
+            "text":"$$a$$"}),
+        );
+        nodes.push(
+            json!({"id":"defined","type":"text","x":650,"y":500,"width":600,"height":400,
+            "text":"$$a$$\n\n[a]: https://example.com"}),
+        );
+        let canvas = json!({ "nodes": nodes }).to_string();
+        let Fixture { cx, .. } = open_canvas_in(json!({"map.canvas": canvas}), cx).await;
+        redraw(cx);
+        let words = painted_words(cx);
+        let mut wrong = Vec::new();
+        for i in 0..rows.len() {
+            let painted = painted_in(&words, content_bounds(&format!("row{i}"), cx));
+            let words_kept = painted.contains("See") && painted.contains("words");
+            let brackets_left = ["[words]", "[a]", "example.com"]
+                .iter()
+                .any(|left| painted.contains(left));
+            if !words_kept || brackets_left {
+                wrong.push(format!("row {i}: {painted}"));
+            }
+        }
+        let alone = content_bounds("alone", cx).size.height;
+        let defined = content_bounds("defined", cx).size.height;
+        if alone != defined {
+            wrong.push(format!(
+                "a definition changes the height: {alone:?} and {defined:?}"
+            ));
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[gpui::test]
+    async fn a_note_card_follows_an_edit_by_itself(cx: &mut TestAppContext) {
+        fn formula_width(cx: &mut VisualTestContext) -> Option<f32> {
+            cx.debug_bounds("mdlp-layer-formula")
+                .map(|bounds| f32::from(bounds.size.width))
+        }
+        // What changes, the note before the edit, and after it.
+        let rows = [
+            (
+                "only the formula between two paragraphs",
+                "Before.\n\n$$x$$\n\nAfter.",
+                "Before.\n\n$$v = \\sqrt{2 g h}$$\n\nAfter.",
+            ),
+            (
+                "a note that is only a formula",
+                "$$x$$",
+                "$$v = \\sqrt{2 g h}$$",
+            ),
+            ("everything taken away", "$$x$$", ""),
+        ];
+        let canvas = json!({"nodes": [
+            {"id":"note","type":"file","x":0,"y":0,"width":500,"height":240,"file":"note.md"}
+        ]})
+        .to_string();
+        let mut wrong = Vec::new();
+        for (what, before, after) in rows {
+            let Fixture { fs, cx, .. } =
+                open_canvas_in(json!({"map.canvas": canvas, "note.md": before}), cx).await;
+            redraw(cx);
+            let width_before = formula_width(cx);
+            fs.insert_file(
+                Path::new(path!("/vault/note.md")),
+                after.as_bytes().to_vec(),
+            )
+            .await;
+            // No redraw here: the card must follow the edit by itself.
+            cx.run_until_parked();
+            let width_after = formula_width(cx);
+            let follows = if after.is_empty() {
+                width_after.is_none()
+            } else {
+                matches!((width_before, width_after), (Some(was), Some(now)) if now > was)
+            };
+            if !follows {
+                wrong.push(format!(
+                    "{what}: formula width {width_before:?} then {width_after:?}"
+                ));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     #[gpui::test]
@@ -1518,10 +2620,44 @@ mod tests {
         .await;
         redraw(cx);
         let shown = view.read_with(cx, |view, cx| match &view.cards["note"].content {
-            CardContent::Note { markdown, .. } => markdown.read(cx).source().to_string(),
+            CardContent::Note { body, .. } => body.read(cx).source.to_string(),
             _ => panic!("still a note"),
         });
         assert_eq!(shown, "# Chen (2021)\nRevised.");
+    }
+
+    #[gpui::test]
+    async fn a_note_card_keeps_its_words_in_the_frame_after_an_edit(cx: &mut TestAppContext) {
+        let canvas = json!({
+            "nodes": [{"id":"note","type":"file","x":0,"y":0,"width":500,"height":240,"file":"note.md"}]
+        })
+        .to_string();
+        let Fixture { view, cx, .. } = open_canvas_in(
+            json!({"map.canvas": canvas, "note.md": "Old words here."}),
+            cx,
+        )
+        .await;
+        redraw(cx);
+        assert!(painted_text(cx).contains("Old words here."));
+        let buffer = view.read_with(cx, |view, _| view.note_buffers["note"].0.clone());
+        // A formula comes before the words: they are then in a new place in the list of blocks.
+        buffer.update(cx, |buffer, cx| {
+            buffer.edit([(0..0, "$$x$$\n\n")], None, cx);
+        });
+        // One frame, before the background work of the new text has run: the words stay in view.
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            painted_text(cx).contains("Old words here."),
+            "{}",
+            painted_text(cx)
+        );
+        redraw(cx);
+        let painted = painted_text(cx);
+        assert!(painted.contains("Old words here."), "{painted}");
+        assert!(!painted.contains("$$"), "{painted}");
     }
 
     #[gpui::test]
@@ -1578,7 +2714,7 @@ mod tests {
         .await;
 
         let shown = view.read_with(cx, |view, cx| match &view.cards["note"].content {
-            CardContent::Note { markdown, .. } => markdown.read(cx).source().to_string(),
+            CardContent::Note { body, .. } => body.read(cx).source.to_string(),
             CardContent::Missing { .. } => panic!("the note was reported missing"),
             _ => panic!("a markdown file is shown as a note"),
         });
@@ -1700,5 +2836,234 @@ mod tests {
             style.heading.margin.bottom,
             Some(Length::Definite(px(6.).into()))
         );
+    }
+
+    /// Opens one card of `width` with `text` at `zoom`. Returns the box of the formula drawn in its
+    /// line (if one is drawn) and the content box of the card.
+    async fn a_sentence_in_a_card(
+        text: &str,
+        width: f32,
+        zoom: f32,
+        cx: &mut TestAppContext,
+    ) -> (Option<Bounds<Pixels>>, Bounds<Pixels>) {
+        let canvas = json!({"nodes": [{"id":"card","type":"text","x":0,"y":0,
+            "width":width,"height":400,"text": text}]})
+        .to_string();
+        let Fixture { view, cx, .. } = open_canvas_in(json!({"map.canvas": canvas}), cx).await;
+        view.update(cx, |view, cx| {
+            view.zoom = zoom;
+            view.fitted = true;
+            cx.notify();
+        });
+        redraw(cx);
+        (
+            cx.debug_bounds("mdlp-inline-formula"),
+            content_bounds("card", cx),
+        )
+    }
+
+    #[gpui::test]
+    async fn a_wide_formula_in_a_sentence_stays_in_its_card(cx: &mut TestAppContext) {
+        // Twelve fractions in a sum: far wider than a card of 250 px.
+        let terms: Vec<String> = (1..=12)
+            .map(|i| format!("\\frac{{a_{i}}}{{b_{i}}}"))
+            .collect();
+        let wide = format!("The total is ${}$ here.", terms.join("+"));
+        for zoom in [1.0, 0.5] {
+            let (wide_box, card) = a_sentence_in_a_card(&wide, 250.0, zoom, cx).await;
+            let wide_box = wide_box.expect("the wide formula is drawn in its line");
+            let (left, right) = (f32::from(wide_box.left()), f32::from(wide_box.right()));
+            let (card_left, card_right) = (f32::from(card.left()), f32::from(card.right()));
+            assert!(
+                left >= card_left - 1.0 && right <= card_right + 1.0,
+                "at zoom {zoom}, the wide formula runs from {left} to {right}, its card's content from {card_left} to {card_right}"
+            );
+            let height = f32::from(wide_box.size.height);
+            assert!(
+                height > 4.0,
+                "at zoom {zoom}, the wide formula is {height} px high"
+            );
+        }
+        let short = "The total is $x$ here.";
+        let (short_250, _) = a_sentence_in_a_card(short, 250.0, 1.0, cx).await;
+        let (short_600, _) = a_sentence_in_a_card(short, 600.0, 1.0, cx).await;
+        let short_250 = short_250.expect("the short formula is drawn in its line");
+        let short_600 = short_600.expect("the short formula is drawn in its line");
+        let (width_250, width_600) = (
+            f32::from(short_250.size.width),
+            f32::from(short_600.size.width),
+        );
+        let (height_250, height_600) = (
+            f32::from(short_250.size.height),
+            f32::from(short_600.size.height),
+        );
+        assert!(
+            (width_250 - width_600).abs() <= 0.5 && (height_250 - height_600).abs() <= 0.5,
+            "a short formula is {width_250} by {height_250} in a card of 250 and {width_600} by {height_600} in one of 600"
+        );
+    }
+
+    #[gpui::test]
+    async fn a_wide_formula_in_a_sentence_does_not_panic_in_a_card_of_20(cx: &mut TestAppContext) {
+        let terms: Vec<String> = (1..=12)
+            .map(|i| format!("\\frac{{a_{i}}}{{b_{i}}}"))
+            .collect();
+        let wide = format!("The total is ${}$ here.", terms.join("+"));
+        let (formula, card) = a_sentence_in_a_card(&wide, 20.0, 1.0, cx).await;
+        if let Some(formula) = formula {
+            let right = f32::from(formula.right());
+            let card_right = f32::from(card.right());
+            assert!(
+                right <= card_right + 1.0,
+                "the formula in a card of 20 runs to {right}, its content to {card_right}"
+            );
+        }
+    }
+
+    /// What is wrong with one sentence drawn in a card of 250 px at `zoom`. A word is counted by its
+    /// signs, 0.6 em each, because the painted box stops where the card cuts it.
+    async fn sentence_problems(
+        text: &str,
+        zoom: f32,
+        same_row: &[&str],
+        single_row: bool,
+        below: Option<&str>,
+        cx: &mut TestAppContext,
+    ) -> Vec<String> {
+        let canvas = json!({"nodes": [{"id":"one","type":"text","x":0,"y":0,"width":250,
+            "height":500,"text": text}]})
+        .to_string();
+        let Fixture { view, cx, .. } = open_canvas_in(json!({"map.canvas": canvas}), cx).await;
+        view.update(cx, |view, cx| {
+            view.zoom = zoom;
+            view.fitted = true;
+            cx.notify();
+        });
+        redraw(cx);
+        let content = content_bounds("one", cx);
+        let width = f32::from(content.size.width);
+        let line = 21.0 * zoom;
+        let words = painted_words(cx);
+        let inside: Vec<(Bounds<Pixels>, String)> = words
+            .iter()
+            .filter(|(bounds, _)| {
+                bounds.left() >= content.left()
+                    && bounds.top() >= content.top()
+                    && bounds.top() < content.bottom()
+            })
+            .cloned()
+            .collect();
+        let mut problems = Vec::new();
+        for (bounds, piece) in &inside {
+            let rows = (f32::from(bounds.size.height) / line).round();
+            let from_left = f32::from(bounds.left()) - f32::from(content.left());
+            let full = piece.chars().count() as f32 * 8.4 * zoom;
+            if rows <= 1.0 && from_left + full > width + 0.5 {
+                problems.push(format!(
+                    "{piece:?} runs to {:.0} px in a column of {width:.0}",
+                    from_left + full
+                ));
+            }
+        }
+        let tops: Vec<f32> = inside.iter().map(|(b, _)| f32::from(b.top())).collect();
+        let lowest = tops.iter().cloned().fold(f32::MIN, f32::max);
+        let highest = tops.iter().cloned().fold(f32::MAX, f32::min);
+        if single_row && lowest - highest > 1.0 {
+            problems.push("the words are not on one row".into());
+        }
+        let row_tops: Vec<f32> = same_row
+            .iter()
+            .map(|word| f32::from(word_in(&words, content, word).top()))
+            .collect();
+        if row_tops.iter().any(|top| (top - row_tops[0]).abs() > 1.0) {
+            problems.push(format!("{same_row:?} are not on one row: {row_tops:?}"));
+        }
+        if let Some(formula) = cx.debug_bounds("mdlp-inline-formula") {
+            let (left, right) = (f32::from(formula.left()), f32::from(formula.right()));
+            let (edge_left, edge_right) = (f32::from(content.left()), f32::from(content.right()));
+            if left < edge_left - 1.0 || right > edge_right + 1.0 {
+                problems.push(format!(
+                    "the formula runs from {left:.0} to {right:.0}, the column from {edge_left:.0} to {edge_right:.0}"
+                ));
+            }
+            if let Some(first) = below {
+                let first_top = f32::from(word_in(&words, content, first).top());
+                if f32::from(formula.top()) <= first_top + 1.0 {
+                    problems.push(format!("the last formula is not below {first:?}"));
+                }
+            }
+        }
+        problems
+    }
+
+    #[gpui::test]
+    async fn nothing_in_a_sentence_is_cut_at_the_card_edge(cx: &mut TestAppContext) {
+        let bernoulli =
+            r"p_1 + \frac{1}{2}\rho v_1^2 + \rho g z_1 = p_2 + \frac{1}{2}\rho v_2^2 + \rho g z_2";
+        // (the text, the words that must share one row, whether all of it is one row, the word
+        // whose row the last formula must be below)
+        let rows: Vec<(String, &[&str], bool, Option<&str>)> = vec![
+            (format!("Then ${bernoulli}$ holds."), &[], false, None),
+            (
+                format!("Then ${bernoulli}$,${bernoulli}$ hold."),
+                &[],
+                false,
+                Some("Then"),
+            ),
+            (
+                format!("The ${bernoulli}$-equation holds."),
+                &[],
+                false,
+                None,
+            ),
+            (format!("Then (${bernoulli}$)."), &[], false, None),
+            (
+                r"The pressure is $p = \SI{5}{\kilo\pascal} + \rho g z_1 - \SI{3}{\bar}$ here."
+                    .into(),
+                &[],
+                false,
+                None,
+            ),
+            (
+                "The $h$ is `heat_transfer_coefficient_outside_wall` here.".into(),
+                &[],
+                false,
+                None,
+            ),
+            (
+                "The $h$ is the Wärmeübertragungskoeffizient here.".into(),
+                &[],
+                false,
+                None,
+            ),
+            (
+                "The $h$ is in [[heat-transfer-coefficients-of-air-and-water]] here.".into(),
+                &[],
+                false,
+                None,
+            ),
+            (
+                "The $h$ is in Thermodynamics/Convection/Coefficients/Air.md here.".into(),
+                &[],
+                false,
+                None,
+            ),
+            // A word that fits stays in one row.
+            ("Then $x$.".into(), &[], true, None),
+            ("It costs $5, $x$.".into(), &[], true, None),
+            // The stop stands on the row of its word.
+            ("It ends with $x$.".into(), &["ends", "."], false, None),
+        ];
+        let mut wrong = Vec::new();
+        for (text, same_row, single_row, below) in &rows {
+            for zoom in [1.0, 2.0] {
+                for problem in
+                    sentence_problems(text, zoom, same_row, *single_row, *below, cx).await
+                {
+                    wrong.push(format!("{text:?} at zoom {zoom}: {problem}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 }
