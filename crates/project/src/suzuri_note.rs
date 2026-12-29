@@ -4,13 +4,13 @@
 use anyhow::Result;
 use fs::MTime;
 use futures::channel::oneshot;
-use gpui::{App, AppContext as _, Entity, Global, Task};
+use gpui::{App, AppContext as _, AsyncApp, Entity, Global, Task};
 use language::{Buffer, DiskState};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use suzuri_kept::{Expected, Format, KeptVersions, NewText};
+use suzuri_kept::{Expected, Format, KeptVersions, NewText, PlacedNote};
 use util::rel_path::RelPath;
 use worktree::{File, Worktree};
 
@@ -267,6 +267,69 @@ fn check_note_link_in(
     }))
 }
 
+async fn inode_at(fs: &dyn fs::Fs, path: &Path) -> Option<u64> {
+    let file = fs.metadata(path).await.ok().flatten()?;
+    (!file.is_dir).then_some(file.inode)
+}
+
+/// The list can see a link or its new target before it sees the file that the save wrote.
+async fn is_written_file(
+    file: &File,
+    placed: &PlacedNote,
+    through_link: bool,
+    fs: &dyn fs::Fs,
+    cx: &mut AsyncApp,
+) -> bool {
+    let inode = placed.inode;
+    // A replacement may already be on disk while the list still shows our write.
+    let path = cx.update(|cx| {
+        file.worktree
+            .read_with(cx, |worktree, _| worktree.absolutize(&file.path))
+    });
+    let on_disk = inode_at(fs, &path).await;
+    if on_disk == Some(inode) {
+        return true;
+    }
+    if through_link && placed.path != path && inode_at(fs, &placed.path).await == Some(inode) {
+        return true;
+    }
+    if on_disk.is_some() {
+        return false;
+    }
+
+    // Between reports of a rename, neither name is in the list. The open folder
+    // distinguishes a move from a sync that put the written file aside.
+    if let Some(folder) = placed.folder.as_ref().and_then(|f| f.current_path(fs).ok())
+        && let Some(name) = placed.path.file_name()
+        && let moved = folder.join(name)
+        && moved != path
+        && let Some(found) = inode_at(fs, &moved).await
+    {
+        return found == inode;
+    }
+    // The note itself may have been renamed, or unlinked and replaced.
+    let Some(moved) = placed.file.as_ref().and_then(|f| f.current_path(fs).ok()) else {
+        return false;
+    };
+    inode_at(fs, &moved).await == Some(inode)
+}
+
+/// The file took the bytes of a save, and another program put another file in its place before the
+/// save ended. The page must not take that file as its own, but what the save wrote is still the
+/// last text that reached the note.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FileReplaced {
+    pub(crate) written_at: MTime,
+}
+
+impl std::fmt::Display for FileReplaced {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Another program changed the file while it was being saved.")
+    }
+}
+
+impl std::error::Error for FileReplaced {}
+
 /// Resolves to the file and the time at which the page was written into it. None if it is no note,
 /// or if there is no place for kept versions, as on a server.
 pub(crate) fn save(
@@ -297,9 +360,10 @@ pub(crate) fn save(
     let checked = existing.and_then(|page| check_note_link(page, cx));
     let executor = cx.background_executor().clone();
     let (tell, told) = oneshot::channel();
+    let fs = worktree.read(cx).as_local()?.fs().clone();
     let saved = worktree.update(cx, |worktree, cx| {
         let worktree = worktree.as_local()?;
-        let fs = worktree.fs().clone();
+        let fs = fs.clone();
         let placed = Arc::new(worktree.put_in_place(path.clone()));
         let name = worktree.absolutize(&path);
         let new_name = file_behind(worktree, &path);
@@ -330,8 +394,14 @@ pub(crate) fn save(
             // Nobody waits for it if the page has gone. It is told of at the next start then.
             kept.extend(saved.kept);
             let written_at = saved.mtime.as_ref().ok().copied();
-            tell.send((kept, available && saved.recorded, written_at))
-                .ok();
+            tell.send((
+                kept,
+                available && saved.recorded,
+                written_at,
+                saved.placed,
+                target.is_some(),
+            ))
+            .ok();
             saved.mtime.map(|at| (at, target))
         });
         Some(worktree.write_with(path, write, cx))
@@ -339,12 +409,35 @@ pub(crate) fn save(
     let page = handle.clone();
     Some(cx.spawn(async move |cx| {
         let mut saved = saved.await;
-        let (kept, available, written_at) = told.await.unwrap_or_default();
-        // It is saved, also if the file has another name by now. The page follows it there.
+        let (kept, available, written_at, placed, through_link) = told.await.unwrap_or_default();
+        let replaced = || {
+            if !is_new_note
+                && !is_saved_as
+                && placed.is_some()
+                && let Some(written_at) = written_at
+            {
+                anyhow::Error::new(FileReplaced { written_at })
+            } else {
+                anyhow::anyhow!("Another program changed the file while it was being saved.")
+            }
+        };
+        if let (Ok((file, _)), Some(placed)) = (&saved, &placed)
+            && !is_written_file(file, placed, through_link, fs.as_ref(), cx).await
+        {
+            saved = Err(replaced());
+        }
+        // The page can already have followed the file to its new name.
         if let (Err(_), Some(at), false) = (&saved, written_at, is_new_note || is_saved_as)
             && let Some(file) = page.read_with(cx, |page, _| File::from_dyn(page.file()).cloned())
         {
-            saved = Ok((Arc::new(file), (at, None)));
+            saved = match &placed {
+                Some(placed)
+                    if !is_written_file(&file, placed, through_link, fs.as_ref(), cx).await =>
+                {
+                    Err(replaced())
+                }
+                _ => Ok((Arc::new(file), (at, None))),
+            };
         }
         if !available && saved.is_ok() {
             cx.update(KeptVersions::unavailable);
@@ -626,6 +719,253 @@ mod tests {
             tries += 1;
         }
         assert!(later > 1 && tries > 10, "{later} and {tries}");
+    }
+
+    fn finish<T>(future: impl std::future::Future<Output = T>) -> T {
+        let mut future = std::pin::pin!(future);
+        let waker = std::task::Waker::noop();
+        let mut context = std::task::Context::from_waker(waker);
+        loop {
+            if let std::task::Poll::Ready(value) =
+                std::future::Future::poll(future.as_mut(), &mut context)
+            {
+                return value;
+            }
+        }
+    }
+
+    /// A file that another program puts in the note's place while the save ends is not the file that
+    /// the save wrote, though it has the note's name and the folder moves afterwards. The page keeps
+    /// the typed text, says it is unsaved, and the other program's bytes stay untouched.
+    #[gpui::test]
+    async fn a_file_that_takes_the_note_place_before_the_folder_moves_is_not_saved_as_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use fs::RenameOptions;
+        use util::rel_path::rel_path;
+
+        let mut faults = Vec::new();
+        for same_time in [false, true] {
+            for types_again in [false, true] {
+                let (fs, _store, project, page) = open_a_note(cx).await;
+                let tree = project.read_with(cx, |p, cx| p.worktrees(cx).next().unwrap());
+                let first_inode = tree.read_with(cx, |tree, _| {
+                    tree.entry_for_path(rel_path("week 1/A.md")).unwrap().inode
+                });
+                fs.pause_events();
+                let saved = project.update(cx, |p, cx| p.save_buffer(page.clone(), cx));
+                while fs.read_file_sync(path!("/notes/week 1/A.md")).unwrap() != b"After." {
+                    assert!(
+                        cx.dispatcher.tick(false),
+                        "the save stopped before writing the note"
+                    );
+                }
+                if same_time {
+                    let written = fs
+                        .metadata(path!("/notes/week 1/A.md").as_ref())
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    fs.set_next_mtime(written.mtime.timestamp_for_user());
+                }
+                fs.insert_file(path!("/notes/week 1/.new.part"), b"Another.".to_vec())
+                    .await;
+                let (from, to) = (
+                    path!("/notes/week 1/.new.part"),
+                    path!("/notes/week 1/A.md"),
+                );
+                finish(fs.rename(
+                    from.as_ref(),
+                    to.as_ref(),
+                    RenameOptions {
+                        overwrite: true,
+                        ..Default::default()
+                    },
+                ))
+                .unwrap();
+                // The list sees the other file before the folder moves.
+                fs.unpause_events_and_flush();
+                while tree.read_with(cx, |tree, _| {
+                    tree.entry_for_path(rel_path("week 1/A.md"))
+                        .map(|entry| entry.inode)
+                }) == Some(first_inode)
+                    || fs.read_file_sync(path!("/notes/week 1/A.md")).unwrap() != b"Another."
+                {
+                    assert!(
+                        cx.dispatcher.tick(false),
+                        "the list stopped before seeing the other file"
+                    );
+                }
+                let saved = saved.await;
+                fs.pause_events();
+                let (old, new) = (path!("/notes/week 1"), path!("/notes/week 2"));
+                finish(fs.rename(old.as_ref(), new.as_ref(), Default::default())).unwrap();
+                fs.unpause_events_and_flush();
+                cx.run_until_parked();
+                let typed = if types_again {
+                    page.update(cx, |page, cx| page.set_text("After, more.", cx));
+                    "After, more."
+                } else {
+                    "After."
+                };
+                let row = format!("same time {same_time}, types again {types_again}: {saved:?}");
+                if saved.is_ok() {
+                    faults.push(format!("{row}: the save succeeded"));
+                }
+                let text = page.read_with(cx, |page, _| page.text());
+                if text != typed {
+                    faults.push(format!("{row}: the page has {text:?}"));
+                }
+                if !page.read_with(cx, |page, _| page.is_dirty()) {
+                    faults.push(format!("{row}: the page is clean"));
+                }
+                let other = fs.read_file_sync(path!("/notes/week 2/A.md")).unwrap();
+                if other != b"Another." {
+                    faults.push(format!("{row}: the other file has {other:?}"));
+                }
+            }
+        }
+        assert!(faults.is_empty(), "{faults:#?}");
+    }
+
+    #[gpui::test]
+    async fn a_vanished_save_as_destination_does_not_take_the_page(cx: &mut gpui::TestAppContext) {
+        use util::rel_path::rel_path;
+        for existing in [false, true] {
+            let (fs, _, project, page) = open_a_note(cx).await;
+            let name = Path::new(path!("/notes/B.md"));
+            if existing {
+                fs.insert_file(name, b"Earlier.".to_vec()).await;
+                cx.run_until_parked();
+            }
+            let target = project.read_with(cx, |p, cx| crate::ProjectPath {
+                worktree_id: p.worktrees(cx).next().unwrap().read(cx).id(),
+                path: rel_path("B.md").into(),
+            });
+            fs.pause_events();
+            let saved = project.update(cx, |p, cx| p.save_buffer_as(page.clone(), target, cx));
+            while fs.read_file_sync(name).unwrap_or_default() != b"After." {
+                assert!(cx.dispatcher.tick(false));
+            }
+            finish(fs.remove_file(name, Default::default())).unwrap();
+            assert!(page.read_with(cx, |p, _| p.is_being_saved()));
+            assert!(saved.await.is_err());
+            fs.unpause_events_and_flush();
+            cx.run_until_parked();
+            page.read_with(cx, |p, cx| {
+                assert_eq!(p.text(), "After.");
+                assert!(p.is_dirty());
+                assert_eq!(
+                    p.file_read(cx).unwrap(),
+                    Path::new(path!("/notes/week 1/A.md"))
+                );
+            });
+            assert_eq!(
+                fs.read_file_sync(path!("/notes/week 1/A.md")).unwrap(),
+                b"Before."
+            );
+            assert!(!fs.is_file(name).await);
+        }
+    }
+
+    #[gpui::test]
+    async fn save_before_the_list_hears_of_a_move(cx: &mut gpui::TestAppContext) {
+        use fs::RenameOptions;
+
+        let mut faults = Vec::new();
+        let moves = [
+            (false, false, false),
+            (false, false, true),
+            (true, false, false),
+            (true, false, true),
+            (true, true, true),
+        ];
+        for ((replace, aside, move_folder), refreshed) in
+            moves.into_iter().flat_map(|m| [(m, false), (m, true)])
+        {
+            let (fs, _, project, page) = open_a_note(cx).await;
+            let root = Path::new(path!("/notes"));
+            let old = root.join("week 1/A.md");
+            let new = root.join(if move_folder {
+                "week 2/A.md"
+            } else {
+                "week 1/B.md"
+            });
+            let other = root.join("week 1/.new.part");
+            let backup = root.join("week 1/.old");
+            if replace {
+                fs.insert_file(&other, b"Another.".to_vec()).await;
+            }
+            let tree = project.read_with(cx, |p, cx| p.worktrees(cx).next().unwrap());
+            let listed = |cx: &gpui::TestAppContext| {
+                tree.read_with(cx, |tree, _| {
+                    tree.entry_for_path(util::rel_path::rel_path("week 1/A.md"))
+                        .map(|entry| entry.inode)
+                })
+            };
+            let original = listed(cx).unwrap();
+            fs.pause_events();
+            let saved = project.update(cx, |p, cx| p.save_buffer(page.clone(), cx));
+            while fs.read_file_sync(&old).unwrap() != b"After." {
+                assert!(cx.dispatcher.tick(false));
+            }
+            if refreshed {
+                while listed(cx) == Some(original) {
+                    assert!(cx.dispatcher.tick(false));
+                }
+                assert!(listed(cx).is_some());
+            }
+            // Finish all the moves without letting the save's own refresh run between them.
+            let rename = |from: &Path, to: &Path| {
+                finish(fs.rename(
+                    from,
+                    to,
+                    RenameOptions {
+                        overwrite: true,
+                        ..Default::default()
+                    },
+                ))
+                .unwrap();
+            };
+            if aside {
+                rename(&old, &backup);
+            }
+            if replace {
+                rename(&other, &old);
+            }
+            if move_folder {
+                rename(&root.join("week 1"), &root.join("week 2"));
+            } else {
+                rename(&old, &new);
+            }
+            assert!(page.read_with(cx, |p, _| p.is_being_saved()));
+            let saved = saved.await;
+            fs.unpause_events_and_flush();
+            cx.run_until_parked();
+            let (text, dirty, conflict, name) = page.read_with(cx, |p, cx| {
+                (p.text(), p.is_dirty(), p.has_conflict(), p.file_read(cx))
+            });
+            let bytes = fs.read_file_sync(&new).unwrap();
+            let right = if replace {
+                saved.is_err() && dirty && conflict && bytes == b"Another."
+            } else {
+                saved.is_ok()
+                    && !dirty
+                    && !conflict
+                    && name.as_ref() == Some(&new)
+                    && bytes == b"After."
+            };
+            if text != "After." || !right || fs.read_file_sync(&old).is_ok() {
+                faults.push(format!("refreshed {refreshed}, replace {replace}, aside {aside}, folder {move_folder}: {saved:?}, {text:?} at {name:?}, dirty {dirty}, conflict {conflict}, file {bytes:?}"));
+            }
+            if aside {
+                assert_eq!(
+                    fs.read_file_sync(root.join("week 2/.old")).unwrap(),
+                    b"After."
+                );
+            }
+        }
+        assert!(faults.is_empty(), "{faults:#?}");
     }
 
     /// The new name of a renamed folder can come one report before what is in it. The page goes along

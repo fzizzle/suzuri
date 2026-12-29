@@ -1973,3 +1973,71 @@ async fn saving_as_the_project_renames_the_folder(cx: &mut TestAppContext) {
         cx.update(|window, _| window.remove_window());
     }
 }
+
+/// After taking the other copy of a save whose file was replaced, a paragraph that was written
+/// here is still ours. An older copy that lacks it stays out, or asks about it.
+#[gpui::test]
+async fn taking_the_other_copy_keeps_a_locally_written_paragraph(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    let cx = &mut cx;
+    let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+    let tree = project.read_with(cx, |project, cx| project.worktrees(cx).next().unwrap());
+    let first_inode = tree.read_with(cx, |tree, _| {
+        tree.entry_for_path(rel_path("note.md")).unwrap().inode
+    });
+    write(&editor, "Second.", "Mine.", cx);
+    write(&editor, "Third.", "Local.", cx);
+    let typed = page(&editor, cx);
+    let buffer = cx.read(|cx| note_buffer(&editor, cx).unwrap());
+    fs.pause_events();
+    let saved = project.update(cx, |project, cx| project.save_buffer(buffer, cx));
+    while fs.read_file_sync(PATH).unwrap() != typed.as_bytes() {
+        assert!(
+            cx.dispatcher.tick(false),
+            "the save stopped before writing the note"
+        );
+    }
+    let theirs = NOTE
+        .replace("Second.", "Mine.")
+        .replace("Third.", "Theirs.");
+    fs.insert_file(PATH, theirs.clone().into_bytes()).await;
+    fs.unpause_events_and_flush();
+    while tree.read_with(cx, |tree, _| {
+        tree.entry_for_path(rel_path("note.md"))
+            .map(|entry| entry.inode)
+    }) == Some(first_inode)
+        || fs.read_file_sync(PATH).unwrap() != theirs.as_bytes()
+    {
+        assert!(
+            cx.dispatcher.tick(false),
+            "the list stopped before seeing the other file"
+        );
+    }
+    assert!(saved.await.is_err());
+    wait(SETTLED, cx);
+    assert!(
+        is_told(&workspace, &editor, cx),
+        "no notice of the replacement"
+    );
+    assert_eq!(page(&editor, cx), typed);
+    answer(&editor, Keeper::take_the_other, cx);
+    wait(SETTLED, cx);
+    assert_eq!(page(&editor, cx), theirs);
+    write(&editor, "Fourth.", "Fourth, edited.", cx);
+    let edited = theirs.replace("Fourth.", "Fourth, edited.");
+    assert_eq!(page(&editor, cx), edited);
+    let older = NOTE.replace("Third.", "Theirs.");
+    fs.insert_file(PATH, older.clone().into_bytes()).await;
+    wait(SETTLED, cx);
+    let page_now = page(&editor, cx);
+    let asked = is_told(&workspace, &editor, cx) || cx.has_pending_prompt();
+    assert!(
+        page_now.contains("Mine.") || asked,
+        "the locally written paragraph went without a word: {page_now:?}"
+    );
+    assert!(
+        page_now.contains("Fourth, edited."),
+        "the later local edit went without a word: {page_now:?}"
+    );
+    cx.update(|window, _| window.remove_window());
+}

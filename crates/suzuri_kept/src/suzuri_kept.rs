@@ -20,7 +20,7 @@ pub use file_content::DoesNotFit;
 pub use left_behind::clean_up;
 pub use own::{Own, has_to_be_told};
 pub use questions::{Asked, Asking, Question, Questions};
-pub use save::{Expected, Format, IS_GONE, NewText, Saved, save};
+pub use save::{Expected, Format, IS_GONE, NewText, PlacedNote, Saved, save};
 pub use store::{Kept, Store, Why, base_digest};
 pub use suzuri_note_text::{NOTE_ENDINGS, is_markdown, study_file_for, study_list_beside};
 pub use taking_apart::TakingApart;

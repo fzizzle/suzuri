@@ -487,6 +487,303 @@ async fn another_programs_words_during_a_save_are_not_lost(cx: &mut TestAppConte
     assert!(faults.0.is_empty(), "\n{}", faults.0.join("\n"));
 }
 
+/// Another program puts a different file in the note's place while a save of text taken back with
+/// Backspace runs. The replacement stays, the page keeps its own text and is not called clean.
+#[gpui::test]
+async fn a_replacement_after_backspace_during_a_save_keeps_both_apart(cx: &mut TestAppContext) {
+    init(false, cx);
+    let mut faults = Faults::default();
+    let another = "Another note.\n";
+    for by_hand in [false, true] {
+        set_saving(by_hand, cx);
+        let how = if by_hand { "by hand" } else { "by itself" };
+        for same_time in [false, true] {
+            let row = format!("replacement after backspace, {how}, same time: {same_time}");
+            let (mut desk, whole) = open_text(NOTE, cx).await;
+            desk.one_key("x");
+            let typed = desk.look().text;
+            begin_save(&mut desk, by_hand);
+            desk.one_key("backspace");
+            assert_eq!(desk.look().text, whole);
+            until_in_the_file(&mut desk, NOTE, &typed);
+            if same_time {
+                let mtime = desk
+                    .fs
+                    .metadata(Path::new(NOTE))
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .mtime;
+                desk.fs.set_next_mtime(mtime.timestamp_for_user());
+            }
+            desk.fs.insert_file(NOTE, another.as_bytes().to_vec()).await;
+            settle(&mut desk);
+            faults.check(&row, "the page", desk.look().text.as_str(), whole);
+            faults.check(&row, "the file", on_disk(&desk, NOTE), another.to_string());
+            faults.check(&row, "conflict", desk.has_conflict(), true);
+            faults.check(&row, "unsaved", is_unsaved(&desk), true);
+            if by_hand {
+                hear_of_a_replaced_save(&mut desk, &row, &mut faults);
+            } else {
+                faults.check(&row, "a prompt", desk.cx.has_pending_prompt(), false);
+            }
+            desk.save_as("kept.md");
+            settle(&mut desk);
+            faults.check(
+                &row,
+                "the saved copy",
+                on_disk(&desk, "/notes/kept.md"),
+                whole.to_string(),
+            );
+            faults.check(
+                &row,
+                "the file after Save As",
+                on_disk(&desk, NOTE),
+                another.to_string(),
+            );
+            faults.check(
+                &row,
+                "a prompt after Save As",
+                desk.cx.has_pending_prompt(),
+                false,
+            );
+            desk.close_window();
+        }
+    }
+    assert!(faults.0.is_empty(), "\n{}", faults.0.join("\n"));
+}
+
+fn hear_of_a_replaced_save(desk: &mut Desk, row: &str, faults: &mut Faults) {
+    let (title, detail) = desk
+        .cx
+        .pending_prompt()
+        .unwrap_or_else(|| (String::new(), String::new()));
+    faults.check(
+        row,
+        "the first save's prompt title",
+        title.as_str(),
+        "Failed to save",
+    );
+    if !detail.contains("Another program changed the file while it was being saved.") {
+        faults.0.push(format!(
+            "{row}: the first save's prompt detail is {detail:?}"
+        ));
+    }
+    if desk.cx.has_pending_prompt() {
+        desk.cx.simulate_prompt_answer("OK");
+        desk.pause(200);
+    }
+    faults.check(
+        row,
+        "a prompt remains after answering the first",
+        desk.cx.has_pending_prompt(),
+        false,
+    );
+}
+
+/// Backspace after the save has stopped, but before the keeper has looked, still does not bring
+/// back the letter that the save wrote. The other program's edit is joined with what is left.
+#[gpui::test]
+async fn a_backspace_after_a_replaced_save_stays_taken_back(cx: &mut TestAppContext) {
+    init(false, cx);
+    let mut faults = Faults::default();
+    for by_hand in [false, true] {
+        set_saving(by_hand, cx);
+        let how = if by_hand { "by hand" } else { "by itself" };
+        let row = format!("backspace after the save stopped, {how}");
+        let (mut desk, whole) = open_text(NOTE, cx).await;
+        desk.one_key("x");
+        let typed = desk.look().text;
+        begin_save(&mut desk, by_hand);
+        until_in_the_file(&mut desk, NOTE, &typed);
+        let theirs = typed.replace("Rods", "Beams");
+        desk.fs.insert_file(NOTE, theirs.clone().into_bytes()).await;
+        while is_being_saved(&desk) {
+            if !desk.cx.dispatcher.tick(false) {
+                assert!(desk.cx.dispatcher.advance_clock_to_next_timer());
+            }
+        }
+        desk.one_key("backspace");
+        assert_eq!(desk.look().text, whole);
+        settle(&mut desk);
+        let both = whole.replace("Rods", "Beams");
+        faults.check(&row, "the page", desk.look().text.as_str(), both.as_str());
+        faults.check(&row, "the file", on_disk(&desk, NOTE), both.clone());
+        faults.check(&row, "unsaved", is_unsaved(&desk), false);
+        faults.check(&row, "conflict", desk.has_conflict(), false);
+        if by_hand {
+            hear_of_a_replaced_save(&mut desk, &row, &mut faults);
+        } else {
+            faults.check(&row, "a prompt", desk.cx.has_pending_prompt(), false);
+        }
+        desk.one_key("ctrl-s");
+        desk.pause(3000);
+        faults.check(&row, "still saving", is_being_saved(&desk), false);
+        faults.check(
+            &row,
+            "a prompt after Ctrl+S",
+            desk.cx.has_pending_prompt(),
+            false,
+        );
+        faults.check(
+            &row,
+            "the page after Ctrl+S",
+            desk.look().text.as_str(),
+            both.as_str(),
+        );
+        faults.check(
+            &row,
+            "the file after Ctrl+S",
+            on_disk(&desk, NOTE),
+            both.clone(),
+        );
+        desk.close_window();
+    }
+    assert!(faults.0.is_empty(), "\n{}", faults.0.join("\n"));
+}
+
+/// A local paragraph typed beside the letter that the save wrote stays when Backspace takes back
+/// only that letter, and the other program's edit is joined from the version the save wrote.
+#[gpui::test]
+async fn a_mixed_edit_during_a_replaced_save_keeps_both_parts(cx: &mut TestAppContext) {
+    init(false, cx);
+    let mut faults = Faults::default();
+    for by_hand in [false, true] {
+        set_saving(by_hand, cx);
+        let how = if by_hand { "by hand" } else { "by itself" };
+        let (mut desk, whole) = open_text(NOTE, cx).await;
+        write(
+            &desk.editor,
+            "After it.",
+            "Afterx it.\n\nLocal.",
+            &mut desk.cx,
+        );
+        let typed = desk.look().text;
+        let at = typed.find("Afterx").unwrap() + "Afterx".len();
+        desk.select(&[at..at]);
+        begin_save(&mut desk, by_hand);
+        desk.one_key("backspace");
+        let kept = desk.look().text;
+        assert_ne!(kept, whole);
+        assert!(!kept.contains("Afterx"), "Backspace did not take back x");
+        assert!(kept.contains("After it.\n\nLocal."));
+        assert!(kept.contains("Local."));
+        until_in_the_file(&mut desk, NOTE, &typed);
+        let theirs = typed.replace("Rods", "Beams");
+        desk.fs.insert_file(NOTE, theirs.clone().into_bytes()).await;
+        settle(&mut desk);
+        let both = kept.replace("Rods", "Beams");
+        let row = format!("mixed edit, backspace and local paragraph, {how}");
+        faults.check(&row, "the page", desk.look().text.as_str(), both.as_str());
+        faults.check(&row, "the file", on_disk(&desk, NOTE), both.clone());
+        faults.check(&row, "unsaved", is_unsaved(&desk), false);
+        faults.check(&row, "conflict", desk.has_conflict(), false);
+        if by_hand {
+            hear_of_a_replaced_save(&mut desk, &row, &mut faults);
+        } else {
+            faults.check(&row, "a prompt", desk.cx.has_pending_prompt(), false);
+        }
+        desk.one_key("ctrl-s");
+        desk.pause(3000);
+        faults.check(&row, "still saving", is_being_saved(&desk), false);
+        faults.check(
+            &row,
+            "a prompt at Ctrl+S",
+            desk.cx.has_pending_prompt(),
+            false,
+        );
+        faults.check(
+            &row,
+            "the page after Ctrl+S",
+            desk.look().text.as_str(),
+            both.as_str(),
+        );
+        faults.check(
+            &row,
+            "the file after Ctrl+S",
+            on_disk(&desk, NOTE),
+            both.clone(),
+        );
+        desk.close_window();
+    }
+    assert!(faults.0.is_empty(), "\n{}", faults.0.join("\n"));
+}
+
+/// A save whose only change is deleting a paragraph is replaced by an unrelated note. The old
+/// deletion must not make the unrelated text look like just another edit of the same note.
+#[gpui::test]
+async fn a_deleted_paragraph_before_a_replacement_is_not_replaced_by_it(cx: &mut TestAppContext) {
+    init(false, cx);
+    let mut faults = Faults::default();
+    let original = "One.\n\nTwo.\n\nThree.\n\nFour.\n";
+    let deleted = "One.\n\nTwo.\n\nThree.\n";
+    let another = "A.\n\nB.\n\nC.\n";
+    for by_hand in [false, true] {
+        set_saving(by_hand, cx);
+        let how = if by_hand { "by hand" } else { "by itself" };
+        let row = format!("deleted paragraph before replacement, {how}");
+        let mut desk = open(original, cx).await;
+        let cut = original.find("\nFour.").unwrap();
+        desk.select(&[cut..original.len()]);
+        desk.one_key("backspace");
+        assert_eq!(desk.look().text, deleted);
+        let typed = desk.look().text;
+        begin_save(&mut desk, by_hand);
+        until_in_the_file(&mut desk, NOTE, &typed);
+        desk.fs.insert_file(NOTE, another.as_bytes().to_vec()).await;
+        settle(&mut desk);
+        let page = desk.look().text;
+        faults.check(&row, "the page", page.as_str(), deleted);
+        faults.check(&row, "the file", on_disk(&desk, NOTE), another.to_string());
+        faults.check(&row, "conflict", desk.has_conflict(), true);
+        if by_hand {
+            hear_of_a_replaced_save(&mut desk, &row, &mut faults);
+        } else {
+            faults.check(&row, "a prompt", desk.cx.has_pending_prompt(), false);
+        }
+        desk.close_window();
+    }
+    assert!(faults.0.is_empty(), "\n{}", faults.0.join("\n"));
+}
+
+/// Another program edits the old text while an untouched page has a letter that the save wrote.
+/// The page keeps that letter, or a question asks about it.
+#[gpui::test]
+async fn an_outside_edit_of_the_old_text_keeps_the_letter_being_saved(cx: &mut TestAppContext) {
+    init(false, cx);
+    let mut faults = Faults::default();
+    let (mut desk, whole) = open_text(NOTE, cx).await;
+    desk.one_key("x");
+    let typed = desk.look().text;
+    set_saving(true, cx);
+    begin_save(&mut desk, true);
+    until_in_the_file(&mut desk, NOTE, &typed);
+    let theirs = whole.replace("Rods", "Beams");
+    desk.fs.insert_file(NOTE, theirs.clone().into_bytes()).await;
+    settle(&mut desk);
+    let row = "outside edit of the old text";
+    let page = desk.look().text;
+    let keeps_x = page.contains("Afterx it.");
+    let asked = desk.asks_of_outside() == Some(true) || desk.has_conflict();
+    faults.check(&row, "kept or asked", keeps_x || asked, true);
+    let file = on_disk(&desk, NOTE);
+    faults.check(
+        &row,
+        "the other program's Beams kept or a conflict",
+        file.contains("Beams") || desk.has_conflict(),
+        true,
+    );
+    hear_of_a_replaced_save(&mut desk, row, &mut faults);
+    faults.check(
+        &row,
+        "a prompt after answering",
+        desk.cx.has_pending_prompt(),
+        false,
+    );
+    desk.close_window();
+    assert!(faults.0.is_empty(), "\n{}", faults.0.join("\n"));
+}
+
 #[gpui::test]
 async fn a_note_whose_save_fails_keeps_what_it_has(cx: &mut TestAppContext) {
     init(false, cx);

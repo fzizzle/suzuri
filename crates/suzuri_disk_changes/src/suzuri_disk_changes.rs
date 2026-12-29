@@ -429,7 +429,7 @@ impl Keeper {
                     keeper.look_at_lines(key, cx);
                 }
                 BufferEvent::FileHandleChanged => keeper.look_for_deletion(key, buffer, cx),
-                BufferEvent::Saved => {
+                BufferEvent::Saved | BufferEvent::SaveReplaced => {
                     if let Some(note) = keeper.notes.get_mut(&key) {
                         note.saved_version = buffer.read(cx).saved_version().clone();
                     }

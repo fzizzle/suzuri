@@ -2107,7 +2107,10 @@ impl MultiBuffer {
                 self.capability = buffer.read(cx).capability();
                 Event::CapabilityChanged
             }
-            BufferEvent::Operation { .. } | BufferEvent::ReloadNeeded => return,
+            // SUZURI: A replaced file leaves the page dirty; it is not a save to pass on.
+            BufferEvent::Operation { .. }
+            | BufferEvent::ReloadNeeded
+            | BufferEvent::SaveReplaced => return,
         });
     }
 
