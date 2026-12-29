@@ -400,6 +400,83 @@ async fn test_a_theme_chosen_the_ordinary_way_wins(cx: &mut TestAppContext) {
     assert!(page.lamp.read_with(page.cx, |lamp, _| lamp.lit().is_none()));
 }
 
+/// Looking at another theme in the selector is not choosing it: leaving with Escape brings the
+/// kept light back, and it stays kept.
+#[gpui::test]
+async fn test_a_theme_only_looked_at_leaves_the_kept_light(cx: &mut TestAppContext) {
+    let mut page = open(LIGHT, cx).await;
+    let user = |page: &mut Page| {
+        page.cx.update(|_, cx| {
+            let store = cx.global::<SettingsStore>();
+            format!(
+                "{:?}",
+                store.raw_user_settings().map(|user| &user.content.theme)
+            )
+        })
+    };
+    let before = user(&mut page);
+
+    page.open_lamp();
+    page.press("down");
+    page.press("enter");
+    page.wait(1500);
+    assert_eq!(page.at(), STOPS[1]);
+    assert_eq!(
+        page.lamp.read_with(page.cx, |lamp, _| lamp.lit()),
+        Some(STOPS[1])
+    );
+    let kept = look(&page.theme());
+
+    let workspace = page.cx.update(|window, cx| {
+        let root = window.root::<MultiWorkspace>().flatten().expect("a window");
+        root.read(cx).workspace().clone()
+    });
+    let has_modal = |page: &mut Page| {
+        workspace.update_in(page.cx, |workspace, window, cx| {
+            workspace.has_active_modal(window, cx)
+        })
+    };
+
+    page.cx.update(|_, cx| theme_selector::init(cx));
+    page.cx
+        .dispatch_action(zed_actions::theme_selector::Toggle {
+            themes_filter: None,
+        });
+    page.wait(100);
+    assert!(has_modal(&mut page), "the theme selector is open");
+
+    page.cx.simulate_input("One Dark");
+    page.wait(100);
+    let dark = page
+        .cx
+        .update(|_, cx| ThemeRegistry::global(cx).get("One Dark"));
+    let preview = look(&dark.expect("a theme"));
+    // The other theme is on the page, while the user's settings are unchanged.
+    assert_eq!(look(&page.theme()), preview);
+    assert_ne!(preview, kept);
+    assert_eq!(user(&mut page), before);
+
+    page.press("escape");
+    page.wait(500);
+    assert!(!has_modal(&mut page), "the theme selector is closed");
+    assert_eq!(look(&page.theme()), kept);
+    assert_eq!(
+        page.lamp.read_with(page.cx, |lamp, _| lamp.lit()),
+        Some(STOPS[1])
+    );
+    assert_eq!(user(&mut page), before);
+
+    // A restart finds the kept light still there.
+    page.lamp.update(page.cx, |lamp, _| lamp.end());
+    page.cx.update(|_, cx| theme_settings::reload_theme(cx));
+    assert_ne!(look(&page.theme()), kept);
+    page.cx.update(|_, cx| {
+        let again = Lamp::init(cx);
+        assert_eq!(again.read(cx).lit(), Some(STOPS[1]));
+        assert_eq!(look(cx.theme()), kept);
+    });
+}
+
 #[gpui::test]
 async fn test_sheets_are_as_printed_while_the_key_is_held(cx: &mut TestAppContext) {
     let mut page = open(DARK, cx).await;
