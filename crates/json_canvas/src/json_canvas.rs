@@ -19,7 +19,7 @@ use gpui::{
     AbsoluteLength, AnyElement, App, AppContext as _, Bounds, Context, DefiniteLength, Entity,
     EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, Length,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement,
-    PathBuilder, PinchEvent, Pixels, Point, Render, ScrollEvent, SharedString, Styled,
+    PathBuilder, PinchEvent, Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString, Styled,
     StyledImage as _, Subscription, Task, Window, actions, canvas, div, img, point, px, relative,
     rems, rgb, size,
 };
@@ -36,7 +36,7 @@ use ui::{
 use unicode_normalization::UnicodeNormalization as _;
 use util::ResultExt as _;
 use workspace::item::{Item, ItemEvent, TabContentParams};
-use workspace::{Pane, SplitDirection, Workspace, WorkspaceId};
+use workspace::{ItemNavHistory, Pane, SplitDirection, Workspace, WorkspaceId};
 
 use canvas_model::{Canvas, CanvasColor, EdgeCurve, Node, NodeKind, Side, side_direction};
 
@@ -175,6 +175,16 @@ struct Drag {
 const CLICK_SLOP: f32 = 4.0;
 const FIT_MARGIN: f32 = 40.0;
 const ZOOM_STEP: f32 = 1.25;
+const WHEEL_ZOOM_PER_LINE: f32 = 0.05;
+const TRACKPAD_ZOOM_PER_PIXEL: f32 = 0.004;
+
+// Keep in sync with crates/note_graph/src/note_graph.rs.
+fn wheel_zoom_factor(delta: ScrollDelta) -> f32 {
+    match delta {
+        ScrollDelta::Lines(lines) => (lines.y * WHEEL_ZOOM_PER_LINE).exp(),
+        ScrollDelta::Pixels(pixels) => (f32::from(pixels.y) * TRACKPAD_ZOOM_PER_PIXEL).exp(),
+    }
+}
 
 pub struct CanvasView {
     item: Entity<CanvasItem>,
@@ -195,6 +205,7 @@ pub struct CanvasView {
     /// dropped once loaded and its edits would never arrive.
     note_buffers: HashMap<String, (Entity<Buffer>, Subscription)>,
     _buffer_subscription: Subscription,
+    nav_history: Option<ItemNavHistory>,
 }
 
 pub enum CanvasViewEvent {}
@@ -233,6 +244,7 @@ impl CanvasView {
             drag: None,
             note_buffers: HashMap::new(),
             _buffer_subscription: buffer_subscription,
+            nav_history: None,
         };
         this.reload(cx);
         this
@@ -560,12 +572,12 @@ impl CanvasView {
     }
 
     fn handle_scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let delta = event.delta.pixel_delta(window.line_height());
-        let (mut delta_x, mut delta_y): (f32, f32) = (delta.x.into(), delta.y.into());
         if event.modifiers.platform || event.modifiers.control {
             let anchor = self.to_viewport(event.position);
-            self.zoom_by((delta_y * 0.01).exp(), anchor);
+            self.zoom_by(wheel_zoom_factor(event.delta), anchor);
         } else {
+            let delta = event.delta.pixel_delta(window.line_height());
+            let (mut delta_x, mut delta_y): (f32, f32) = (delta.x.into(), delta.y.into());
             // A mouse wheel only scrolls vertically; shift turns it sideways.
             if event.modifiers.shift && delta_x == 0.0 {
                 (delta_x, delta_y) = (delta_y, 0.0);
@@ -1229,6 +1241,21 @@ impl Item for CanvasView {
     fn buffer_kind(&self, _cx: &App) -> workspace::item::ItemBufferKind {
         workspace::item::ItemBufferKind::Singleton
     }
+
+    fn set_nav_history(
+        &mut self,
+        history: ItemNavHistory,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        self.nav_history = Some(history);
+    }
+
+    fn deactivated(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(nav_history) = self.nav_history.as_mut() {
+            nav_history.push::<()>(None, None, cx);
+        }
+    }
 }
 
 impl workspace::item::ProjectItem for CanvasView {
@@ -1252,7 +1279,9 @@ impl workspace::item::ProjectItem for CanvasView {
 mod tests {
     use super::*;
     use fs::FakeFs;
-    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use gpui::{
+        Modifiers, ScrollDelta, ScrollSource, TestAppContext, TouchPhase, VisualTestContext,
+    };
     use serde_json::json;
     use std::sync::Arc;
     use util::{path, rel_path::rel_path};
@@ -1571,6 +1600,85 @@ mod tests {
     #[gpui::test]
     async fn a_decomposed_path_finds_a_precomposed_file(cx: &mut TestAppContext) {
         assert_note_found_across_normalization(PRECOMPOSED, DECOMPOSED, cx).await;
+    }
+
+    #[gpui::test]
+    async fn wheel_zoom_keeps_the_point_under_the_pointer_and_reverses(cx: &mut TestAppContext) {
+        let Fixture { view, cx, .. } = open_canvas(cx).await;
+        let viewport = view.read_with(cx, |view, _| view.viewport.get());
+        assert!(viewport.size.width > px(0.0) && viewport.size.height > px(0.0));
+        let pointer = point(
+            viewport.origin.x + viewport.size.width * 0.25,
+            viewport.origin.y + viewport.size.height * 0.35,
+        );
+        let state = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |view, _| {
+                let local = view.to_viewport(pointer);
+                let on_canvas = point(
+                    (local.x - view.offset.x) / view.zoom,
+                    (local.y - view.offset.y) / view.zoom,
+                );
+                (view.zoom, on_canvas)
+            })
+        };
+        let ctrl_scroll = |delta: ScrollDelta, cx: &mut VisualTestContext| {
+            cx.simulate_event(ScrollEvent {
+                position: pointer,
+                delta,
+                modifiers: Modifiers::control(),
+                touch_phase: TouchPhase::Moved,
+                source: ScrollSource::Pointer,
+            });
+            redraw(cx);
+        };
+
+        let (zoom_before, point_before) = state(cx);
+        assert!(zoom_before > 0.1 && zoom_before < 3.0);
+
+        ctrl_scroll(ScrollDelta::Lines(point(0.0, 3.0)), cx);
+        let (zoom_after, point_after) = state(cx);
+        let ratio = zoom_after / zoom_before;
+        assert!(
+            (1.10..=1.20).contains(&ratio),
+            "one wheel notch zoomed by {ratio:.3}x (expected 1.10x..=1.20x)"
+        );
+        assert!(
+            (point_after.x - point_before.x).abs() < 1e-3
+                && (point_after.y - point_before.y).abs() < 1e-3,
+            "point under pointer drifted from {point_before:?} to {point_after:?}"
+        );
+
+        ctrl_scroll(ScrollDelta::Lines(point(0.0, -3.0)), cx);
+        let (zoom_back, point_back) = state(cx);
+        assert!(
+            (zoom_back - zoom_before).abs() < 1e-4,
+            "zoom did not return: {zoom_before} -> {zoom_back}"
+        );
+        assert!(
+            (point_back.x - point_before.x).abs() < 1e-3
+                && (point_back.y - point_before.y).abs() < 1e-3,
+            "point under pointer drifted on zoom out: {point_before:?} -> {point_back:?}"
+        );
+
+        ctrl_scroll(ScrollDelta::Pixels(point(px(0.0), px(10.0))), cx);
+        let (zoom_pixel, point_pixel) = state(cx);
+        let pixel_ratio = zoom_pixel / zoom_before;
+        assert!(
+            pixel_ratio > 1.0 && pixel_ratio < 1.10,
+            "small trackpad delta zoomed by {pixel_ratio:.3}x (expected smooth < 1.10x)"
+        );
+        assert!(
+            (point_pixel.x - point_before.x).abs() < 1e-3
+                && (point_pixel.y - point_before.y).abs() < 1e-3,
+            "point under pointer drifted on trackpad zoom: {point_before:?} -> {point_pixel:?}"
+        );
+
+        ctrl_scroll(ScrollDelta::Pixels(point(px(0.0), px(-10.0))), cx);
+        let (zoom_pixel_back, _) = state(cx);
+        assert!(
+            (zoom_pixel_back - zoom_before).abs() < 1e-4,
+            "trackpad zoom did not return: {zoom_before} -> {zoom_pixel_back}"
+        );
     }
 
     #[test]

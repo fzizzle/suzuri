@@ -25,6 +25,7 @@ editor = { workspace = true, features = ["test-support"] }
 fs = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 icons.workspace = true
+image_viewer.workspace = true
 json_canvas.workspace = true
 grammars.workspace = true
 language = { workspace = true, features = ["test-support"] }
@@ -34,6 +35,7 @@ markdown_live_preview = { workspace = true, features = ["test-support"] }
 markdown_preview.workspace = true
 markdown_writing.workspace = true
 multi_buffer.workspace = true
+note_graph.workspace = true
 outline.workspace = true
 outline_panel.workspace = true
 project = { workspace = true, features = ["test-support"] }

@@ -8,6 +8,7 @@ mod desk;
 mod every_key;
 mod keys;
 mod letting_go;
+mod page_history;
 #[cfg(not(target_os = "macos"))]
 mod page_stays;
 mod readers;

@@ -2130,4 +2130,12 @@
       "?": null,
     },
   },
+  // SUZURI: tab back/forward for canvas, graph, image, and markdown preview tabs.
+  {
+    "context": "JsonCanvas || NoteGraph || ImageViewer || MarkdownPreview",
+    "bindings": {
+      "alt-left": "pane::GoBack",
+      "alt-right": "pane::GoForward",
+    },
+  },
 ]
