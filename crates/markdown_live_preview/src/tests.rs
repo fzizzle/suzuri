@@ -4901,40 +4901,6 @@ fn nested_body_editors(
     bodies
 }
 
-/// Runs a test with more stack than a test thread has, so a note nested too
-/// deep fails on its box count rather than on the stack.
-fn on_a_roomy_stack(name: &'static str, test: fn(&mut TestAppContext)) {
-    let done = std::thread::Builder::new()
-        .name(name.into())
-        .stack_size(16 * 1024 * 1024)
-        .spawn(move || {
-            gpui::run_test(
-                1,
-                &[0],
-                0,
-                &mut |dispatcher, _seed| {
-                    let mut cx = gpui::TestAppContext::build(dispatcher.clone(), Some(name));
-                    let _entity_refcounts = cx.app.borrow().ref_counts_drop_handle();
-                    test(&mut cx);
-                    cx.run_until_parked();
-                    cx.update(|cx| {
-                        cx.background_executor().forbid_parking();
-                        cx.quit();
-                    });
-                    cx.run_until_parked();
-                    drop(cx);
-                    dispatcher.drain_tasks();
-                },
-                None,
-            );
-        })
-        .expect("a thread")
-        .join();
-    if let Err(panic) = done {
-        std::panic::resume_unwind(panic);
-    }
-}
-
 fn quoted_deeply(depth: usize) -> String {
     format!("{}Deep words", "> ".repeat(depth))
 }
@@ -4948,7 +4914,18 @@ fn callouts_deeply(depth: usize) -> String {
     note
 }
 
-async fn deep_boxes_leave_inner_text_as_written(cx: &mut TestAppContext) {
+fn painted_text(cx: &mut gpui::VisualTestContext) -> String {
+    cx.update(|window, _| {
+        window
+            .painted_text()
+            .into_iter()
+            .map(|(_, text, _)| text.to_string())
+            .collect()
+    })
+}
+
+#[gpui::test]
+async fn test_deep_boxes_stop_at_the_limit_and_leave_source_text(cx: &mut TestAppContext) {
     for (name, note, expected) in [
         (
             "quotes",
@@ -4964,6 +4941,7 @@ async fn deep_boxes_leave_inner_text_as_written(cx: &mut TestAppContext) {
         let mut case = cx.clone();
         let mut cx = markdown_test_context(&mut case).await;
         cx.set_state(&format!("ˇStart\n\n{note}\n\nEnd"));
+        cx.executor().run_until_parked();
         let editor = cx.editor.clone();
         let bodies = nested_body_editors(&editor, &mut cx.cx);
         assert_eq!(bodies.len(), MAX_BOX_DEPTH, "{name}: boxes drawn");
@@ -4973,19 +4951,20 @@ async fn deep_boxes_leave_inner_text_as_written(cx: &mut TestAppContext) {
             shown.contains(expected),
             "{name}: the inner text stays as written: {shown:?}"
         );
+        cx.cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let painted = painted_text(&mut cx.cx);
+        assert!(
+            painted.contains("Deep words"),
+            "{name}: the inner text is drawn: {painted:?}"
+        );
     }
 }
 
-#[test]
-fn test_deep_boxes_stop_at_the_limit_and_leave_source_text() {
-    fn run(cx: &mut TestAppContext) {
-        let executor = cx.foreground_executor.clone();
-        executor.block_test(deep_boxes_leave_inner_text_as_written(cx));
-    }
-    on_a_roomy_stack("deep_boxes", run);
-}
-
-async fn deep_embed_stops_at_the_limit(cx: &mut TestAppContext) {
+#[gpui::test]
+async fn test_a_deep_embed_stays_as_written_past_the_limit(cx: &mut TestAppContext) {
     const NOTE: &str = indoc::indoc! {"
         Start
 
@@ -5010,15 +4989,15 @@ async fn deep_embed_stops_at_the_limit(cx: &mut TestAppContext) {
         shown.contains("![[Other]]") && !shown.contains("Other words"),
         "the embed stays as written: {shown:?}"
     );
-}
-
-#[test]
-fn test_a_deep_embed_stays_as_written_past_the_limit() {
-    fn run(cx: &mut TestAppContext) {
-        let executor = cx.foreground_executor.clone();
-        executor.block_test(deep_embed_stops_at_the_limit(cx));
-    }
-    on_a_roomy_stack("deep_embed", run);
+    visual.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let painted = painted_text(visual);
+    assert!(
+        painted.contains("Other") && !painted.contains("Other words"),
+        "the embed is drawn as written: {painted:?}"
+    );
 }
 
 #[gpui::test]
