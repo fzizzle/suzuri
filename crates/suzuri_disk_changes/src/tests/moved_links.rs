@@ -150,7 +150,11 @@ impl Vault {
     }
 }
 
-async fn moved_reader_and_later_duplicate(roots: &[&str], cx: &mut TestAppContext) {
+async fn moved_reader_and_later_duplicate(
+    roots: &[&str],
+    cx: &mut TestAppContext,
+    fresh_cx: &mut TestAppContext,
+) {
     let folder = TempTree::new(json!({
         ".obsidian": {},
         "one": {"sub": {"Control.md": "[c](Notes.md)\n", "Flow": {}}},
@@ -177,7 +181,7 @@ async fn moved_reader_and_later_duplicate(roots: &[&str], cx: &mut TestAppContex
         .await;
 
     // A different app has no old index. The bare link must see the nearer file.
-    let mut fresh = Vault::open(root, roots, &mut cx.new_app()).await;
+    let mut fresh = Vault::open(root, roots, fresh_cx).await;
     let control = root.join("one/sub/Control.md");
     let editor = fresh.reader(&control).await;
     fresh
@@ -192,15 +196,17 @@ async fn moved_reader_and_later_duplicate(roots: &[&str], cx: &mut TestAppContex
 #[gpui::test]
 async fn test_a_later_duplicate_takes_no_ordinary_link_from_a_moved_reader_one_first(
     cx: &mut TestAppContext,
+    fresh_cx: &mut TestAppContext,
 ) {
-    moved_reader_and_later_duplicate(&["one", "two"], cx).await;
+    moved_reader_and_later_duplicate(&["one", "two"], cx, fresh_cx).await;
 }
 
 #[gpui::test]
 async fn test_a_later_duplicate_takes_no_ordinary_link_from_a_moved_reader_two_first(
     cx: &mut TestAppContext,
+    fresh_cx: &mut TestAppContext,
 ) {
-    moved_reader_and_later_duplicate(&["two", "one"], cx).await;
+    moved_reader_and_later_duplicate(&["two", "one"], cx, fresh_cx).await;
 }
 
 async fn picture_reader(vault: &mut Vault, note: &Path, svg: bool) -> Entity<Editor> {
@@ -239,6 +245,8 @@ async fn check_moved_picture_embed(
     extension: &str,
     direct: bool,
     cx: &mut TestAppContext,
+    after_move: &mut TestAppContext,
+    after_duplicate: &mut TestAppContext,
 ) {
     let svg = extension == "svg";
     let (original, duplicate) = if svg {
@@ -263,12 +271,12 @@ async fn check_moved_picture_embed(
         .await;
     // The existing index can briefly miss a moved file in a nested worktree.
     let live = vault.resolve(&editor, &reader).await;
-    let mut reopened = Vault::open(root, roots, &mut cx.new_app()).await;
+    let mut reopened = Vault::open(root, roots, after_move).await;
     let current = picture_reader(&mut reopened, &reader, svg).await;
     reopened.check(&current, &reader, &moved, original).await;
 
     vault.duplicate(&old, duplicate).await;
-    let mut fresh = Vault::open(root, roots, &mut cx.new_app()).await;
+    let mut fresh = Vault::open(root, roots, after_duplicate).await;
     let current = picture_reader(&mut fresh, &reader, svg).await;
     fresh.check(&current, &reader, &moved, original).await;
     vault.check(&editor, &reader, &moved, original).await;
@@ -280,21 +288,37 @@ async fn check_moved_picture_embed(
 }
 
 #[gpui::test]
-async fn moved_picture_png(cx: &mut TestAppContext) {
-    check_moved_picture_embed(&[""], "png", false, cx).await;
+async fn moved_picture_png(
+    cx: &mut TestAppContext,
+    after_move: &mut TestAppContext,
+    after_duplicate: &mut TestAppContext,
+) {
+    check_moved_picture_embed(&[""], "png", false, cx, after_move, after_duplicate).await;
 }
 
 #[gpui::test]
-async fn moved_picture_drawn_svg(cx: &mut TestAppContext) {
-    check_moved_picture_embed(&[""], "svg", false, cx).await;
+async fn moved_picture_drawn_svg(
+    cx: &mut TestAppContext,
+    after_move: &mut TestAppContext,
+    after_duplicate: &mut TestAppContext,
+) {
+    check_moved_picture_embed(&[""], "svg", false, cx, after_move, after_duplicate).await;
 }
 
 #[gpui::test]
-async fn moved_picture_nested_roots(cx: &mut TestAppContext) {
-    check_moved_picture_embed(&["sub", ""], "png", false, cx).await;
+async fn moved_picture_nested_roots(
+    cx: &mut TestAppContext,
+    after_move: &mut TestAppContext,
+    after_duplicate: &mut TestAppContext,
+) {
+    check_moved_picture_embed(&["sub", ""], "png", false, cx, after_move, after_duplicate).await;
 }
 
 #[gpui::test]
-async fn moved_picture_direct_control(cx: &mut TestAppContext) {
-    check_moved_picture_embed(&[""], "png", true, cx).await;
+async fn moved_picture_direct_control(
+    cx: &mut TestAppContext,
+    after_move: &mut TestAppContext,
+    after_duplicate: &mut TestAppContext,
+) {
+    check_moved_picture_embed(&[""], "png", true, cx, after_move, after_duplicate).await;
 }
