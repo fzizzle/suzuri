@@ -144,8 +144,16 @@ fn moved_files(files: &Files, moves: &[Move], roots: &[PathBuf], searched: &Path
             .and_then(|ending| ending.to_str())
             .is_some_and(is_note_ending)
     };
-    // A file can become a note by its new name, or stop being one.
-    let new_notes = files.named.values().flatten().filter(|full| !is_note(full));
+    // A file can become a note by its new name, or stop being one. One that comes out of a
+    // hidden folder is listed from then on.
+    let listed = files
+        .notes
+        .iter()
+        .map(|(_, full)| full)
+        .collect::<HashSet<_>>();
+    let new_notes = files.named.values().flatten().filter(|full| {
+        !listed.contains(full) && (!is_note(full) || after_moves(moves, full) != **full)
+    });
     let mut notes = files
         .notes
         .iter()
@@ -168,13 +176,7 @@ fn moved_files(files: &Files, moves: &[Move], roots: &[PathBuf], searched: &Path
     let mut named: HashMap<String, Vec<PathBuf>> = HashMap::new();
     for full in files.named.values().flatten() {
         let full = after_moves(moves, full);
-        let is_hidden = full.strip_prefix(searched).is_ok_and(|inside| {
-            let folders = inside.parent().into_iter().flat_map(Path::components);
-            folders
-                .into_iter()
-                .any(|folder| is_hidden_folder(&folder.as_os_str().to_string_lossy()))
-        });
-        if let Some(name) = full.file_name().filter(|_| !is_hidden) {
+        if let Some(name) = full.file_name().filter(|_| !is_hidden_in(&full, searched)) {
             let name = name_key(&name.to_string_lossy());
             named.entry(name).or_default().push(full);
         }
@@ -186,6 +188,16 @@ fn moved_files(files: &Files, moves: &[Move], roots: &[PathBuf], searched: &Path
             .collect(),
         named,
     }
+}
+
+/// Whether a search by name under `searched` passes over the file.
+fn is_hidden_in(file: &Path, searched: &Path) -> bool {
+    file.strip_prefix(searched).is_ok_and(|inside| {
+        let folders = inside.parent().into_iter().flat_map(Path::components);
+        folders
+            .into_iter()
+            .any(|folder| is_hidden_folder(&folder.as_os_str().to_string_lossy()))
+    })
 }
 
 fn slashed(path: &Path) -> String {
@@ -250,7 +262,9 @@ impl World {
                 let notes = notes().map(|(_, full)| full);
                 named_by_line(link.target, note, notes, |full| full.as_path()).cloned()
             })
-            .flatten();
+            .flatten()
+            // The Line follows no link of a note to itself.
+            .filter(|found| found != note);
         Answers { click, line }
     }
 }
@@ -289,6 +303,10 @@ impl<'a> Renaming<'a> {
             after.files.notes.retain(|(_, full)| full != link);
         }
         after.names = NoteNames::new(&after.files.notes);
+        let mut files = files;
+        for paths in files.named.values_mut() {
+            paths.retain(|full| !is_hidden_in(full, &searched));
+        }
         Self {
             before: World::new(files, links),
             after,
@@ -478,8 +496,8 @@ impl<'a> Renaming<'a> {
             Written::Address if old.starts_with('.') => vec![from_note, name, in_root],
             Written::Address if has_folder => vec![from_note, in_root, in_searched, name],
             Written::Address => vec![name, from_note, in_root, in_searched],
-            _ if has_folder => vec![in_root, in_searched, name],
-            _ => vec![name, in_root, in_searched],
+            _ if has_folder => vec![in_root, in_searched, name, from_note],
+            _ => vec![name, in_root, in_searched, from_note],
         };
         let spellings = spellings.into_iter().flatten().collect::<Vec<_>>();
         // The ending of a note is left out where it was, and written where nothing else will do.
