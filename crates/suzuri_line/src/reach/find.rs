@@ -605,9 +605,10 @@ fn words_in(name: &str) -> Vec<String> {
 }
 
 /// The words of a book's name that say what it is the book of, as `FLM` in "FLM_FormulaBook":
-/// those that are left without the ones that make it a book, and without numbers.
+/// those that are left without the ones that make it a book, the small ones, and numbers as in
+/// "2027" or "v2".
 fn subject_of(name: &str) -> Vec<String> {
-    const OF_A_BOOK: [&str; 7] = [
+    const SAY_NOTHING: [&str; 19] = [
         "formula",
         "formulas",
         "book",
@@ -615,45 +616,78 @@ fn subject_of(name: &str) -> Vec<String> {
         "formulary",
         "formulaire",
         "formules",
+        "and",
+        "de",
+        "des",
+        "du",
+        "et",
+        "final",
+        "la",
+        "le",
+        "les",
+        "my",
+        "of",
+        "the",
     ];
+    let is_number = |word: &str| {
+        let mut signs = word.chars();
+        let first = signs.next();
+        let rest = signs.as_str();
+        let all_digits = |text: &str| text.chars().all(|sign| sign.is_ascii_digit());
+        all_digits(word)
+            || first.is_some_and(char::is_alphabetic) && !rest.is_empty() && all_digits(rest)
+    };
     let words = words_in(name).into_iter();
     words
         .map(|word| word.replace("formulabook", ""))
-        .filter(|word| !OF_A_BOOK.contains(&word.as_str()))
-        .filter(|word| !word.chars().all(|sign| sign.is_ascii_digit()))
+        .filter(|word| !SAY_NOTHING.contains(&word.as_str()) && !is_number(word))
         .collect()
 }
 
-/// The formula book of the folder a note is in, or of the nearest one above that has one. A note
-/// that names a subject, as "FLM_Week1" does, takes a book of that subject before any other. A
-/// folder with two that are as good has none that is the right one.
+/// Whether a name begins with the code of a subject, as "FLM_Week1" does: capitals, then `_` or
+/// `-`, then more than a number, unlike "TD_3".
+fn begins_with_a_code(name: &str) -> bool {
+    name.split_once(['_', '-']).is_some_and(|(code, rest)| {
+        let code = code.trim();
+        (2..=6).contains(&code.chars().count())
+            && code.chars().all(char::is_uppercase)
+            && !rest.trim().starts_with(|sign: char| sign.is_ascii_digit())
+    })
+}
+
+/// The formula book for a note: that of its folder, or of the nearest one above that has one. A
+/// note with a subject, by a code or by a word that it shares with a book, takes no book of another
+/// subject. Of the books of a folder the one that shares the most words is it, and of two that are
+/// as good none is.
 fn book_among<T: Copy>(
     here: &Path,
     notes: impl Iterator<Item = T>,
     path: fn(&T) -> &Path,
 ) -> Option<T> {
-    let mut books = notes
+    let books = notes
         .filter(|note| is_book_file(path(note)))
         .filter(|note| {
             path(note)
                 .parent()
                 .is_some_and(|folder| here.starts_with(folder))
         })
+        .map(|book| (book, subject_of(name_of(&path(&book).to_string_lossy()))))
         .collect::<Vec<_>>();
-    let words = words_in(name_of(&here.to_string_lossy()));
-    let is_of_its_subject = |book: &T| {
-        let subject = subject_of(name_of(&path(book).to_string_lossy()));
-        !subject.is_empty() && subject.iter().all(|word| words.contains(word))
-    };
-    if books.iter().any(&is_of_its_subject) {
-        books.retain(is_of_its_subject);
-    }
+    let here_name = here.to_string_lossy();
+    let name = name_of(&here_name);
+    let words = words_in(name);
+    let shared = |subject: &[String]| subject.iter().filter(|word| words.contains(word)).count();
+    let has_subject =
+        begins_with_a_code(name) || books.iter().any(|(_, subject)| shared(subject) > 0);
     here.ancestors().skip(1).find_map(|folder| {
-        let mut near = books
-            .iter()
-            .filter(|book| path(book).parent() == Some(folder));
-        let book = *near.next()?;
-        Some(near.next().is_none().then_some(book))
+        let near = books.iter().filter(|(book, subject)| {
+            let is_its_own = !has_subject || subject.is_empty() || shared(subject) > 0;
+            path(book).parent() == Some(folder) && is_its_own
+        });
+        let most = near.clone().map(|(_, subject)| shared(subject)).max()?;
+        let mut best = near.filter(|(_, subject)| shared(subject) == most);
+        let (book, _) = best.next()?;
+        Some(best.next().is_none().then_some(*book))
     })?
 }
 

@@ -415,6 +415,51 @@ fn test_each_subject_has_its_book() {
             &["FLM_FormulaBook", "Labs/ML_FormulaBook"],
             Some("FLM_FormulaBook"),
         ),
+        // A lone book of another subject is not it, also where it stands nearer.
+        ("FLM_Week1", &["ML_FormulaBook"], None),
+        (
+            "FLM_Week1",
+            &["ML_FormulaBook", "Labs/FLM_FormulaBook"],
+            None,
+        ),
+        ("ML-Week1", &["FLM_FormulaBook"], None),
+        // A lone book serves a note whose name holds no code, and a book without a subject all.
+        ("TD_3", &["FLM_FormulaBook"], Some("FLM_FormulaBook")),
+        ("TP1", &["FLM_FormulaBook"], Some("FLM_FormulaBook")),
+        ("Intro_Week1", &["FLM_FormulaBook"], Some("FLM_FormulaBook")),
+        ("FLM_Week1", &["Formula Book"], Some("Formula Book")),
+        (
+            "FLM_Week1",
+            &["Formula Book", "ML_FormulaBook"],
+            Some("Formula Book"),
+        ),
+        // Words that say nothing of the subject do not count against a book.
+        (
+            "FLM_Week1",
+            &["FLM_FormulaBook_v2", "ML_FormulaBook"],
+            Some("FLM_FormulaBook_v2"),
+        ),
+        (
+            "FLM_Week1",
+            &["My FLM Formula Book", "ML_FormulaBook"],
+            Some("My FLM Formula Book"),
+        ),
+        (
+            "FLM_Week1",
+            &["FLM_FormulaBook_final"],
+            Some("FLM_FormulaBook_final"),
+        ),
+        (
+            "Lois de Thermo",
+            &["Formulaire de Thermo", "Formulaire de ML"],
+            Some("Formulaire de Thermo"),
+        ),
+        // The own book of a course folder goes before one above that shares a word.
+        (
+            "Thermo/Heat loss 3",
+            &["Thermo/Formula Book", "Heat Formula Book"],
+            Some("Thermo/Formula Book"),
+        ),
         // One book serves a note without a subject, and a folder of that name is no book.
         ("Week 1", &["FLM_formulabook"], Some("FLM_formulabook")),
         ("FormulaBook/Week 1", &["FormulaBook/Notes"], None),

@@ -176,6 +176,14 @@ async fn test_the_books_of_two_subjects_stay_apart(cx: &mut TestAppContext) {
     let asked = rename_file(&workspace, renamed, &["Rename anyway"], cx).await;
     assert_eq!(asked, None);
     assert_eq!(books_of_weeks(), [None, ml()]);
+
+    // A book that is one no longer leaves its subject without, and not with the other's.
+    let renamed = ("Thermo_FormulaBook.md", "FLM_FormulaBook.md");
+    assert_eq!(rename_file(&workspace, renamed, &[], cx).await, None);
+    let renamed = ("FLM_FormulaBook.md", "FLM laws.md");
+    let asked = rename_file(&workspace, renamed, &["Rename anyway"], cx).await;
+    assert_eq!(asked, None);
+    assert_eq!(books_of_weeks(), [None, ml()]);
     let week = fs::read_to_string(folder.path().join("FLM_Week1.md")).unwrap();
     assert_eq!(week, formula);
 }
