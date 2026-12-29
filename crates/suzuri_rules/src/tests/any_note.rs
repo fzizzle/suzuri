@@ -588,6 +588,36 @@ mod any_note_and_any_key {
         }
     }
 
+    /// Shortened from seed 362268. Undo takes a letter back in the search bar, below which a notice
+    /// has taken a line of the page, and the search goes to its match again.
+    #[test]
+    fn a_search_keeps_lines_free_around_its_match() {
+        use super::Step;
+        let note = "---\ntitle: Every form of a property\nsubtitle: \"With a colon: inside quotes\"\nquoted: 'single quotes and a # that is no comment'\nnumber: 42\ndecimal: -3.5\ndone: true\nopen: false\ndate: 2026-03-18\ntime: 2026-03-18T14:30:00\nempty:\nnothing: null\ntags: [beam, heat]\naliases:\nkey with a space: yes\nunicode: température in °C, Δ and σ\nlink: \"[[tables]]\"\nlong: a value that goes on and on a value that goes on and on a value that goes on and on a value that goes on and on a value that goes on and on a value that goes on and on a value that goes on and on a value that goes on and on and ends here\n---\n";
+        let run = super::Run {
+            seed: 362268,
+            note: note.into(),
+            steps: vec![
+                Step::Reopen(true),
+                Step::Column(1),
+                Step::Exam,
+                Step::Column(1),
+                Step::Reading,
+                Step::Key("ctrl-f"),
+                Step::Outside(2, true),
+                Step::Undo,
+            ],
+            ..super::Run::default()
+        };
+        let played = super::play(&run, super::STUCK);
+        assert!(played.find.is_none(), "{:#?}", played.find);
+        let went = played.tally.get("went to the match of a search");
+        assert!(
+            went.is_some(),
+            "the page did not go as far as the match needs"
+        );
+    }
+
     #[test]
     fn what_is_known_is_still_so() {
         super::known::check();

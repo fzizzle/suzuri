@@ -68,8 +68,13 @@ const STILL_MOVES: &[StillMoves] = &[
     },
     StillMoves {
         row: "the parse of an embedded note on a busy computer",
-        steps: &[0],
+        steps: &[0, 1],
         why: LATE_BOX,
+    },
+    StillMoves {
+        row: once::JUST_TYPED,
+        steps: &[1],
+        why: "half of a name is no note to read, so a note is read ahead only once its name is saved",
     },
     StillMoves {
         row: once::SEED_9072,
@@ -445,6 +450,7 @@ mod the_page_stays_where_i_was {
     fn where_it_once_moved() {
         let mut rows = once::rows(once::SHORT);
         rows.extend([true, false].map(once::undone_after_another_program));
+        rows.extend(once::undone_after_a_scroll());
         rows.push(once::stand_over_a_long_sentence());
         check_all(rows);
     }

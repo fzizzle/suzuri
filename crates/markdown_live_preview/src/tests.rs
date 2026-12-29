@@ -5686,8 +5686,11 @@ async fn markdown_vault_test_context<'a>(
         .await
         .expect("failed to create the vault");
     for (path, content) in files {
-        fs.insert_file(format!("/vault/{path}"), content.as_bytes().to_vec())
-            .await;
+        let path = Path::new("/vault").join(path);
+        fs.create_dir(path.parent().unwrap())
+            .await
+            .expect("failed to create the folder of a file");
+        fs.insert_file(path, content.as_bytes().to_vec()).await;
     }
     let project = project::Project::test(fs.clone(), ["/vault".as_ref()], cx).await;
 
@@ -5774,6 +5777,153 @@ async fn test_an_embed_loads_its_target_and_redraws(cx: &mut TestAppContext) {
         "a target edited on disk kept showing its old text: {:?}",
         sources[0]
     );
+}
+
+/// A new note can take the name of an embed from one in another folder.
+#[gpui::test]
+async fn test_an_embed_shows_the_note_that_its_name_leads_to(cx: &mut TestAppContext) {
+    shows_the_new_note(false, cx).await;
+}
+
+#[gpui::test]
+async fn test_an_undo_brings_back_the_note_that_the_name_leads_to_now(cx: &mut TestAppContext) {
+    shows_the_new_note(true, cx).await;
+}
+
+async fn shows_the_new_note(is_away_meanwhile: bool, cx: &mut TestAppContext) {
+    use project::Fs as _;
+
+    // A link does not tell small letters from capitals, and a dot in it can be part of the name.
+    let note = "Opening line.\n\n![[Result]]\n\n![[Plan]]\n\n![[Part.v2]]\n";
+    let new = ["Result.md", "PLAN.md", "Part.v2.md"];
+    let (editor, fs, cx) = markdown_vault_test_context(
+        cx,
+        &[
+            ("Note.md", note),
+            ("Archive/Result.md", "The old one.\n"),
+            ("Archive/Plan.md", "The old one.\n"),
+            ("Archive/Part.md", "The old one.\n"),
+        ],
+        "Note.md",
+    )
+    .await;
+    let shown = embed_block_sources(&editor, cx);
+    assert_eq!(shown.len(), new.len());
+    assert!(
+        shown.iter().all(|text| text.contains("The old one.")),
+        "{shown:?}"
+    );
+    if is_away_meanwhile {
+        editor.update_in(cx, |editor, window, cx| {
+            editor.transact(window, cx, |editor, _, cx| {
+                let links = MultiBufferOffset(note.find("![[").unwrap());
+                editor.edit([(links..MultiBufferOffset(note.len()), "")], cx);
+            });
+        });
+        cx.run_until_parked();
+        assert!(embed_block_sources(&editor, cx).is_empty());
+    }
+    for name in new {
+        let path = Path::new("/vault").join(name);
+        fs.save(&path, &"The new one.\n".into(), Default::default())
+            .await
+            .expect("a new note");
+        cx.run_until_parked();
+    }
+    if is_away_meanwhile {
+        editor.update_in(cx, |editor, window, cx| {
+            editor.undo(&editor::actions::Undo, window, cx)
+        });
+        cx.run_until_parked();
+    }
+    let shown = embed_block_sources(&editor, cx);
+    assert_eq!(shown.len(), new.len());
+    assert!(
+        shown.iter().all(|text| text.contains("The new one.")),
+        "{shown:?}"
+    );
+}
+
+#[gpui::test]
+async fn test_missing_embed_fragments_follow_a_new_note(cx: &mut TestAppContext) {
+    use project::Fs as _;
+
+    let (editor, fs, cx) = markdown_vault_test_context(
+        cx,
+        &[
+            (
+                "Note.md",
+                "Opening line.\n\n![[Source#Wanted]]\n\n![[Source#^block]]\n",
+            ),
+            ("Archive/Source.md", "# Other\n\nOld text.\n"),
+        ],
+        "Note.md",
+    )
+    .await;
+    let fragments = |cx: &mut gpui::VisualTestContext| {
+        editor.update(cx, |editor, _| {
+            editor
+                .addon::<LivePreviewAddon>()
+                .unwrap()
+                .applied_blocks
+                .iter()
+                .filter_map(|block| {
+                    let BlockRenderKind::Embed {
+                        section: Some(section),
+                        ..
+                    } = &block.kind
+                    else {
+                        return None;
+                    };
+                    let state = match block.embed.as_deref() {
+                        Some(EmbedState::MissingSection) => "missing section".to_owned(),
+                        Some(EmbedState::MissingBlock) => "missing block".to_owned(),
+                        Some(EmbedState::Ready { body, .. }) => format!("ready: {body}"),
+                        Some(EmbedState::Loading) => "loading".to_owned(),
+                        Some(EmbedState::Missing) => "missing note".to_owned(),
+                        Some(EmbedState::Unreadable) => "unreadable".to_owned(),
+                        Some(EmbedState::Covered { .. }) => "covered".to_owned(),
+                        Some(EmbedState::Recursive { .. }) => "recursive".to_owned(),
+                        Some(EmbedState::OwnSection { body }) => format!("own section: {body}"),
+                        None => "no state".to_owned(),
+                    };
+                    Some((section.clone(), state))
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    let before = fragments(cx);
+    for (fragment, expected) in [("Wanted", "missing section"), ("^block", "missing block")] {
+        let observed: Vec<_> = before.iter().filter(|(name, _)| name == fragment).collect();
+        assert_eq!(observed.len(), 1, "{fragment}: {before:?}");
+        assert_eq!(observed[0].1, expected, "{fragment}: {before:?}");
+    }
+
+    fs.save(
+        "/vault/Source.md".as_ref(),
+        &"Outside text.\n\n# Wanted\n\nSection body.\n\n# Other\n\nBlock body. ^block\n".into(),
+        Default::default(),
+    )
+    .await
+    .expect("a new note");
+    cx.run_until_parked();
+    let after = fragments(cx);
+    for (fragment, expected, other) in [
+        ("Wanted", "Section body.", "Block body."),
+        ("^block", "Block body.", "Section body."),
+    ] {
+        let observed: Vec<_> = after.iter().filter(|(name, _)| name == fragment).collect();
+        assert_eq!(observed.len(), 1, "{fragment}: {after:?}");
+        let body = &observed[0].1;
+        assert!(
+            body.starts_with("ready: ") && body.contains(expected),
+            "{fragment}: {body}"
+        );
+        assert!(
+            !body.contains("Outside text.") && !body.contains(other),
+            "{fragment}: {body}"
+        );
+    }
 }
 
 #[gpui::test]

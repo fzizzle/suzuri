@@ -34,7 +34,7 @@ use workspace::Workspace;
 
 use input::Frames;
 
-use watched::Watched;
+use watched::{Watched, WentToMatch};
 
 use super::{Find, Kind, Moved, Played, Run, STUCK, Said, Step, Tally, known, notes};
 use crate::tests::{desk::Desk, every_key};
@@ -140,6 +140,9 @@ impl Widget {
     }
 }
 
+/// How high the strip is that says that a note is not being saved.
+const STRIP: Pixels = px(23.);
+
 impl Drawn {
     /// Those that are in one frame only, or in both at another height.
     fn changed_widgets<'a>(&'a self, next: &'a Drawn) -> Vec<&'a Widget> {
@@ -175,12 +178,19 @@ impl Drawn {
     /// that moved as a whole is told in words only, so that nothing holds it for known.
     fn moved(&self, next: &Drawn, was_reading: bool) -> Option<(String, Option<Moved>)> {
         if self.bounds != next.bounds {
-            // After a save the strip at the foot can leave and reveal more lines.
+            // After a save the strip at the foot can leave and reveal more lines. The rows show that
+            // the page stood still. With none on the screen, as behind the stand, only the room of
+            // that one strip may be new.
+            let grown = next.bounds.size.height - self.bounds.size.height;
+            let stood_still = if self.rows.is_empty() {
+                grown <= STRIP + px(0.5) && (self.scroll - next.scroll).abs() < 0.001
+            } else {
+                next.rows.starts_with(&self.rows)
+            };
             if self.bounds.origin == next.bounds.origin
                 && self.bounds.size.width == next.bounds.size.width
-                && self.bounds.size.height < next.bounds.size.height
-                && !self.rows.is_empty()
-                && next.rows.starts_with(&self.rows)
+                && grown > px(0.)
+                && stood_still
             {
                 return None;
             }
@@ -804,6 +814,15 @@ impl World {
         let Some((message, moved)) = earlier.moved(later, was_reading) else {
             return Ok(());
         };
+        if let Some(room) = self.room_around_match()
+            && let Some(went) = earlier.went_to_match(later, room)
+        {
+            self.count(match went {
+                WentToMatch::AsFarAsNeeded => "went to the match of a search",
+                WentToMatch::LessFar => "went less far to the match of a search",
+            });
+            return Ok(());
+        }
         let find = Find {
             kind: Kind::Jump,
             step,
@@ -811,6 +830,21 @@ impl World {
             moved,
         };
         self.go_on(run, find)
+    }
+
+    /// How much the editor keeps free above and below a match, if a search has the keys.
+    fn room_around_match(&mut self) -> Option<Pixels> {
+        let editor = self.shown()?;
+        let is_search = keys_of(&mut self.desk).contains("BufferSearchBar");
+        is_search.then(|| {
+            self.desk.cx.update(|window, cx| {
+                editor.update(cx, |editor, cx| {
+                    let text = &editor.style(cx).text;
+                    let line_height = text.line_height_in_pixels(window.rem_size());
+                    line_height * editor.vertical_scroll_margin() as f32
+                })
+            })
+        })
     }
 
     /// Five seconds in which nobody does anything. The app draws for as long as it asks to, so

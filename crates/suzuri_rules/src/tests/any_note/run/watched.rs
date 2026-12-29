@@ -63,6 +63,12 @@ impl Watched {
     }
 }
 
+/// How far the page went to the match of a search, for the lines that are kept free around it.
+pub(super) enum WentToMatch {
+    AsFarAsNeeded,
+    LessFar,
+}
+
 impl Drawn {
     fn row_top(&self, text: Anchor) -> Pixels {
         let map = &self.text.snapshot().display_snapshot;
@@ -124,16 +130,47 @@ impl Drawn {
         format!("{:?}", words.collect::<String>())
     }
 
+    /// Whether from this frame to the next the page only went to the match of a search. Who searches
+    /// wants to see a few lines around it, so it goes as far as those need, and no further. Where
+    /// the page ends it cannot go as far, so less is told apart. In a note that is read it shows the
+    /// match alone.
+    pub(super) fn went_to_match(&self, next: &Drawn, room: Pixels) -> Option<WentToMatch> {
+        let is_asked = !next.is_reading && self.bounds == next.bounds;
+        let found = next.at(next.found.filter(|_| is_asked)?);
+        let by = next.row_top(found) - self.row_top(found);
+        let least = next.had_to_move_for_room(by, None, room);
+        let beyond = by - by.clamp(least.min(px(0.)), least.max(px(0.)));
+        let mut rows = self.rows.iter().filter_map(|(offset, at)| {
+            let (_, then) = next.rows.iter().find(|(other, _)| other == offset)?;
+            Some((then.x - at.x, then.y - at.y - by))
+        });
+        let is_all = beyond.abs() < SAME && rows.all(|(x, y)| x.abs() < SAME && y.abs() < SAME);
+        is_all.then(|| match (by - least).abs() < SAME {
+            true => WentToMatch::AsFarAsNeeded,
+            false => WentToMatch::LessFar,
+        })
+    }
+
     /// How far a page that was moved by so much had to be moved at the least, for the line of the
     /// cursor and, on F7, the instructions at the edge of the sheet to be whole on the screen.
     fn had_to_move(&self, by: Pixels, hint_bottom: Option<Pixels>) -> Pixels {
+        self.had_to_move_for_room(by, hint_bottom, px(0.))
+    }
+
+    /// The same with so much room above and below that line.
+    fn had_to_move_for_room(
+        &self,
+        by: Pixels,
+        hint_bottom: Option<Pixels>,
+        room: Pixels,
+    ) -> Pixels {
         let map = &self.text.snapshot().display_snapshot;
         let line = self
             .text
             .height_of_row(self.cursor.to_display_point(map).row());
-        let to_top = self.bounds.top() - (line.start - by);
+        let to_top = self.bounds.top() - (line.start - room - by);
         let bottom = hint_bottom.map_or(line.end, |hint| hint.max(line.end));
-        let to_bottom = self.bounds.bottom() - (bottom - by);
+        let to_bottom = self.bounds.bottom() - (bottom + room - by);
         // A line that is higher than the screen shows its beginning.
         to_bottom.min(px(0.)).max(to_top)
     }
@@ -366,6 +403,14 @@ impl World {
             Stays::LinesOfTheStepBefore => &self.watched.long_before,
             _ => &self.watched.before,
         };
+        // A page that does not scroll at all would pass for one that stands still.
+        if *stays == Stays::Held
+            && run.steps[step] == Step::Undo
+            && let Some(now) = now.as_ref()
+            && !now.is_on_screen(now.cursor)
+        {
+            moved.push("undo did not bring the cursor in sight".into());
+        }
         let mut has_to_scroll = false;
         if let Some((before, now)) = before.as_ref().zip(now.as_ref()) {
             let lines = match stays {
