@@ -697,129 +697,86 @@ fn the_early_lines_do_not_repeat_a_later_result() {
     assert!(!texts(&step.worked).join(" ").contains("19"), "{step:?}");
 }
 
+fn masking_exercise(note: &str, case: &str) -> Exercise {
+    let mut all = exercises(note);
+    assert_eq!(
+        all.len(),
+        1,
+        "Rule masking case {case}: input {note:?}, expected one exercise, observed {all:?}"
+    );
+    let exercise = all.remove(0);
+    assert_eq!(
+        exercise.steps.len(),
+        1,
+        "Rule masking case {case}: input {note:?}, expected one step, observed {exercise:?}"
+    );
+    let worked = texts(&exercise.steps[0].worked);
+    assert_eq!(
+        worked,
+        ["D=385"],
+        "Rule masking case {case}: input {note:?}, expected worked [D=385], observed {worked:?}"
+    );
+    exercise
+}
+
 #[test]
 fn step_view_masking() {
-    enum Question<'a> {
-        Inline(&'a str, &'a str, &'a str, bool),
-        Display,
-    }
-
-    let cases = [
-        Question::Inline(
-            "Find the value in",
-            r"S = 5,\ D = 385",
-            r"S = 5,\ D = ?",
-            true,
-        ),
-        Question::Inline(
-            "Find the value in",
-            r"D = 385,\ S = 5",
-            r"D = ?,\ S = 5",
-            true,
-        ),
-        Question::Inline(
-            "Find the value in",
-            r"D = 385\ \text{mm} \pm 2",
-            r"D = ?\ \text{mm} \pm 2",
-            true,
-        ),
-        Question::Inline(
-            "Find the value in",
+    let find = &[
+        (r"S = 5,\ D = 385", r"S = 5,\ D = ?"),
+        (r"D = 385,\ S = 5", r"D = ?,\ S = 5"),
+        (r"D = 385\ \text{mm} \pm 2", r"D = ?\ \text{mm} \pm 2"),
+        (
             r"S = 5;\quad D = 385\,\mathrm{mm}",
             r"S = 5;\quad D = ?\,\mathrm{mm}",
-            true,
         ),
-        Question::Inline(
-            "Find the value in",
+        (
             r"\begin{aligned} S &= 5 \\ D &= 385 \\ H &= 12 \end{aligned}",
             r"\begin{aligned} S &= 5 \\ D &= ? \\ H &= 12 \end{aligned}",
-            true,
-        ),
-        Question::Display,
-        Question::Inline(
-            "Show that",
-            r"D=\,385\,\mathrm{mm}",
-            r"D=\,?\,\mathrm{mm}",
-            false,
-        ),
-        Question::Inline(
-            "Show that",
-            r"D=\boxed{385}\,\mathrm{mm}",
-            r"D=\boxed{?}\,\mathrm{mm}",
-            false,
-        ),
-        Question::Inline(
-            "Show that",
-            r"D=385\,\mathrm{mm},\ S = 5",
-            r"D=?\,\mathrm{mm},\ S = 5",
-            false,
-        ),
-        Question::Inline(
-            "Show that",
-            r"S=5,\ D=5\cdot77=\boxed{385}\,\mathrm{mm}",
-            r"S=5,\ D=5\cdot77=\boxed{?}\,\mathrm{mm}",
-            false,
-        ),
-        Question::Inline(
-            "Show that",
-            r"D=385\,\mathrm{mm}=385,\ S=5",
-            r"D=?\,\mathrm{mm}=?,\ S=5",
-            false,
         ),
     ];
-    for (index, case) in cases.iter().enumerate() {
-        let question = match case {
-            Question::Inline(prefix, written, _, _) => format!("{prefix} ${written}$."),
-            Question::Display => "Find $D$.\n\n$$\n\\begin{aligned}\nS &= 5 \\\\\nD &= 385\\,\\mathrm{mm}\n\\end{aligned}\n$$".to_string(),
-        };
-        let note = format!("## Question\n\n{question}\n\n### Step 1: Work\n\n$$\nD=385\n$$");
-        let all = exercises(&note);
-        assert_eq!(
-            all.len(),
-            1,
-            "Rule masking case {index}: input {question:?}, expected one exercise, observed {all:?}"
-        );
-        let exercise = &all[0];
-        assert_eq!(
-            exercise.steps.len(),
-            1,
-            "Rule masking case {index}: input {question:?}, expected one step, observed {exercise:?}"
-        );
-        let step = &exercise.steps[0];
-        assert_eq!(
-            texts(&step.worked),
-            ["D=385"],
-            "Rule masking case {index}: input {question:?}, expected worked result, observed {:?}",
-            texts(&step.worked)
-        );
-        match case {
-            Question::Inline(prefix, _, expected, check_question) => {
-                let expected = format!("{prefix} ${expected}$.");
+    let show = &[
+        (r"D=\,385\,\mathrm{mm}", r"D=\,?\,\mathrm{mm}"),
+        (r"D=\boxed{385}\,\mathrm{mm}", r"D=\boxed{?}\,\mathrm{mm}"),
+        (r"D=385\,\mathrm{mm},\ S = 5", r"D=?\,\mathrm{mm},\ S = 5"),
+        (
+            r"S=5,\ D=5\cdot77=\boxed{385}\,\mathrm{mm}",
+            r"S=5,\ D=5\cdot77=\boxed{?}\,\mathrm{mm}",
+        ),
+        (r"D=385\,\mathrm{mm}=385,\ S=5", r"D=?\,\mathrm{mm}=?,\ S=5"),
+    ];
+    for (prefix, pairs, check_question) in [
+        ("Find the value in", &find[..], true),
+        ("Show that", &show[..], false),
+    ] {
+        for &(written, expected) in pairs {
+            let question = format!("{prefix} ${written}$.");
+            let note = format!("## Question\n\n{question}\n\n### Step 1: Work\n\n$$\nD=385\n$$");
+            let exercise = masking_exercise(&note, written);
+            let expected = format!("{prefix} ${expected}$.");
+            let ask = &exercise.steps[0].ask;
+            assert_eq!(
+                ask, &expected,
+                "Rule masking case {written}: input {note:?}, expected {expected:?}, observed {ask:?}"
+            );
+            if check_question {
+                let shown = texts(&exercise.question);
                 assert_eq!(
-                    step.ask, expected,
-                    "Rule masking case {index}: input {question:?}, expected {expected:?}, observed {:?}",
-                    step.ask
-                );
-                if *check_question {
-                    assert_eq!(
-                        texts(&exercise.question),
-                        [expected.as_str()],
-                        "Rule masking case {index}: input {question:?}, expected {expected:?}, observed {:?}",
-                        texts(&exercise.question)
-                    );
-                }
-            }
-            Question::Display => {
-                let shown = texts(&exercise.question).join("\n");
-                assert!(
-                    shown.contains("S &= 5")
-                        && shown.contains(r"D &= ?\,\mathrm{mm}")
-                        && !shown.contains("385"),
-                    "Rule masking case {index}: input {question:?}, expected retained first row and masked second row, observed {shown:?}"
+                    shown,
+                    [expected.as_str()],
+                    "Rule masking case {written}: input {note:?}, expected {expected:?}, observed {shown:?}"
                 );
             }
         }
     }
+    let note = "## Question\n\nFind $D$.\n\n$$\n\\begin{aligned}\nS &= 5 \\\\\nD &= 385\\,\\mathrm{mm}\n\\end{aligned}\n$$\n\n### Step 1: Work\n\n$$\nD=385\n$$";
+    let exercise = masking_exercise(note, "display");
+    let shown = texts(&exercise.question).join("\n");
+    assert!(
+        shown.contains("S &= 5")
+            && shown.contains(r"D &= ?\,\mathrm{mm}")
+            && !shown.contains("385"),
+        "Rule masking case display: input {note:?}, expected retained first row and masked second row, observed {shown:?}"
+    );
 }
 
 #[test]
