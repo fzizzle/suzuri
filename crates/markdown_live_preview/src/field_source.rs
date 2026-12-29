@@ -180,7 +180,10 @@ pub(super) fn leave(editor: &mut Editor, how: Exit, cx: &mut Context<Editor>) ->
     }
     let addon = editor.addon_mut::<LivePreviewAddon>()?;
     let (mut source, key) = match addon.open.take()? {
-        OpenField::Cell(cell) => (cell.source, None),
+        OpenField::Cell(cell) => {
+            crate::heights::invalidate_table_at(editor, cell.cell_range.start, cx);
+            (cell.source, None)
+        }
         OpenField::Property(property) => {
             let key = (property.target == PropertyEditTarget::NewKey && !cancel)
                 .then(|| name(&property.editor.read(cx).text(cx)))

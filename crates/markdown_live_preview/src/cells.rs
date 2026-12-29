@@ -333,6 +333,7 @@ pub(super) fn start_cell_edit(
     main_editor.update(cx, |editor, cx| {
         let source = field_source::FieldSource::new(&snapshot, start..end);
         keys::set(editor, KeysAt::Field, cx);
+        let at = cell_range.start;
         if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
             addon.open = Some(field_source::OpenField::Cell(ActiveTableCell {
                 bars,
@@ -344,6 +345,7 @@ pub(super) fn start_cell_edit(
                 _subscriptions: subscriptions,
             }));
         }
+        crate::heights::invalidate_table_at(editor, at, cx);
         cx.notify();
     });
 }

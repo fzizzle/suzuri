@@ -281,6 +281,23 @@ pub(crate) fn invalidate(editor: &mut Editor, changed: impl Fn(&AppliedBlock) ->
     }
 }
 
+fn table_contains(block: &AppliedBlock, at: Anchor, snapshot: &MultiBufferSnapshot) -> bool {
+    if !matches!(block.kind, BlockRenderKind::Table(_))
+        || !snapshot.can_resolve(&at)
+        || !snapshot.can_resolve(&block.range.start)
+        || !snapshot.can_resolve(&block.range.end)
+    {
+        return false;
+    }
+    let at = at.to_offset(snapshot);
+    block.range.start.to_offset(snapshot) <= at && at <= block.range.end.to_offset(snapshot)
+}
+
+pub(crate) fn invalidate_table_at(editor: &mut Editor, at: Anchor, cx: &App) {
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    invalidate(editor, |block| table_contains(block, at, &snapshot));
+}
+
 fn is_parsing(editor: &Editor, cx: &App) -> bool {
     editor
         .buffer()
@@ -498,11 +515,9 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
         live |= inline_picture;
         live |= match &block.kind {
             BlockRenderKind::Frontmatter => addon.open_property().is_some(),
-            BlockRenderKind::Table(_) => addon.open_cell().is_some_and(|cell| {
-                let at = cell.cell_range.start.to_offset(&snapshot);
-                block.range.start.to_offset(&snapshot) <= at
-                    && at <= block.range.end.to_offset(&snapshot)
-            }),
+            BlockRenderKind::Table(_) => addon
+                .open_cell()
+                .is_some_and(|cell| table_contains(block, cell.cell_range.start, &snapshot)),
             BlockRenderKind::Math { .. } => block.below,
             BlockRenderKind::Image { destination, .. } => destination
                 .as_deref()
