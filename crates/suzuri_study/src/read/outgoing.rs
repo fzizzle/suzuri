@@ -557,9 +557,6 @@ fn begins_name(word: &str) -> bool {
 /// An address or a path that stands in the text as it is: `https://…`, `~/notes/a.md`,
 /// `/srv/a.pdf`, `C:\a.pdf` or `\\server\a`. What ends the sentence is not part of it.
 fn length_of_address(rest: &str, before: Option<char>) -> Option<usize> {
-    if let Some(length) = length_of_marked_path(rest, before) {
-        return Some(length);
-    }
     if let Some(length) = length_of_mail(rest) {
         return Some(length);
     }
@@ -575,7 +572,13 @@ fn length_of_address(rest: &str, before: Option<char>) -> Option<usize> {
         .match_indices('\'')
         .find(|(at, _)| word[..*at].ends_with(['(', '[', '=', ',']));
     let word = quoted.map_or(word, |(at, _)| &word[..at]);
+    let first = word;
     let word = word.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '\'']);
+    if first == word
+        && let Some(length) = length_of_marked_path(rest, first, before)
+    {
+        return Some(length);
+    }
     let scheme = word.find(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '+' | '-' | '.'));
     let is_address = word.starts_with("./") || word.starts_with("../")
         || scheme.is_some_and(|end| word[end..].starts_with("://"))
@@ -596,13 +599,19 @@ fn length_of_address(rest: &str, before: Option<char>) -> Option<usize> {
 }
 
 /// A marked path may continue through spaces, but not through unrelated words.
-fn length_of_marked_path(rest: &str, before: Option<char>) -> Option<usize> {
-    let first = rest.split_whitespace().next()?;
+fn length_of_marked_path(rest: &str, first: &str, before: Option<char>) -> Option<usize> {
     let marked = ["./", "../", "~/", "$HOME/"]
         .iter()
         .any(|prefix| first.starts_with(*prefix))
         || is_in_known_folder(first)
-        || is_on_windows(first);
+        || is_on_windows(first)
+        || (first
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphabetic)
+            && first.get(1..).is_some_and(|s| {
+                s.starts_with(":/") && !s.starts_with("://") && begins_name(&s[2..])
+            }));
     if !marked
         || is_file(first.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '\'']))
         || first.contains("://")
@@ -612,13 +621,13 @@ fn length_of_marked_path(rest: &str, before: Option<char>) -> Option<usize> {
     }
     let valid = |c: char| c.is_alphanumeric() || matches!(c, '/' | '\\' | '_' | '-' | '.');
     if let Some(quote @ ('"' | '\'')) = before
-        && let Some(end) = rest.find(quote)
+        && let Some(end) = rest.split('\n').next()?.find(quote)
     {
         let path = &rest[..end];
         if path.contains(' ')
             && path
                 .chars()
-                .all(|c| valid(c) || matches!(c, ' ' | ':' | '$' | '~'))
+                .all(|c| valid(c) || matches!(c, ' ' | ':' | '$' | '~' | '?' | '#' | '=' | '&'))
             && !path.split(' ').skip(1).any(|part| {
                 part.starts_with(['/', '\\', '~', '$'])
                     || part.starts_with("./")
@@ -634,14 +643,14 @@ fn length_of_marked_path(rest: &str, before: Option<char>) -> Option<usize> {
     loop {
         let next = rest.get(end..)?.strip_prefix(' ')?;
         let token = next
-            .split(|c: char| c.is_whitespace() || "<>\"'`|*};:!?(),[]".contains(c))
+            .split(|c: char| c.is_whitespace() || "<>\"'`|*};:!(),[]".contains(c))
             .next()?;
-        let token = token.trim_end_matches('.');
+        let token = token.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '\'']);
         if token.is_empty()
             || token.starts_with(['/', '\\', '~', '$'])
             || token.starts_with("./")
             || token.starts_with("../")
-            || !token.chars().all(valid)
+            || !token.split(['?', '#']).next()?.chars().all(valid)
         {
             return None;
         }
