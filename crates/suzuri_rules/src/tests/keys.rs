@@ -98,6 +98,7 @@ const FILES: Place = &["Workspace", "Dock", "ProjectPanel menu not_editing"];
 const OUTLINE: Place = &["Workspace", "Dock", "OutlinePanel menu not_editing"];
 const COLLAB: Place = &["Workspace", "Dock", "CollabPanel menu not_editing"];
 const GIT: Place = &["Workspace", "Dock", "GitPanel menu ChangesList"];
+const GIT_HISTORY: Place = &["Workspace", "Dock", "GitPanel menu HistoryList"];
 const THREADS: Place = &["Workspace", "Dock", "ThreadsSidebar menu not_searching"];
 const CHAT: Place = &["Workspace", "Dock", "AgentPanel", "Editor mode=auto_height"];
 
@@ -127,6 +128,7 @@ const KEYS: &[Row] = &[
     (ALL, OUTLINE, "mod-p", First(&["the_line::Open", "file_finder::Toggle"])),
     (ALL, COLLAB, "mod-p", First(&["the_line::Open", "file_finder::Toggle"])),
     (ALL, GIT, "mod-p", First(&["the_line::Open", "file_finder::Toggle"])),
+    (ALL, GIT_HISTORY, "mod-p", First(&["the_line::Open", "file_finder::Toggle"])),
     (ALL, THREADS, "mod-p", First(&["the_line::Open", "file_finder::Toggle"])),
     (ALL, FINDER, "mod-p", First(&["the_line::Open"])),
     (ALL, THE_LINE, "mod-p", First(&["the_line::Open"])),
@@ -183,6 +185,7 @@ const KEYS: &[Row] = &[
     (ALL, READING, "mod-e", First(&["markdown::ToggleReadingMode"])),
     (ALL, SELECTION_IN_READING, "mod-c", First(&["markdown::CopyAsMarkdown"])),
     (&[Linux], SELECTION_IN_READING, "ctrl-insert", First(&["markdown::CopyAsMarkdown"])),
+    (&[Linux], SELECTION_IN_READING, "copy", First(&["markdown::CopyAsMarkdown"])),
 
     (ALL, EXAM, "space", First(&["clock::GoOn"])),
     (ALL, EXAM, "down", First(&["clock::NextQuestion"])),
@@ -293,7 +296,12 @@ fn wrong(system: System, base: Option<&str>, rows: &[Row], cx: &mut TestAppConte
                     .iter()
                     .map(|context| KeyContext::parse(context).expect("a key context"))
                     .collect::<Vec<_>>();
-                let (bindings, _) = keymap.bindings_for_input(&input, &stack);
+                let (bindings, pending) = keymap.bindings_for_input(&input, &stack);
+                // A later chord that starts like the key makes GPUI hold it back, and a chord
+                // is only reached while every stroke before its last is waited for.
+                let is_waited_for = (1..input.len())
+                    .all(|strokes| keymap.bindings_for_input(&input[..strokes], &stack).1);
+                let is_on_time = matches!(does, Never(_)) || (is_waited_for && !pending);
                 // A cell matches the bindings of its note too, so an action can be listed twice.
                 let mut actions = Vec::new();
                 for binding in &bindings {
@@ -307,13 +315,17 @@ fn wrong(system: System, base: Option<&str>, rows: &[Row], cx: &mut TestAppConte
                     Only(expected) => actions == *expected,
                     Never(action) => !actions.contains(action),
                 };
-                (!is_right).then(|| {
+                (!is_right || !is_on_time).then(|| {
                     let under = base
                         .map(|base| format!(" under {base}"))
                         .unwrap_or_default();
                     let inner = place.last().copied().unwrap_or_default();
                     let got = &actions[..actions.len().min(3)];
-                    format!("{system:?}{under}, `{key}` in `{inner}`: {got:?}")
+                    let late = match is_on_time {
+                        true => "",
+                        false => ", not at once: a chord starts like it or no longer waits",
+                    };
+                    format!("{system:?}{under}, `{key}` in `{inner}`: {got:?}{late}")
                 })
             })
             .collect()
