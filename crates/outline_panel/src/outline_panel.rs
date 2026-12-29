@@ -12062,13 +12062,17 @@ outline: struct Foo  <==== selected
         };
 
         open(&heading, cx);
-        assert_eq!(selected_row_text(&editor, cx), "## Distant");
+        cx.update(|_, cx| {
+            assert_eq!(selected_row_text(&editor, cx), "## Distant");
+        });
         let (distant, page_top, band) = selected_position(cx);
         assert!((page_top..=band).contains(&distant), "heading at {distant}");
         open(&heading, cx);
         assert_eq!(selected_position(cx).0, distant, "near heading stays put");
         open(&plain_text, cx);
-        assert_eq!(selected_row_text(&editor, cx), "plain control");
+        cx.update(|_, cx| {
+            assert_eq!(selected_row_text(&editor, cx), "plain control");
+        });
         let (control, _, band) = selected_position(cx);
         assert!(
             control > band,
