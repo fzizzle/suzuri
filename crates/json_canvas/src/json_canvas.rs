@@ -879,6 +879,7 @@ impl CanvasView {
     ) -> AnyElement {
         let colors = cx.theme().colors();
         let accent = node.color.map(canvas_color);
+        let border = px((2.0 * self.zoom).clamp(1.0, 3.0));
         let content = self.cards.get(&node.id).map(|card| &card.content);
         let opens = matches!(node.kind, NodeKind::Link { .. })
             || matches!(
@@ -908,7 +909,9 @@ impl CanvasView {
                 colors.text_muted,
             ),
             (_, Some(CardContent::Text(body)) | Some(CardContent::Note { body, .. })) => {
-                let width = (bounds.size.width - window.rem_size() * self.zoom * 2.).max(px(0.));
+                // The card's padding and its border are on both sides of the text.
+                let width = (bounds.size.width - window.rem_size() * self.zoom * 2. - border * 2.)
+                    .max(px(0.));
                 // The words of a sentence are the card's text: its font, at this zoom, and a space
                 // as wide as the font's own.
                 let font = markdown_style.base_text_style.font();
@@ -1019,7 +1022,7 @@ impl CanvasView {
                 div()
                     .size_full()
                     .rounded(px(8.0 * self.zoom))
-                    .border(px((2.0 * self.zoom).clamp(1.0, 3.0)))
+                    .border(border)
                     .border_color(accent.unwrap_or(colors.border))
                     .bg(colors.editor_background)
                     .overflow_hidden()
@@ -2726,11 +2729,12 @@ mod tests {
         );
     }
 
-    /// Opens one card of `width` with `text` at zoom 1. Returns the box of the formula drawn in its
+    /// Opens one card of `width` with `text` at `zoom`. Returns the box of the formula drawn in its
     /// line (if one is drawn) and the content box of the card.
     async fn a_sentence_in_a_card(
         text: &str,
         width: f32,
+        zoom: f32,
         cx: &mut TestAppContext,
     ) -> (Option<Bounds<Pixels>>, Bounds<Pixels>) {
         let canvas = json!({"nodes": [{"id":"card","type":"text","x":0,"y":0,
@@ -2738,7 +2742,7 @@ mod tests {
         .to_string();
         let Fixture { view, cx, .. } = open_canvas_in(json!({"map.canvas": canvas}), cx).await;
         view.update(cx, |view, cx| {
-            view.zoom = 1.0;
+            view.zoom = zoom;
             view.fitted = true;
             cx.notify();
         });
@@ -2756,19 +2760,24 @@ mod tests {
             .map(|i| format!("\\frac{{a_{i}}}{{b_{i}}}"))
             .collect();
         let wide = format!("The total is ${}$ here.", terms.join("+"));
+        for zoom in [1.0, 0.5] {
+            let (wide_box, card) = a_sentence_in_a_card(&wide, 250.0, zoom, cx).await;
+            let wide_box = wide_box.expect("the wide formula is drawn in its line");
+            let (left, right) = (f32::from(wide_box.left()), f32::from(wide_box.right()));
+            let (card_left, card_right) = (f32::from(card.left()), f32::from(card.right()));
+            assert!(
+                left >= card_left - 1.0 && right <= card_right + 1.0,
+                "at zoom {zoom}, the wide formula runs from {left} to {right}, its card's content from {card_left} to {card_right}"
+            );
+            let height = f32::from(wide_box.size.height);
+            assert!(
+                height > 4.0,
+                "at zoom {zoom}, the wide formula is {height} px high"
+            );
+        }
         let short = "The total is $x$ here.";
-        let (wide_box, card) = a_sentence_in_a_card(&wide, 250.0, cx).await;
-        let wide_box = wide_box.expect("the wide formula is drawn in its line");
-        let (left, right) = (f32::from(wide_box.left()), f32::from(wide_box.right()));
-        let (card_left, card_right) = (f32::from(card.left()), f32::from(card.right()));
-        assert!(
-            left >= card_left - 1.0 && right <= card_right + 1.0,
-            "the wide formula runs from {left} to {right}, its card from {card_left} to {card_right}"
-        );
-        let height = f32::from(wide_box.size.height);
-        assert!(height > 4.0, "the wide formula is {height} px high");
-        let (short_250, _) = a_sentence_in_a_card(short, 250.0, cx).await;
-        let (short_600, _) = a_sentence_in_a_card(short, 600.0, cx).await;
+        let (short_250, _) = a_sentence_in_a_card(short, 250.0, 1.0, cx).await;
+        let (short_600, _) = a_sentence_in_a_card(short, 600.0, 1.0, cx).await;
         let short_250 = short_250.expect("the short formula is drawn in its line");
         let short_600 = short_600.expect("the short formula is drawn in its line");
         let (width_250, width_600) = (
@@ -2791,7 +2800,14 @@ mod tests {
             .map(|i| format!("\\frac{{a_{i}}}{{b_{i}}}"))
             .collect();
         let wide = format!("The total is ${}$ here.", terms.join("+"));
-        let (_, card) = a_sentence_in_a_card(&wide, 20.0, cx).await;
-        assert!(f32::from(card.size.width) > 0.0);
+        let (formula, card) = a_sentence_in_a_card(&wide, 20.0, 1.0, cx).await;
+        if let Some(formula) = formula {
+            let right = f32::from(formula.right());
+            let card_right = f32::from(card.right());
+            assert!(
+                right <= card_right + 1.0,
+                "the formula in a card of 20 runs to {right}, its content to {card_right}"
+            );
+        }
     }
 }
