@@ -31,7 +31,7 @@ use markdown_live_preview::{
     wikilink_link_text,
 };
 use project::{Project, ProjectEntryId, ProjectItem, ProjectPath};
-use pulldown_cmark::{Event, Options, Parser, Tag};
+use pulldown_cmark::{Event, LinkType, Options, Parser, Tag};
 use theme::ActiveTheme as _;
 use ui::utils::WithRemSize;
 use ui::{
@@ -209,13 +209,22 @@ fn card_parts(source: &str) -> Vec<Part> {
     let mut depth = 0;
     for (event, range) in Parser::new_ext(source, options).into_offset_iter() {
         match event {
-            Event::Start(_) => {
+            Event::Start(tag) => {
                 if depth == 0
                     && let Some(latex) = lone_formula(&source[range.clone()], options)
                 {
                     markdown.push_str(&source[copied..range.start]);
                     push_markdown(&mut markdown, &mut parts, options);
                     parts.push(Part::Formula(latex.into()));
+                    copied = range.end;
+                } else if let Tag::Link {
+                    link_type: LinkType::WikiLink { .. },
+                    ..
+                } = tag
+                {
+                    // Only what the parser reads as a link: code keeps its brackets.
+                    markdown.push_str(&source[copied..range.start]);
+                    markdown.push_str(&wikilink_link_text(&source[range.clone()]));
                     copied = range.end;
                 }
                 depth += 1;
@@ -236,9 +245,7 @@ fn card_parts(source: &str) -> Vec<Part> {
 /// definitions of links.
 fn push_markdown(markdown: &mut String, parts: &mut Vec<Part>, options: Options) {
     if Parser::new_ext(markdown.as_str(), options).next().is_some() {
-        parts.push(Part::Markdown(
-            wikilink_link_text(markdown).into_owned().into(),
-        ));
+        parts.push(Part::Markdown(markdown.as_str().into()));
     }
     markdown.clear();
 }
@@ -1609,6 +1616,45 @@ mod tests {
         assert!(painted.contains("[[Inline]]"), "{painted}");
         assert!(painted.contains("[[Code]]"), "{painted}");
         assert!(painted.contains("$x$"), "{painted}");
+    }
+
+    #[gpui::test]
+    async fn a_wikilink_is_drawn_by_name_only_where_it_is_a_link(cx: &mut TestAppContext) {
+        // (the text, what must be painted, what must not be painted)
+        let rows = [
+            ("```\n[[ -f a ]]\n```", "[[ -f a ]]", "suzuri-wikilink"),
+            ("~~~\n[[ -f a ]]\n~~~", "[[ -f a ]]", "suzuri-wikilink"),
+            ("Text.\n\n    [[ -f a ]]", "[[ -f a ]]", "suzuri-wikilink"),
+            ("```\n[[ -f a ]]", "[[ -f a ]]", "suzuri-wikilink"),
+            (
+                "| Note | Value |\n| --- | --- |\n| [[Note\\|words]] | 2 |",
+                "words",
+                "[[",
+            ),
+            ("> See [[Continuity]].", "Continuity", "[["),
+            ("- [[Continuity]]", "Continuity", "[["),
+            ("# [[Continuity]]", "Continuity", "[["),
+        ];
+        let nodes: Vec<serde_json::Value> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, (text, _, _))| {
+                json!({"id": format!("row{i}"), "type": "text", "x": i * 650, "y": 0,
+                    "width": 600, "height": 400, "text": text})
+            })
+            .collect();
+        let canvas = json!({ "nodes": nodes }).to_string();
+        let Fixture { cx, .. } = open_canvas_in(json!({"map.canvas": canvas}), cx).await;
+        redraw(cx);
+        let words = painted_words(cx);
+        let mut wrong = Vec::new();
+        for (i, (text, must, must_not)) in rows.iter().enumerate() {
+            let painted = painted_in(&words, content_bounds(&format!("row{i}"), cx));
+            if !painted.contains(must) || painted.contains(must_not) {
+                wrong.push(format!("{text:?}: {painted}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     #[gpui::test]
