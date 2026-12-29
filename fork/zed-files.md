@@ -231,7 +231,7 @@ Files: `crates/editor/src/editor.rs` (`RowMotion`, `Addon::blocks_to_reveal_befo
 
 ### Markdown attachments
 
-Markdown attachments: drag-and-drop and clipboard paste
+Markdown attachments: drag-and-drop and clipboard paste. A picture whose attachments folder cannot be made, or whose note is on another computer, is saved beside the note by the regular paste after a wait, and its link takes the place of the words marked when Paste was pressed. Text typed meanwhile, a newer selection, and text written inside the marked words stay; the picture is one Undo of its own once the reader has moved on or words were marked.
 
 Files: `crates/editor/src/items.rs`, `crates/editor/src/clipboard.rs`
 
