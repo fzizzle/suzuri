@@ -634,23 +634,36 @@ fn length_of_marked_path(rest: &str, first: &str, before: Option<char>) -> Optio
         let limit = quoted.unwrap_or(rest.len());
         let next = rest.get(end..limit)?.strip_prefix(' ')?;
         let (written, token) = address_word(next);
+        if quoted.is_some() && written.is_empty() && next.starts_with(' ') {
+            end += 1;
+            continue;
+        }
         if token.is_empty()
             || token.starts_with(['/', '\\', '~', '$'])
             || token.starts_with("./")
             || token.starts_with("../")
             || token.as_bytes().get(1) == Some(&b':')
-            || !token.split(['?', '#']).next()?.chars().all(valid)
+            || !token
+                .split(['?', '#'])
+                .next()?
+                .chars()
+                .all(|c| valid(c) || (quoted.is_some() && matches!(c, '&' | '=')))
         {
             return None;
         }
-        end += 1 + token.len();
         if is_file(token) {
-            return Some(end);
+            return Some(end + 1 + token.len());
         }
         // Within a quote, the marked path takes words up to its first complete file.
-        if written != token || (quoted.is_none() && !token.contains(['/', '\\'])) {
+        let abbreviation = quoted.is_some()
+            && written
+                .strip_prefix(token)
+                .is_some_and(|tail| tail.chars().all(|c| c == '.'));
+        if (written != token && !abbreviation) || (quoted.is_none() && !token.contains(['/', '\\']))
+        {
             return None;
         }
+        end += 1 + written.len();
     }
 }
 
@@ -1109,6 +1122,30 @@ After. %%secret%%";
     #[test]
     fn spaced_path_quoted_names() {
         let cases = [
+            (
+                "Read \"./My Folder/R&D notes/a.pdf\", then go.",
+                "Read \"\", then go.",
+            ),
+            (
+                "Read \"./My Folder/a=b table/c.pdf\", then go.",
+                "Read \"\", then go.",
+            ),
+            (
+                "Read \"./My  lecture notes/a.pdf\", then go.",
+                "Read \"\", then go.",
+            ),
+            (
+                "Read './My Folder/R&D notes/a.pdf', then go.",
+                "Read '', then go.",
+            ),
+            (
+                "Read './My Folder/a=b table/c.pdf', then go.",
+                "Read '', then go.",
+            ),
+            (
+                "Read './My  lecture notes/a.pdf', then go.",
+                "Read '', then go.",
+            ),
             (
                 "Read \"./Folder/my Dr. Delta notes/a.pdf\", then go.",
                 "Read \"\", then go.",
