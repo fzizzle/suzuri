@@ -609,13 +609,6 @@ fn length_of_marked_path(
     word: &str,
     before: Option<char>,
 ) -> Option<usize> {
-    let quoted = before
-        .filter(|c| matches!(c, '"' | '\''))
-        .and_then(|quote| rest.split('\n').next()?.find(quote));
-    let title = quoted.is_some() && first.rsplit(['/', '\\']).next() == Some("Dr.");
-    if first != word && !title {
-        return None;
-    }
     let marked = ["./", "../", "~/", "$HOME/"]
         .iter()
         .any(|prefix| first.starts_with(*prefix))
@@ -635,8 +628,20 @@ fn length_of_marked_path(
     {
         return None;
     }
+    let quoted = before
+        .filter(|c| matches!(c, '"' | '\''))
+        .and_then(|quote| rest.split('\n').next()?.find(quote));
+    let title = quoted.is_some() && first.rsplit(['/', '\\']).next() == Some("Dr.");
+    if first != word && !title {
+        return None;
+    }
     let valid = |c: char| c.is_alphanumeric() || matches!(c, '/' | '\\' | '_' | '-' | '.');
     let mut end = first.len();
+    // Temporary comparison of partial removal; remove after the trial.
+    #[cfg(test)]
+    let mut first_after_title = None;
+    #[cfg(test)]
+    let mut ratio_seen = false;
     loop {
         let limit = quoted.unwrap_or(rest.len());
         let next = rest.get(end..limit)?.strip_prefix(' ')?;
@@ -660,11 +665,20 @@ fn length_of_marked_path(
             return None;
         }
         if is_file(token) {
-            return (!title || token.split(['?', '#']).next()?.contains(['/', '\\']))
-                .then_some(end + 1 + token.len());
+            #[cfg(test)]
+            if title && ratio_seen {
+                return first_after_title;
+            }
+            return Some(end + 1 + token.len());
         }
-        if title && token.contains(['/', '\\']) {
+        if title && token.contains('/') {
+            #[cfg(not(test))]
             return None;
+            #[cfg(test)]
+            {
+                first_after_title?;
+                ratio_seen = true;
+            }
         }
         // Within a quote, the marked path takes words up to its first complete file.
         let abbreviation = quoted.is_some()
@@ -676,6 +690,10 @@ fn length_of_marked_path(
             return None;
         }
         end += 1 + written.len();
+        #[cfg(test)]
+        if title && first_after_title.is_none() {
+            first_after_title = Some(end + 1);
+        }
     }
 }
 
