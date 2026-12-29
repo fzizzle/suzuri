@@ -665,7 +665,8 @@ fn subject_of(name: &str) -> Vec<String> {
 /// The code that a note's name begins with, or that follows the kinds of work it begins with, as
 /// `FLM` in "FLM_Week1" and "TD3_FLM" and `S08` in "S08-3", and whether the name alone says that it
 /// is the note's subject. Before a space it does where a number or a kind of work follows: "FLM 3"
-/// and "FLM Week 1", but not "DC circuits".
+/// and "FLM Week 1", but not "DC circuits". At the end of a name it does also where a "_" or "-"
+/// stands after a kind of work before it: "TD3_FLM", "TD 3 - FLM".
 fn code_of(name: &str) -> Option<(String, bool)> {
     const SIGNS: [char; 3] = [' ', '_', '-'];
     // Each word, and whether the sign after it is one that ties it to the next.
@@ -694,7 +695,7 @@ fn code_of(name: &str) -> Option<(String, bool)> {
         is_tied |= next.is_none() && is_tied_on;
         next
     });
-    let says_subject = is_tied_to_a_kind
+    let says_subject = is_tied_to_a_kind && next.is_none()
         || next.is_some_and(|word| is_tied || is_number(&word) || is_kind_of_work(&word));
     Some((code.to_lowercase(), says_subject))
 }
