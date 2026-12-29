@@ -1043,6 +1043,100 @@ After. %%secret%%";
     }
 
     #[test]
+    fn spaced_path_boundaries() {
+        let cases = [
+            ("mass/length notes/a.pdf", "mass/length "),
+            (
+                "Use mass/length notes/barrel.pdf, then go.",
+                "Use mass/length , then go.",
+            ),
+            (
+                "Use force/area notes/a.pdf, then go.",
+                "Use force/area , then go.",
+            ),
+            (
+                "Read Folder/my lecture notes/barrel.pdf, then go.",
+                "Read Folder/my lecture , then go.",
+            ),
+            (
+                "Read Folder/Exercise 3.pdf, then go.",
+                "Read Folder/Exercise , then go.",
+            ),
+            ("Read TD/my notes/a.pdf, then go.", "Read TD/my , then go."),
+            (
+                "Read Folder/my notes/barrel.pdf, then go.",
+                "Read Folder/my , then go.",
+            ),
+            ("Read ./Folder/Exercise 3.pdf, then go.", "Read , then go."),
+            (
+                "Read ./Folder/my notes/barrel.pdf, then go.",
+                "Read , then go.",
+            ),
+            (
+                "Read ../Folder/my notes/barrel.pdf, then go.",
+                "Read , then go.",
+            ),
+            (
+                "Read ~/Folder/my notes/barrel.pdf, then go.",
+                "Read , then go.",
+            ),
+            (
+                "Read $HOME/Folder/my notes/barrel.pdf, then go.",
+                "Read , then go.",
+            ),
+            ("Read /srv/my notes/barrel.pdf, then go.", "Read , then go."),
+            (
+                "Read C:/Folder/my notes/barrel.pdf, then go.",
+                "Read , then go.",
+            ),
+            (
+                r"Read C:\Folder\my notes\barrel.pdf, then go.",
+                "Read , then go.",
+            ),
+            (
+                "Read \"./Folder/my lecture notes/barrel.pdf\", then go.",
+                "Read \"\", then go.",
+            ),
+            (
+                "Read ./Folder/my notes/old things/barrel.pdf, then go.",
+                "Read  notes/old , then go.",
+            ),
+            (
+                "Read /srv/my ordinary words near notes/a.pdf, then go.",
+                "Read  ordinary words near , then go.",
+            ),
+            ("Read ./one.pdf ./two.pdf, then go.", "Read  , then go."),
+            ("At 5 km/h notes/a.pdf, then go.", "At 5 km/h , then go."),
+            (
+                "On 24/12/2025 notes/a.pdf, then go.",
+                "On 24/12/2025 , then go.",
+            ),
+            (
+                "Read the notes/a.pdf, then go.\nNext line.",
+                "Read the , then go.\nNext line.",
+            ),
+            (
+                "Read ./Folder/my\nnotes/a.pdf, then go.",
+                "Read \n, then go.",
+            ),
+        ];
+        let mut outcomes = Vec::new();
+        for (input, expected) in cases {
+            let source = input.to_owned();
+            for (route, actual) in [("for_talk", for_talk(&source)), ("asked", asked(&source))] {
+                outcomes.push((input, route, expected, actual));
+            }
+            assert_eq!(source, input);
+        }
+        assert!(
+            outcomes
+                .iter()
+                .all(|(_, _, expected, actual)| *expected == actual.as_str()),
+            "input, route, expected, actual: {outcomes:#?}"
+        );
+    }
+
+    #[test]
     fn mail_addresses_stay_here() {
         let mut lines = vec![
             "Ask me.secret@example.org, or mailto:secret@example.org.",
