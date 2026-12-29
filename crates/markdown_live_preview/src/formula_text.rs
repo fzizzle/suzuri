@@ -2,7 +2,6 @@
 //! draws its own.
 
 use crate::links::wikilink_words;
-use crate::tables::loose_dollars;
 use crate::{
     LivePreviewAddon,
     formula_ink::FormulaInk,
@@ -17,6 +16,7 @@ use editor::Editor;
 use gpui::{App, Context, Empty, Font, Hsla, SharedString, Window};
 use math_render::MathStyle;
 use pulldown_cmark::{Event, LinkType, Tag, TagEnd};
+use suzuri_note_text::loose_dollars;
 use ui::prelude::*;
 
 /// A piece of what is said about a note, with the formulas already told apart
