@@ -23,7 +23,6 @@ use workspace::{Pane, Workspace};
 use crate::{
     LivePreviewAddon,
     blocks::apply_decorations,
-    is_note_extension,
     links::{buffer_base_directory, jump_to_heading, notes_of, resolve_embed_target},
     markers::LinkDestination,
     missing_links::{MissingLinks, say_missing},
