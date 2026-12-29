@@ -426,6 +426,10 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A page that became read-only while the picture was saved keeps its words.
+        if self.read_only(cx) {
+            return;
+        }
         let PicturePaste {
             targets,
             marked,

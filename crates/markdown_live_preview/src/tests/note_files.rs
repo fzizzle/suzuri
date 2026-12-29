@@ -1911,6 +1911,51 @@ async fn delayed_paste_that_cannot_be_saved(cx: &mut TestAppContext) -> Result<(
     }
 }
 
+/// The reader marks other words and the note becomes read-only while the picture is saved. When
+/// the save finishes, the note and the newer marks stay as they are.
+async fn delayed_paste_after_the_note_became_read_only(
+    cx: &mut TestAppContext,
+) -> Result<(), String> {
+    let mut vault = Vault::open(cx, &[("Note.md", DELAYED_NOTE)], "Note.md", "").await;
+    draw(&mut vault);
+    let alpha = word_range(DELAYED_NOTE, "alpha");
+    let beta = word_range(DELAYED_NOTE, "beta");
+    mark_words(&vault.editor, vault.cx, &[(alpha, false)]);
+    draw(&mut vault);
+    start_beside_paste(&mut vault);
+    mark_words(&vault.editor, vault.cx, &[(beta.clone(), false)]);
+    vault.editor.update(vault.cx, |editor, cx| {
+        editor.set_read_only(true);
+        cx.notify();
+    });
+    vault.cx.run_until_parked();
+    draw(&mut vault);
+    let mut problems = Vec::new();
+    let new = note_text(&vault.editor, vault.cx);
+    if new != DELAYED_NOTE {
+        problems.push(format!("the text is {new:?}, not {DELAYED_NOTE:?}"));
+    }
+    let marks = newest_mark(&vault.editor, vault.cx);
+    if marks != (beta.start, beta.end, false) {
+        problems.push(format!(
+            "the newer marks are {marks:?}, not {:?}",
+            (beta.start, beta.end, false)
+        ));
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join(", "))
+    }
+}
+
+#[gpui::test]
+async fn test_a_delayed_picture_paste_leaves_a_read_only_note_alone(cx: &mut TestAppContext) {
+    if let Err(failure) = delayed_paste_after_the_note_became_read_only(cx).await {
+        panic!("{failure}");
+    }
+}
+
 /// A picture whose attachments folder cannot be made is saved beside the note after a wait. What
 /// it replaces is what was marked when Paste was pressed: later words, a newer mark and the text
 /// typed in the meantime stay, and one Undo takes back only the picture.
