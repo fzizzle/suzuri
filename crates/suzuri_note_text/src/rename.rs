@@ -301,7 +301,8 @@ impl World {
         let line = link
             .for_line
             .then(|| {
-                let notes = notes().map(|(_, full)| full);
+                // Opened folders that lie in one another list a file twice.
+                let notes = notes().map(|(_, full)| full).collect::<BTreeSet<_>>();
                 named_by_line(link.target, note, notes, |full| full.as_path()).cloned()
             })
             .flatten()
@@ -401,7 +402,12 @@ impl<'a> Renaming<'a> {
             let books = world.books.get_or_init(|| {
                 let notes = world.files.notes.iter().map(|(_, full)| full);
                 let books = notes.filter(|note| (self.rules.is_book_file)(note));
-                books.cloned().collect()
+                // Opened folders that lie in one another list a file twice.
+                books
+                    .cloned()
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect()
             });
             let books = books.iter().map(PathBuf::as_path).collect::<Vec<_>>();
             // A book is not looked up for its own formulas.
@@ -1394,6 +1400,11 @@ pub(crate) mod tests {
             assert_eq!(asked(&renaming), lost, "{to}: {text}");
         }
         let note = Path::new("/v/sub/R.md");
+        // A book that two opened folders both list is one book, not two that tie.
+        let twice = &["Formula book.md", "Formula book.md", "sub/R.md"];
+        let gone = renaming(twice, &["/v"], "Formula book.md", "Heat.md");
+        assert_eq!(gone.near_book("$a = b$", note), Ok(()));
+        assert_eq!(asked(&gone), [in_use.clone()]);
         // No other book answers for the one that is one no longer.
         let gone = renaming(files, &["/v"], "Formula book.md", "Heat.md");
         assert_eq!(gone.near_book("$a = b$", note), Ok(()));
@@ -1428,6 +1439,20 @@ pub(crate) mod tests {
         let second = renaming(files, &["/v"], "Heat/R.md", "Formulas.md");
         let book = Path::new("/v/Formula book.md");
         assert_eq!(second.near_book("$a = b$", book), Ok(()));
+    }
+
+    /// A folder and one that lies in it are both opened, so that a file is listed twice.
+    #[test]
+    fn a_file_that_is_listed_twice_is_one_file() {
+        let files = &["sub/Flow/Notes.md", "sub/R.md"];
+        for (roots, wanted) in [
+            (["/v/sub", "/v"], "---\nbook: Thermal/Notes\n---\n"),
+            (["/v", "/v/sub"], "---\nbook: sub/Thermal/Notes\n---\n"),
+        ] {
+            let renaming = renaming(files, &roots, "sub/Flow", "sub/Thermal");
+            let written = after(&renaming, "sub/R.md", "---\nbook: Flow/Notes\n---\n");
+            assert_eq!(written, Ok(wanted.to_string()), "{roots:?}");
+        }
     }
 
     /// `L.md` is a link to `Old.md`.
