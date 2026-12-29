@@ -995,6 +995,7 @@ pub(crate) fn draw_piece(
                             cx,
                         );
                         div()
+                            .debug_selector(|| "mdlp-inline-formula".into())
                             .pt(layout.pad_top)
                             .pb(layout.pad_bottom)
                             .child(ink.element(color, cx).h(layout.height).w(layout.width))

@@ -2725,4 +2725,73 @@ mod tests {
             Some(Length::Definite(px(6.).into()))
         );
     }
+
+    /// Opens one card of `width` with `text` at zoom 1. Returns the box of the formula drawn in its
+    /// line (if one is drawn) and the content box of the card.
+    async fn a_sentence_in_a_card(
+        text: &str,
+        width: f32,
+        cx: &mut TestAppContext,
+    ) -> (Option<Bounds<Pixels>>, Bounds<Pixels>) {
+        let canvas = json!({"nodes": [{"id":"card","type":"text","x":0,"y":0,
+            "width":width,"height":400,"text": text}]})
+        .to_string();
+        let Fixture { view, cx, .. } = open_canvas_in(json!({"map.canvas": canvas}), cx).await;
+        view.update(cx, |view, cx| {
+            view.zoom = 1.0;
+            view.fitted = true;
+            cx.notify();
+        });
+        redraw(cx);
+        (
+            cx.debug_bounds("mdlp-inline-formula"),
+            content_bounds("card", cx),
+        )
+    }
+
+    #[gpui::test]
+    async fn a_wide_formula_in_a_sentence_stays_in_its_card(cx: &mut TestAppContext) {
+        // Twelve fractions in a sum: far wider than a card of 250 px.
+        let terms: Vec<String> = (1..=12)
+            .map(|i| format!("\\frac{{a_{i}}}{{b_{i}}}"))
+            .collect();
+        let wide = format!("The total is ${}$ here.", terms.join("+"));
+        let short = "The total is $x$ here.";
+        let (wide_box, card) = a_sentence_in_a_card(&wide, 250.0, cx).await;
+        let wide_box = wide_box.expect("the wide formula is drawn in its line");
+        let (left, right) = (f32::from(wide_box.left()), f32::from(wide_box.right()));
+        let (card_left, card_right) = (f32::from(card.left()), f32::from(card.right()));
+        assert!(
+            left >= card_left - 1.0 && right <= card_right + 1.0,
+            "the wide formula runs from {left} to {right}, its card from {card_left} to {card_right}"
+        );
+        let height = f32::from(wide_box.size.height);
+        assert!(height > 4.0, "the wide formula is {height} px high");
+        let (short_250, _) = a_sentence_in_a_card(short, 250.0, cx).await;
+        let (short_600, _) = a_sentence_in_a_card(short, 600.0, cx).await;
+        let short_250 = short_250.expect("the short formula is drawn in its line");
+        let short_600 = short_600.expect("the short formula is drawn in its line");
+        let (width_250, width_600) = (
+            f32::from(short_250.size.width),
+            f32::from(short_600.size.width),
+        );
+        let (height_250, height_600) = (
+            f32::from(short_250.size.height),
+            f32::from(short_600.size.height),
+        );
+        assert!(
+            (width_250 - width_600).abs() <= 0.5 && (height_250 - height_600).abs() <= 0.5,
+            "a short formula is {width_250} by {height_250} in a card of 250 and {width_600} by {height_600} in one of 600"
+        );
+    }
+
+    #[gpui::test]
+    async fn a_wide_formula_in_a_sentence_does_not_panic_in_a_card_of_20(cx: &mut TestAppContext) {
+        let terms: Vec<String> = (1..=12)
+            .map(|i| format!("\\frac{{a_{i}}}{{b_{i}}}"))
+            .collect();
+        let wide = format!("The total is ${}$ here.", terms.join("+"));
+        let (_, card) = a_sentence_in_a_card(&wide, 20.0, cx).await;
+        assert!(f32::from(card.size.width) > 0.0);
+    }
 }
