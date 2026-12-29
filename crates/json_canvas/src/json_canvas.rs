@@ -2839,7 +2839,6 @@ mod tests {
             .iter()
             .filter(|(bounds, _)| {
                 bounds.left() >= content.left()
-                    && bounds.left() < content.right()
                     && bounds.top() >= content.top()
                     && bounds.top() < content.bottom()
             })
