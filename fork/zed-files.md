@@ -455,6 +455,14 @@ Settings plumbing, including Zed's telemetry turned off by default (Suzuri colle
 
 Files: `crates/settings_content/`, `assets/settings/default.json`
 
+## ui
+
+### A bar with nothing to scroll does not fade, so it asks for no frame
+
+A scrollbar with no thumb draws nothing, so it has nothing to fade. Such a bar is taken to the end of its fade at once and asks for no frame. A box with short code stays still at once when reading begins. `where_a_random_run_moved_it` (suzuri_rules) fails with "switching views needed" if a merge drops it
+
+Files: `crates/ui/src/components/scrollbar.rs` (`prepaint`, `has_nothing_to_fade`)
+
 ## vim
 
 ### A visual block in Vim goes on past a replaced block, whose lines are all on one row

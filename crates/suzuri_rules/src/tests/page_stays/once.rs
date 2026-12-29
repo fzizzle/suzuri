@@ -400,7 +400,7 @@ pub(super) const FOUND: &[Once] = &[
         what: "a box with short code comes to rest at once when reading begins",
         seed: 0,
         note: "> [!question] With code\n> ```python\n> x = 1\n> ```\n\nBelow.\n",
-        steps: &[Step::Reading, Step::Reading, Step::Reading],
+        steps: &[Step::Reading],
     },
     Once {
         what: SEED_9058,

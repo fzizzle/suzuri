@@ -8599,6 +8599,22 @@ mod tests {
         })
     }
 
+    /// Draws the window until the page asks for no frame, as the app does while a bar fades. The
+    /// fade runs by the real clock, so this waits for it. Returns how many frames were asked for.
+    fn settle(cx: &mut VisualTestContext) -> usize {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut frames = 0;
+        while draw_frame(cx) > 0 {
+            frames += 1;
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the page still asks for frames after {frames} frames"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        frames
+    }
+
     /// The bars of the first code block that are drawn: thin quads inside it, at its foot.
     fn code_block_bars(cx: &mut VisualTestContext) -> Vec<Bounds<Pixels>> {
         let block = cx
@@ -8635,32 +8651,24 @@ mod tests {
             ```
         "#};
         let cx = code_block_page(cx, source, px(300.));
+        settle(cx);
         assert!(
             !code_block_bars(cx).is_empty(),
-            "the bar is drawn when the code is first drawn"
+            "the bar is there once the code has been laid out and has faded in"
         );
 
         // The bar hides itself a second later, and fades out over frames while it does.
         cx.executor()
             .advance_clock(std::time::Duration::from_secs(2));
         draw_frame(cx);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let mut frames = 0;
-        while draw_frame(cx) > 0 {
-            frames += 1;
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the bar still asks for frames after {frames} frames"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+        let frames = settle(cx);
         assert!(
             frames > 0,
             "the bar fades out over frames, it is not dropped at once"
         );
         assert!(
             code_block_bars(cx).is_empty(),
-            "the bar is gone once it has faded"
+            "the bar is gone once it has faded out"
         );
     }
 
@@ -8676,7 +8684,7 @@ mod tests {
 
         cx.simulate_resize(size(px(300.), px(200.)));
         cx.run_until_parked();
-        draw_frame(cx);
+        settle(cx);
         assert!(
             !code_block_bars(cx).is_empty(),
             "a code block whose line no longer fits shows its bar"

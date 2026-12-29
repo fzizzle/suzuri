@@ -96,6 +96,7 @@ code; `SUZURI` marks our changes in Zed's files. When you have understood it, ad
 - settings_content: The bar with the open files can be there only while it is needed
 - settings_content: Settings of the voice mode
 - settings_content: Settings plumbing, including Zed's telemetry turned off by default
+- ui: A bar with nothing to scroll does not fade, so it asks for no frame
 - vim: A visual block in Vim goes on past a replaced block, whose lines are all on one row
 - workspace: A discard covers only the words in the question
 - workspace: A window closes without a question only if its unsaved words come back
