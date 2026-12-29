@@ -733,6 +733,11 @@ fn paragraph_break(text: &str, lines: &[Line], cut: &Range<usize>, whole_lines: 
     }
 }
 
+/// The final fragment names a block when it starts with a caret.
+pub(crate) fn block_id(section: &str) -> Option<&str> {
+    section.rsplit('#').next()?.trim().strip_prefix('^')
+}
+
 /// The `^id` a line ends with, which names the block it ends or follows.
 fn trailing_block_id(line: &str) -> Option<Range<usize>> {
     let line = line.trim_end();
@@ -1022,9 +1027,4 @@ code ^nope
         assert_eq!(section(note, "^eq"), Some("$$\na\n- %%b%%\n# c\n$$"));
         assert_eq!(section(note, "c"), None);
     }
-}
-
-/// The final fragment names a block when it starts with a caret.
-pub(crate) fn block_id(section: &str) -> Option<&str> {
-    section.rsplit('#').next()?.trim().strip_prefix('^')
 }

@@ -1613,10 +1613,6 @@ svg { --ink: #e4e3ec; --page: #121314; fill: none; stroke: var(--ink); }
             let marker_page = texts
                 .iter()
                 .position(|text| text.contains("UniqueHeaderMarker"));
-            eprintln!(
-                "{name}: {} pages; marker page {marker_page:?}; quote page {quote_page:?}; page text: {texts:?}",
-                pages.page_count
-            );
             let Some(quote_page) = quote_page else {
                 missing.push(format!("{name} lost first paragraph: {texts:?}"));
                 continue;
