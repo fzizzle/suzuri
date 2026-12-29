@@ -18960,6 +18960,7 @@ dependencies = [
  "paths",
  "picker",
  "project",
+ "project_panel",
  "serde",
  "serde_json",
  "session",

@@ -24,6 +24,7 @@ mod renames;
 mod rules;
 mod spread;
 mod starts;
+mod trial_loose;
 mod two_pens;
 mod two_versions;
 mod ways_to_lose;
