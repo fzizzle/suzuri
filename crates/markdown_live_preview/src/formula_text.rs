@@ -64,6 +64,13 @@ impl FormulaText {
         }
     }
 
+    /// As [`Self::from_markdown`], but every word: a long line is not cut short.
+    pub fn from_markdown_whole(markdown: &str) -> Self {
+        Self {
+            words: question_strip::all_words(markdown),
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.words.is_empty()
     }
@@ -136,7 +143,8 @@ impl FormulaText {
         .text_color(color)
     }
 
-    fn math_keys(&self) -> impl Iterator<Item = &MathKey> {
+    /// The formulas of the text, for typesetting them before they are drawn.
+    pub fn math_keys(&self) -> impl Iterator<Item = &MathKey> {
         self.words.iter().flatten().filter_map(|piece| match piece {
             Piece::Math(key) => Some(key),
             Piece::Text { .. } => None,
