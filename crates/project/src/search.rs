@@ -1,4 +1,4 @@
-use aho_corasick::{AhoCorasick, AhoCorasickBuilder};
+use aho_corasick::{AhoCorasick, AhoCorasickBuilder, AhoCorasickKind, BuildError};
 use anyhow::{Ok, Result};
 use client::proto;
 use fancy_regex::{Captures, Expander, Regex, RegexBuilder};
@@ -103,6 +103,23 @@ static WORD_MATCH_TEST: LazyLock<Regex> = LazyLock::new(|| {
         .expect("Failed to create WORD_MATCH_TEST")
 });
 
+// SUZURI: begin. A long literal pattern is built as a noncontiguous NFA, linear in its length.
+/// Longest literal pattern for which a DFA is built. Its transition table grows with every byte
+/// of the pattern, and a long repeated pattern took more than 13 seconds to build.
+const MAX_DFA_QUERY_LEN: usize = 256;
+
+/// Builds the automaton for a literal query, choosing a linear-build NFA for long patterns.
+pub fn literal_automaton(query: &str, case_sensitive: bool) -> Result<AhoCorasick, BuildError> {
+    let mut builder = AhoCorasickBuilder::new();
+    builder.ascii_case_insensitive(!case_sensitive);
+    if query.len() > MAX_DFA_QUERY_LEN {
+        // Unlike a forced contiguous NFA, this has no conversion that can overflow.
+        builder.kind(Some(AhoCorasickKind::NoncontiguousNFA));
+    }
+    builder.build([query])
+}
+// SUZURI: end
+
 impl SearchQuery {
     /// Create a text query
     ///
@@ -135,9 +152,7 @@ impl SearchQuery {
                 buffers,
             );
         }
-        let search = AhoCorasickBuilder::new()
-            .ascii_case_insensitive(!case_sensitive)
-            .build([&query])?;
+        let search = literal_automaton(&query, case_sensitive)?;
         let inner = SearchInputs {
             query: query.into(),
             files_to_exclude,
@@ -936,6 +951,48 @@ mod tests {
         )
         .unwrap()
         .with_replacement(replacement.to_string())
+    }
+
+    #[test]
+    fn test_a_long_literal_query_is_found() {
+        let line = "a long line with $x$ and more, ".repeat(645);
+        let upper = line.to_ascii_uppercase();
+        let lower_text = format!("before\n{line}\nafter\n");
+        let upper_text = format!("before\n{upper}\nafter\n");
+        let query = |case_sensitive| {
+            SearchQuery::text(
+                line.clone(),
+                false,
+                case_sensitive,
+                false,
+                PathMatcher::default(),
+                PathMatcher::default(),
+                false,
+                None,
+            )
+            .unwrap()
+        };
+        let insensitive = query(false);
+        assert_eq!(
+            insensitive.search_str(&lower_text),
+            vec![7..7 + line.len()],
+            "the long line is found where it stands"
+        );
+        assert_eq!(
+            insensitive.search_str(&upper_text),
+            vec![7..7 + line.len()],
+            "an ASCII case change is found when case is not sensitive"
+        );
+        let sensitive = query(true);
+        assert_eq!(
+            sensitive.search_str(&lower_text),
+            vec![7..7 + line.len()],
+            "the identical long line is found when case is sensitive"
+        );
+        assert!(
+            sensitive.search_str(&upper_text).is_empty(),
+            "a changed case is not found when case is sensitive"
+        );
     }
 
     fn replace_first_hit(pattern: &str, replacement: &str, line: &str) -> Option<String> {

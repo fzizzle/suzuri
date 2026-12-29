@@ -88,6 +88,7 @@ code; `SUZURI` marks our changes in Zed's files. When you have understood it, ad
 - other: The speech program with its real engines
 - other: Issue chooser
 - outline: Go to Symbol in a note is its contents list
+- project: A long selected line builds its search quickly
 - project: A folder of notes opens without the "Unrecognized Project" window
 - project_panel: Project panel header (file/sort/refresh/collapse) and typeset preview menu entry
 - repl: Notebook undo and redo for moving, inserting and deleting cells

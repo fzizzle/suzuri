@@ -399,6 +399,12 @@ Files: `crates/outline_panel/src/outline_panel.rs` (tagged hunk in `scroll_edito
 
 ## project
 
+### A long selected line builds its search quickly
+
+A long literal pattern, such as a whole line of formulas selected in a note, is built as a noncontiguous NFA instead of a DFA. The DFA's table grows with every byte, and a long repeated pattern took more than 13 seconds to build. Occurrence highlights and Select Next still search the same text and find the same places.
+
+Files: `crates/project/src/search.rs` (`literal_automaton`, `SearchQuery::text`), `crates/editor/src/selection.rs` (`build_query`)
+
 ### A folder of notes opens without the "Unrecognized Project" window
 
 A folder of notes opens without the "Unrecognized Project" window. It stays in restricted mode exactly as upstream has it, with the button in the title bar and `ToggleWorktreeSecurity`; the window opens by itself once something is really held back: project settings, task or debug files, project skills, a git repository, or a language server other than the Markdown one the app starts for every note (`NOTES_LANGUAGE_SERVER`). Remote projects ask as upstream does. The `project` crate reports blocked operations through `TrustedWorktrees::hold_back`. Only code inside that crate can call it. If a new operation waits for trust, report it there so the user is asked (`security_modal::tests::unasked`).

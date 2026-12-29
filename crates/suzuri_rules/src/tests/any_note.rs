@@ -588,6 +588,26 @@ mod any_note_and_any_key {
         }
     }
 
+    /// A line of hundreds of formulas is one line in the buffer. Selecting all after a sheet
+    /// clamps the selection to that line, which must not hold the editor for tens of seconds
+    /// building an automaton for the whole line. Shortened from seed 363195.
+    #[test]
+    fn a_long_line_selected_under_the_sheet_is_quick() {
+        let note = format!(
+            "{}\n\nAfter.\n",
+            "a long line with $x$ and more, ".repeat(645)
+        );
+        let run = super::Run {
+            seed: 363195,
+            note: note.clone(),
+            steps: vec![super::Step::Cover, super::Step::Key("ctrl-a")],
+            ..super::Run::default()
+        };
+        let played = super::play(&run, super::STUCK);
+        assert!(played.find.is_none(), "{:#?}", played.find);
+        assert_eq!(played.text, note, "selecting changed no words");
+    }
+
     #[test]
     fn what_is_known_is_still_so() {
         super::known::check();
