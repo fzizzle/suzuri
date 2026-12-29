@@ -210,7 +210,7 @@ async fn opening_and_closing_a_wrapped_property_keeps_the_first_draw_still(
         assert_eq!(counts.new_heights, 0, "opening: {counts:?}");
     });
     editor::page_counts::take();
-    vault.cx.simulate_keystroke("escape");
+    vault.cx.simulate_keystrokes("escape");
     vault.cx.update(|window, cx| {
         assert!(
             note.read(cx)
