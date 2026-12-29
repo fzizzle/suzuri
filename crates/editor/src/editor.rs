@@ -162,7 +162,7 @@ pub use text::Bias;
 pub use text_overlay::{DrawnText, DrawnWords, TextOverlay, TextOverlayContext}; // SUZURI
 
 use ::git::{Blame, status::FileStatus};
-use aho_corasick::{AhoCorasick, AhoCorasickBuilder, BuildError};
+use aho_corasick::{AhoCorasick, BuildError};
 use anyhow::{Context as _, Result, anyhow, bail};
 use blink_manager::BlinkManager;
 use client::{Collaborator, ParticipantIndex, parse_zed_link};

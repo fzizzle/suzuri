@@ -2748,15 +2748,11 @@ impl Editor {
         Ok(())
     }
 
-    fn build_query<I, P>(patterns: I, case_sensitive: bool) -> Result<AhoCorasick, BuildError>
-    where
-        I: IntoIterator<Item = P>,
-        P: AsRef<[u8]>,
-    {
-        let mut builder = AhoCorasickBuilder::new();
-        builder.ascii_case_insensitive(!case_sensitive);
-        builder.build(patterns)
+    // SUZURI: begin. A long selection also searches with the linear-build literal automaton.
+    fn build_query(query: &str, case_sensitive: bool) -> Result<AhoCorasick, BuildError> {
+        project::search::literal_automaton(query, case_sensitive)
     }
+    // SUZURI: end
 
     fn build_select_state(
         &self,
@@ -2773,7 +2769,7 @@ impl Editor {
             }
         });
         Ok(SelectNextState {
-            query: Self::build_query(&[query], search_options.case_sensitive)?,
+            query: Self::build_query(&query, search_options.case_sensitive)?,
             wordwise: matches!(origin, SelectNextOrigin::Caret) || search_options.whole_word,
             done,
         })
