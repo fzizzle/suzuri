@@ -133,6 +133,121 @@ async fn test_a_formula_book_in_use_keeps_its_name(cx: &mut TestAppContext) {
     assert!(folder.path().join("Formulas.md").is_file());
 }
 
+#[gpui::test]
+async fn test_explicit_book_keeps_its_folders_when_the_reader_moves(cx: &mut TestAppContext) {
+    let start = "---\nbook: sub/Flow/Notes\n---\n\n$$\na = b\n$$\n";
+    let files = json!({
+        "sub": {
+            "Flow": { "Notes.md": "Heat\n\n$$\na = b\n$$\n" },
+            "Other.md": "---\nbook: Flow/Notes\n---\n",
+        },
+        "Flow": {},
+        "Reader.md": start,
+    });
+    let (folder, _kept, workspace, mut cx) = open_vault(files, cx).await;
+    let cx = &mut cx;
+    drag(&workspace, &["Reader.md"], "sub", cx).await;
+    assert_eq!(
+        fs::read_to_string(folder.path().join("sub/Reader.md")).unwrap(),
+        start
+    );
+    let other = "---\nbook: Flow/Notes\n---\n";
+    assert_eq!(
+        fs::read_to_string(folder.path().join("sub/Other.md")).unwrap(),
+        other
+    );
+    let book = folder.path().join("sub/Flow/Notes.md");
+    assert_eq!(
+        fresh_book(&workspace, "sub/Reader.md", cx).await,
+        Some(book.clone())
+    );
+
+    // A later note with the short suffix must not take the explicit path.
+    let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+    let made = project.update(cx, |project, cx| {
+        let worktree = project.visible_worktrees(cx).next().unwrap().read(cx).id();
+        project.create_entry((worktree, rel_path("Flow/Notes.md")), false, cx)
+    });
+    made.await.unwrap();
+    cx.run_until_parked();
+    assert!(folder.path().join("Flow/Notes.md").is_file());
+    // The fresh lookup sees the new note: the short suffix is now ambiguous.
+    assert_eq!(
+        fresh_line(&workspace, "sub/Reader.md", Some("Flow/Notes"), cx).await,
+        None
+    );
+    assert_eq!(
+        fs::read_to_string(folder.path().join("sub/Reader.md")).unwrap(),
+        start
+    );
+    assert_eq!(
+        fresh_book(&workspace, "sub/Reader.md", cx).await,
+        Some(book)
+    );
+    assert_eq!(
+        fs::read_to_string(folder.path().join("sub/Other.md")).unwrap(),
+        other
+    );
+}
+
+#[gpui::test]
+async fn test_explicit_book_rewrites_with_the_most_folders_when_the_book_folder_moves(
+    cx: &mut TestAppContext,
+) {
+    let start = "---\nbook: sub/in/Flow/Notes\n---\n\n$$\na = b\n$$\n";
+    let wanted = "---\nbook: sub/Flow/Notes\n---\n\n$$\na = b\n$$\n";
+    let files = json!({
+        ".obsidian": { "app.json": "{}" },
+        "sub": {
+            "in": { "Flow": { "Notes.md": "Heat\n\n$$\na = b\n$$\n" } },
+            "R.md": start,
+        },
+    });
+    init_test(cx);
+    cx.executor().allow_parking();
+    let folder = TempTree::new(files);
+    let kept = keep_elsewhere(cx);
+    cx.update(|cx| crate::rename_links::init(kept.path().join("unfinished.json"), cx));
+    let fs = RealFs::new(None, cx.executor());
+    let (workspace, _reader, mut cx) =
+        open_window(fs, &folder.path().join("sub"), "R.md", cx).await;
+    let cx = &mut cx;
+    let refused = rename_file(&workspace, ("in/Flow", "Flow"), &[], cx).await;
+    assert_eq!(refused, None);
+    assert_eq!(
+        fs::read_to_string(folder.path().join("sub/R.md")).unwrap(),
+        wanted
+    );
+    let book = folder.path().join("sub/Flow/Notes.md");
+    assert_eq!(fresh_book(&workspace, "R.md", cx).await, Some(book.clone()));
+
+    // Recreate a note at the old path. The specific path still reaches the moved book.
+    let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+    let made_dir = project.update(cx, |project, cx| {
+        let worktree = project.visible_worktrees(cx).next().unwrap().read(cx).id();
+        project.create_entry((worktree, rel_path("in/Flow")), true, cx)
+    });
+    made_dir.await.unwrap();
+    cx.run_until_parked();
+    let made = project.update(cx, |project, cx| {
+        let worktree = project.visible_worktrees(cx).next().unwrap().read(cx).id();
+        project.create_entry((worktree, rel_path("in/Flow/Notes.md")), false, cx)
+    });
+    made.await.unwrap();
+    cx.run_until_parked();
+    assert!(folder.path().join("sub/in/Flow/Notes.md").is_file());
+    // The fresh lookup sees the new note: the short suffix is now ambiguous.
+    assert_eq!(
+        fresh_line(&workspace, "R.md", Some("Flow/Notes"), cx).await,
+        None
+    );
+    assert_eq!(
+        fs::read_to_string(folder.path().join("sub/R.md")).unwrap(),
+        wanted
+    );
+    assert_eq!(fresh_book(&workspace, "R.md", cx).await, Some(book));
+}
+
 /// A vault with real files and the hook of the app, open on `Reader.md`.
 async fn open_vault(
     files: serde_json::Value,
@@ -180,6 +295,54 @@ async fn clicked(
         targets.push(found.unwrap_or_default().to_string_lossy().into_owned());
     }
     targets
+}
+
+/// What the Line finds for `written` in `note`, or for its `book:` property when `None`, read
+/// fresh from disk.
+async fn fresh_line(
+    workspace: &Entity<Workspace>,
+    note: &str,
+    written: Option<&str>,
+    cx: &mut VisualTestContext,
+) -> Option<PathBuf> {
+    let editor = workspace
+        .update_in(cx, |workspace, window, cx| {
+            let project = workspace.project().read(cx);
+            let worktree = project.visible_worktrees(cx).next().unwrap().read(cx).id();
+            workspace.open_path((worktree, rel_path(note)), None, true, window, cx)
+        })
+        .await
+        .unwrap()
+        .downcast::<Editor>()
+        .unwrap();
+    let words = page(&editor, cx);
+    let written = match written {
+        Some(written) => written.to_string(),
+        None => {
+            let link = suzuri_note_text::destinations(&words)
+                .into_iter()
+                .find(|link| link.written == suzuri_note_text::Written::Property)?;
+            link.target(&words)
+        }
+    };
+    let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+    let worktree = project.read_with(cx, |project, cx| {
+        project.visible_worktrees(cx).next().unwrap().clone()
+    });
+    let full = worktree.read_with(cx, |worktree, _| worktree.absolutize(rel_path(note)));
+    let files = cx.update(|_, cx| markdown_live_preview::link_files(&project, full.parent(), cx));
+    let files = files.await;
+    let notes = files.notes.iter().map(|(_, path)| path);
+    suzuri_note_text::named_by_line(&written, &full, notes, |path| path.as_path()).cloned()
+}
+
+/// The book that the Line finds for the `book:` property of `note`, read fresh from disk.
+async fn fresh_book(
+    workspace: &Entity<Workspace>,
+    note: &str,
+    cx: &mut VisualTestContext,
+) -> Option<PathBuf> {
+    fresh_line(workspace, note, None, cx).await
 }
 
 /// The list of files starts a rename for each thing that is dragged, all at once.
