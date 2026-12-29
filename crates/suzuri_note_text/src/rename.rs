@@ -270,17 +270,19 @@ impl World {
 }
 
 impl<'a> Renaming<'a> {
-    /// `files` are those that links can find now, with `searched` the folder they are looked up in
-    /// and `roots` the opened folders.
+    /// `files` are those that links can find now, `roots` the opened folders, and `searched` says
+    /// under which folder a note looks its names up.
     pub fn new(
         files: Files,
         links: HashMap<PathBuf, PathBuf>,
         moves: Vec<Move>,
         roots: Vec<PathBuf>,
-        searched: PathBuf,
+        searched: &'a dyn Fn(&Path) -> PathBuf,
         on_disk: &'a dyn Fn(&Path) -> bool,
         rules: LineRules<'a>,
     ) -> Self {
+        let searched = moves.first().map(|moved| searched(&moved.from));
+        let searched = searched.unwrap_or_default();
         let notes = moved_files(&files, &moves, &roots, &searched);
         // A link that stays while its file goes leads nowhere.
         let is_dangling = |link: &Path, real: &Path| {
@@ -866,6 +868,8 @@ pub(crate) mod tests {
         files
     }
 
+    const VAULT: &dyn Fn(&Path) -> PathBuf = &|_| PathBuf::from("/v");
+
     pub(crate) fn renaming(
         paths: &[&str],
         roots: &[&str],
@@ -881,10 +885,19 @@ pub(crate) mod tests {
             HashMap::new(),
             moves,
             roots.iter().map(PathBuf::from).collect(),
-            "/v".into(),
+            opened(roots),
             disk(paths),
             RULES,
         )
+    }
+
+    /// A note looks its names up under the opened folder that holds it.
+    fn opened(roots: &[&str]) -> &'static dyn Fn(&Path) -> PathBuf {
+        let roots = roots.iter().map(PathBuf::from).collect::<Vec<_>>();
+        Box::leak(Box::new(move |path: &Path| {
+            let root = roots.iter().find(|root| path.starts_with(root));
+            root.cloned().unwrap_or_else(|| "/v".into())
+        }))
     }
 
     fn after(renaming: &Renaming, note: &str, text: &str) -> Result<String, Refusal> {
@@ -1094,6 +1107,96 @@ pub(crate) mod tests {
         }
     }
 
+    /// Of two opened folders, a note looks a file up by its name only in its own.
+    #[test]
+    fn a_note_finds_no_name_in_another_opened_folder() {
+        let paths = &[
+            "one/R.md",
+            "two/pic.png",
+            "two/Flow/Notes.md",
+            "one/x/R.md",
+            "one/far/img/Plot.png",
+            "two/img/Plot.png",
+        ];
+        for (from, to, note, text, wanted) in [
+            // It opens nothing, so nothing is to be kept.
+            (
+                "two/pic.png",
+                "two/new.png",
+                "one/R.md",
+                "![[pic.png]]",
+                "![[pic.png]]",
+            ),
+            (
+                "two/Flow",
+                "two/Warm",
+                "one/R.md",
+                "[t](Flow/Notes.md)",
+                "[t](Flow/Notes.md)",
+            ),
+            // A file that arrives would be the nearer one of the name.
+            (
+                "two/img/Plot.png",
+                "one/x/sub/img/Plot.png",
+                "one/x/R.md",
+                "![[img/Plot.png]]",
+                "![[far/img/Plot.png]]",
+            ),
+        ] {
+            let renaming = renaming(paths, &["/v/one", "/v/two"], from, to);
+            assert_eq!(
+                after(&renaming, note, text),
+                Ok(wanted.to_string()),
+                "{from} to {to}: {text}"
+            );
+        }
+    }
+
+    /// The way a click takes the path in a link is what has to hold afterwards: a path in `[[…]]`
+    /// is taken from the opened folder only, an address from the folder of the note first.
+    #[test]
+    fn a_path_holds_the_way_a_click_takes_it() {
+        let paths = &[
+            "Flow/Notes.md",
+            "img/pic.png",
+            "R.md",
+            "sub/R.md",
+            "deep/R.md",
+        ];
+        for (from, to, note, text, wanted) in [
+            (
+                "Flow",
+                "sub/Flow",
+                "sub/R.md",
+                "[[Flow/Notes]]",
+                "[[sub/Flow/Notes]]",
+            ),
+            // The note moves away from what it names beside itself.
+            (
+                "R.md",
+                "sub/R.md",
+                "R.md",
+                "[t](Flow/Notes.md) ![[img/pic.png]]",
+                "[t](../Flow/Notes.md) ![[../img/pic.png]]",
+            ),
+            // It named its file from the opened folder only, and still does.
+            (
+                "deep/R.md",
+                "deep/er/R.md",
+                "deep/R.md",
+                "[t](Flow/Notes.md) [[Flow/Notes]]",
+                "[t](Flow/Notes.md) [[Flow/Notes]]",
+            ),
+        ] {
+            let renaming = renaming(paths, &["/v"], from, to);
+            assert_eq!(
+                after(&renaming, note, text),
+                Ok(wanted.to_string()),
+                "{from} to {to}: {text}"
+            );
+        }
+    }
+
     /// A wikilink cannot hold `#`. Where no spelling says the new place, what still leads right is
     /// left as it is: nothing is refused, and no folder is dropped for nothing.
     #[test]
@@ -1229,7 +1332,7 @@ pub(crate) mod tests {
                 links.clone(),
                 moves,
                 roots,
-                "/v".into(),
+                VAULT,
                 NOTHING_ELSEWHERE,
                 RULES,
             )
@@ -1259,15 +1362,8 @@ pub(crate) mod tests {
             }];
             let files = files(&[&link, "R.md"], &["/v"]);
             let roots = vec!["/v".into()];
-            let renaming = Renaming::new(
-                files,
-                links,
-                moves,
-                roots,
-                "/v".into(),
-                NOTHING_ELSEWHERE,
-                RULES,
-            );
+            let renaming =
+                Renaming::new(files, links, moves, roots, VAULT, NOTHING_ELSEWHERE, RULES);
             assert_eq!(
                 after(&renaming, "R.md", &format!("[t]({link})")),
                 Ok(format!("[t](M.{ending})"))
