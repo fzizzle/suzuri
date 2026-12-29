@@ -2,7 +2,7 @@
 //! `suzuri_note_text` decides is read from the disk and the open pages here, before anything moves.
 //! The reader is asked, and the links are written once the move is made.
 
-use crate::rename_record::{Record, is_listed};
+use crate::rename_record::{Record, is_listed, on_page};
 use anyhow::{Context as _, Result, anyhow};
 use collections::{HashMap, HashSet};
 use fs::Fs;
@@ -12,12 +12,11 @@ use std::{
     cell::RefCell,
     collections::BTreeSet,
     path::{Path, PathBuf},
-    rc::{Rc, Weak},
     sync::Arc,
 };
 use suzuri_note_text::{
     Decision, Files, Held, HeldList, LineRules, ListFate, Move, Renaming, Write, decide,
-    is_markdown, known_as, list_fate, shown_words, study_file_for,
+    is_hidden_folder, is_markdown, known_as, list_fate, name_key, shown_words, study_file_for,
 };
 use util::ResultExt as _;
 use workspace::Workspace;
@@ -25,8 +24,8 @@ use workspace::Workspace;
 #[derive(Default)]
 struct Renames {
     projects: Vec<WeakEntity<Project>>,
-    /// Alive while a rename is under way.
-    running: Weak<()>,
+    /// One rename at a time: what it has to write depends on what the one before it wrote.
+    turns: Arc<futures::lock::Mutex<()>>,
     /// Where the record of the rename under way is.
     record: PathBuf,
 }
@@ -72,14 +71,12 @@ fn rename(
     to: PathBuf,
     cx: &mut App,
 ) -> Task<Result<AfterRename>> {
-    let renames = cx.global_mut::<Renames>();
-    if renames.running.upgrade().is_some() {
-        return Task::ready(Err(anyhow!("Another rename is still going on.")));
-    }
-    let running = Rc::new(());
-    renames.running = Rc::downgrade(&running);
+    let renames = cx.global::<Renames>();
+    let turns = renames.turns.clone();
     let record = renames.record.clone();
     cx.spawn(async move |cx| {
+        // Files that are dragged together are all started at once, and wait here.
+        let turn = turns.lock_owned().await;
         let moved = Move { from, to };
         let (writes, searched) = agreed(&project, &moved, cx).await?;
         let fs = project.read_with(cx, |project, _| project.fs().clone());
@@ -91,7 +88,7 @@ fn rename(
             cx.spawn(async move |cx| {
                 write_links(&project, &moved, writes, cx).await;
                 fs.remove_file(&record, Default::default()).await.log_err();
-                drop(running);
+                drop(turn);
             })
         });
         Ok(after)
@@ -223,8 +220,36 @@ async fn look(
     Ok((decision, searched))
 }
 
+/// A search by name passes over hidden folders. What a move brings out of one is listed here, as it
+/// is found afterwards.
+fn list_hidden(files: &mut Files, moved: &Path, searched: &Path) {
+    let is_hidden = moved.strip_prefix(searched).is_ok_and(|inside| {
+        let mut parts = inside.iter();
+        parts.any(|part| is_hidden_folder(&part.to_string_lossy()))
+    });
+    let mut paths = if is_hidden {
+        vec![moved.to_path_buf()]
+    } else {
+        Vec::new()
+    };
+    while let Some(path) = paths.pop() {
+        if path.is_dir() && !path.is_symlink() {
+            let entries = path.read_dir().log_err().into_iter().flatten();
+            paths.extend(entries.flatten().map(|entry| entry.path()));
+        } else if path.is_file()
+            && let Some(name) = path.file_name()
+        {
+            let named = files.named.entry(name_key(&name.to_string_lossy()));
+            let named = named.or_default();
+            if !named.contains(&path) {
+                named.push(path);
+            }
+        }
+    }
+}
+
 async fn read_and_decide(
-    files: Files,
+    mut files: Files,
     moved: Move,
     roots: Vec<PathBuf>,
     searched: PathBuf,
@@ -236,6 +261,7 @@ async fn read_and_decide(
     if !same_but_for_case && fs.metadata(&moved.to).await.ok().flatten().is_some() {
         return Err(format!("“{}” already exists.", known_as(&moved.to)));
     }
+    list_hidden(&mut files, &moved.from, &searched);
 
     let every_file = files
         .notes
@@ -358,12 +384,12 @@ async fn write_one(project: &Entity<Project>, write: &Write, cx: &mut AsyncApp) 
         .update(cx, |project, cx| project.open_local_buffer(&write.path, cx))
         .await?;
     let diff = buffer.update(cx, |page, cx| {
-        let before = write.before.replace("\r\n", "\n");
+        let before = on_page(&write.before);
         anyhow::ensure!(
             !page.is_dirty() && !page.has_conflict() && page.text() == before,
             "changed on its page"
         );
-        Ok(page.diff(write.after.clone(), cx))
+        Ok(page.diff(on_page(&write.after), cx))
     })?;
     let diff = diff.await;
     buffer.update(cx, |page, cx| {

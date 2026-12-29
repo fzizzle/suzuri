@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::{ListFate, Refusal, Renaming, edited};
+use crate::{ListFate, Refusal, Renaming, edited, is_markdown};
 
 /// A note that may link to what gets another name.
 pub struct Held {
@@ -57,11 +57,17 @@ pub fn shown_words(note: &Held) -> &str {
     note.unsaved.as_ref().unwrap_or(&note.saved)
 }
 
-/// Why the new name cannot be taken, apart from what links say about it.
+/// Why the new name cannot be taken, apart from what links say about it. Signs that no link
+/// carries hold up only a note that takes such a name. What else a name would lose shows when the
+/// new text is read again.
 fn refused_name(renaming: &Renaming) -> Option<String> {
     let signs = ['[', ']', '|', '#', '^'];
     renaming.moves().iter().find_map(|moved| {
-        let name = moved.to.file_name()?.to_string_lossy();
+        let name = moved.to.file_name()?;
+        if moved.from.file_name() == Some(name) || !is_markdown(&moved.to) {
+            return None;
+        }
+        let name = name.to_string_lossy();
         let sign = name.chars().find(|character| signs.contains(character))?;
         Some(format!(
             "A link cannot name a note with “{sign}” in its name."
