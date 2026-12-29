@@ -1093,6 +1093,32 @@ After. %%secret%%";
     }
 
     #[test]
+    fn spaced_path_boundaries() {
+        let cases = [
+            (
+                "Read Folder/my lecture notes/barrel.pdf, then go.",
+                "Read , then go.",
+            ),
+            (
+                "Use mass/length notes/barrel.pdf, then go.",
+                "Use mass/length , then go.",
+            ),
+        ];
+        let mut outcomes = Vec::new();
+        for (input, expected) in cases {
+            for (route, actual) in [("for_talk", for_talk(input)), ("asked", asked(input))] {
+                outcomes.push((input, route, expected, actual));
+            }
+        }
+        assert!(
+            outcomes
+                .iter()
+                .all(|(_, _, expected, actual)| *expected == actual.as_str()),
+            "input, route, expected, actual: {outcomes:#?}"
+        );
+    }
+
+    #[test]
     fn mail_addresses_stay_here() {
         let mut lines = vec![
             "Ask me.secret@example.org, or mailto:secret@example.org.",
