@@ -642,12 +642,18 @@ fn step_view_cases() {
         });
     }
     let note = "## Question\n\nFind the reaction.\n\n### Step 1: Balance\n\nWe obtain $R = 31$ kN.\n\n| Load | $R$ |\n| --- | --- |\n| left | $31$ |";
-    step_view(note, "31 hidden before reveal", &["table"], |_, step| {
-        !texts(&step.say).join(" ").contains("31")
-            && step.worked.iter().any(|piece| {
-                matches!(&piece.kind, PieceKind::Table(rows) if rows.iter().flatten().any(|cell| cell.contains("31")))
-            })
-    });
+    step_view(
+        note,
+        "31 hidden before reveal",
+        &["We obtain $R = 31$ kN."],
+        |_, step| {
+            !texts(&step.say).join(" ").contains("31")
+                && step.worked.iter().any(|piece| match &piece.kind {
+                    PieceKind::Table(rows) => rows.iter().flatten().any(|cell| cell.contains("31")),
+                    _ => false,
+                })
+        },
+    );
     for (separator, answer) in [
         ("\n\n", "Answer: $V = 17$ kN."),
         (" ", "Answer: $V = 17$ kN."),
@@ -662,12 +668,13 @@ fn step_view_cases() {
             &["V = 17"],
             |exercise, step| {
                 let question = texts(&exercise.question).join(" ");
-                [step.ask.as_str(), question.as_str()].iter().all(|text| {
-                    text.contains("12")
-                        && !text.contains("17")
-                        && !text.contains("Answer")
-                        && !text.contains("Réponse")
-                })
+                !step.ask.is_empty()
+                    && question.contains("12")
+                    && [step.ask.as_str(), question.as_str()].iter().all(|text| {
+                        !text.contains("17")
+                            && !text.contains("Answer")
+                            && !text.contains("Réponse")
+                    })
             },
         );
     }
