@@ -27,21 +27,32 @@ pub(super) struct SuzuriNotePlacesDb(ThreadSafeConnection);
 impl Domain for SuzuriNotePlacesDb {
     const NAME: &str = stringify!(SuzuriNotePlacesDb);
     // The sequence tells the notes used last, and is unique for the sake of its index.
-    const MIGRATIONS: &[&str] = &[sql!(
-        CREATE TABLE IF NOT EXISTS suzuri_note_places(
-            abs_path TEXT PRIMARY KEY NOT NULL,
-            place TEXT NOT NULL,
-            sequence INTEGER NOT NULL UNIQUE
-        ) STRICT;
-        CREATE TABLE IF NOT EXISTS suzuri_tab_places(
-            item_id INTEGER NOT NULL,
-            workspace_id INTEGER NOT NULL,
-            place TEXT NOT NULL,
-            PRIMARY KEY(item_id, workspace_id),
-            FOREIGN KEY(workspace_id) REFERENCES workspaces(workspace_id)
-            ON DELETE CASCADE
-        ) STRICT;
-    )];
+    const MIGRATIONS: &[&str] = &[
+        sql!(
+            CREATE TABLE IF NOT EXISTS suzuri_note_places(
+                abs_path TEXT PRIMARY KEY NOT NULL,
+                place TEXT NOT NULL,
+                sequence INTEGER NOT NULL UNIQUE
+            ) STRICT;
+            CREATE TABLE IF NOT EXISTS suzuri_tab_places(
+                item_id INTEGER NOT NULL,
+                workspace_id INTEGER NOT NULL,
+                place TEXT NOT NULL,
+                PRIMARY KEY(item_id, workspace_id),
+                FOREIGN KEY(workspace_id) REFERENCES workspaces(workspace_id)
+                ON DELETE CASCADE
+            ) STRICT;
+        ),
+        // Only added to: the old app can still open and write the tables. A tab remembers the
+        // file that supplied it, and a path that led to one file remembers which one.
+        sql!(
+            ALTER TABLE suzuri_tab_places ADD COLUMN target TEXT NOT NULL DEFAULT '-';
+            CREATE TABLE IF NOT EXISTS suzuri_note_place_links(
+                opened_by TEXT PRIMARY KEY NOT NULL,
+                target TEXT NOT NULL
+            ) STRICT;
+        ),
+    ];
 }
 
 db::static_connection!(SuzuriNotePlacesDb, [WorkspaceDb]);
@@ -76,10 +87,11 @@ impl SuzuriNotePlacesDb {
         async fn save_place_of_tab(
             item_id: ItemId,
             workspace_id: WorkspaceId,
-            place: String
+            place: String,
+            target: String
         ) -> Result<()> {
-            INSERT OR REPLACE INTO suzuri_tab_places(item_id, workspace_id, place)
-            VALUES (?, ?, ?)
+            INSERT OR REPLACE INTO suzuri_tab_places(item_id, workspace_id, place, target)
+            VALUES (?, ?, ?, ?)
         }
     }
 
@@ -87,8 +99,20 @@ impl SuzuriNotePlacesDb {
         pub(super) fn place_of_tab(
             item_id: ItemId,
             workspace_id: WorkspaceId
-        ) -> Result<Option<String>> {
-            SELECT place FROM suzuri_tab_places WHERE item_id = ? AND workspace_id = ?
+        ) -> Result<Option<(String, String)>> {
+            SELECT place, target FROM suzuri_tab_places WHERE item_id = ? AND workspace_id = ?
+        }
+    }
+
+    query! {
+        pub(super) fn link_target_of(opened_by: String) -> Result<Option<String>> {
+            SELECT target FROM suzuri_note_place_links WHERE opened_by = (?)
+        }
+    }
+
+    query! {
+        async fn remember_link_target(opened_by: String, target: String) -> Result<()> {
+            INSERT OR IGNORE INTO suzuri_note_place_links(opened_by, target) VALUES (?, ?)
         }
     }
 
@@ -132,8 +156,31 @@ pub(super) fn place_of_tab(
     item_id: ItemId,
     workspace_id: WorkspaceId,
     cx: &App,
-) -> Option<NotePlace> {
-    parse(SuzuriNotePlacesDb::try_global(cx)?.place_of_tab(item_id, workspace_id))
+) -> Option<(NotePlace, Option<String>)> {
+    let (place, target) = SuzuriNotePlacesDb::try_global(cx)?
+        .place_of_tab(item_id, workspace_id)
+        .log_err()??;
+    let place: NotePlace = serde_json::from_str(&place).log_err()?;
+    Some((place, (target != "-").then_some(target)))
+}
+
+/// A place kept before the note was known by the file that supplied it may sit under the path the
+/// note was opened by. The first file seen behind that path is recorded, and only it may use it.
+pub(super) fn legacy_place_of_link(opened_by: &str, target: &str, cx: &App) -> Option<NotePlace> {
+    let db = SuzuriNotePlacesDb::try_global(cx)?;
+    let claimed = db.link_target_of(opened_by.to_string()).log_err().flatten();
+    if claimed.as_deref().is_some_and(|claimed| claimed != target) {
+        return None;
+    }
+    if claimed.is_none() {
+        let opened_by = opened_by.to_string();
+        let target = target.to_string();
+        cx.background_spawn(async move {
+            db.remember_link_target(opened_by, target).await.log_err();
+        })
+        .detach();
+    }
+    place_of_note(opened_by, cx)
 }
 
 fn parse(stored: Result<Option<String>>) -> Option<NotePlace> {
@@ -193,11 +240,16 @@ pub(super) fn write_place_of_tab(
     item_id: ItemId,
     workspace_id: WorkspaceId,
     place: &NotePlace,
+    target: Option<String>,
     cx: &App,
 ) -> impl Future<Output = Result<()>> + use<> {
     let db = SuzuriNotePlacesDb::global(cx);
     let stored = serde_json::to_string(place);
-    async move { db.save_place_of_tab(item_id, workspace_id, stored?).await }
+    let target = target.unwrap_or_else(|| "-".to_string());
+    async move {
+        db.save_place_of_tab(item_id, workspace_id, stored?, target)
+            .await
+    }
 }
 
 /// A closed tab does not come back under its number. Its note is known by its path.

@@ -440,14 +440,22 @@ impl Editor {
         buffer.read(cx).file_read(cx)?.to_str().map(str::to_owned)
     }
 
-    /// What was stored before that, under the path the note was opened by, stays readable.
+    /// The path the note was opened by, when that is not the file that supplied its text.
+    fn opened_by(&self, cx: &App) -> Option<String> {
+        let buffer = self.buffer.read(cx).as_singleton()?;
+        let path = buffer.read(cx).file()?.as_local()?.abs_path(cx);
+        path.to_str().map(str::to_owned)
+    }
+
+    /// What was stored before the note was known by its own file, under the path it was opened
+    /// by, stays readable only for the file that path first led to.
     fn stored_place(&self, cx: &App) -> Option<NotePlace> {
         let path = self.path_of_marks(cx)?;
-        store::place_of_note(&path, cx).or_else(|| {
-            let buffer = self.buffer.read(cx).as_singleton()?;
-            let opened_by = buffer.read(cx).file()?.as_local()?.abs_path(cx);
-            store::place_of_note(opened_by.to_str().filter(|by| *by != path)?, cx)
-        })
+        let opened_by = self.opened_by(cx).filter(|opened_by| *opened_by != path);
+        let legacy = opened_by
+            .as_deref()
+            .and_then(|opened_by| store::legacy_place_of_link(opened_by, &path, cx));
+        store::place_of_note(&path, cx).or(legacy)
     }
 
     /// Opens a note where it was left, whichever way it is opened. What leads to a place of its
@@ -481,7 +489,24 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(mut place) = store::place_of_tab(item_id, workspace_id, cx) {
+        if let Some((mut place, target)) = store::place_of_tab(item_id, workspace_id, cx) {
+            if target
+                .is_some_and(|target| self.path_of_marks(cx).as_deref() != Some(target.as_str()))
+            {
+                // The link leads to another file: what the old one had is not this one's.
+                self.place.known = None;
+                self.place.opened = None;
+                self.selection_history.mode = SelectionHistoryMode::Skipping;
+                self.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
+                    selections.select_ranges([Point::zero()..Point::zero()])
+                });
+                self.selection_history.mode = SelectionHistoryMode::Normal;
+                self.set_scroll_anchor(ScrollAnchor::new(), window, cx);
+                self.place.save_soon.take();
+                self.place.has_moved = false;
+                self.open_note_at_kept_place(window, cx);
+                return;
+            }
             if let Some(latest) = self.page_marks(cx) {
                 place.marks = latest;
             }
@@ -838,7 +863,8 @@ impl Editor {
             && let Some(place) = &self.place.known
         {
             let item_id = cx.entity_id().as_u64() as ItemId;
-            let write = store::write_place_of_tab(item_id, workspace_id, place, cx);
+            let target = self.path_of_marks(cx);
+            let write = store::write_place_of_tab(item_id, workspace_id, place, target, cx);
             cx.background_spawn(async move { write.await.log_err() })
                 .detach();
         }
@@ -877,10 +903,11 @@ impl Editor {
                 .and_then(|path| store::flush_place_of_note(path, cx))
         };
         let place = self.place.known.as_ref()?;
+        let target = self.path_of_marks(cx);
         // A start with an empty tab brings no tab back. The note keeps its place all the same.
         let write_tab = (WorkspaceSettings::get(None, cx).restore_on_startup
             != RestoreOnStartupBehavior::EmptyTab)
-            .then(|| store::write_place_of_tab(item_id, workspace_id, place, cx));
+            .then(|| store::write_place_of_tab(item_id, workspace_id, place, target, cx));
         Some(async move {
             if let Some(write_note) = write_note {
                 write_note.await;

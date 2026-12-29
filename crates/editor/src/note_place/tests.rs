@@ -983,3 +983,103 @@ async fn test_a_note_renamed_in_the_app_keeps_its_place(cx: &mut TestAppContext)
         suzuri.close().await;
     }
 }
+
+#[gpui::test]
+async fn test_a_legacy_place_under_a_link_does_not_follow_the_link_to_another_file(
+    cx: &mut TestAppContext,
+) {
+    let notes = json!({ "A.md": lines(0..200), "B.md": lines(0..200) });
+    let mut suzuri = Suzuri::new(notes, cx).await;
+    suzuri.link(LINK, path!("/notes/A.md")).await;
+    let old = json!({
+        "cursor": {"row": 4, "column": 2, "lines": []},
+        "worked_on": {"row": 6, "column": 0, "lines": []},
+        "words": "Words for A."
+    })
+    .to_string();
+    let db = cx.update(|cx| SuzuriNotePlacesDb::global(cx));
+    db.save_place_of_note(LINK.to_string(), old.clone())
+        .await
+        .unwrap();
+
+    let note = suzuri.open(LINK).await;
+    assert_eq!(suzuri.words(&note).as_deref(), Some("Words for A."));
+    drop(note);
+    suzuri.close().await;
+
+    suzuri.link(LINK, path!("/notes/B.md")).await;
+    cx.run_until_parked();
+    let note = suzuri.open(LINK).await;
+    assert_eq!(suzuri.words(&note), None);
+    assert_eq!(suzuri.top(&note).0, "Sentence number 0 of the note.");
+    assert_eq!(db.place_of_note(LINK.to_string()).unwrap(), Some(old));
+}
+
+#[gpui::test]
+async fn test_a_link_that_leads_to_another_file_after_a_restart_does_not_bring_the_old_place(
+    cx: &mut TestAppContext,
+) {
+    let notes = json!({ "A.md": lines(0..200), "B.md": lines(0..200) });
+    let mut suzuri = Suzuri::new(notes, cx).await;
+    suzuri.link(LINK, path!("/notes/A.md")).await;
+    let note = suzuri.open(LINK).await;
+    suzuri.scroll(&note, 57.3);
+    suzuri.select(&note, Point::new(60, 3)..Point::new(60, 3));
+    suzuri.leave_words(&note, "Words for A.");
+    drop(note);
+    suzuri.quit().await;
+
+    suzuri.link(LINK, path!("/notes/B.md")).await;
+    cx.run_until_parked();
+    suzuri.start(cx).await;
+    let note = suzuri.note();
+    assert_eq!(suzuri.words(&note), None);
+    assert_eq!(suzuri.top(&note).0, "Sentence number 0 of the note.");
+    assert_eq!(suzuri.selection(&note), Point::zero()..Point::zero());
+    drop(note);
+    suzuri.close().await;
+
+    let note = suzuri.open(path!("/notes/A.md")).await;
+    assert_eq!(suzuri.words(&note).as_deref(), Some("Words for A."));
+    assert_eq!(suzuri.top(&note).0, "Sentence number 57 of the note.");
+}
+
+#[gpui::test]
+async fn test_two_panes_opened_by_different_ways_keep_their_own_places(cx: &mut TestAppContext) {
+    let mut suzuri = Suzuri::new(json!({ "Note.md": lines(0..200) }), cx).await;
+    suzuri.link(LINK, NOTE).await;
+    let left = suzuri.open(NOTE).await;
+    let (workspace, window) = suzuri.window();
+    workspace.update_in(window, |workspace, window, cx| {
+        workspace.split_pane(
+            workspace.active_pane().clone(),
+            SplitDirection::Right,
+            window,
+            cx,
+        );
+    });
+    let right = suzuri.open(LINK).await;
+    assert_ne!(left.entity_id(), right.entity_id());
+    suzuri.scroll(&left, 57.);
+    suzuri.scroll(&right, 120.);
+    suzuri.leave_words(&right, "Words for the note.");
+    drop((left, right));
+
+    suzuri.restart(cx).await;
+    let notes = suzuri.notes();
+    let tops = notes
+        .iter()
+        .map(|note| suzuri.top(note).0)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        tops,
+        [
+            "Sentence number 57 of the note.",
+            "Sentence number 120 of the note."
+        ]
+    );
+    assert_eq!(
+        suzuri.words(&notes[0]).as_deref(),
+        Some("Words for the note.")
+    );
+}

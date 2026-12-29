@@ -1765,6 +1765,14 @@ impl SerializableItem for Editor {
     }
 }
 
+// SUZURI: a link and its file are one note, and another file behind the link is another.
+fn restoration_key(buffer: &Entity<Buffer>, cx: &App) -> Option<PathBuf> {
+    let buffer = buffer.read(cx);
+    buffer
+        .file_read(cx)
+        .or_else(|| Some(project::File::from_dyn(buffer.file())?.abs_path(cx)))
+}
+
 #[derive(Debug, Default)]
 struct EditorRestorationData {
     entries: HashMap<PathBuf, RestorationData>,
@@ -1799,10 +1807,7 @@ impl ProjectItem for Editor {
             && let Some(restoration_data) = Self::project_item_kind()
                 .and_then(|kind| pane.as_ref()?.project_item_restoration_data.get(&kind))
                 .and_then(|data| data.downcast_ref::<EditorRestorationData>())
-                .and_then(|data| {
-                    let file = project::File::from_dyn(buffer.read(cx).file())?;
-                    data.entries.get(&file.abs_path(cx))
-                })
+                .and_then(|data| data.entries.get(&restoration_key(&buffer, cx)?))
         {
             if !restoration_data.folds.is_empty() {
                 editor.fold_ranges(
@@ -1882,7 +1887,7 @@ impl Editor {
                 let kind = Editor::project_item_kind()?;
                 let pane = editor.workspace()?.read(cx).pane_for(&cx.entity())?;
                 let buffer = editor.buffer().read(cx).as_singleton()?;
-                let file_abs_path = project::File::from_dyn(buffer.read(cx).file())?.abs_path(cx);
+                let file_abs_path = restoration_key(&buffer, cx)?;
                 pane.update(cx, |pane, _| {
                     let data = pane
                         .project_item_restoration_data
