@@ -168,7 +168,33 @@ impl FormulaText {
         window: &Window,
         cx: &App,
     ) -> AnyElement {
-        self.words_of(column, font, font_size, color, word_gap, window, cx)
+        self.words_of(
+            column,
+            font,
+            font_size,
+            color,
+            word_gap,
+            Pixels::MAX,
+            window,
+            cx,
+        )
+        .into_any_element()
+    }
+
+    /// As [`Self::render`], but a formula is drawn no wider than the column, as a formula on its
+    /// own line is; for a card, whose text is drawn in its column.
+    pub fn render_within(
+        &self,
+        column: TextColumn,
+        font: &Font,
+        font_size: Pixels,
+        color: Hsla,
+        word_gap: Pixels,
+        window: &Window,
+        cx: &App,
+    ) -> AnyElement {
+        let widest = column.width;
+        self.words_of(column, font, font_size, color, word_gap, widest, window, cx)
             .into_any_element()
     }
 
@@ -183,9 +209,18 @@ impl FormulaText {
         window: &Window,
         cx: &App,
     ) -> AnyElement {
-        self.words_of(column, font, font_size, color, word_gap, window, cx)
-            .justify_center()
-            .into_any_element()
+        self.words_of(
+            column,
+            font,
+            font_size,
+            color,
+            word_gap,
+            Pixels::MAX,
+            window,
+            cx,
+        )
+        .justify_center()
+        .into_any_element()
     }
 
     fn words_of(
@@ -195,6 +230,7 @@ impl FormulaText {
         font_size: Pixels,
         color: Hsla,
         word_gap: Pixels,
+        widest: Pixels,
         window: &Window,
         cx: &App,
     ) -> gpui::Div {
@@ -205,6 +241,7 @@ impl FormulaText {
             font_size,
             color,
             word_gap,
+            widest,
             window,
             cx,
         )

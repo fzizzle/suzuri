@@ -277,7 +277,16 @@ impl FoundPiece {
                             div()
                                 .text_color(color)
                                 .when_some(width, |this, width| this.w(width))
-                                .child(draw_piece(piece, look, font, font_size, color, window, cx))
+                                .child(draw_piece(
+                                    piece,
+                                    look,
+                                    font,
+                                    font_size,
+                                    color,
+                                    Pixels::MAX,
+                                    window,
+                                    cx,
+                                ))
                         }))
                 }))
         };
