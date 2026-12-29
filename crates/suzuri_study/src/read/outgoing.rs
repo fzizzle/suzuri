@@ -637,11 +637,6 @@ fn length_of_marked_path(
     }
     let valid = |c: char| c.is_alphanumeric() || matches!(c, '/' | '\\' | '_' | '-' | '.');
     let mut end = first.len();
-    // Temporary comparison of partial removal; remove after the trial.
-    #[cfg(test)]
-    let mut first_after_title = None;
-    #[cfg(test)]
-    let mut ratio_seen = false;
     loop {
         let limit = quoted.unwrap_or(rest.len());
         let next = rest.get(end..limit)?.strip_prefix(' ')?;
@@ -665,20 +660,10 @@ fn length_of_marked_path(
             return None;
         }
         if is_file(token) {
-            #[cfg(test)]
-            if title && ratio_seen {
-                return first_after_title;
-            }
             return Some(end + 1 + token.len());
         }
         if title && token.contains('/') {
-            #[cfg(not(test))]
             return None;
-            #[cfg(test)]
-            {
-                first_after_title?;
-                ratio_seen = true;
-            }
         }
         // Within a quote, the marked path takes words up to its first complete file.
         let abbreviation = quoted.is_some()
@@ -690,10 +675,6 @@ fn length_of_marked_path(
             return None;
         }
         end += 1 + written.len();
-        #[cfg(test)]
-        if title && first_after_title.is_none() {
-            first_after_title = Some(end + 1);
-        }
     }
 }
 
@@ -1190,7 +1171,7 @@ After. %%secret%%";
             ),
             (
                 "Read \"./Dr. Delta mass/length notes/a.pdf\", go.",
-                "Read \"mass/length \", go.",
+                "Read \". Delta mass/length \", go.",
             ),
             (
                 "Read \"./Dr. mass/length notes/a.pdf\", go.",
@@ -1202,7 +1183,10 @@ After. %%secret%%";
                 "\"./My Folder/Week 12: use mass/length notes/a.pdf\"",
                 "\" Folder/Week 12: use mass/length \"",
             ),
-            ("\"./Dr. Delta mass/length 3.pdf\"", "\"mass/length \""),
+            (
+                "\"./Dr. Delta mass/length 3.pdf\"",
+                "\". Delta mass/length \"",
+            ),
             (
                 "\"./Dr. Use mass/length notes/a.pdf\"",
                 "\". Use mass/length \"",
@@ -1210,7 +1194,7 @@ After. %%secret%%";
             ("\"./Dr. Add mass/length 3.pdf\"", "\". Add mass/length \""),
             (
                 "\"./Dr. Delta says mass/length notes/a.pdf\"",
-                "\"says mass/length \"",
+                "\". Delta says mass/length \"",
             ),
             ("\"./Dr. Delta mass/length\"", "\". Delta mass/length\""),
             (
@@ -1253,12 +1237,10 @@ After. %%secret%%";
             ("Read \"./notes then go.", "Read \" then go."),
             ("Read \"./notes\nnext/a.pdf\" end.", "Read \"\n\" end."),
         ];
-        let mut outcomes = Vec::new();
-        let mut check = |input: String, expected: String| {
+        let check = |input: String, expected: String| {
             let source = input.clone();
-            for (route, actual) in [("for_talk", for_talk(&source)), ("asked", asked(&source))] {
-                outcomes.push((input.clone(), route, expected.clone(), actual));
-            }
+            assert_eq!(for_talk(&source), expected, "for_talk: {input:?}");
+            assert_eq!(asked(&source), expected, "asked: {input:?}");
             assert_eq!(source, input);
         };
         for (input, expected) in cases {
@@ -1272,22 +1254,19 @@ After. %%secret%%";
             ("Delta exam/2027/a.pdf", ""),
             ("Delta.pdf", ""),
             ("Delta exam.pdf", ""),
-            ("Delta exam/TD 3.pdf", "exam/TD "),
+            ("Delta exam/TD 3.pdf", ". Delta exam/TD "),
             ("Delta/TD 3.pdf", ". Delta/TD "),
-            ("Delta exam/my notes/a.pdf", "exam/my "),
+            ("Delta exam/my notes/a.pdf", ". Delta exam/my "),
             ("Delta/final exam/a.pdf", ". Delta/final "),
-            ("Delta exam/2027 final/TD 3.pdf", "exam/2027 final/TD "),
+            (
+                "Delta exam/2027 final/TD 3.pdf",
+                ". Delta exam/2027 final/TD ",
+            ),
         ] {
             check(format!("\"./Dr. {suffix}\""), format!("\"{inner}\""));
             let windows = suffix.replace('/', "\\");
             check(format!("\"C:\\Dr. {windows}\""), "\"\"".into());
         }
-        assert!(
-            outcomes
-                .iter()
-                .all(|(_, _, expected, actual)| expected == actual),
-            "input, route, expected, actual: {outcomes:#?}"
-        );
     }
 
     #[test]
