@@ -158,7 +158,7 @@ enum CardBlock {
 enum Part {
     Markdown(SharedString),
     Formula(SharedString),
-    Sentence(Vec<String>),
+    Sentence(Vec<FormulaText>),
 }
 
 impl CardBody {
@@ -195,12 +195,7 @@ impl CardBody {
                     ),
                 },
                 Part::Formula(latex) => CardBlock::Formula(latex),
-                Part::Sentence(lines) => CardBlock::Sentence(
-                    lines
-                        .iter()
-                        .map(|line| FormulaText::from_markdown_whole(line))
-                        .collect(),
-                ),
+                Part::Sentence(lines) => CardBlock::Sentence(lines),
             };
             self.blocks.push(block);
         }
@@ -208,38 +203,41 @@ impl CardBody {
     }
 }
 
-/// The parts of a card's text: each paragraph that is one formula, and between them the markdown.
+/// The parts of a card's text: each paragraph of words and formulas or one formula, and between them
+/// the markdown. The parser reads the whole text once; its events are the words.
 fn card_parts(source: &str) -> Vec<Part> {
     let options =
         markdown::parser::PARSE_OPTIONS.union(Options::ENABLE_MATH | Options::ENABLE_WIKILINKS);
+    let (events, ranges): (Vec<_>, Vec<_>) =
+        Parser::new_ext(source, options).into_offset_iter().unzip();
     let mut parts = Vec::new();
     let mut markdown = String::new();
     let mut copied = 0;
     let mut depth = 0;
-    // The end of the last paragraph taken whole: its events are not read again.
-    let mut taken = 0;
-    for (event, range) in Parser::new_ext(source, options).into_offset_iter() {
-        let inside = range.start < taken;
-        match event {
+    let mut index = 0;
+    while index < events.len() {
+        let range = ranges[index].clone();
+        // A top-level paragraph is taken whole, so its events are not read again.
+        if let Event::Start(Tag::Paragraph) = events[index]
+            && depth == 0
+            && let Some(offset) = events[index..]
+                .iter()
+                .position(|event| matches!(event, Event::End(TagEnd::Paragraph)))
+            && let Some(part) = paragraph_part(&events[index + 1..index + offset])
+        {
+            markdown.push_str(&source[copied..range.start]);
+            push_markdown(&mut markdown, &mut parts, options);
+            parts.push(part);
+            copied = ranges[index + offset].end;
+            index += offset + 1;
+            continue;
+        }
+        match &events[index] {
             Event::Start(tag) => {
-                if !inside && depth == 0 {
-                    let block = &source[range.clone()];
-                    let part = match lone_formula(block, options) {
-                        Some(latex) => Some(Part::Formula(latex.into())),
-                        None => sentence_lines(block, options).map(Part::Sentence),
-                    };
-                    if let Some(part) = part {
-                        markdown.push_str(&source[copied..range.start]);
-                        push_markdown(&mut markdown, &mut parts, options);
-                        parts.push(part);
-                        copied = range.end;
-                        taken = range.end;
-                    }
-                } else if !inside
-                    && let Tag::Link {
-                        link_type: LinkType::WikiLink { .. },
-                        ..
-                    } = tag
+                if let Tag::Link {
+                    link_type: LinkType::WikiLink { .. },
+                    ..
+                } = tag
                 {
                     // Only what the parser reads as a link: code keeps its brackets.
                     markdown.push_str(&source[copied..range.start]);
@@ -251,6 +249,7 @@ fn card_parts(source: &str) -> Vec<Part> {
             Event::End(_) => depth -= 1,
             _ => {}
         }
+        index += 1;
     }
     markdown.push_str(&source[copied..]);
     push_markdown(&mut markdown, &mut parts, options);
@@ -258,6 +257,15 @@ fn card_parts(source: &str) -> Vec<Part> {
         with_definitions(source, options, &mut parts);
     }
     parts
+}
+
+/// The part of a top-level paragraph: one display formula is a formula; words with formulas in
+/// them are a sentence, when [`FormulaText::lines_of`] reads them; anything else is Markdown.
+fn paragraph_part(events: &[Event<'_>]) -> Option<Part> {
+    if let [Event::DisplayMath(latex)] = events {
+        return Some(Part::Formula(latex.to_string().into()));
+    }
+    FormulaText::lines_of(events).map(Part::Sentence)
 }
 
 /// Adds the markdown gathered so far as a part, unless it draws nothing: blank, or only
@@ -291,64 +299,6 @@ fn with_definitions(source: &str, options: Options, parts: &mut [Part]) {
             *text = format!("{definitions}\n{text}").into();
         }
     }
-}
-
-/// The LaTeX of a paragraph whose only content is one display formula.
-fn lone_formula(block: &str, options: Options) -> Option<String> {
-    let mut events = Parser::new_ext(block, options);
-    match (events.next(), events.next(), events.next(), events.next()) {
-        (
-            Some(Event::Start(Tag::Paragraph)),
-            Some(Event::DisplayMath(latex)),
-            Some(Event::End(_)),
-            None,
-        ) => Some(latex.to_string()),
-        _ => None,
-    }
-}
-
-/// The lines of a paragraph that a card draws as words with their formulas in them. Every event
-/// of it must be words, formulas, a break or a wikilink: a picture, an address, a footnote, HTML or
-/// struck-out words keep the paragraph as Markdown, and so do `://` and `==`, which the words
-/// would lose. The parser and the words must find the same formulas.
-fn sentence_lines(block: &str, options: Options) -> Option<Vec<String>> {
-    if block.contains("://") || block.contains("==") {
-        return None;
-    }
-    let mut events = Parser::new_ext(block, options).into_offset_iter();
-    if !matches!(events.next()?, (Event::Start(Tag::Paragraph), _)) {
-        return None;
-    }
-    let mut lines = Vec::new();
-    let mut line_start = 0;
-    let mut formulas = 0;
-    for (event, range) in events {
-        match event {
-            Event::Text(_)
-            | Event::Code(_)
-            | Event::Start(Tag::Emphasis | Tag::Strong)
-            | Event::End(TagEnd::Emphasis | TagEnd::Strong | TagEnd::Link)
-            | Event::Start(Tag::Link {
-                link_type: LinkType::WikiLink { .. },
-                ..
-            }) => {}
-            Event::InlineMath(_) | Event::DisplayMath(_) => formulas += 1,
-            Event::SoftBreak | Event::HardBreak => {
-                lines.push(block[line_start..range.start].trim().to_string());
-                line_start = range.end;
-            }
-            // The range of the paragraph's end begins with its start, so the line ends at its end.
-            Event::End(TagEnd::Paragraph) => {
-                lines.push(block[line_start..range.end].trim().to_string());
-            }
-            _ => return None,
-        }
-    }
-    let formulas_read: usize = lines
-        .iter()
-        .map(|line| FormulaText::from_markdown_whole(line).math_keys().count())
-        .sum();
-    (formulas > 0 && formulas_read == formulas).then_some(lines)
 }
 
 /// What a card shows besides its frame, built once per node and rebuilt
@@ -983,10 +933,10 @@ impl CanvasView {
                         .into_any_element(),
                     CardBlock::Sentence(lines) => v_flex()
                         .w_full()
+                        .line_height(markdown_style.base_text_style.line_height)
                         .children(lines.iter().map(|line| {
                             div()
                                 .w_full()
-                                .line_height(markdown_style.base_text_style.line_height)
                                 .child(line.render(
                                     card_column(width),
                                     &font,
@@ -1975,30 +1925,111 @@ mod tests {
         right - left
     }
 
+    /// Whether `word` is one of the words in `painted`, with its punctuation set aside.
+    fn has_word(painted: &str, word: &str) -> bool {
+        painted
+            .split_whitespace()
+            .any(|token| token.trim_matches(|c: char| !c.is_alphanumeric()) == word)
+    }
+
     #[gpui::test]
     async fn a_sentence_shows_its_formulas(cx: &mut TestAppContext) {
-        // (the text, the words that must be painted)
-        let rows: [(&str, &[&str]); 6] = [
+        // (the text, the words that must be painted, the signs that must be painted, the signs that
+        // must not be)
+        let rows: &[(&str, &[&str], &[&str], &[&str])] = &[
             (
                 "The flow is $Q = A v$, so $$v$$ falls.",
                 &["The", "flow", "is", "so", "falls"],
+                &[],
+                &["$"],
             ),
-            ("$x$ starts the line.", &["starts", "the", "line"]),
-            ("It ends with $x$.", &["It", "ends", "with"]),
-            ("Two $a$ and $b$ formulas.", &["Two", "and", "formulas"]),
+            (
+                "$x$ starts the line.",
+                &["starts", "the", "line"],
+                &[],
+                &["$"],
+            ),
+            ("It ends with $x$.", &["It", "ends", "with"], &[], &["$"]),
+            (
+                "Two $a$ and $b$ formulas.",
+                &["Two", "and", "formulas"],
+                &[],
+                &["$"],
+            ),
             (
                 "**Bold** words and [[Continuity]] beside $x$.",
                 &["Bold", "words", "Continuity", "beside"],
+                &[],
+                &["$", "*", "[["],
             ),
             (
                 "First line with $a$.\nSecond line with $b$ further down.",
                 &["First", "line", "Second", "further", "down"],
+                &[],
+                &["$"],
             ),
+            // A price is text; the formula is the one the parser reads (see the tests below).
+            (
+                "It costs $5, and $x$ is free.",
+                &["It", "costs", "and", "is", "free"],
+                &["$5"],
+                &["$x"],
+            ),
+            ("\\$5 beside $x$", &["beside"], &["$5"], &["$x"]),
+            (
+                "From $5 to $6 with $x$.",
+                &["From", "with"],
+                &["$5", "$6"],
+                &["$x"],
+            ),
+            (
+                "See [[Note#Part]] and $x$.",
+                &["See", "Note", "Part", "and"],
+                &["›"],
+                &["#", "$"],
+            ),
+            (
+                "See [[a*b*c]] and $x$.",
+                &["See", "a*b*c", "and"],
+                &[],
+                &["$"],
+            ),
+            (
+                "Some **bold\nstill bold** $x$ here.",
+                &["Some", "bold", "still", "here"],
+                &[],
+                &["$", "*"],
+            ),
+            (
+                "Table line:\n| a | b |\nafter $x$.",
+                &["Table", "line", "a", "b", "after"],
+                &[],
+                &["$"],
+            ),
+            (
+                "Before $x$.\n[note]: see below\nAfter.",
+                &["Before", "note", "see", "below", "After"],
+                &[],
+                &["$"],
+            ),
+            (
+                "Step $x$\n2) second step.",
+                &["Step", "second", "step"],
+                &[],
+                &["$", "2. "],
+            ),
+            (
+                "A \"quoted\" word $x$.",
+                &["A", "word"],
+                &["“quoted”"],
+                &["\"", "$"],
+            ),
+            ("==marked== and $x$.", &["and"], &["==marked=="], &["$"]),
         ];
         let nodes: Vec<serde_json::Value> = rows
             .iter()
             .enumerate()
-            .map(|(i, (text, _))| {
+            .map(|(i, (text, _, _, _))| {
                 json!({"id": format!("row{i}"), "type": "text", "x": i * 650, "y": 0,
                     "width": 600, "height": 400, "text": text})
             })
@@ -2008,16 +2039,24 @@ mod tests {
         redraw(cx);
         let words = painted_words(cx);
         let mut wrong = Vec::new();
-        for (i, (text, expected)) in rows.iter().enumerate() {
+        for (i, (text, expected, shows, hides)) in rows.iter().enumerate() {
             let card = content_bounds(&format!("row{i}"), cx);
             let painted = painted_in(&words, card);
             let missing: Vec<&&str> = expected
                 .iter()
-                .filter(|word| !painted.contains(**word))
+                .filter(|word| !has_word(&painted, word))
                 .collect();
-            if painted.contains('$') || !missing.is_empty() {
+            let absent: Vec<&&str> = shows
+                .iter()
+                .filter(|sign| !painted.contains(**sign))
+                .collect();
+            let shown: Vec<&&str> = hides
+                .iter()
+                .filter(|sign| painted.contains(**sign))
+                .collect();
+            if !(missing.is_empty() && absent.is_empty() && shown.is_empty()) {
                 wrong.push(format!(
-                    "{text:?}: painted {painted:?}, missing {missing:?}"
+                    "{text:?}: painted {painted:?}, missing {missing:?}, not shown {absent:?}, shown {shown:?}"
                 ));
             }
         }
@@ -2030,7 +2069,69 @@ mod tests {
                 "the second line is not under the first: {first:?}, {second:?}"
             ));
         }
+        // The full stop of a sentence that ends in a formula stands on the line of its words.
+        let card = content_bounds("row2", cx);
+        let stop = f32::from(word_in(&words, card, ".").top())
+            - f32::from(word_in(&words, card, "ends").top());
+        if stop.abs() > 1.0 {
+            wrong.push(format!("the full stop is {stop}px from the line of ends"));
+        }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// Opens one card with `text`. The price in it is painted as written, and the formula is drawn
+    /// rather than painted as text: the gap across it (`across`) is more than twice a gap between
+    /// two words of plain text on the card (`plain`).
+    async fn a_card_with_a_price_and_a_formula(
+        text: &str,
+        plain: (&str, &str),
+        across: (&str, &str),
+        cx: &mut TestAppContext,
+    ) {
+        let canvas = json!({"nodes": [{"id":"price","type":"text","x":0,"y":0,"width":600,
+            "height":200,"text": text}]})
+        .to_string();
+        let Fixture { cx, .. } = open_canvas_in(json!({"map.canvas": canvas}), cx).await;
+        redraw(cx);
+        let words = painted_words(cx);
+        let card = content_bounds("price", cx);
+        let painted = painted_in(&words, card);
+        assert!(painted.contains("$5"), "the price is painted: {painted}");
+        assert!(
+            !painted.contains("$x"),
+            "the formula is not painted as text: {painted}"
+        );
+        let gap = |(left, right): (&str, &str)| {
+            f32::from(word_in(&words, card, right).left())
+                - f32::from(word_in(&words, card, left).right())
+        };
+        let (plain_gap, formula_gap) = (gap(plain), gap(across));
+        assert!(
+            formula_gap > 2.0 * plain_gap,
+            "the formula takes room: {formula_gap} against a plain gap of {plain_gap}"
+        );
+    }
+
+    #[gpui::test]
+    async fn a_price_stays_text_and_its_formula_is_drawn(cx: &mut TestAppContext) {
+        a_card_with_a_price_and_a_formula(
+            "It costs $5, and $x$ is free.",
+            ("It", "costs"),
+            ("and", "is"),
+            cx,
+        )
+        .await;
+    }
+
+    #[gpui::test]
+    async fn an_escaped_dollar_stays_text_and_its_formula_is_drawn(cx: &mut TestAppContext) {
+        a_card_with_a_price_and_a_formula(
+            "\\$5 beside $x$ here.",
+            ("$5", "beside"),
+            ("beside", "here."),
+            cx,
+        )
+        .await;
     }
 
     #[gpui::test]
@@ -2054,24 +2155,67 @@ mod tests {
 
     #[gpui::test]
     async fn a_paragraph_that_cannot_be_set_in_words_stays_as_it_is(cx: &mut TestAppContext) {
-        // Each keeps its formula as Markdown: a picture, a web link, a footnote, a list, a quote, a
-        // table, a bare address, struck or marked words.
-        let rows = [
-            "See ![pic](https://example.com/p.png) and $x$.",
-            "See [Docs](https://example.com/docs) and $x$.",
-            "A note[^1] and $x$.\n\n[^1]: A footnote.",
-            "- item $x$",
-            "> quote $x$",
-            "| a | b |\n| - | - |\n| $x$ | 2 |",
-            "See https://example.com and $x$.",
-            "==marked== and $x$.",
-            // A formula that does not typeset keeps its dollars, and the words stay with them.
-            "Broken $\\frac{x}{$ here and words.",
+        // Each keeps its formula as Markdown, and its words: a picture, a web link, a footnote, a
+        // list, a quote, a table, a bare address, a link whose definition is elsewhere, and a
+        // formula that does not typeset (its source is kept).
+        let rows: &[(&str, &[&str], &[&str], &[&str])] = &[
+            (
+                "See ![pic](https://example.com/p.png) and $x$.",
+                &["See", "and"],
+                &[],
+                &[],
+            ),
+            (
+                "See [Docs](https://example.com/docs) and $x$.",
+                &["See", "Docs", "and"],
+                &[],
+                &[],
+            ),
+            (
+                "A note[^1] and $x$.\n\n[^1]: A footnote.",
+                &["A", "note", "and"],
+                &[],
+                &[],
+            ),
+            ("- item $x$", &["item"], &[], &[]),
+            ("> quote $x$", &["quote"], &[], &[]),
+            (
+                "| a | b |\n| - | - |\n| $x$ | 2 |",
+                &["a", "b", "2"],
+                &[],
+                &[],
+            ),
+            (
+                "See https://example.com and $x$.",
+                &["See", "and"],
+                &[],
+                &[],
+            ),
+            (
+                "See [words][a] with $x$.\n\n[a]: https://example.com",
+                &["See", "words", "with"],
+                &[],
+                &["["],
+            ),
+            // A closing `$` before a digit is a price: the paragraph stays as it is written.
+            (
+                "$0.20 / $0.80 ≈ **$1.00** and $x$.",
+                &["and"],
+                &["$0.20", "$0.80", "$1.00"],
+                &[],
+            ),
+            ("Pay $5/$6 for $x$.", &["Pay", "for"], &["$5", "$6"], &[]),
+            (
+                "Broken $\\frac{x}{$ here and words.",
+                &["Broken", "here", "and", "words"],
+                &["\\frac{x}{"],
+                &[],
+            ),
         ];
         let nodes: Vec<serde_json::Value> = rows
             .iter()
             .enumerate()
-            .map(|(i, text)| {
+            .map(|(i, (text, _, _, _))| {
                 json!({"id": format!("row{i}"), "type": "text", "x": i * 650, "y": 0,
                     "width": 600, "height": 400, "text": text})
             })
@@ -2081,10 +2225,26 @@ mod tests {
         redraw(cx);
         let words = painted_words(cx);
         let mut wrong = Vec::new();
-        for (i, text) in rows.iter().enumerate() {
+        for (i, (text, expected, shows, hides)) in rows.iter().enumerate() {
             let painted = painted_in(&words, content_bounds(&format!("row{i}"), cx));
-            if !painted.contains('$') {
-                wrong.push(format!("{text:?}: painted {painted:?}"));
+            let missing: Vec<&&str> = expected
+                .iter()
+                .filter(|word| !has_word(&painted, word))
+                .collect();
+            let absent: Vec<&&str> = shows
+                .iter()
+                .filter(|sign| !painted.contains(**sign))
+                .collect();
+            let shown: Vec<&&str> = hides
+                .iter()
+                .filter(|sign| painted.contains(**sign))
+                .collect();
+            if !painted.contains('$')
+                || !(missing.is_empty() && absent.is_empty() && shown.is_empty())
+            {
+                wrong.push(format!(
+                    "{text:?}: painted {painted:?}, missing {missing:?}, not shown {absent:?}, shown {shown:?}"
+                ));
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
