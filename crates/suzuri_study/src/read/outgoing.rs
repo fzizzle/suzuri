@@ -199,7 +199,8 @@ fn omissions(
         // A formula that the study index does not have is one all the same.
         let is_tex = |word: &str| is_open && looks_like_tex(word) && paragraph(rest).contains('$');
         if begins_word(text, at)
-            && let Some(length) = length_of_address(rest).filter(|length| !is_tex(&rest[..*length]))
+            && let Some(length) = length_of_address(rest, text[..at].chars().next_back())
+                .filter(|length| !is_tex(&rest[..*length]))
         {
             changes.push((at..at + length, String::new()));
             at += length;
@@ -310,7 +311,7 @@ fn omit_code(text: &str, range: Range<usize>, links: Links, changes: &mut Vec<Ch
         let length = if is_diagram && rest.starts_with("%%") {
             rest.find('\n').or(Some(rest.len()))
         } else if at == range.start || begins_word(text, at) {
-            length_of_address(rest).or_else(|| {
+            length_of_address(rest, text[..at].chars().next_back()).or_else(|| {
                 let start = code[..at - range.start]
                     .rfind('\n')
                     .map_or(0, |end| end + 1);
@@ -382,7 +383,8 @@ fn omit_tex(text: &str, range: Range<usize>, changes: &mut Vec<Change>) {
             }
             Some(line.len())
         } else if at == range.start || begins_word(text, at) {
-            length_of_address(rest).filter(|length| in_words || !looks_like_tex(&rest[..*length]))
+            length_of_address(rest, text[..at].chars().next_back())
+                .filter(|length| in_words || !looks_like_tex(&rest[..*length]))
         } else {
             None
         };
@@ -554,7 +556,7 @@ fn begins_name(word: &str) -> bool {
 
 /// An address or a path that stands in the text as it is: `https://…`, `~/notes/a.md`,
 /// `/srv/a.pdf`, `C:\a.pdf` or `\\server\a`. What ends the sentence is not part of it.
-fn length_of_address(rest: &str) -> Option<usize> {
+fn length_of_address(rest: &str, before: Option<char>) -> Option<usize> {
     if let Some(length) = length_of_mail(rest) {
         return Some(length);
     }
@@ -562,15 +564,12 @@ fn length_of_address(rest: &str) -> Option<usize> {
     if !first.is_alphanumeric() && !matches!(first, '/' | '\\' | '~' | '.' | '_' | '$') {
         return None;
     }
-    let end = rest.find(|c: char| c.is_whitespace() || "<>\"`|*".contains(c));
-    let word = &rest[..end.unwrap_or(rest.len())];
-    let word = word.split('}').next().unwrap_or(word);
-    // In "read('a.png')" the path begins behind the mark.
-    let quoted = word
-        .match_indices('\'')
-        .find(|(at, _)| word[..*at].ends_with(['(', '[', '=', ',']));
-    let word = quoted.map_or(word, |(at, _)| &word[..at]);
-    let word = word.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '\'']);
+    let (first, word) = address_word(rest);
+    if first == word
+        && let Some(length) = length_of_marked_path(rest, first, before)
+    {
+        return Some(length);
+    }
     let scheme = word.find(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '+' | '-' | '.'));
     let is_address = word.starts_with("./") || word.starts_with("../")
         || scheme.is_some_and(|end| word[end..].starts_with("://"))
@@ -588,6 +587,85 @@ fn length_of_address(rest: &str) -> Option<usize> {
         // "mass/length/" can go on in the next line.
         || is_folder(word) && !(word.ends_with('/') && rest[word.len()..].starts_with('\n'));
     (is_address || is_file(word)).then_some(word.len())
+}
+
+/// The written word and its address without sentence punctuation.
+fn address_word(rest: &str) -> (&str, &str) {
+    let end = rest.find(|c: char| c.is_whitespace() || "<>\"`|*".contains(c));
+    let word = &rest[..end.unwrap_or(rest.len())];
+    let word = word.split('}').next().unwrap_or(word);
+    // In "read('a.png')" the path begins behind the mark.
+    let quoted = word
+        .match_indices('\'')
+        .find(|(at, _)| word[..*at].ends_with(['(', '[', '=', ',']));
+    let word = quoted.map_or(word, |(at, _)| &word[..at]);
+    let first = word;
+    let word = word.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '\'']);
+    (first, word)
+}
+
+/// A marked path may continue through spaces, but not through unrelated words.
+fn length_of_marked_path(rest: &str, first: &str, before: Option<char>) -> Option<usize> {
+    let marked = ["./", "../", "~/", "$HOME/"]
+        .iter()
+        .any(|prefix| first.starts_with(*prefix))
+        || is_in_known_folder(first)
+        || is_on_windows(first)
+        || (first
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphabetic)
+            && first.get(1..).is_some_and(|s| {
+                s.starts_with(":/") && !s.starts_with("://") && begins_name(&s[2..])
+            }));
+    if !marked
+        || is_file(first)
+        || first.contains("://")
+        || first.chars().any(|c| ",;!?()[]{}<>\"'`|*".contains(c))
+    {
+        return None;
+    }
+    let valid = |c: char| c.is_alphanumeric() || matches!(c, '/' | '\\' | '_' | '-' | '.');
+    let quoted = before
+        .filter(|c| matches!(c, '"' | '\''))
+        .and_then(|quote| rest.split('\n').next()?.find(quote));
+    let mut end = first.len();
+    loop {
+        let limit = quoted.unwrap_or(rest.len());
+        let next = rest.get(end..limit)?.strip_prefix(' ')?;
+        let (written, token) = address_word(next);
+        if quoted.is_some() && written.is_empty() && next.starts_with(' ') {
+            end += 1;
+            continue;
+        }
+        if token.is_empty()
+            || token.starts_with(['/', '\\', '~', '$'])
+            || token.starts_with("./")
+            || token.starts_with("../")
+            || token.as_bytes().get(1) == Some(&b':')
+            || token.split(['?', '#']).next()?.contains("://")
+            || !token
+                .split(['?', '#'])
+                .next()?
+                .chars()
+                .all(|c| valid(c) || (quoted.is_some() && matches!(c, '&' | '=' | '~' | '$' | ':')))
+        {
+            return None;
+        }
+        if is_file(token) {
+            return Some(end + 1 + token.len());
+        }
+        // Within a quote, the marked path takes words up to its first complete file.
+        let abbreviation = quoted.is_some()
+            && written
+                .strip_prefix(token)
+                .is_some_and(|tail| tail.chars().all(|c| c == '.'));
+        if (written != token && !abbreviation) || (quoted.is_none() && !token.contains(['/', '\\']))
+        {
+            return None;
+        }
+        end += 1 + written.len();
+    }
 }
 
 /// In a formula "f:\mathbb{R}" is no drive, "\\ab\beta" no server, and a last slash goes on.
@@ -1040,6 +1118,283 @@ After. %%secret%%";
         assert_eq!(for_talk("It is in /srv/b/c now."), "It is in  now.");
         let call = "`image = plt.imread('a/b/plot.png')`, `f(x, name='plot.png')`";
         assert_eq!(asked(call), "`image = plt.imread('')`, `f(x, name='')`");
+    }
+
+    #[test]
+    fn spaced_path_quoted_names() {
+        let cases = [
+            ("\"~/My and http://x.org/a.pdf\"", "\" and \""),
+            (
+                r#"Read "C:\My Folder\a.pdf\lectureC:\draft notes\b.pdf", then go."#,
+                "Read \"\", then go.",
+            ),
+            (
+                "Read \"./My Folder/old~ lecture notes/a.pdf\", then go.",
+                "Read \"\", then go.",
+            ),
+            (
+                "Read \"./My Folder/old$draft lecture notes/a.pdf\", then go.",
+                "Read \"\", then go.",
+            ),
+            (
+                "Read \"./My Folder/part:two lecture notes/a.pdf\", then go.",
+                "Read \"\", then go.",
+            ),
+            (
+                "Read \"./My Folder/R&D notes/a.pdf\", then go.",
+                "Read \"\", then go.",
+            ),
+            (
+                "Read \"./My Folder/a=b table/c.pdf\", then go.",
+                "Read \"\", then go.",
+            ),
+            (
+                "Read \"./My  lecture notes/a.pdf\", then go.",
+                "Read \"\", then go.",
+            ),
+            (
+                "Read './My Folder/R&D notes/a.pdf', then go.",
+                "Read '', then go.",
+            ),
+            (
+                "Read './My Folder/a=b table/c.pdf', then go.",
+                "Read '', then go.",
+            ),
+            (
+                "Read './My  lecture notes/a.pdf', then go.",
+                "Read '', then go.",
+            ),
+            (
+                "Read \"./Folder/my Dr. Delta notes/a.pdf\", then go.",
+                "Read \"\", then go.",
+            ),
+            (
+                "Read \"./Folder/my Vol. 2 notes/a.pdf\", then go.",
+                "Read \"\", then go.",
+            ),
+            (
+                "Read \"./Folder/my Heat & Mass/a.pdf\", then go.",
+                "Read \"\", then go.",
+            ),
+            (
+                "Read \"./Folder/my R&D/a.pdf\", then go.",
+                "Read \"\", then go.",
+            ),
+            (
+                "Read \"./Folder/my a=b/a.pdf\", then go.",
+                "Read \"\", then go.",
+            ),
+            (
+                "Read \"./Folder/my  notes/a.pdf\", then go.",
+                "Read \"\", then go.",
+            ),
+            (
+                "Read \"./Folder/my Dr. Delta notes/a.pdf then see notes/b.pdf\", go.",
+                "Read \" then see \", go.",
+            ),
+            (
+                "Run `open(\"./Folder/my Heat & Mass/a.pdf\")` now.",
+                "Run `open(\"\")` now.",
+            ),
+        ];
+        let mut outcomes = Vec::new();
+        for (input, expected) in cases {
+            for (route, actual) in [("for_talk", for_talk(input)), ("asked", asked(input))] {
+                outcomes.push((input, route, expected, actual));
+            }
+        }
+        assert!(
+            outcomes
+                .iter()
+                .all(|(_, _, expected, actual)| *expected == actual.as_str()),
+            "input, route, expected, actual: {outcomes:#?}"
+        );
+    }
+
+    #[test]
+    fn spaced_path_quoted_sentences() {
+        let cases = [
+            ("\"./Folder/my mass/length notes/a.pdf\"", "\"\""),
+            ("\"./Folder/a.pdf Private notes/b.pdf\"", "\" Private \""),
+            (
+                "\"./Folder/my notes/a.pdf Private notes/b.pdf\"",
+                "\" Private \"",
+            ),
+            (
+                "He wrote \"~/My notes/a.pdf shows the mass/length ratio of notes/b.pdf\" there.",
+                "He wrote \" shows the mass/length ratio of \" there.",
+            ),
+            (
+                "He wrote \"./Folder/my notes/a.pdf and notes/b.pdf\" there.",
+                "He wrote \" and \" there.",
+            ),
+            (
+                "He wrote \"./Folder/my notes/a.pdf/lecture draft notes/b.pdf\" there.",
+                "He wrote \"\" there.",
+            ),
+            (
+                r#"He wrote "C:\Folder\my notes\a.pdf\lecture draft notes\b.pdf" there."#,
+                "He wrote \"\" there.",
+            ),
+            (
+                "He wrote \"./Folder/my lecture notes/a.pdf shows mass/length notes/b.pdf\" there.",
+                "He wrote \" shows mass/length \" there.",
+            ),
+            (
+                "He wrote \"./Folder/my notes/a.pdf and then finished\" there.",
+                "He wrote \" and then finished\" there.",
+            ),
+        ];
+        let mut outcomes = Vec::new();
+        for (input, expected) in cases {
+            for (route, actual) in [("for_talk", for_talk(input)), ("asked", asked(input))] {
+                outcomes.push((input, route, expected, actual));
+            }
+        }
+        assert!(
+            outcomes
+                .iter()
+                .all(|(_, _, expected, actual)| *expected == actual.as_str()),
+            "input, route, expected, actual: {outcomes:#?}"
+        );
+    }
+
+    #[test]
+    fn spaced_path_suffix_punctuation() {
+        let cases = [
+            (
+                "Read ./Folder/my notes/a.pdf?at=10:30, then go.",
+                "Read , then go.",
+            ),
+            ("Read ./Folder/a.pdf?at=10:30, then go.", "Read , then go."),
+            (
+                "Read ./Folder/my notes/a.pdf?items=1,2;3, then go.",
+                "Read , then go.",
+            ),
+            (
+                "Read ./Folder/a.pdf?items=1,2;3, then go.",
+                "Read , then go.",
+            ),
+            (
+                "Read ./Folder/my notes/a.pdf#part:one,two;three. Next.",
+                "Read . Next.",
+            ),
+            (
+                "Read ./Folder/a.pdf#part:one,two;three. Next.",
+                "Read . Next.",
+            ),
+        ];
+        let mut outcomes = Vec::new();
+        for (input, expected) in cases {
+            for (route, actual) in [("for_talk", for_talk(input)), ("asked", asked(input))] {
+                outcomes.push((input, route, expected, actual));
+            }
+        }
+        assert!(
+            outcomes
+                .iter()
+                .all(|(_, _, expected, actual)| *expected == actual.as_str()),
+            "input, route, expected, actual: {outcomes:#?}"
+        );
+    }
+
+    #[test]
+    fn spaced_path_boundaries() {
+        let cases = [
+            (
+                "Read ./Folder/my notes/a.pdf?page=2, then go.",
+                "Read , then go.",
+            ),
+            (
+                "Read ./Folder/my. mass/length notes/a.pdf, then go.",
+                "Read . mass/length , then go.",
+            ),
+            (
+                "Read ./Folder/my notes/old things/barrel.pdf, then go.",
+                "Read , then go.",
+            ),
+            (
+                "Read \"./Folder/my lecture notes/barrel.pdf\", then go.",
+                "Read \"\", then go.",
+            ),
+            ("mass/length notes/a.pdf", "mass/length "),
+            (
+                "Use mass/length notes/barrel.pdf, then go.",
+                "Use mass/length , then go.",
+            ),
+            (
+                "Use force/area notes/a.pdf, then go.",
+                "Use force/area , then go.",
+            ),
+            (
+                "Read Folder/my lecture notes/barrel.pdf, then go.",
+                "Read Folder/my lecture , then go.",
+            ),
+            (
+                "Read Folder/Exercise 3.pdf, then go.",
+                "Read Folder/Exercise , then go.",
+            ),
+            ("Read TD/my notes/a.pdf, then go.", "Read TD/my , then go."),
+            (
+                "Read Folder/my notes/barrel.pdf, then go.",
+                "Read Folder/my , then go.",
+            ),
+            ("Read ./Folder/Exercise 3.pdf, then go.", "Read , then go."),
+            (
+                "Read ./Folder/my notes/barrel.pdf, then go.",
+                "Read , then go.",
+            ),
+            (
+                "Read ../Folder/my notes/barrel.pdf, then go.",
+                "Read , then go.",
+            ),
+            (
+                "Read ~/Folder/my notes/barrel.pdf, then go.",
+                "Read , then go.",
+            ),
+            (
+                "Read $HOME/Folder/my notes/barrel.pdf, then go.",
+                "Read , then go.",
+            ),
+            ("Read /srv/my notes/barrel.pdf, then go.", "Read , then go."),
+            (
+                "Read C:/Folder/my notes/barrel.pdf, then go.",
+                "Read , then go.",
+            ),
+            (
+                r"Read C:\Folder\my notes\barrel.pdf, then go.",
+                "Read , then go.",
+            ),
+            (
+                "Read /srv/my ordinary words near notes/a.pdf, then go.",
+                "Read  ordinary words near , then go.",
+            ),
+            ("Read ./one.pdf ./two.pdf, then go.", "Read  , then go."),
+            ("At 5 km/h notes/a.pdf, then go.", "At 5 km/h , then go."),
+            (
+                "On 24/12/2025 notes/a.pdf, then go.",
+                "On 24/12/2025 , then go.",
+            ),
+            (
+                "Read the notes/a.pdf, then go.\nNext line.",
+                "Read the , then go.\nNext line.",
+            ),
+            (
+                "Read ./Folder/my\nnotes/a.pdf, then go.",
+                "Read \n, then go.",
+            ),
+        ];
+        for (input, expected) in cases {
+            let source = input.to_owned();
+            let expected_asked = match input {
+                "mass/length notes/a.pdf" => "mass/length",
+                "Read ./Folder/my\nnotes/a.pdf, then go." => "Read\n, then go.",
+                _ => expected,
+            };
+            assert_eq!(for_talk(&source), expected, "for_talk: {input:?}");
+            assert_eq!(asked(&source), expected_asked, "asked: {input:?}");
+            assert_eq!(source, input);
+        }
     }
 
     #[test]
