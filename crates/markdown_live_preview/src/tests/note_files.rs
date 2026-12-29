@@ -163,6 +163,8 @@ async fn test_the_list_of_files_answers_as_a_click_does(cx: &mut TestAppContext)
             ("courses/week/Note.md", "Intro"),
             ("courses/week/Method.md", ""),
             ("courses/Method.md", ""),
+            ("courses/week/Proof.md", ""),
+            ("courses/b/Proof.md", ""),
             ("courses/week/deeper/Under.md", ""),
             ("courses/b/Same name.md", ""),
             ("courses/a/Same name.md", ""),
@@ -189,7 +191,9 @@ async fn test_the_list_of_files_answers_as_a_click_does(cx: &mut TestAppContext)
     let note = |name: &str| LinkedFile::Note(name.into());
     let file = |path: &str| LinkedFile::File(path.into());
     for (link, expected) in [
-        (note("Method"), Some("courses/week/Method.md")),
+        // The whole path from the opened folder comes before the note beside this one.
+        (note("Method"), Some("courses/Method.md")),
+        (note("Proof"), Some("courses/week/Proof.md")),
         (note("Same name"), Some("courses/a/Same name.md")),
         (note("b/Same name"), Some("courses/b/Same name.md")),
         (note("Outside"), Some("Outside.md")),
