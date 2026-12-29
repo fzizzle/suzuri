@@ -327,7 +327,7 @@ async fn emptying_the_first_cell_leaves_the_next_in_its_column(cx: &mut TestAppC
 #[gpui::test]
 async fn a_no_break_space_survives_a_new_column(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;
-    cx.set_state("ˇTop\n\na | b\n--- | ---\n\u{a0} | 2\n3 | 4\n");
+    cx.set_state("ˇTop\n\n| a | b |\n| --- | --- |\n| \u{a0} | 2 |\n| 3 | 4 |\n");
     cx.executor().run_until_parked();
     change_table(&mut cx, TableStructuralChange::AddColumn);
     let text = cx.buffer_text();
