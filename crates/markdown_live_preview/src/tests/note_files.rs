@@ -1053,3 +1053,505 @@ async fn test_typing_after_a_pasted_picture_does_not_move_the_page(cx: &mut Test
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+// A picture pasted or dropped over marked words. The note is LINE.repeat(60), so line 58 starts at FOOT.
+
+const FOOT: usize = 58 * LINE.len();
+
+/// Words marked near the foot, and the padding the picture gets in front of it and behind it.
+#[derive(Clone, Copy)]
+struct Marked {
+    what: &'static str,
+    from: usize,
+    to: usize,
+    before: &'static str,
+    after: &'static str,
+}
+
+const MARKED: [Marked; 4] = [
+    Marked {
+        what: "words inside a line",
+        from: FOOT + 2,
+        to: FOOT + 7,
+        before: "\n\n",
+        after: "\n",
+    },
+    Marked {
+        what: "one whole line",
+        from: FOOT,
+        to: FOOT + LINE.len(),
+        before: "\n",
+        after: "\n",
+    },
+    Marked {
+        what: "words over two lines",
+        from: FOOT + 5,
+        to: FOOT + LINE.len() + 5,
+        before: "\n\n",
+        after: "\n",
+    },
+    Marked {
+        what: "words up to the very end of the note",
+        from: FOOT + 5,
+        to: 60 * LINE.len(),
+        before: "\n\n",
+        after: "",
+    },
+];
+
+fn note_text(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> String {
+    editor.read_with(cx, |editor, cx| editor.text(cx))
+}
+
+/// Marks each range as a selection with the caret at its start when `backwards`. The last range
+/// is the newest.
+fn mark_words(
+    editor: &Entity<Editor>,
+    cx: &mut VisualTestContext,
+    marks: &[(std::ops::Range<usize>, bool)],
+) {
+    editor.update_in(cx, |editor, window, cx| {
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select(
+                marks
+                    .iter()
+                    .enumerate()
+                    .map(|(id, (range, backwards))| text::Selection {
+                        id,
+                        start: multi_buffer::MultiBufferOffset(range.start),
+                        end: multi_buffer::MultiBufferOffset(range.end),
+                        reversed: *backwards,
+                        goal: text::SelectionGoal::None,
+                    })
+                    .collect(),
+            );
+        });
+    });
+}
+
+/// The newest selection: its start, its end, and whether the caret is at the start.
+fn newest_mark(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> (usize, usize, bool) {
+    editor.update_in(cx, |editor, _, cx| {
+        let map = editor.display_snapshot(cx);
+        let selection = editor
+            .selections
+            .newest::<multi_buffer::MultiBufferOffset>(&map);
+        (selection.start.0, selection.end.0, selection.reversed)
+    })
+}
+
+/// Pastes what is on the clipboard with the Paste action, as `paste` does.
+fn paste_item(vault: &mut Vault, item: ClipboardItem) {
+    vault.cx.update(|_, cx| cx.write_to_clipboard(item));
+    vault
+        .cx
+        .update(|window, cx| window.dispatch_action(Box::new(editor::actions::Paste), cx));
+    vault.cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+}
+
+/// The note's text with the time taken out of the picture's name, so that the rest can be compared.
+fn without_stamp(text: &str) -> String {
+    let start = text.find("pasted-image-").expect("a pasted picture");
+    let end = start + text[start..].find(".png").expect("a png picture");
+    format!("{}pasted-image-STAMP{}", &text[..start], &text[end..])
+}
+
+/// The note once the picture has taken the place of the words `from..to` in `old`.
+fn with_picture(old: &str, marked: Marked) -> String {
+    format!(
+        "{}{}![](attachments/pasted-image-STAMP.png)\n{}{}",
+        &old[..marked.from],
+        marked.before,
+        marked.after,
+        &old[marked.to..]
+    )
+}
+
+/// What a failed paste must leave behind: the same text, and the same words marked.
+fn kept(
+    editor: &Entity<Editor>,
+    cx: &mut VisualTestContext,
+    old: &str,
+    marks: (usize, usize, bool),
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    let new = note_text(editor, cx);
+    if new != old {
+        problems.push(format!("the text is {new:?}"));
+    }
+    let now = newest_mark(editor, cx);
+    if now != marks {
+        problems.push(format!("the marks are {now:?}, not {marks:?}"));
+    }
+    problems
+}
+
+async fn paste_over_words(
+    cx: &mut TestAppContext,
+    marked: Marked,
+    backwards: bool,
+) -> Result<(), String> {
+    let mut vault = open_note(cx, 700.).await;
+    mark_words(
+        &vault.editor,
+        vault.cx,
+        &[(marked.from..marked.to, backwards)],
+    );
+    draw(&mut vault);
+    let old = note_text(&vault.editor, vault.cx);
+    paste_item(
+        &mut vault,
+        ClipboardItem::new_image(&picture(gpui::ImageFormat::Png, (300, 400))),
+    );
+    let first = sight(&mut vault);
+    draw(&mut vault);
+    let last = sight(&mut vault);
+    let new = note_text(&vault.editor, vault.cx);
+    let caret = newest_mark(&vault.editor, vault.cx);
+
+    let mut problems = Vec::new();
+    if without_stamp(&new) != with_picture(&old, marked) {
+        problems.push(format!("the text is {new:?}"));
+    }
+    if first.height == last.height {
+        problems.push("the height was final in the first frame".to_string());
+    }
+    let caret_at = new.len() - (old.len() - marked.to);
+    if (caret.0, caret.1) != (caret_at, caret_at) {
+        problems.push(format!("the caret is at {caret:?}, not behind the picture"));
+    }
+    if !is_in_sight(&last.caret, &last.viewport) {
+        problems.push("the caret is out of sight".to_string());
+    }
+    if !is_in_sight(&last.picture, &last.viewport) {
+        problems.push("the picture is out of sight".to_string());
+    }
+
+    vault.cx.dispatch_action(editor::actions::Undo);
+    draw(&mut vault);
+    if note_text(&vault.editor, vault.cx) != old {
+        problems.push("one Undo did not give the old text".to_string());
+    }
+    let undone = newest_mark(&vault.editor, vault.cx);
+    if undone != (marked.from, marked.to, backwards) {
+        problems.push(format!("after Undo the marks are {undone:?}"));
+    }
+    vault.cx.dispatch_action(editor::actions::Redo);
+    draw(&mut vault);
+    if note_text(&vault.editor, vault.cx) != new {
+        problems.push("one Redo did not give the picture again".to_string());
+    }
+
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{}, backwards {backwards}: {}",
+            marked.what,
+            problems.join(", ")
+        ))
+    }
+}
+
+#[gpui::test]
+async fn test_a_picture_takes_the_place_of_words_marked_left_to_right(cx: &mut TestAppContext) {
+    let mut failures = Vec::new();
+    for marked in MARKED {
+        if let Err(failure) = paste_over_words(cx, marked, false).await {
+            failures.push(failure);
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[gpui::test]
+async fn test_a_picture_takes_the_place_of_words_marked_right_to_left(cx: &mut TestAppContext) {
+    let mut failures = Vec::new();
+    for marked in MARKED {
+        if let Err(failure) = paste_over_words(cx, marked, true).await {
+            failures.push(failure);
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[gpui::test]
+async fn test_a_letter_typed_before_the_paste_stays_after_one_undo(cx: &mut TestAppContext) {
+    let mut vault = open_note(cx, 700.).await;
+    put_caret(&mut vault, 58);
+    vault.editor.update_in(vault.cx, |editor, window, cx| {
+        editor.insert("Q", window, cx)
+    });
+    draw(&mut vault);
+    let typed = note_text(&vault.editor, vault.cx);
+    assert_eq!(typed.as_bytes()[FOOT], b'Q', "the letter is typed");
+    mark_words(&vault.editor, vault.cx, &[(FOOT + 3..FOOT + 8, false)]);
+    draw(&mut vault);
+    paste_item(
+        &mut vault,
+        ClipboardItem::new_image(&picture(gpui::ImageFormat::Png, (300, 400))),
+    );
+    vault.cx.dispatch_action(editor::actions::Undo);
+    draw(&mut vault);
+    assert_eq!(
+        note_text(&vault.editor, vault.cx),
+        typed,
+        "one Undo leaves the letter"
+    );
+}
+
+async fn never_saved(cx: &mut TestAppContext) -> Result<(), String> {
+    let mut vault = Vault::open(cx, &[("Note.md", "top\n")], "Note.md", "Note.md").await;
+    vault.cx.dispatch_action(workspace::NewFile);
+    vault.cx.run_until_parked();
+    let note = vault
+        .workspace
+        .read_with(vault.cx, |workspace, cx| {
+            workspace.active_item_as::<Editor>(cx)
+        })
+        .expect("a new note");
+    let markdown = vault.workspace.read_with(vault.cx, |workspace, cx| {
+        let languages = workspace.project().read(cx).languages().clone();
+        languages.language_for_name("Markdown")
+    });
+    let markdown = markdown.await.expect("the language is there");
+    let old = "top\n\nsome words here\n";
+    note.update_in(vault.cx, |note, window, cx| {
+        note.set_text(old, window, cx);
+        let buffer = note.buffer().read(cx).as_singleton().expect("one text");
+        buffer.update(cx, |buffer, cx| buffer.set_language(Some(markdown), cx));
+    });
+    vault.editor = note;
+    draw(&mut vault);
+    let at = old.find("words").expect("the word");
+    let marks = (at, at + 5, false);
+    mark_words(&vault.editor, vault.cx, &[(at..at + 5, false)]);
+    vault.editor.update_in(vault.cx, |editor, window, cx| {
+        window.focus(&editor.focus_handle(cx), cx)
+    });
+    paste_item(
+        &mut vault,
+        ClipboardItem::new_image(&picture(gpui::ImageFormat::Png, (300, 400))),
+    );
+    let problems = kept(&vault.editor, vault.cx, old, marks);
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join(", "))
+    }
+}
+
+async fn missing_file(cx: &mut TestAppContext) -> Result<(), String> {
+    let mut vault = open_note(cx, 700.).await;
+    let marked = MARKED[0];
+    mark_words(&vault.editor, vault.cx, &[(marked.from..marked.to, false)]);
+    draw(&mut vault);
+    let old = note_text(&vault.editor, vault.cx);
+    let marks = newest_mark(&vault.editor, vault.cx);
+    let gone = vault.folder.join("gone.png");
+    let item = ClipboardItem {
+        entries: vec![gpui::ClipboardEntry::ExternalPaths(gpui::ExternalPaths(
+            [gone].into_iter().collect(),
+        ))],
+    };
+    paste_item(&mut vault, item);
+    vault.cx.run_until_parked();
+    draw(&mut vault);
+    let problems = kept(&vault.editor, vault.cx, &old, marks);
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join(", "))
+    }
+}
+
+async fn picture_without_bytes(cx: &mut TestAppContext) -> Result<(), String> {
+    let mut vault = open_note(cx, 700.).await;
+    let marked = MARKED[0];
+    mark_words(&vault.editor, vault.cx, &[(marked.from..marked.to, false)]);
+    draw(&mut vault);
+    let old = note_text(&vault.editor, vault.cx);
+    let marks = newest_mark(&vault.editor, vault.cx);
+    let empty = gpui::Image::from_bytes(gpui::ImageFormat::Png, Vec::new());
+    paste_item(&mut vault, ClipboardItem::new_image(&empty));
+    vault.cx.run_until_parked();
+    draw(&mut vault);
+    let problems = kept(&vault.editor, vault.cx, &old, marks);
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join(", "))
+    }
+}
+
+async fn marked_cell(cx: &mut TestAppContext) -> Result<(), String> {
+    use crate::cells::start_cell_edit;
+    const TABLE: &str = "top\n\n| a | b |\n| --- | --- |\n| word | 2 |\n";
+    let mut vault = Vault::open(cx, &[("Note.md", TABLE)], "Note.md", "Note.md").await;
+    draw(&mut vault);
+    let row = TABLE.find("| word").expect("the row");
+    let at = multi_buffer::MultiBufferOffset(row + 2);
+    let cell = vault.editor.read_with(vault.cx, |editor, cx| {
+        let text = editor.buffer().read(cx).snapshot(cx);
+        text.anchor_before(at)..text.anchor_after(at)
+    });
+    let weak = vault.editor.downgrade();
+    vault
+        .cx
+        .update(|window, cx| start_cell_edit(weak, cell, None, window, cx));
+    draw(&mut vault);
+    let cell_editor = vault.editor.read_with(vault.cx, |editor, _| {
+        editor
+            .addon::<LivePreviewAddon>()
+            .expect("it is a note")
+            .open_cell()
+            .expect("a cell is open")
+            .editor
+            .clone()
+    });
+    let cell_text = note_text(&cell_editor, vault.cx);
+    let inner = cell_text.find("word").expect("the word in the cell");
+    let cell_marks = (inner, inner + 4, false);
+    mark_words(&cell_editor, vault.cx, &[(inner..inner + 4, false)]);
+    cell_editor.update_in(vault.cx, |editor, window, cx| {
+        window.focus(&editor.focus_handle(cx), cx)
+    });
+    let note_marks = newest_mark(&vault.editor, vault.cx);
+    paste_item(
+        &mut vault,
+        ClipboardItem::new_image(&picture(gpui::ImageFormat::Png, (300, 400))),
+    );
+    let mut problems = kept(&cell_editor, vault.cx, &cell_text, cell_marks);
+    problems.extend(kept(&vault.editor, vault.cx, TABLE, note_marks));
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join(", "))
+    }
+}
+
+#[gpui::test]
+async fn test_no_words_are_lost_when_a_paste_fails(cx: &mut TestAppContext) {
+    let mut failures = Vec::new();
+    for (what, result) in [
+        ("a note never saved", never_saved(cx).await),
+        ("a copied file that is gone", missing_file(cx).await),
+        ("a picture without bytes", picture_without_bytes(cx).await),
+        ("marked words in a table cell", marked_cell(cx).await),
+    ] {
+        if let Err(failure) = result {
+            failures.push(format!("{what}: {failure}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[gpui::test]
+async fn test_the_words_become_a_saved_link_when_the_attachments_folder_cannot_be_made(
+    cx: &mut TestAppContext,
+) {
+    let mut vault = open_note(cx, 700.).await;
+    std::fs::write(vault.folder.join("attachments"), "a file, not a folder").expect("a file");
+    let marked = MARKED[0];
+    mark_words(&vault.editor, vault.cx, &[(marked.from..marked.to, false)]);
+    draw(&mut vault);
+    let old = note_text(&vault.editor, vault.cx);
+    paste_item(
+        &mut vault,
+        ClipboardItem::new_image(&picture(gpui::ImageFormat::Png, (300, 400))),
+    );
+    vault.cx.run_until_parked();
+    draw(&mut vault);
+    let new = note_text(&vault.editor, vault.cx);
+
+    let middle = new
+        .strip_prefix(&old[..marked.from])
+        .and_then(|rest| rest.strip_suffix(&old[marked.to..]));
+    let target = middle.and_then(|link| link.strip_prefix("![](")?.strip_suffix(')'));
+    let mut problems = Vec::new();
+    match target {
+        Some(target) => {
+            if !vault.fs.is_file(&vault.folder.join(target)).await {
+                problems.push(format!("no file was saved for {target:?}"));
+            }
+        }
+        None => problems.push(format!("the words are not replaced by a link: {new:?}")),
+    }
+    assert!(problems.is_empty(), "{}", problems.join(", "));
+}
+
+#[gpui::test]
+async fn test_two_places_marked_only_the_newest_loses_its_words(cx: &mut TestAppContext) {
+    let mut vault = open_note(cx, 700.).await;
+    let older = 10 * LINE.len() + 2..10 * LINE.len() + 7;
+    let marked = MARKED[0];
+    mark_words(
+        &vault.editor,
+        vault.cx,
+        &[(older, false), (marked.from..marked.to, false)],
+    );
+    draw(&mut vault);
+    let old = note_text(&vault.editor, vault.cx);
+    paste_item(
+        &mut vault,
+        ClipboardItem::new_image(&picture(gpui::ImageFormat::Png, (300, 400))),
+    );
+    draw(&mut vault);
+    let new = note_text(&vault.editor, vault.cx);
+    assert_eq!(
+        without_stamp(&new),
+        with_picture(&old, marked),
+        "only the newest words are replaced"
+    );
+}
+
+async fn drop_over_words(cx: &mut TestAppContext, backwards: bool) -> Result<(), String> {
+    let mut vault = open_note(cx, 700.).await;
+    vault.write("beam.png", "png").await;
+    let marked = MARKED[0];
+    mark_words(
+        &vault.editor,
+        vault.cx,
+        &[(marked.from..marked.to, backwards)],
+    );
+    draw(&mut vault);
+    let old = note_text(&vault.editor, vault.cx);
+    let head = if backwards { marked.from } else { marked.to };
+    let dropped = gpui::ExternalPaths([vault.folder.join("beam.png")].into_iter().collect());
+    let pane = vault
+        .workspace
+        .read_with(vault.cx, |workspace, _| workspace.active_pane().clone());
+    let note = vault.editor.clone();
+    let taken = pane.update_in(vault.cx, |pane, window, cx| {
+        note.update(cx, |note, cx| note.handle_drop(pane, &dropped, window, cx))
+    });
+    draw(&mut vault);
+    let new = note_text(&vault.editor, vault.cx);
+    let expected = format!("{}\n\n![](beam.png)\n\n{}", &old[..head], &old[head..]);
+    let mut problems = Vec::new();
+    if !taken {
+        problems.push("the drop was not taken".to_string());
+    }
+    if new != expected {
+        problems.push(format!("the text is {new:?}"));
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("backwards {backwards}: {}", problems.join(", ")))
+    }
+}
+
+#[gpui::test]
+async fn test_a_drop_with_words_marked_takes_nothing_out(cx: &mut TestAppContext) {
+    let mut failures = Vec::new();
+    for backwards in [false, true] {
+        if let Err(failure) = drop_over_words(cx, backwards).await {
+            failures.push(failure);
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
