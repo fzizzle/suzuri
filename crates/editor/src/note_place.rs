@@ -7,6 +7,11 @@ mod store;
 #[cfg(test)]
 mod tests;
 
+/// Sets up what a note remembers of the files a path led to.
+pub(crate) fn init(cx: &mut App) {
+    store::init(cx);
+}
+
 use std::{
     cmp::Reverse,
     future::Future,
