@@ -1119,8 +1119,9 @@ impl Stand {
             .update(cx, |editor, cx| {
                 if editor.selections.disjoint_anchors_arc() != self.selections {
                     let selections = self.selections.to_vec();
+                    // By offsets: anchors in a folded part or a widget would select all of it.
                     editor.change_selections(SelectionEffects::no_scroll(), window, cx, |change| {
-                        change.select_anchors(selections);
+                        change.select(selections);
                     });
                 }
             })
