@@ -67,6 +67,10 @@ async fn check_linked_folder(
             }
             first = false;
             let mut desk = with_keys(cx).await;
+            let edited = matches!(state, "covered with edit" | "covered with autosave");
+            if state == "covered with edit" {
+                set_user_settings(json!({"autosave": "off"}), desk.cx);
+            }
             let fs = desk.desk.file_system.clone();
             let links = format!("See [[Beam]], [one]({to}), [two](deep/Beam.md) and [[Note]].");
             let beam = STEPS.replace("What does it cost?", &links);
@@ -105,15 +109,26 @@ async fn check_linked_folder(
                     .unwrap();
             } else {
                 desk.note = desk.desk.open(from, desk.cx).await;
-                if state == "covered with edit" {
+                if edited {
                     desk.change("two walls.", "two walls. Mine.");
                 }
                 if matches!(
                     state,
-                    "covered before" | "covered with edit" | "covered with change"
+                    "covered before"
+                        | "covered with edit"
+                        | "covered with autosave"
+                        | "covered with change"
                 ) {
                     desk.read();
                     desk.cover("Step 1");
+                }
+                if edited {
+                    desk.note.read_with(desk.cx, |note, cx| {
+                        let page = note.buffer().read(cx).as_singleton().unwrap();
+                        assert!(page.read(cx).has_unsaved_edits(), "edit before move");
+                        assert!(note.text(cx).contains("two walls. Mine."));
+                    });
+                    assert_eq!(fs.load(&real(from)).await.unwrap(), beam);
                 }
                 match way {
                     "outside" => fs
@@ -130,7 +145,28 @@ async fn check_linked_folder(
                         if reports.is_some() {
                             fs.pause_events();
                         }
+                        let original = if edited {
+                            Some(
+                                fs.metadata(&old.join("Beam.md"))
+                                    .await
+                                    .unwrap()
+                                    .unwrap()
+                                    .inode,
+                            )
+                        } else {
+                            None
+                        };
                         fs.rename(old, new, Default::default()).await.unwrap();
+                        if let Some(original) = original {
+                            assert_eq!(
+                                original,
+                                fs.metadata(&new.join("Beam.md"))
+                                    .await
+                                    .unwrap()
+                                    .unwrap()
+                                    .inode
+                            );
+                        }
                         if state.ends_with("with change") {
                             let changed = beam.replace("two walls.", "three walls.");
                             fs.write(&new.join("Beam.md"), changed.as_bytes())
@@ -188,29 +224,43 @@ async fn check_linked_folder(
             }
             desk.wait(3);
             let case = format!("{way} in {folder}, {state}, {reports:?}");
-            if state.ends_with("with change") || state == "covered with edit" {
-                let edited = state == "covered with edit";
-                desk.note.read_with(desk.cx, |note, cx| {
-                    let page = note.buffer().read(cx).as_singleton().unwrap();
-                    let page = page.read(cx);
-                    assert_eq!(page.has_unsaved_edits(), edited, "{case}");
-                    if edited {
-                        assert!(note.text(cx).contains("two walls. Mine."), "{case}");
-                    } else {
-                        assert!(note.text(cx).contains("three walls."), "{case}");
-                        assert!(!page.is_dirty() && !page.link_changed, "{case}");
-                        assert_eq!(
-                            page.read_link_target.as_deref(),
-                            Some(Path::new(path!("/away/new/Beam.md"))),
-                            "{case}"
-                        );
+            if state.ends_with("with change") || edited {
+                let target = Path::new(path!("/away/new/Beam.md"));
+                let disk = fs.load(target).await.unwrap();
+                let (text, unsaved, dirty, changed, read) =
+                    desk.note.read_with(desk.cx, |note, cx| {
+                        let page = note.buffer().read(cx).as_singleton().unwrap();
+                        let page = page.read(cx);
+                        (
+                            note.text(cx),
+                            page.has_unsaved_edits(),
+                            page.is_dirty(),
+                            page.link_changed,
+                            page.read_link_target.clone(),
+                        )
+                    });
+                let case = format!(
+                    "{case}, unsaved={unsaved}, dirty={dirty}, changed={changed}, read={read:?}, disk={disk:?}"
+                );
+                if edited {
+                    let mine = beam.replace("two walls.", "two walls. Mine.");
+                    assert_eq!(text, mine, "{case}");
+                    if state == "covered with edit" {
+                        assert!(unsaved, "{case}");
                     }
-                });
-                let disk = fs
-                    .load(Path::new(path!("/away/new/Beam.md")))
-                    .await
-                    .unwrap();
-                assert!(!disk.contains("Mine."), "{case}");
+                    if unsaved {
+                        assert_eq!(disk, beam, "{case}");
+                    } else {
+                        assert_eq!(disk, mine, "{case}");
+                        assert_eq!(read.as_deref(), Some(target), "{case}");
+                    }
+                    assert!(fs.metadata(&real(from)).await.unwrap().is_none(), "{case}");
+                } else {
+                    assert_eq!(text, beam.replace("two walls.", "three walls."), "{case}");
+                    assert_eq!(disk, text, "{case}");
+                    assert!(!unsaved && !dirty && !changed, "{case}");
+                    assert_eq!(read.as_deref(), Some(target), "{case}");
+                }
                 assert_eq!(
                     fs.canonicalize(&link.join("Beam.md")).await.unwrap(),
                     PathBuf::from(path!("/away/new/Beam.md")),
@@ -220,7 +270,10 @@ async fn check_linked_folder(
             match state {
                 "unsaved" => desk.change("hidden-1", "private-edit"),
                 "uncovered with change" => desk.read(),
-                "covered before" | "covered with edit" | "covered with change" => {
+                "covered before"
+                | "covered with edit"
+                | "covered with autosave"
+                | "covered with change" => {
                     assert!(desk.note.read_with(desk.cx, |n, _| is_partly_off_page(n)))
                 }
                 _ => {
@@ -240,8 +293,7 @@ async fn check_linked_folder(
                 );
             } else {
                 assert!(
-                    !sent.contains("hidden-1")
-                        && (state != "covered with edit" || !sent.contains("Mine.")),
+                    !sent.contains("hidden-1") && (!edited || !sent.contains("Mine.")),
                     "{case}: {sent}"
                 );
             }
@@ -343,6 +395,11 @@ async fn target_moved_outside_covered_before(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn target_moved_outside_covered_with_edit(cx: &mut TestAppContext) {
     outside(cx, "covered with edit").await;
+}
+
+#[gpui::test]
+async fn target_moved_outside_covered_with_autosave(cx: &mut TestAppContext) {
+    outside(cx, "covered with autosave").await;
 }
 
 #[gpui::test]
