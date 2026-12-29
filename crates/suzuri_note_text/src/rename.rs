@@ -425,7 +425,7 @@ impl<'a> Renaming<'a> {
                     for (range, new) in edits {
                         for opening in ["[[", "](", "](<"] {
                             let old = format!("{opening}{}", &note[range.clone()]);
-                            words = words.replace(&old, &format!("{opening}{new}"));
+                            words = renamed_in(&words, &old, &format!("{opening}{new}"));
                         }
                     }
                     words
@@ -438,6 +438,22 @@ impl<'a> Renaming<'a> {
         }
         Ok(changes)
     }
+}
+
+/// `words` with `new` wherever they name `old` in full, or break off right after it. `[[Older]]`
+/// does not name `[[Old`.
+fn renamed_in(words: &str, old: &str, new: &str) -> String {
+    let mut pieces = words.split(old);
+    let mut renamed = pieces.next().unwrap_or_default().to_string();
+    for piece in pieces {
+        let next = piece.chars().next();
+        let is_whole = next.is_none_or(|next| {
+            "]|#)>\\".contains(next) || (old.starts_with(']') && next.is_whitespace())
+        });
+        renamed.push_str(if is_whole { new } else { old });
+        renamed.push_str(piece);
+    }
+    renamed
 }
 
 /// An address as Markdown can hold it.
@@ -764,6 +780,11 @@ mod tests {
   {"at": "Use [[Old]] he", "question": "[[Old]]?", "book": "[[Old#Heat]]", "sheet": "Old.pdf#page=2"}]}"#;
         let changes = renaming.study_list(list, path, note, &edits).unwrap();
         assert_eq!(edited(list, &changes), list.replace("[[Old", "[[New"),);
+
+        // Another link that only begins alike stays.
+        let list = r#"{"at": "[[Older]] and [[Old]]"}"#;
+        let changes = renaming.study_list(list, path, note, &edits).unwrap();
+        assert_eq!(edited(list, &changes), r#"{"at": "[[Older]] and [[New]]"}"#);
     }
 
     #[test]
