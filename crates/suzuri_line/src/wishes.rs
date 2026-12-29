@@ -3,11 +3,12 @@
 
 use std::sync::Arc;
 
-use editor::{Editor, SelectionEffects};
+use editor::Editor;
 use fs::Fs;
 use gpui::{
     Action, App, Entity, Focusable as _, Pixels, ReadGlobal as _, UpdateGlobal as _, Window, px,
 };
+use markdown_live_preview::reading::give_selections_back;
 use markdown_live_preview::{
     MarkdownLivePreviewSettings, cover_below, covered_from,
     reading::{ReadingSettings, is_reading},
@@ -775,9 +776,7 @@ impl Granted {
                 if let Some(note) = &self.note {
                     note.update(cx, |note, cx| {
                         uncover_below(note, window, cx);
-                        note.change_selections(SelectionEffects::no_scroll(), window, cx, |all| {
-                            all.select_anchors(selections.to_vec())
-                        });
+                        give_selections_back(note, &selections, window, cx);
                     });
                 }
             }

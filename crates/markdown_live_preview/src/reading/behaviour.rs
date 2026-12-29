@@ -14,7 +14,7 @@ use gpui::{
     Window,
 };
 use multi_buffer::{Anchor, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
-use text::Point;
+use text::{Point, Selection};
 use zed_actions::{
     buffer_search,
     editor::{MoveDown, MoveUp},
@@ -543,6 +543,20 @@ pub(crate) fn body_selected(body: &Entity<Editor>, window: &mut Window, cx: &mut
         take_keys(note, window, cx);
     })
     .ok();
+}
+
+/// Gives back kept selections as they were, from tail to head. `select_anchors` widens a cursor in a
+/// closed box, a formula, a table or a folded part to the whole block; in a folded part the next
+/// letter then took words away. See [`put_cursor`].
+pub fn give_selections_back(
+    editor: &mut Editor,
+    kept: &[Selection<Anchor>],
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
+        selections.select(kept.to_vec());
+    });
 }
 
 /// By its offset, since anchors in the source of a widget would select all of it.

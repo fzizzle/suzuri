@@ -961,6 +961,46 @@ async fn test_escape_gives_the_page_back(cx: &mut TestAppContext) {
     assert!((after - before).abs() < 0.01, "{before} to {after}");
 }
 
+/// Words that the reader marked backwards, over several lines, are marked so again after the exam.
+#[gpui::test]
+async fn test_marked_words_come_back_as_they_were(cx: &mut TestAppContext) {
+    let given = "The bench is long, and so is what is given for it.\n\n".repeat(3);
+    let text =
+        format!("# A bench\n\n## Question 1\n\n{given}How high is it?\n\n**Answer.** It is low.\n");
+    let (desk, cx) = Desk::new(&[("note.md", &text)], cx).await;
+    let note = desk.open("note.md", cx).await;
+    let from = text.find("so is what").expect("the first line");
+    let to = text.find("How high").expect("the question") + "How high".len();
+    note.update_in(cx, |note, window, cx| {
+        note.change_selections(
+            editor::SelectionEffects::no_scroll(),
+            window,
+            cx,
+            |selections| {
+                selections.select_ranges([
+                    multi_buffer::MultiBufferOffset(to)..multi_buffer::MultiBufferOffset(from)
+                ]);
+            },
+        );
+    });
+    cx.dispatch_action(ToggleReadingMode);
+    for _ in 0..6 {
+        draw(cx);
+    }
+    let before = view(&note, cx).1;
+    assert!(before.contains("reversed: true"), "{before}");
+    begin(cx);
+    for _ in 0..3 {
+        if !takes_exam(&note, cx) {
+            break;
+        }
+        tap("escape", cx);
+    }
+    assert!(!takes_exam(&note, cx));
+    wait(Duration::from_secs(1), cx);
+    assert_eq!(view(&note, cx).1, before);
+}
+
 /// Has the window write, from another note than the one with the exam, and comes back to that.
 async fn write_from_another_note(desk: &Desk, cx: &mut VisualTestContext) {
     desk.open("other.md", cx).await;

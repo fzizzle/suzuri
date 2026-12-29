@@ -297,8 +297,7 @@ fn end_drag(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) 
             && field_source::refusal(editor, Asks::Control, cx).is_none()
             && can_return(editor, edits, window, cx)
         {
-            let effects = editor::SelectionEffects::no_scroll();
-            editor.change_selections(effects, window, cx, |s| s.select_anchors(before.to_vec()));
+            crate::reading::give_selections_back(editor, &before, window, cx);
         }
         cx.notify();
     }
