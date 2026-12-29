@@ -58,7 +58,7 @@ pub struct LineRules<'a> {
 }
 
 /// Why a note cannot be kept as it is.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Refusal {
     /// No spelling keeps this link.
     Link(String),
@@ -1032,7 +1032,8 @@ mod tests {
         };
         // Its target goes: what is written `[[L]]` would open nothing.
         let target_moves = renaming("Old.md", "New.md");
-        assert_eq!(after(&target_moves, "R.md", "[[L]]"), Err("L".into()));
+        let refused = Err(Refusal::Link("L".into()));
+        assert_eq!(after(&target_moves, "R.md", "[[L]]"), refused);
         // The link itself goes, and its target stays.
         let link_moves = renaming("L.md", "M.md");
         assert_eq!(
