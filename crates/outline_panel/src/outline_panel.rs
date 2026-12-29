@@ -11969,6 +11969,128 @@ outline: struct Foo  <==== selected
     }
 
     #[gpui::test]
+    async fn test_markdown_outline_heading_opens_in_top_band(cx: &mut TestAppContext) {
+        init_test(cx);
+        let note = (0..100)
+            .map(|row| match row {
+                10 => "plain control\n".to_string(),
+                60 => "## Distant\n".to_string(),
+                _ => format!("line {row}\n"),
+            })
+            .collect::<String>();
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree("/test", json!({"note.md": &note})).await;
+        let project = Project::test(fs, [Path::new("/test")], cx).await;
+        project.read_with(cx, |project, _| project.languages().add(markdown_lang()));
+        let (workspace, panel, mut cx) = active_outline_panel(&project, cx).await;
+        let cx = &mut cx;
+        let editor = workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.open_abs_path(
+                    PathBuf::from("/test/note.md"),
+                    OpenOptions::default(),
+                    window,
+                    cx,
+                )
+            })
+            .await
+            .expect("open note")
+            .downcast::<Editor>()
+            .expect("editor");
+        wait_for_outline_tasks(&panel, cx).await;
+        let heading = panel.read_with(cx, |panel, _| {
+            panel
+                .cached_entries
+                .iter()
+                .find_map(|cached| match &cached.entry {
+                    PanelEntry::Outline(OutlineEntry::Outline(outline))
+                        if outline.text == "## Distant" =>
+                    {
+                        Some(cached.entry.clone())
+                    }
+                    _ => None,
+                })
+                .expect("distant heading")
+        });
+        let plain_text = editor.read_with(cx, |editor, cx| {
+            let buffer = editor.buffer().read(cx).as_singleton().expect("one note");
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let offset = note.find("plain control").expect("control text");
+            let anchor = snapshot
+                .anchor_in_excerpt(buffer.read(cx).anchor_before(offset))
+                .expect("control anchor");
+            PanelEntry::Search(SearchEntry {
+                match_range: anchor..anchor,
+                kind: SearchKind::Buffer,
+                render_data: Arc::default(),
+            })
+        });
+        panel.update(cx, |panel, _| {
+            panel.cached_entries.push(CachedEntry {
+                depth: 0,
+                string_match: None,
+                entry: plain_text.clone(),
+            });
+        });
+        let draw = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.simulate_next_frame(cx);
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+        };
+        let open = |entry: &PanelEntry, cx: &mut VisualTestContext| {
+            panel.update_in(cx, |panel, window, cx| {
+                panel.scroll_editor_to_entry(entry, true, true, window, cx);
+            });
+            draw(cx);
+        };
+        let selected_position = |cx: &mut VisualTestContext| {
+            editor.read_with(cx, |editor, _| {
+                let text = editor.drawn_text().expect("editor laid out");
+                let row = editor
+                    .selections
+                    .newest_anchor()
+                    .head()
+                    .to_display_point(text.snapshot())
+                    .row();
+                let top = text.row_bounds(row).expect("selected row visible").top();
+                let page = text.bounds();
+                let line = text.height_of_row(editor::display_map::DisplayRow(0));
+                let band = page.top() + ((line.end - line.start) * 3.).min(page.size.height * 0.25);
+                (top, page.top(), band)
+            })
+        };
+
+        open(&heading, cx);
+        cx.update(|_, cx| {
+            assert_eq!(selected_row_text(&editor, cx), "## Distant");
+        });
+        let (distant, page_top, band) = selected_position(cx);
+        assert!((page_top..=band).contains(&distant), "heading at {distant}");
+        editor.update_in(cx, |editor, _, cx| {
+            let anchor = editor.selections.newest_anchor().head();
+            editor.scroll_text_to_window_y(anchor, page_top + (band - page_top) / 2., cx);
+        });
+        draw(cx);
+        let near = selected_position(cx).0;
+        assert!(page_top < near && near < band, "near heading at {near}");
+        open(&heading, cx);
+        assert_eq!(selected_position(cx).0, near, "near heading stays put");
+        open(&plain_text, cx);
+        cx.update(|_, cx| {
+            assert_eq!(selected_row_text(&editor, cx), "plain control");
+        });
+        let (control, _, band) = selected_position(cx);
+        assert!(
+            control > band,
+            "plain text at {control}, band ends at {band}"
+        );
+    }
+
+    #[gpui::test]
     async fn test_markdown_outline_selection_at_heading_boundaries(cx: &mut TestAppContext) {
         init_test(cx);
 

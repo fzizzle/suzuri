@@ -427,6 +427,14 @@ mod tests {
             .expect("expected menu")
     }
 
+    fn state_menu(checked: bool, disabled: bool) -> Menu {
+        Menu::new("View").items([
+            MenuItem::action("Word Wrap", OpenApplicationMenu(String::new()))
+                .checked(checked)
+                .disabled(disabled),
+        ])
+    }
+
     fn view_menu(include_agent_panel: bool) -> Menu {
         let mut items = Vec::new();
         if include_agent_panel {
@@ -456,6 +464,25 @@ mod tests {
         let without_agent_panel =
             ApplicationMenu::build_entries(vec![owned_menu("View", "Diagnostics")]);
         assert!(!has_item(&without_agent_panel, "View", "Agent Panel"));
+    }
+
+    #[gpui::test]
+    fn test_reopened_menu_uses_current_ticks_and_disabled_state(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.update(|cx| cx.set_menus(vec![state_menu(false, false)]));
+        let (app_menu, cx) = cx.add_window_view(|window, cx| ApplicationMenu::new(window, cx));
+        let entry = app_menu.read_with(cx, |menu, _| menu.entries[0].clone());
+
+        for (checked, disabled) in [(true, true), (true, false), (false, true), (false, false)] {
+            cx.update(|_, cx| cx.set_menus(vec![state_menu(checked, disabled)]));
+            let rebuilt = cx.update(|window, cx| {
+                ApplicationMenu::build_menu_from_items(entry.clone(), window, cx)
+            });
+            assert_eq!(
+                rebuilt.read_with(cx, |menu, _| menu.action_state("Word Wrap")),
+                Some((checked, disabled))
+            );
+        }
     }
 
     #[gpui::test]

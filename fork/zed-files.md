@@ -461,6 +461,14 @@ Settings plumbing, including Zed's telemetry turned off by default (Suzuri colle
 
 Files: `crates/settings_content/`, `assets/settings/default.json`
 
+## ui
+
+### Application menu tests can read a rebuilt item's state
+
+`ContextMenu::action_state`, compiled only for tests, lets the application menu test check the tick and disabled state shown after a stored menu is rebuilt. The `ui/test-support` feature exposes it to `title_bar` tests.
+
+Files: `crates/ui/src/components/context_menu.rs` (`action_state`), `crates/ui/Cargo.toml` (`test-support`), `crates/title_bar/Cargo.toml` (test dependency), `crates/title_bar/src/application_menu.rs` (test)
+
 ## vim
 
 ### A visual block in Vim goes on past a replaced block, whose lines are all on one row
