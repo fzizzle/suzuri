@@ -1054,7 +1054,7 @@ async fn test_typing_after_a_pasted_picture_does_not_move_the_page(cx: &mut Test
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-// A picture pasted or dropped over marked words. The note is LINE.repeat(60), so line 58 starts at FOOT.
+// A picture pasted over marked words. The note is LINE.repeat(60), so line 58 starts at FOOT.
 
 const FOOT: usize = 58 * LINE.len();
 
@@ -1551,6 +1551,169 @@ async fn test_a_drop_with_words_marked_takes_nothing_out(cx: &mut TestAppContext
     for backwards in [false, true] {
         if let Err(failure) = drop_over_words(cx, backwards).await {
             failures.push(failure);
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A note with each kind of drawing that stands in place of its text, and words around them.
+const DRAWN: &str = "Top words\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\n$$\nx = y\n$$\n\n![](pic.png)\n\n> [!note] Title\n> inside the callout\n\n**bold** words end\n";
+
+/// The byte ranges of the drawings in `DRAWN`.
+fn drawings() -> [(&'static str, std::ops::Range<usize>); 5] {
+    let table_end = DRAWN.find("| 1 | 2 |").expect("a table") + "| 1 | 2 |".len();
+    let formula_end = DRAWN.rfind("$$").expect("a formula") + 2;
+    let picture = DRAWN.find("![](pic.png)").expect("a picture");
+    let callout_end =
+        DRAWN.find("inside the callout").expect("a callout") + "inside the callout".len();
+    let bold = DRAWN.find("**bold**").expect("bold words");
+    [
+        (
+            "table",
+            DRAWN.find("| a | b |").expect("a table")..table_end,
+        ),
+        ("formula", DRAWN.find("$$").expect("a formula")..formula_end),
+        ("picture", picture..picture + "![](pic.png)".len()),
+        (
+            "callout",
+            DRAWN.find("> [!note]").expect("a callout")..callout_end,
+        ),
+        ("bold", bold..bold + "**bold**".len()),
+    ]
+}
+
+async fn open_drawn(cx: &mut TestAppContext) -> Vault<'_> {
+    let mut vault = Vault::open(cx, &[("Note.md", DRAWN)], "Note.md", "Note.md").await;
+    draw(&mut vault);
+    vault
+}
+
+fn put_caret_at(vault: &mut Vault, offset: usize) {
+    vault.editor.update_in(vault.cx, |editor, window, cx| {
+        let at = multi_buffer::MultiBufferOffset(offset);
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([at..at]);
+        });
+    });
+}
+
+/// The text without its whitespace, so that only the letters are compared.
+fn letters_of(text: &str) -> String {
+    text.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// The text with the link of the pasted picture replaced by `with`, or None without a link.
+fn with_link_replaced(text: &str, with: &str) -> Option<String> {
+    let start = text.find("![](attachments/pasted-image-")?;
+    let end = start + text[start..].find(".png)")? + ".png)".len();
+    Some(format!("{}{with}{}", &text[..start], &text[end..]))
+}
+
+/// A caret beside a drawing: the picture is one link and the letters are all still there.
+async fn caret_beside_drawing(cx: &mut TestAppContext, offset: usize) -> Result<(), String> {
+    let mut vault = open_drawn(cx).await;
+    put_caret_at(&mut vault, offset);
+    draw(&mut vault);
+    let old = note_text(&vault.editor, vault.cx);
+    paste_item(
+        &mut vault,
+        ClipboardItem::new_image(&picture(gpui::ImageFormat::Png, (300, 400))),
+    );
+    draw(&mut vault);
+    let new = note_text(&vault.editor, vault.cx);
+
+    let mut problems = Vec::new();
+    if new.matches("pasted-image-").count() != 1 {
+        problems.push(format!("the link is not once in {new:?}"));
+    }
+    match with_link_replaced(&new, "") {
+        Some(rest) if letters_of(&rest) == letters_of(&old) => {}
+        _ => problems.push(format!("the letters changed beyond the link: {new:?}")),
+    }
+    vault.cx.dispatch_action(editor::actions::Undo);
+    draw(&mut vault);
+    if note_text(&vault.editor, vault.cx) != old {
+        problems.push("one Undo did not give the old text".to_string());
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join(", "))
+    }
+}
+
+/// Words marked beside or over a drawing: the picture takes out what pasting the text `X` over
+/// the same marks takes out, and one Undo gives the old text back.
+async fn marks_beside_drawing(
+    cx: &mut TestAppContext,
+    marks: std::ops::Range<usize>,
+    backwards: bool,
+) -> Result<(), String> {
+    let (old, with_picture, undo_problems) = {
+        let mut vault = open_drawn(cx).await;
+        mark_words(&vault.editor, vault.cx, &[(marks.clone(), backwards)]);
+        draw(&mut vault);
+        let old = note_text(&vault.editor, vault.cx);
+        paste_item(
+            &mut vault,
+            ClipboardItem::new_image(&picture(gpui::ImageFormat::Png, (300, 400))),
+        );
+        draw(&mut vault);
+        let new = note_text(&vault.editor, vault.cx);
+        vault.cx.dispatch_action(editor::actions::Undo);
+        draw(&mut vault);
+        let undo_problems = if note_text(&vault.editor, vault.cx) == old {
+            Vec::new()
+        } else {
+            vec!["one Undo did not give the old text".to_string()]
+        };
+        (old, new, undo_problems)
+    };
+    let typed = {
+        let mut vault = open_drawn(cx).await;
+        mark_words(&vault.editor, vault.cx, &[(marks, backwards)]);
+        draw(&mut vault);
+        paste_item(&mut vault, ClipboardItem::new_string("X".to_string()));
+        draw(&mut vault);
+        note_text(&vault.editor, vault.cx)
+    };
+
+    let mut problems = undo_problems;
+    match with_link_replaced(&with_picture, "X") {
+        Some(as_x) if letters_of(&as_x) == letters_of(&typed) => {}
+        _ => problems.push(format!(
+            "the picture takes out other than the text X does: {with_picture:?} against {typed:?}, from {old:?}"
+        )),
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join(", "))
+    }
+}
+
+#[gpui::test]
+async fn test_a_picture_beside_a_drawing_takes_only_what_is_marked(cx: &mut TestAppContext) {
+    let mut failures = Vec::new();
+    for (name, range) in drawings() {
+        for offset in [range.start, range.end] {
+            if let Err(failure) = caret_beside_drawing(cx, offset).await {
+                failures.push(format!("a caret at {offset}, {name}: {failure}"));
+            }
+        }
+        let above = range.start.saturating_sub(5)..range.start;
+        let below = range.end..range.end + 5;
+        let over = range.start.saturating_sub(5)..range.end + 5;
+        let rows = [
+            ("from the line above", above, false),
+            ("into the line below", below, false),
+            ("over all of it", over.clone(), false),
+            ("over all of it, backwards", over, true),
+        ];
+        for (what, marks, backwards) in rows {
+            if let Err(failure) = marks_beside_drawing(cx, marks, backwards).await {
+                failures.push(format!("{name}, {what}: {failure}"));
+            }
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
