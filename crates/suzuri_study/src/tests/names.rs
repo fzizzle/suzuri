@@ -198,6 +198,7 @@ impl Desk<'_> {
             }
         }
     }
+
     /// Every name of a formula that is looked at is on the page: whole in the window, off the
     /// formula and off the other names, with hairlines that touch no sign and no other line.
     fn assert_every_name_is_whole(
