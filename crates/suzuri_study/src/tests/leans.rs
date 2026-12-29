@@ -208,9 +208,16 @@ async fn at_a_row_the_step_is_first_then_what_it_leans_on_then_the_names(cx: &mu
     );
 }
 
-#[gpui::test]
-async fn enter_goes_there_and_escape_comes_back(cx: &mut TestAppContext) {
-    let mut desk = Desk::open(cx, &pump(), Some(&study())).await;
+async fn formula_arrival(cx: &mut TestAppContext, boxed: bool) {
+    let source = if boxed {
+        pump().replace(
+            "$$H = h + k Q^2 \\tag{1}$$",
+            "> [!note] Lift\n> $$H = h + k Q^2 \\tag{1}$$",
+        )
+    } else {
+        pump()
+    };
+    let mut desk = Desk::open(cx, &source, Some(&study())).await;
     desk.go_to(LINE);
     let line = desk.words(LINE)[0];
     desk.look();
@@ -224,13 +231,16 @@ async fn enter_goes_there_and_escape_comes_back(cx: &mut TestAppContext) {
             .find(|formula| formula.written.contains(r"H = h + k Q^2"))
             .expect("the cited formula is on the page")
     });
+    if boxed {
+        let boxes = desk.cx.read(|cx| tinted_boxes(&desk.editor, cx));
+        assert!(boxes.iter().any(|b| b.bounds.intersects(&there.picture)));
+    }
     assert!(there.picture.is_contained_within(&there.seen));
     assert!(desk.is_painted_over(there.picture));
     assert!(desk.words(LINE).is_empty());
     desk.up("space");
     desk.wait(1500);
     assert!(desk.drawn().is_empty(), "it is lit only for a moment");
-
     desk.press("escape");
     desk.draw();
     let back = desk.words(LINE)[0];
@@ -238,6 +248,51 @@ async fn enter_goes_there_and_escape_comes_back(cx: &mut TestAppContext) {
         (back.top() - line.top()).abs() <= px(1.),
         "{back:?} for {line:?}"
     );
+    assert!(desk.is_clear());
+}
+
+#[gpui::test]
+async fn enter_goes_there_and_escape_comes_back(cx: &mut TestAppContext) {
+    formula_arrival(cx, false).await;
+}
+
+#[gpui::test]
+async fn arrival_lights_a_formula_in_a_callout(cx: &mut TestAppContext) {
+    formula_arrival(cx, true).await;
+}
+
+#[gpui::test]
+async fn arrival_lights_text_in_a_callout(cx: &mut TestAppContext) {
+    let target = "The track is level.";
+    let line = "The carriage stays on the track.";
+    let source = format!(
+        "> [!note] Track\n> {target}\n\n{}{line}\n\n{}",
+        "More about the rails.\n\n".repeat(36),
+        "More about the wheels.\n\n".repeat(14)
+    );
+    let study = json!({"study": 1, "uses": [{"from": target, "at": [{"at": line}]}]});
+    let mut desk = Desk::open(cx, &source, Some(&study.to_string())).await;
+    desk.go_to(line);
+    let from = desk.words(line)[0];
+    desk.look();
+    desk.down("enter", false);
+    desk.wait(100);
+    let seen = desk.cx.read(|cx| page_in_sight(&desk.editor, cx).unwrap());
+    let there = desk.words(target)[0];
+    let boxes = desk.cx.read(|cx| tinted_boxes(&desk.editor, cx));
+    assert!(boxes.iter().any(|b| b.bounds.intersects(&there)));
+    assert!(there.is_contained_within(&seen));
+    assert!(desk.words(line).is_empty());
+    assert!(desk.lit().iter().any(|lit| lit.intersects(&there)));
+    assert!(desk.is_painted_over(there));
+    desk.up("space");
+    desk.wait(1500);
+    assert!(desk.lit().is_empty());
+    assert!(desk.drawn().is_empty());
+    desk.press("escape");
+    desk.draw();
+    let back = desk.words(line)[0];
+    assert!((back.top() - from.top()).abs() <= px(1.));
     assert!(desk.is_clear());
 }
 
