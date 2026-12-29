@@ -18,6 +18,9 @@ pub struct Destination {
     /// Its bytes in the note, without `#…`, `|…`, brackets, quotes or a title.
     pub range: Range<usize>,
     pub written: Written,
+    /// The bytes of the link that holds it. For `[words][label]` they are those, and `range` is
+    /// in the definition of the label.
+    pub link: Range<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,15 +53,16 @@ impl Destination {
                 plain.push(character);
             }
         }
-        decoded(plain)
+        match urlencoding::decode(&plain) {
+            Ok(decoded) => decoded.into_owned(),
+            Err(_) => plain,
+        }
     }
-}
 
-/// With `%20` as a space.
-fn decoded(address: String) -> String {
-    match urlencoding::decode(&address) {
-        Ok(decoded) => decoded.into_owned(),
-        Err(_) => address,
+    /// Whether it is nothing but a `#` part, or an address of the web.
+    fn names_no_file(&self, note: &str) -> bool {
+        let written = &note[self.range.clone()];
+        written.is_empty() || self.written == Written::Address && has_scheme(written)
     }
 }
 
@@ -71,62 +75,36 @@ pub enum LinkAt {
     Part,
 }
 
-/// The link of a note at the byte `offset`. `None` where no link stands.
+/// What the innermost link that holds the byte `offset` leads to. `None` where no link stands.
 pub fn link_at(note: &str, offset: usize) -> Option<LinkAt> {
-    let plain = without_prices(note, parsed_as());
-    let (link, written, range) = Parser::new_ext(&plain, parsed_as())
-        .into_offset_iter()
-        .filter_map(|(event, range)| {
-            let (link_type, destination, is_picture) = match event {
-                Event::Start(Tag::Link {
-                    link_type,
-                    dest_url,
-                    ..
-                }) => (link_type, dest_url, false),
-                Event::Start(Tag::Image {
-                    link_type,
-                    dest_url,
-                    ..
-                }) => (link_type, dest_url, true),
-                _ => return None,
-            };
-            let written = match link_type {
-                LinkType::WikiLink { .. } if is_picture => Written::Embed,
-                LinkType::WikiLink { .. } => Written::Wiki,
-                _ => Written::Address,
-            };
-            range
-                .contains(&offset)
-                .then(|| (destination.to_string(), written, range))
-        })
-        // The innermost, as of a picture that is a link.
-        .last()?;
-    let (file, part) = link.split_once('#').unwrap_or((&link, ""));
+    let found = every_link(note)
+        .into_iter()
+        .filter(|destination| destination.link.contains(&offset))
+        .min_by_key(|destination| destination.link.len())?;
     // On the `#` part itself, and not on the words that `|` or `[…]` show for the link.
-    let before = note.get(range.start..offset)?;
-    let target = match written {
-        Written::Address => before.split_once("](").map_or("", |(_, target)| target),
-        _ => before,
-    };
-    let in_part = target
-        .rsplit_once('#')
-        .is_some_and(|(_, part)| !part.contains('|'));
-    if !part.is_empty() && in_part {
+    let on_part = found.link.contains(&found.range.end)
+        && note
+            .get(found.range.end..offset)
+            .and_then(|since| since.rsplit_once('#'))
+            .is_some_and(|(_, part)| !part.contains('|'));
+    if on_part || found.names_no_file(note) {
         return Some(LinkAt::Part);
     }
-    if file.is_empty() || written == Written::Address && has_scheme(file) {
-        return Some(LinkAt::Part);
-    }
-    let file = match written {
-        Written::Address => decoded(file.to_string()),
-        _ => file.trim_end_matches('\\').trim().to_string(),
-    };
-    Some(LinkAt::File(file, written))
+    Some(LinkAt::File(found.target(note), found.written))
 }
 
 /// Every link of a note that can lead to a file, in the order in which they stand. Code and math
 /// hold none. Links in comments count, as the Line follows them.
 pub fn destinations(note: &str) -> Vec<Destination> {
+    let mut found = every_link(note);
+    found.retain(|destination| !destination.names_no_file(note));
+    found.sort_by_key(|destination| destination.range.start);
+    // One definition can serve many links.
+    found.dedup_by_key(|destination| destination.range.clone());
+    found
+}
+
+fn every_link(note: &str) -> Vec<Destination> {
     let mut found = Vec::new();
     let body = match property_block(note) {
         Some(block) => {
@@ -136,7 +114,6 @@ pub fn destinations(note: &str) -> Vec<Destination> {
         None => 0,
     };
     in_markdown(&note[body..], body, &mut found);
-    found.sort_by_key(|destination| destination.range.start);
     found
 }
 
@@ -163,6 +140,7 @@ fn followed_properties(note: &str, block: &PropertyBlock, found: &mut Vec<Destin
                     found.push(Destination {
                         range: start..start + target.len(),
                         written: Written::Property,
+                        link: start..start + target.len(),
                     });
                     break;
                 }
@@ -231,33 +209,38 @@ pub fn is_page_ending(ending: &str) -> bool {
     ending.eq_ignore_ascii_case("html") || ending.eq_ignore_ascii_case("htm")
 }
 
-/// What of Markdown can hold a link or hide one.
-fn parsed_as() -> Options {
-    Options::ENABLE_WIKILINKS
+/// The links of Markdown that stands at the byte `at` of its note.
+fn in_markdown(text: &str, at: usize, found: &mut Vec<Destination>) {
+    let options = Options::ENABLE_WIKILINKS
         | Options::ENABLE_TABLES
         | Options::ENABLE_MATH
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_STRIKETHROUGH
-        | Options::ENABLE_TASKLISTS
-}
-
-/// The links of Markdown that stands at the byte `at` of its note.
-fn in_markdown(text: &str, at: usize, found: &mut Vec<Destination>) {
-    let options = parsed_as();
+        | Options::ENABLE_TASKLISTS;
     let plain = without_prices(text, options);
-    let events = Parser::new_ext(&plain, options).into_offset_iter();
+    let mut events = Parser::new_ext(&plain, options).into_offset_iter();
     for (_, definition) in events.reference_definitions().iter() {
-        let span = definition.span.clone();
-        if let Some(label_end) = text[span.clone()].find("]:") {
-            address(text, span.start + label_end + 2..span.end, at, found);
-        }
+        defined(
+            text,
+            definition.span.clone(),
+            at,
+            definition.span.clone(),
+            found,
+        );
     }
     // The links and pictures that are open: whether the address follows the words, and where the
     // words end.
     let mut open: Vec<(bool, usize)> = Vec::new();
-    for (event, range) in events {
+    while let Some((event, range)) = events.next() {
         match event {
-            Event::Start(Tag::Link { link_type, .. } | Tag::Image { link_type, .. }) => {
+            Event::Start(Tag::Link { link_type, id, .. } | Tag::Image { link_type, id, .. }) => {
+                if matches!(
+                    link_type,
+                    LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut
+                ) && let Some(definition) = events.reference_definitions().get(&id)
+                {
+                    defined(text, definition.span.clone(), at, range.clone(), found);
+                }
                 if matches!(link_type, LinkType::WikiLink { .. }) {
                     wiki(text, range.clone(), at, found);
                 }
@@ -273,7 +256,8 @@ fn in_markdown(text: &str, at: usize, found: &mut Vec<Destination>) {
                 if let Some((true, words_end)) = open.pop()
                     && let Some(close) = text[words_end..range.end].find("](")
                 {
-                    address(text, words_end + close + 2..range.end, at, found);
+                    let written = words_end + close + 2..range.end;
+                    address(text, written, at, range.clone(), found);
                 }
             }
             Event::Start(Tag::HtmlBlock) | Event::InlineHtml(_) => {
@@ -324,20 +308,38 @@ fn wiki(text: &str, link: Range<usize>, at: usize, found: &mut Vec<Destination>)
     let name = rest[..end].trim_end_matches('\\');
     let start = inner + name.len() - name.trim_start().len();
     let name = name.trim();
-    if !name.is_empty() {
-        found.push(Destination {
-            range: at + start..at + start + name.len(),
-            written: if embedded {
-                Written::Embed
-            } else {
-                Written::Wiki
-            },
-        });
+    found.push(Destination {
+        range: at + start..at + start + name.len(),
+        written: if embedded {
+            Written::Embed
+        } else {
+            Written::Wiki
+        },
+        link: at + link.start..at + link.end,
+    });
+}
+
+/// The address in the definition of a label that stands at `span`, for the link at `link`.
+fn defined(
+    text: &str,
+    span: Range<usize>,
+    at: usize,
+    link: Range<usize>,
+    found: &mut Vec<Destination>,
+) {
+    if let Some(label_end) = text[span.clone()].find("]:") {
+        address(text, span.start + label_end + 2..span.end, at, link, found);
     }
 }
 
 /// The path that begins an address, as in `(<my note.md#part> "title")`.
-fn address(text: &str, within: Range<usize>, at: usize, found: &mut Vec<Destination>) {
+fn address(
+    text: &str,
+    within: Range<usize>,
+    at: usize,
+    link: Range<usize>,
+    found: &mut Vec<Destination>,
+) {
     let rest = &text[within.clone()];
     let mut start = within.end - rest.trim_start().len();
     let angled = text[start..within.end].starts_with('<');
@@ -373,13 +375,11 @@ fn address(text: &str, within: Range<usize>, at: usize, found: &mut Vec<Destinat
     if let Some(fragment) = text[start..end].find('#') {
         end = start + fragment;
     }
-    let written = &text[start..end];
-    if !written.is_empty() && !has_scheme(written) {
-        found.push(Destination {
-            range: at + start..at + end,
-            written: Written::Address,
-        });
-    }
+    found.push(Destination {
+        range: at + start..at + end,
+        written: Written::Address,
+        link: at + link.start..at + link.end,
+    });
 }
 
 /// A wikilink's note name, prepared for matching against the project's
@@ -874,7 +874,7 @@ mod tests {
     #[test]
     fn the_link_under_the_cursor() {
         let file = |name: &str, written| Some(LinkAt::File(name.to_string(), written));
-        let note = "[[Old#Part|shown]] ![[pic.png]] [t](my%20note.md#a) [w](https://x.org) [[#Own]]\n\n`[[code]]` plain\n";
+        let note = "[[Old#Part|shown]] ![[pic.png]] [t](my%20note.md#a) [w](https://x.org) [[#Own]]\n\n`[[code]]` plain\n\n![[sliders.html?n=2]] [by label][def]\n\n[def]: Defined.md\n\n%% <!-- [[In comment|comment]] --> %%\n";
         for (at, wanted) in [
             ("Old", file("Old", Written::Wiki)),
             ("shown", file("Old", Written::Wiki)),
@@ -887,6 +887,10 @@ mod tests {
             ("Own", Some(LinkAt::Part)),
             ("code", None),
             ("plain", None),
+            ("sliders", file("sliders.html", Written::Embed)),
+            ("by label", file("Defined.md", Written::Address)),
+            ("[def]:", file("Defined.md", Written::Address)),
+            ("comment", file("In comment", Written::Wiki)),
         ] {
             let offset = note.find(at).unwrap_or_default();
             assert_eq!(link_at(note, offset), wanted, "{at}");
