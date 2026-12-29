@@ -18958,6 +18958,7 @@ dependencies = [
  "paths",
  "picker",
  "project",
+ "serde",
  "serde_json",
  "session",
  "settings",
