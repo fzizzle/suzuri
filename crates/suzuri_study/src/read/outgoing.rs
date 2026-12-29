@@ -1122,6 +1122,11 @@ After. %%secret%%";
     #[test]
     fn spaced_path_quoted_sentences() {
         let cases = [
+            ("\"./Folder/a.pdf Private notes/b.pdf\"", "\" Private \""),
+            (
+                "\"./Folder/my notes/a.pdf Private notes/b.pdf\"",
+                "\" Private \"",
+            ),
             (
                 "He wrote \"~/My notes/a.pdf shows the mass/length ratio of notes/b.pdf\" there.",
                 "He wrote \" shows the mass/length ratio of \" there.",
