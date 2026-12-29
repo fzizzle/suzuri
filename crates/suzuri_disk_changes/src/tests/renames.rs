@@ -182,6 +182,227 @@ async fn clicked(
     targets
 }
 
+/// Opens `note` in the folder that holds it, and says where each link of its page leads and what
+/// the page holds.
+async fn opened_targets(
+    workspace: &Entity<Workspace>,
+    folder: &Path,
+    note: &str,
+    cx: &mut VisualTestContext,
+) -> (Vec<String>, String) {
+    let editor = workspace
+        .update_in(cx, |workspace, window, cx| {
+            let project = workspace.project().read(cx);
+            let path = project
+                .find_project_path(folder.join(note), cx)
+                .expect("the note is in an open folder");
+            workspace.open_path(path, None, true, window, cx)
+        })
+        .await
+        .unwrap()
+        .downcast::<Editor>()
+        .unwrap();
+    let words = page(&editor, cx);
+    let mut targets = Vec::new();
+    for link in suzuri_note_text::destinations(&words) {
+        let written = words[link.range].to_string();
+        let link = match link.written {
+            suzuri_note_text::Written::Wiki => markdown_live_preview::LinkedFile::Note(written),
+            _ => markdown_live_preview::LinkedFile::File(written),
+        };
+        let found = cx
+            .update(|_, cx| markdown_live_preview::find_linked_file(&editor, link, cx))
+            .await;
+        let found = found.and_then(|path| Some(path.strip_prefix(folder).ok()?.to_path_buf()));
+        targets.push(found.unwrap_or_default().to_string_lossy().into_owned());
+    }
+    (targets, words)
+}
+
+/// Moves `from` to `to` through the app's rename action, from one open folder to another.
+async fn move_across_folders(
+    workspace: &Entity<Workspace>,
+    folder: &Path,
+    from: &str,
+    to: &str,
+    cx: &mut VisualTestContext,
+) {
+    let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+    let renamed = project.update(cx, |project, cx| {
+        let source = project
+            .find_project_path(folder.join(from), cx)
+            .expect("the note to move is in an open folder");
+        let entry = project
+            .entry_for_path(&source, cx)
+            .expect("the note to move is listed")
+            .id;
+        let destination = project
+            .find_project_path(folder.join(to), cx)
+            .expect("the destination is in an open folder");
+        project.rename_entry(entry, destination, cx)
+    });
+    renamed.await.expect("the move should succeed");
+    cx.run_until_parked();
+}
+
+/// Two sibling folders of one vault are opened, in this order. The reader moves from `two` to
+/// `one`. A later duplicate beside it takes no ordinary Markdown link from the original note.
+async fn moved_reader_and_later_duplicate(
+    first_root: &str,
+    second_root: &str,
+    cx: &mut TestAppContext,
+) {
+    let original = "original in two\n";
+    let duplicate = "duplicate in one\n";
+    let files = json!({
+        ".obsidian": {},
+        "one": {
+            "sub": {
+                "Anchor.md": "anchor in one\n",
+                "Control.md": "[c](Notes.md)\n",
+                "Flow": {},
+            },
+        },
+        "two": {
+            "sub": {
+                "R.md": "[t](sub/Flow/Notes.md)\n",
+                "Flow": { "Notes.md": original },
+            },
+        },
+    });
+    init_test(cx);
+    cx.executor().allow_parking();
+    let folder = TempTree::new(files);
+    let kept = keep_elsewhere(cx);
+    cx.update(|cx| crate::rename_links::init(kept.path().join("unfinished.json"), cx));
+    let real_fs = RealFs::new(None, cx.executor());
+    let first = folder.path().join(first_root);
+    let first_note = if first_root == "one" {
+        "sub/Anchor.md"
+    } else {
+        "sub/R.md"
+    };
+    let (workspace, _opened, mut cx) = open_window(real_fs, &first, first_note, cx).await;
+    let cx = &mut cx;
+    let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+    let second = folder.path().join(second_root);
+    project
+        .update(cx, |project, cx| {
+            project.find_or_create_worktree(&second, true, cx)
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    let label = format!("{first_root} opened before {second_root}");
+
+    let reader_before = "two/sub/R.md";
+    let reader_after = "one/sub/R.md";
+    let original_file = folder.path().join("two/sub/Flow/Notes.md");
+    let duplicate_file = folder.path().join("one/sub/Flow/Notes.md");
+
+    let (before_targets, before_page) =
+        opened_targets(&workspace, folder.path(), reader_before, cx).await;
+    let before_disk = fs::read_to_string(folder.path().join(reader_before)).unwrap();
+    assert_eq!(
+        before_page, before_disk,
+        "{label}: the open reader before the move"
+    );
+    assert_eq!(
+        before_targets,
+        ["two/sub/Flow/Notes.md"],
+        "{label}: before the move, reader disk {before_disk:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&original_file).unwrap(),
+        original,
+        "{label}: the original target before the move"
+    );
+
+    move_across_folders(&workspace, folder.path(), reader_before, reader_after, cx).await;
+    assert!(
+        !folder.path().join(reader_before).exists(),
+        "{label}: the reader stayed at {reader_before}"
+    );
+    let after_disk = fs::read_to_string(folder.path().join(reader_after))
+        .unwrap_or_else(|error| panic!("{label}: the reader did not arrive: {error}"));
+    let (after_targets, after_page) =
+        opened_targets(&workspace, folder.path(), reader_after, cx).await;
+    assert_eq!(
+        after_page, after_disk,
+        "{label}: the open reader after the move"
+    );
+    assert_eq!(
+        after_targets,
+        ["two/sub/Flow/Notes.md"],
+        "{label}: after the move, reader disk {after_disk:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&original_file).unwrap(),
+        original,
+        "{label}: the original target after the move"
+    );
+
+    let made = project.update(cx, |project, cx| {
+        let path = project
+            .find_project_path(&duplicate_file, cx)
+            .expect("the duplicate's folder is open");
+        project.create_entry(path, false, cx)
+    });
+    made.await.expect("the duplicate should be made");
+    fs::write(&duplicate_file, duplicate).expect("the duplicate should have its own words");
+    cx.run_until_parked();
+    assert_eq!(
+        fs::read_to_string(&duplicate_file).unwrap(),
+        duplicate,
+        "{label}: the duplicate on disk"
+    );
+
+    // The first lookup asks for the name again and starts a new scan. Let the scan finish; the
+    // control link then proves the fresh index holds the duplicate before the reader asks again.
+    let _ = opened_targets(&workspace, folder.path(), reader_after, cx).await;
+    cx.run_until_parked();
+    let (control_targets, _) =
+        opened_targets(&workspace, folder.path(), "one/sub/Control.md", cx).await;
+    assert_eq!(
+        control_targets,
+        ["one/sub/Flow/Notes.md"],
+        "{label}: a fresh scan did not see the duplicate; the control link reached {control_targets:?}"
+    );
+    let (fresh_targets, fresh_page) =
+        opened_targets(&workspace, folder.path(), reader_after, cx).await;
+    assert_eq!(
+        fresh_page, after_disk,
+        "{label}: the open reader after the duplicate appeared"
+    );
+    let opened = fresh_targets
+        .first()
+        .map(String::as_str)
+        .unwrap_or("<no target>");
+    let opened_words = fresh_targets
+        .first()
+        .and_then(|path| fs::read_to_string(folder.path().join(path)).ok())
+        .unwrap_or_default();
+    assert_eq!(
+        fresh_targets,
+        ["two/sub/Flow/Notes.md"],
+        "{label}: reader disk {after_disk:?}; the fresh click opened {opened:?} ({opened_words:?}), not two/sub/Flow/Notes.md ({original:?})"
+    );
+}
+
+#[gpui::test]
+async fn test_a_later_duplicate_takes_no_ordinary_link_from_a_moved_reader_one_first(
+    cx: &mut TestAppContext,
+) {
+    moved_reader_and_later_duplicate("one", "two", cx).await;
+}
+
+#[gpui::test]
+async fn test_a_later_duplicate_takes_no_ordinary_link_from_a_moved_reader_two_first(
+    cx: &mut TestAppContext,
+) {
+    moved_reader_and_later_duplicate("two", "one", cx).await;
+}
+
 /// The list of files starts a rename for each thing that is dragged, all at once.
 async fn drag(
     workspace: &Entity<Workspace>,
