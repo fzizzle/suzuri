@@ -100,6 +100,16 @@ async fn test_typing_over_selected_cells_replaces_them(cx: &mut TestAppContext) 
     vault.cx.dispatch_action(Paste);
     draw(&mut vault);
     assert_eq!(note_text(&mut vault), replaced("two words"));
+
+    // A selection takes the lines as cells, even when they look like indented words.
+    set_note(&mut vault, NOTE);
+    drag_over_cells(&mut vault);
+    copy_text(&mut vault, "\tone\n\ttwo");
+    act(&mut vault, Paste);
+    let cells = NOTE
+        .replace("| 1 | 2 |", "|  | one |")
+        .replace("| 3 | 4 |", "|  | two |");
+    assert_eq!(note_text(&mut vault), cells);
 }
 
 fn copy_text(vault: &mut Vault, text: &str) {
@@ -191,6 +201,23 @@ async fn a_copied_row_or_column_is_pasted_as_cells(cx: &mut TestAppContext) {
     act(&mut vault, Paste);
     let note = "top\n\n| a | a |\n| - | - |\n| 1 | 1 |\n| 3 | 3 |\n\nend\n";
     assert_eq!(note_text(&mut vault), note);
+}
+
+/// Cells copied in the app keep their rows, even when their text looks like indented lines.
+#[gpui::test]
+async fn copied_cells_that_look_like_indented_lines_stay_cells(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    let source = "top\n\n| a | b |\n| - | - |\n|  | foo |\n|  | bar |\n\nend\n";
+    set_note(&mut vault, source);
+    drag_over_cells(&mut vault);
+    act(&mut vault, Copy);
+    assert_eq!(copied_text(&mut vault), "\tfoo\n\tbar");
+    click(&mut vault, "mdlp-cell-h-0");
+    act(&mut vault, Paste);
+    let pasted = "top\n\n|  | foo |\n| - | - |\n|  | bar |\n|  | bar |\n\nend\n";
+    assert_eq!(note_text(&mut vault), pasted);
+    act(&mut vault, Undo);
+    assert_eq!(note_text(&mut vault), source);
 }
 
 #[gpui::test]
@@ -1412,6 +1439,105 @@ async fn undo_in_a_field_keeps_the_original_padding(cx: &mut TestAppContext) {
         act(&mut vault, Newline);
         assert_eq!(note_text(&mut vault), note);
     }
+}
+
+#[gpui::test]
+async fn a_no_break_space_in_a_cell_can_be_taken_away(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    for (cell, cleared) in [("\u{a0}", ""), ("word\u{a0}", "word")] {
+        let note = format!("top\n\n| a | b |\n| - | - |\n| {cell} | 2 |\n| 3 | 4 |\n\nend\n");
+        set_note(&mut vault, &note);
+        click(&mut vault, "mdlp-cell-0-0");
+        act(&mut vault, editor::actions::MoveToEndOfLine::default());
+        assert_eq!(active_text(&mut vault).as_deref(), Some(cell));
+        act(&mut vault, Backspace);
+        let cleared_note =
+            format!("top\n\n| a | b |\n| - | - |\n| {cleared} | 2 |\n| 3 | 4 |\n\nend\n");
+        assert_eq!(note_text(&mut vault), cleared_note, "{cell:?}");
+        act(&mut vault, Newline);
+        assert_eq!(
+            super::deleting::save_and_read(&mut vault).await,
+            cleared_note,
+            "{cell:?}"
+        );
+        act(&mut vault, Undo);
+        assert_eq!(note_text(&mut vault), note, "undo {cell:?}");
+        assert_eq!(
+            super::deleting::save_and_read(&mut vault).await,
+            note,
+            "saved undo {cell:?}"
+        );
+    }
+}
+
+/// Undo in an open cell puts back a no-break space that was there before the typing.
+#[gpui::test]
+async fn a_no_break_space_survives_undo_in_an_open_cell(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    for cell in ["word\u{a0}", "\u{a0}word", "\u{a0}"] {
+        for letter in [true, false] {
+            let note = format!("top\n\n| a | b |\n| - | - |\n| {cell} | 2 |\n| 3 | 4 |\n\nend\n");
+            set_note(&mut vault, &note);
+            click(&mut vault, "mdlp-cell-0-0");
+            act(&mut vault, editor::actions::MoveToEndOfLine::default());
+            assert_eq!(active_text(&mut vault).as_deref(), Some(cell));
+            if letter {
+                type_text(&mut vault, "x");
+            } else {
+                act(&mut vault, Backspace);
+            }
+            act(&mut vault, Undo);
+            assert_eq!(active_text(&mut vault).as_deref(), Some(cell), "{cell:?}");
+            act(&mut vault, Newline);
+            assert_eq!(note_text(&mut vault), note, "{cell:?} letter: {letter}");
+            assert_eq!(
+                super::deleting::save_and_read(&mut vault).await,
+                note,
+                "saved {cell:?} letter: {letter}"
+            );
+        }
+    }
+}
+
+/// Blanks around a cell's words mean nothing; a no-break space is a word.
+#[gpui::test]
+async fn opening_and_leaving_a_cell_with_blanks_writes_nothing(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    for cell in [
+        "  word  ",
+        "  \u{a0}word\u{a0}  ",
+        "  \u{a0}  ",
+        "\tword\t",
+        "\u{a0}",
+        "word\u{a0}",
+    ] {
+        let note = format!("top\n\n| a | b |\n| - | - |\n|{cell}| 2 |\n| 3 | 4 |\n\nend\n");
+        set_note(&mut vault, &note);
+        click(&mut vault, "mdlp-cell-0-0");
+        act(&mut vault, Newline);
+        assert_eq!(note_text(&mut vault), note, "{cell:?}");
+        assert_eq!(
+            super::deleting::save_and_read(&mut vault).await,
+            note,
+            "{cell:?}"
+        );
+    }
+}
+
+/// A no-break space in a copied cell is pasted with it.
+#[gpui::test]
+async fn a_no_break_space_in_a_copied_cell_is_pasted_with_it(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    let source = "top\n\n| a | b |\n| - | - |\n| \u{a0} | 2 |\n| 3 | 4 |\n\nend\n";
+    set_note(&mut vault, source);
+    click(&mut vault, "mdlp-row-handle-0");
+    act(&mut vault, Copy);
+    click(&mut vault, "mdlp-cell-1-0");
+    act(&mut vault, Paste);
+    assert_eq!(
+        note_text(&mut vault),
+        source.replace("| 3 | 4 |", "| \u{a0} | 2 |")
+    );
 }
 
 #[gpui::test]

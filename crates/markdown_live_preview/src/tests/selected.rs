@@ -306,6 +306,42 @@ async fn a_spreadsheet_needs_a_cell_to_start_in(cx: &mut TestAppContext) {
     assert_eq!(note_text(&mut vault), NOTE);
 }
 
+/// In an open cell, lines whose tabs all come first are words; a tab after a word is a cell.
+#[gpui::test]
+async fn lines_of_indented_words_and_of_cells_in_a_cell(cx: &mut TestAppContext) {
+    use super::{
+        beside::note_text,
+        column::open,
+        table_keys::{act, click},
+    };
+
+    const WIDE: &str =
+        "top\n\n| a | b | c |\n| --- | --- | --- |\n| 1 | 2 | 3 |\n| 4 | 5 | 6 |\n\nend\n";
+    let rows = |first: &str, second: &str| {
+        WIDE.replace("| 1 | 2 | 3 |", first)
+            .replace("| 4 | 5 | 6 |", second)
+    };
+    for (text, expected) in [
+        (
+            "\tfoo\n\tbar",
+            rows("| 1\tfoo \tbar | 2 | 3 |", "| 4 | 5 | 6 |"),
+        ),
+        ("\tA\n\tB", rows("| 1\tA \tB | 2 | 3 |", "| 4 | 5 | 6 |")),
+        ("a\tb\nc\td", rows("| a | b | 3 |", "| c | d | 6 |")),
+        ("a\tb\n\tc", rows("| a | b | 3 |", "|  | c | 6 |")),
+        ("\tA\tB\n\tC\tD", rows("|  | A | B |", "|  | C | D |")),
+    ] {
+        let mut vault = open(cx, WIDE).await;
+        vault
+            .cx
+            .write_to_clipboard(ClipboardItem::new_string(text.into()));
+        click(&mut vault, "mdlp-cell-0-0");
+        act(&mut vault, MoveToEnd);
+        act(&mut vault, Paste);
+        assert_eq!(note_text(&mut vault), expected, "{text:?}");
+    }
+}
+
 /// A table can grow. The next block can contain bars of its own.
 #[gpui::test]
 async fn pasting_at_the_edge(cx: &mut TestAppContext) {

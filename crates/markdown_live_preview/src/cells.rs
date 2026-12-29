@@ -35,6 +35,11 @@ use settings::Settings as _;
 use std::{ops::Range, rc::Rc};
 use util::ResultExt as _;
 
+/// Blanks around a cell's words are spaces and tabs; a no-break space is a word.
+pub(super) fn trim_blanks(text: &str) -> &str {
+    text.trim_matches([' ', '\t'])
+}
+
 pub(super) struct TableUnitSelection {
     pub(super) edits: usize,
     pub(super) table_range: Range<Anchor>,
@@ -190,7 +195,7 @@ pub(super) fn start_cell_edit(
         editor.set_text_style_refinement(style);
         // A table escape is not a TeX command. Only a backslash the reader
         // puts back into this field can mean a double bar.
-        let field = text.trim().replace(r"\|", "|");
+        let field = trim_blanks(&text).replace(r"\|", "|");
         fill_field(&mut editor, &field, window, cx);
         if let Some(place) = pressed.and_then(|pressed| pressed.place_in(&field)) {
             let place = MultiBufferOffset(place);
@@ -201,7 +206,7 @@ pub(super) fn start_cell_edit(
         editor
     });
 
-    let bars = cell_bars::OriginalBars::new(text.trim(), cell_editor.read(cx), cx);
+    let bars = cell_bars::OriginalBars::new(trim_blanks(&text), cell_editor.read(cx), cx);
     let mut subscriptions = Vec::new();
     main_editor.update(cx, |editor, cx| {
         subscriptions.extend(field_source::watch(
@@ -603,7 +608,7 @@ pub(super) fn clear_selected_table_cells(weak_editor: &WeakEntity<Editor>, cx: &
 /// around them differ: a table that was written anew has one more in an empty cell.
 pub(super) fn same(note: &MultiBufferSnapshot, edit: &(Range<MultiBufferOffset>, String)) -> bool {
     let old = note.text_for_range(edit.0.clone()).collect::<String>();
-    old.trim() == edit.1.trim()
+    trim_blanks(&old) == trim_blanks(&edit.1)
 }
 
 // A refusal still takes the key. It must not delete at the note's cursor instead.
@@ -776,7 +781,7 @@ pub(super) fn table_cell_source(range: &Range<Anchor>, snapshot: &MultiBufferSna
     let start = range.start.to_offset(snapshot);
     let end = range.end.to_offset(snapshot).max(start);
     let source = snapshot.text_for_range(start..end).collect::<String>();
-    source.trim().to_string()
+    trim_blanks(&source).to_string()
 }
 
 /// The cells of a row, or those of a column with its header, each in a row of
@@ -861,19 +866,21 @@ pub(super) fn write_active_cell(
     let field = active.editor.read(cx);
     let text = field.text(cx).replace('\n', " ");
     let encoded = active.bars.write(field, &text, cx);
-    let value = encoded.trim();
-    if current.trim() == value {
+    let value = trim_blanks(&encoded);
+    if trim_blanks(current) == value {
         return Ok(field_source::Written::Already);
     }
     // Undo all the way back restores the original bars and padding too.
-    let (replacement, bars) = if text.trim() == active.source.original.trim().replace(r"\|", "|") {
+    let (replacement, bars) = if trim_blanks(&text)
+        == trim_blanks(&active.source.original).replace(r"\|", "|")
+    {
         (active.source.original.clone(), 0)
     } else {
-        let mut replacement = if current.trim().is_empty() {
+        let mut replacement = if trim_blanks(current).is_empty() {
             format!(" {value} ")
         } else {
-            let leading = &current[..current.len() - current.trim_start().len()];
-            let trailing = &current[current.trim_end().len()..];
+            let leading = &current[..current.len() - current.trim_start_matches([' ', '\t']).len()];
+            let trailing = &current[current.trim_end_matches([' ', '\t']).len()..];
             format!("{leading}{value}{trailing}")
         };
         let bar = bar_before_empty_cell(&snapshot, span.start, &replacement);
@@ -952,7 +959,7 @@ pub(super) fn rewrite_table(
         let start = range.start.to_offset(&snapshot);
         let end = range.end.to_offset(&snapshot);
         let text: String = snapshot.text_for_range(start..end).collect();
-        text.trim().to_string()
+        trim_blanks(&text).to_string()
     };
 
     let mut header: Vec<String> = structure.header.iter().map(&cell_text).collect();

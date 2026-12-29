@@ -5,7 +5,7 @@ mod unwritten;
 
 use crate::{
     LivePreviewAddon, cell_bars,
-    cells::{ActiveTableCell, fill_field},
+    cells::{ActiveTableCell, fill_field, trim_blanks},
     keys::{self, KeysAt},
     property_card::{ActivePropertyEdit, PropertyEditTarget, resolve_property_value_span},
     tables::parse_table_at,
@@ -850,7 +850,7 @@ fn refill_cell(
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) {
-    let raw = cell.source.text.trim_start_matches('|').trim();
+    let raw = trim_blanks(cell.source.text.trim_start_matches('|'));
     refill(&cell.editor, &raw.replace(r"\|", "|"), own_step, window, cx);
     cell.bars = cell_bars::OriginalBars::new(raw, cell.editor.read(cx), cx);
 }
