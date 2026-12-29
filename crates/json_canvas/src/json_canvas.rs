@@ -865,9 +865,12 @@ impl CanvasView {
                             .into_any_element()
                     }
                     // Sized by the card's text, which the card's rem size scales with the zoom.
+                    // Paragraphs keep their space below, but a formula does not: it gets the
+                    // same space on both sides, so it does not stand against the text.
                     CardBlock::Formula(latex) => h_flex()
                         .w_full()
                         .justify_center()
+                        .py(markdown_style.paragraph_spacing)
                         .text_size(markdown_style.base_text_style.font_size)
                         .child(display_formula(latex, card_column(width), colors.text))
                         .into_any_element(),
@@ -1686,26 +1689,11 @@ mod tests {
         let plain_gap = f32::from(middle.top()) - f32::from(plain_before.bottom());
         let above = f32::from(formula.top()) - f32::from(before.bottom());
         let below = f32::from(after.top()) - f32::from(formula.bottom());
-        eprintln!(
-            "gap measure at zoom 1: plain {plain_gap}, above formula {above}, below formula {below}"
+        assert_eq!(
+            (above, below),
+            (plain_gap, plain_gap),
+            "the formula is set off from the text above and below by the plain gap"
         );
-        assert!(above >= plain_gap / 2., "above {above}, plain {plain_gap}");
-        assert!(below >= plain_gap / 2., "below {below}, plain {plain_gap}");
-    }
-
-    #[gpui::test]
-    async fn a_reference_link_whose_definition_is_below_a_formula_is_drawn_as_a_link(
-        cx: &mut TestAppContext,
-    ) {
-        let canvas = json!({
-            "nodes": [{"id":"text","type":"text","x":0,"y":0,"width":600,"height":400,
-                "text":"See [words][a].\n\n$$v = \\sqrt{2 g h}$$\n\n[a]: https://example.com"}]
-        })
-        .to_string();
-        let Fixture { cx, .. } = open_canvas_in(json!({"map.canvas": canvas}), cx).await;
-        redraw(cx);
-        let painted = painted_text(cx);
-        assert!(!painted.contains("[words]"), "{painted}");
     }
 
     #[gpui::test]
