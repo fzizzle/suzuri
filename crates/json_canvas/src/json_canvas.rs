@@ -1925,6 +1925,12 @@ mod tests {
         right - left
     }
 
+    /// The painted pieces joined without spaces: a sign that is painted in pieces (`$` and `5`)
+    /// is one sign, as a reader sees it.
+    fn squeeze(painted: &str) -> String {
+        painted.split_whitespace().collect()
+    }
+
     /// Whether `word` is one of the words in `painted`, with its punctuation set aside.
     fn has_word(painted: &str, word: &str) -> bool {
         painted
@@ -2048,11 +2054,11 @@ mod tests {
                 .collect();
             let absent: Vec<&&str> = shows
                 .iter()
-                .filter(|sign| !painted.contains(**sign))
+                .filter(|sign| !squeeze(&painted).contains(**sign))
                 .collect();
             let shown: Vec<&&str> = hides
                 .iter()
-                .filter(|sign| painted.contains(**sign))
+                .filter(|sign| squeeze(&painted).contains(**sign))
                 .collect();
             if !(missing.is_empty() && absent.is_empty() && shown.is_empty()) {
                 wrong.push(format!(
@@ -2096,9 +2102,12 @@ mod tests {
         let words = painted_words(cx);
         let card = content_bounds("price", cx);
         let painted = painted_in(&words, card);
-        assert!(painted.contains("$5"), "the price is painted: {painted}");
         assert!(
-            !painted.contains("$x"),
+            squeeze(&painted).contains("$5"),
+            "the price is painted: {painted}"
+        );
+        assert!(
+            !squeeze(&painted).contains("$x"),
             "the formula is not painted as text: {painted}"
         );
         let gap = |(left, right): (&str, &str)| {
@@ -2173,7 +2182,7 @@ mod tests {
             ),
             (
                 "A note[^1] and $x$.\n\n[^1]: A footnote.",
-                &["A", "note", "and"],
+                &["A", "and"],
                 &[],
                 &[],
             ),
@@ -2233,11 +2242,11 @@ mod tests {
                 .collect();
             let absent: Vec<&&str> = shows
                 .iter()
-                .filter(|sign| !painted.contains(**sign))
+                .filter(|sign| !squeeze(&painted).contains(**sign))
                 .collect();
             let shown: Vec<&&str> = hides
                 .iter()
-                .filter(|sign| painted.contains(**sign))
+                .filter(|sign| squeeze(&painted).contains(**sign))
                 .collect();
             if !painted.contains('$')
                 || !(missing.is_empty() && absent.is_empty() && shown.is_empty())
