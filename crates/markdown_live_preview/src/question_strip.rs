@@ -932,15 +932,31 @@ pub(crate) fn draw_words(
     window: &Window,
     cx: &App,
 ) -> gpui::Div {
+    // With a real width, a word too wide for it breaks as Markdown breaks it; each piece is given
+    // that width, so that a piece of text breaks inside itself.
+    let breaks = widest < Pixels::MAX;
     h_flex()
         .flex_wrap()
         .gap_x(word_gap)
         .children(words.iter().map(|word| {
-            h_flex().flex_none().whitespace_nowrap().children(
-                word.iter().map(|piece| {
-                    draw_piece(piece, look, font, font_size, color, widest, window, cx)
-                }),
-            )
+            if breaks {
+                h_flex()
+                    .flex_none()
+                    .max_w(widest)
+                    .flex_wrap()
+                    .children(word.iter().map(|piece| {
+                        div().max_w(widest).min_w_0().child(draw_piece(
+                            piece, look, font, font_size, color, widest, window, cx,
+                        ))
+                    }))
+            } else {
+                h_flex()
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .children(word.iter().map(|piece| {
+                        draw_piece(piece, look, font, font_size, color, widest, window, cx)
+                    }))
+            }
         }))
 }
 
