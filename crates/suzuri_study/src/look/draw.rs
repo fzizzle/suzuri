@@ -719,7 +719,7 @@ pub(super) fn milliseconds(now: Instant, since: Instant) -> f32 {
     }
 }
 
-pub(super) fn colors(above_paper: gpui::Hsla, target_paper: gpui::Hsla, cx: &App) -> Colors {
+fn colors(above_paper: gpui::Hsla, target_paper: gpui::Hsla, cx: &App) -> Colors {
     let theme = cx.theme().colors();
     Colors {
         ink: theme.editor_foreground,

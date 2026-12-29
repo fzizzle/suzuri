@@ -56,9 +56,9 @@ pub(crate) use self::page::{has_anything, part_ids};
 use self::{
     carried::Carrying,
     cut::{Cutting, cut_of, parts},
-    draw::{StudyLayer, colors, faded, milliseconds},
+    draw::{StudyLayer, faded, milliseconds},
     elsewhere::{FromElsewhere, looked_at},
-    figures::{Reading, Shown, figure_shown, figure_targets, light_figure},
+    figures::{Reading, figure_shown, figure_targets, light_figure},
     leans::{Leaning, Stage},
     page::{Line, Page, RowPlace, Stop, distance, entries_at, entries_of, nearer},
     reason::InPlace,
