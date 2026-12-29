@@ -35,7 +35,18 @@ It is hidden-4 more.
 What does it cost?
 ";
 
+const ALL_STATES: [&str; 4] = ["covered", "unsaved", "itself", "covered before"];
+
 async fn in_linked_folder(cx: &mut TestAppContext, ways: &[(&str, &str, &str)]) {
+    check_linked_folder(cx, ways, &ALL_STATES, None).await;
+}
+
+async fn check_linked_folder(
+    cx: &mut TestAppContext,
+    ways: &[(&str, &str, &str)],
+    states: &[&str],
+    reports: Option<Reports>,
+) {
     use fs::Fs as _;
     use project::ProjectPath;
     use util::rel_path::rel_path;
@@ -47,7 +58,7 @@ async fn in_linked_folder(cx: &mut TestAppContext, ways: &[(&str, &str, &str)]) 
         } else {
             path!("/shared")
         };
-        for state in ["covered", "unsaved", "itself", "covered before"] {
+        for &state in states {
             if state == "covered before" && !matches!(way, "moved in" | "target moved outside") {
                 continue;
             }
@@ -94,7 +105,13 @@ async fn in_linked_folder(cx: &mut TestAppContext, ways: &[(&str, &str, &str)]) 
                     .unwrap();
             } else {
                 desk.note = desk.desk.open(from, desk.cx).await;
-                if state == "covered before" {
+                if state == "covered with edit" {
+                    desk.change("two walls.", "two walls. Mine.");
+                }
+                if matches!(
+                    state,
+                    "covered before" | "covered with edit" | "covered with change"
+                ) {
                     desk.read();
                     desk.cover("Step 1");
                 }
@@ -110,10 +127,33 @@ async fn in_linked_folder(cx: &mut TestAppContext, ways: &[(&str, &str, &str)]) 
                             Path::new(path!("/notes/plain"))
                         };
                         let new = Path::new(path!("/away/new"));
+                        if reports.is_some() {
+                            fs.pause_events();
+                        }
                         fs.rename(old, new, Default::default()).await.unwrap();
+                        if state.ends_with("with change") {
+                            let changed = beam.replace("two walls.", "three walls.");
+                            fs.write(&new.join("Beam.md"), changed.as_bytes())
+                                .await
+                                .unwrap();
+                        }
                         if way.starts_with("target moved") {
                             fs.remove_file(link, Default::default()).await.unwrap();
+                            if reports == Some(Reports::Separate) {
+                                fs.unpause_events_and_flush();
+                                desk.cx.run_until_parked();
+                                assert!(
+                                    desk.note.read_with(desk.cx, |note, cx| {
+                                        let page = note.buffer().read(cx).as_singleton().unwrap();
+                                        page.read(cx).file().unwrap().disk_state().is_deleted()
+                                    }),
+                                    "missing link was reported before its return, {state}"
+                                );
+                            }
                             fs.insert_symlink(link, new.into()).await;
+                            if reports == Some(Reports::Together) {
+                                fs.unpause_events_and_flush();
+                            }
                         } else {
                             fs.insert_symlink(old, new.into()).await;
                         }
@@ -147,9 +187,40 @@ async fn in_linked_folder(cx: &mut TestAppContext, ways: &[(&str, &str, &str)]) 
                 }
             }
             desk.wait(3);
+            let case = format!("{way} in {folder}, {state}, {reports:?}");
+            if state.ends_with("with change") || state == "covered with edit" {
+                let edited = state == "covered with edit";
+                desk.note.read_with(desk.cx, |note, cx| {
+                    let page = note.buffer().read(cx).as_singleton().unwrap();
+                    let page = page.read(cx);
+                    assert_eq!(page.has_unsaved_edits(), edited, "{case}");
+                    if edited {
+                        assert!(note.text(cx).contains("two walls. Mine."), "{case}");
+                    } else {
+                        assert!(note.text(cx).contains("three walls."), "{case}");
+                        assert!(!page.is_dirty() && !page.link_changed, "{case}");
+                        assert_eq!(
+                            page.read_link_target.as_deref(),
+                            Some(Path::new(path!("/away/new/Beam.md"))),
+                            "{case}"
+                        );
+                    }
+                });
+                let disk = fs
+                    .load(Path::new(path!("/away/new/Beam.md")))
+                    .await
+                    .unwrap();
+                assert!(!disk.contains("Mine."), "{case}");
+                assert_eq!(
+                    fs.canonicalize(&link.join("Beam.md")).await.unwrap(),
+                    PathBuf::from(path!("/away/new/Beam.md")),
+                    "{case}"
+                );
+            }
             match state {
                 "unsaved" => desk.change("hidden-1", "private-edit"),
-                "covered before" => {
+                "uncovered with change" => desk.read(),
+                "covered before" | "covered with edit" | "covered with change" => {
                     assert!(desk.note.read_with(desk.cx, |n, _| is_partly_off_page(n)))
                 }
                 _ => {
@@ -162,8 +233,18 @@ async fn in_linked_folder(cx: &mut TestAppContext, ways: &[(&str, &str, &str)]) 
             }
             desk.write("Why?");
             let sent = format!("{}{}", desk.opening(), desk.question());
-            let case = format!("{way} in {folder}, {state}");
-            assert!(!sent.contains("hidden-1"), "{case}: {sent}");
+            if state == "uncovered with change" {
+                assert!(
+                    sent.contains("three walls.") && sent.contains("hidden-1"),
+                    "{case}: {sent}"
+                );
+            } else {
+                assert!(
+                    !sent.contains("hidden-1")
+                        && (state != "covered with edit" || !sent.contains("Mine.")),
+                    "{case}: {sent}"
+                );
+            }
             assert!(sent.contains("The plate cools."), "{case}: {sent}");
             assert_eq!(sent.contains("private-edit"), state == "unsaved", "{case}");
             assert_eq!(
@@ -218,9 +299,67 @@ async fn linked_folder_changes(cx: &mut TestAppContext) {
     .await;
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Reports {
+    Together,
+    Separate,
+}
+
+async fn outside(cx: &mut TestAppContext, state: &str) {
+    for reports in [Reports::Together, Reports::Separate] {
+        if reports == Reports::Separate {
+            cx.update(|cx| cx.remove_global::<Voice>());
+        }
+        check_linked_folder(
+            cx,
+            &[("target moved outside", "linked/Beam.md", "linked/Beam.md")],
+            &[state],
+            Some(reports),
+        )
+        .await;
+    }
+}
+
+#[gpui::test]
+async fn target_moved_outside_covered(cx: &mut TestAppContext) {
+    outside(cx, "covered").await;
+}
+
+#[gpui::test]
+async fn target_moved_outside_unsaved(cx: &mut TestAppContext) {
+    outside(cx, "unsaved").await;
+}
+
+#[gpui::test]
+async fn target_moved_outside_itself(cx: &mut TestAppContext) {
+    outside(cx, "itself").await;
+}
+
+#[gpui::test]
+async fn target_moved_outside_covered_before(cx: &mut TestAppContext) {
+    outside(cx, "covered before").await;
+}
+
+#[gpui::test]
+async fn target_moved_outside_covered_with_edit(cx: &mut TestAppContext) {
+    outside(cx, "covered with edit").await;
+}
+
+#[gpui::test]
+async fn target_moved_outside_covered_with_change(cx: &mut TestAppContext) {
+    outside(cx, "covered with change").await;
+}
+
+#[gpui::test]
+async fn target_moved_outside_uncovered_with_change(cx: &mut TestAppContext) {
+    outside(cx, "uncovered with change").await;
+}
+
 async fn with_keys(cx: &mut TestAppContext) -> Desk<'_> {
     let desk = Desk::new(cx).await;
+    let fs = desk.desk.file_system.clone();
     desk.cx.update(|_, cx| {
+        suzuri_kept::KeptVersions::init(path!("/kept").into(), fs, cx);
         let keys = settings::KeymapFile::load_asset_allow_partial_failure(
             settings::DEFAULT_KEYMAP_PATH,
             cx,
