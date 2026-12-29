@@ -615,7 +615,7 @@ impl ContextMenu {
         self.items.push(item.into());
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn action_state(&self, label: &str) -> Option<(bool, bool)> {
         self.items.iter().find_map(|item| match item {
             ContextMenuItem::Entry(entry) if entry.label.as_ref() == label => Some((
