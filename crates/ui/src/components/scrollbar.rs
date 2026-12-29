@@ -1393,8 +1393,9 @@ impl<T: ScrollableHandle> Element for ScrollbarElement<T> {
         }
 
         prepaint_state.map(|state| {
-            // SUZURI: a bar with no thumb draws nothing, so it has nothing to fade and asks for no frame.
-            let has_nothing_to_fade = state.thumbs.is_empty();
+            // SUZURI: a bar laid out before its list has no thumb in its first frame, so an empty bar may skip its fade only from the second frame on.
+            let has_nothing_to_fade =
+                state.thumbs.is_empty() && self.state.read(cx).last_prepaint_state.is_some();
             let autohide_delta = self
                 .state
                 .read(cx)
@@ -1749,7 +1750,7 @@ impl<T: ScrollableHandle> Element for ScrollbarElement<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{TestAppContext, point};
+    use gpui::{TestAppContext, VisualTestContext, point};
 
     struct TestScrollbarSetting(ShowScrollbar);
 
@@ -1956,5 +1957,85 @@ mod tests {
                 .collect::<Vec<_>>();
             assert_eq!(border_colors, [custom_border_variant.opacity(0.6)]);
         });
+    }
+
+    /// A bar laid out before its list, which is taller than the bar's window: the list is laid out
+    /// after the bar, so the bar knows in its first frame nothing of what there is to scroll.
+    struct BarBeforeListView {
+        scroll_handle: ScrollHandle,
+    }
+
+    impl Render for BarBeforeListView {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            gpui::div()
+                .relative()
+                .size(px(100.))
+                .vertical_scrollbar_for(&self.scroll_handle, window, cx)
+                .child(
+                    gpui::div()
+                        .id("paths_container")
+                        .flex()
+                        .flex_col()
+                        .max_h(px(96.))
+                        .overflow_y_scroll()
+                        .track_scroll(&self.scroll_handle)
+                        .children((0..20).map(|_| gpui::div().h(px(24.)).w_full())),
+                )
+        }
+    }
+
+    /// Runs the frames that something asks for, and draws each as the app does. Nothing is drawn
+    /// when nothing is asked for. Returns how many frames were asked for.
+    fn next_frame(cx: &mut VisualTestContext) -> usize {
+        cx.update(|window, cx| {
+            let asked = window.simulate_next_frame(cx);
+            if asked > 0 {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            }
+            asked
+        })
+    }
+
+    /// How many thin quads are painted: a bar of a list, as it is drawn.
+    fn bar_quads(cx: &mut VisualTestContext) -> usize {
+        cx.update(|window, _| {
+            let scale_factor = window.scale_factor();
+            window
+                .painted_quads()
+                .iter()
+                .filter(|quad| quad.bounds.size.width.as_f32() / scale_factor <= 20.)
+                .count()
+        })
+    }
+
+    #[gpui::test]
+    fn test_bar_laid_out_before_its_list_is_drawn_once_it_is_known(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = settings::SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        let (_, cx) = cx.add_window_view(|_, _| BarBeforeListView {
+            scroll_handle: ScrollHandle::new(),
+        });
+        // The first frame: the bar is laid out before its list, so it does not know its height yet.
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        // Then only the frames that something asks for, as the app draws them.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while next_frame(cx) > 0 {
+            assert!(
+                Instant::now() < deadline,
+                "the bar still asks for frames after ten seconds"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            bar_quads(cx) > 0,
+            "the bar of a list laid out before it is drawn once the list is known"
+        );
     }
 }

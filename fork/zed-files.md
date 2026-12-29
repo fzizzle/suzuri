@@ -463,9 +463,9 @@ Files: `crates/settings_content/`, `assets/settings/default.json`
 
 ## ui
 
-### A bar with nothing to scroll does not fade, so it asks for no frame
+### A bar with nothing to scroll asks for one more frame, and then rests
 
-A scrollbar with no thumb draws nothing, so it has nothing to fade. Such a bar is taken to the end of its fade at once and asks for no frame. A box with short code stays still at once when reading begins. `where_a_random_run_moved_it` (suzuri_rules) fails with "switching views needed" if a merge drops it
+A bar laid out before its list has no thumb in its first frame, because the list has not yet told it how far it can scroll. The bar asks for one more frame, and in it the bar appears; only then, with no thumb, does it rest without fading. Without that frame the bar would wait for its hiding timer, a second later. `test_bar_laid_out_before_its_list_is_drawn_once_it_is_known` (ui) fails if a merge drops the frame, and `where_a_random_run_moved_it` (suzuri_rules) fails with "switching views needed" if a merge drops the rest
 
 Files: `crates/ui/src/components/scrollbar.rs` (`prepaint`, `has_nothing_to_fade`)
 
