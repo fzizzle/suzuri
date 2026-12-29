@@ -624,7 +624,9 @@ fn step_view_cases() {
     let note = "## Question\n\nFind the moment.\n\n### Step 1: Integrate\n\nThe result is $M(x) = 37 x$.\n\n$$\nM(x) = R x\n$$\n\n$$\n= 37 x\n$$";
     step_view(note, "continued formula hidden", &["= 37 x"], |_, step| {
         !texts(&step.say).join(" ").contains("37")
-            && step.worked.iter().any(|piece| matches!(&piece.kind, PieceKind::Formula(formula) if formula.contains("= 37 x")))
+            && step.worked.iter().any(|piece| {
+                matches!(&piece.kind, PieceKind::Formula(formula) if formula.contains("= 37 x"))
+            })
     });
     for relation in [r"\approx", r"\simeq", "≈"] {
         let note = format!(
@@ -642,7 +644,9 @@ fn step_view_cases() {
     let note = "## Question\n\nFind the reaction.\n\n### Step 1: Balance\n\nWe obtain $R = 31$ kN.\n\n| Load | $R$ |\n| --- | --- |\n| left | $31$ |";
     step_view(note, "31 hidden before reveal", &["table"], |_, step| {
         !texts(&step.say).join(" ").contains("31")
-            && step.worked.iter().any(|piece| matches!(&piece.kind, PieceKind::Table(rows) if rows.iter().flatten().any(|cell| cell.contains("31"))))
+            && step.worked.iter().any(|piece| {
+                matches!(&piece.kind, PieceKind::Table(rows) if rows.iter().flatten().any(|cell| cell.contains("31")))
+            })
     });
     for (separator, answer) in [
         ("\n\n", "Answer: $V = 17$ kN."),
@@ -873,4 +877,69 @@ fn text_between_two_rules_shows_on_the_stand() {
     assert_eq!(titles(note), [["Cut"]]);
     let steps = &exercises(note)[0].steps;
     assert_eq!(texts(&steps[0].worked), ["N = P"]);
+}
+
+fn all_step_view_cases() {
+    step_view_cases();
+    step_view_masking();
+    step_view_proof_targets();
+    step_view_words();
+}
+
+macro_rules! fault_tests {
+    ($( $name:ident: $id:literal ),* $(,)?) => {
+        $(
+            #[test]
+            fn $name() {
+                crate::fault::with($id, all_step_view_cases);
+            }
+        )*
+    };
+}
+
+fault_tests!(
+    fault_new_01: 1,
+    fault_new_02: 2,
+    fault_new_03: 3,
+    fault_new_04: 4,
+    fault_new_05: 5,
+    fault_new_06: 6,
+    fault_new_07: 7,
+    fault_new_08: 8,
+    fault_new_09: 9,
+    fault_new_10: 10,
+    fault_new_11: 11,
+    fault_new_12: 12,
+    fault_new_13: 13,
+    fault_new_14: 14,
+    fault_new_15: 15,
+    fault_new_16: 16,
+    fault_new_17: 17,
+    fault_new_18: 18,
+    fault_new_19: 19,
+    fault_new_20: 20,
+);
+
+#[test]
+fn fault_new_audit() {
+    let mut failures = Vec::new();
+    for id in 1..=20 {
+        match std::panic::catch_unwind(|| crate::fault::with(id, all_step_view_cases)) {
+            Ok(()) => failures.push(format!("fault {id} escaped")),
+            Err(payload) => {
+                let message = payload
+                    .downcast_ref::<String>()
+                    .map(String::as_str)
+                    .or_else(|| payload.downcast_ref::<&str>().copied())
+                    .unwrap_or("");
+                if !["Rule ", "case ", "observed "]
+                    .iter()
+                    .all(|word| message.contains(word))
+                {
+                    failures.push(format!("fault {id} had an opaque failure: {message:?}"));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
 }
