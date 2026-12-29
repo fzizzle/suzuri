@@ -1853,6 +1853,538 @@ async fn test_the_words_become_a_saved_link_when_the_attachments_folder_cannot_b
     assert!(problems.is_empty(), "{}", problems.join(", "));
 }
 
+const DELAYED_NOTE: &str = "top\n\nalpha words here\n\nbeta words later\n\nomega end\n";
+
+fn word_range(text: &str, word: &str) -> std::ops::Range<usize> {
+    let start = text.find(word).expect("the word is in the note");
+    start..start + word.len()
+}
+
+/// The note with the words at `range` replaced by a link to a picture saved beside the note.
+fn beside_picture(old: &str, range: std::ops::Range<usize>) -> String {
+    format!("{}![](image.png){}", &old[..range.start], &old[range.end..])
+}
+
+/// Pastes a picture whose attachments folder cannot be made, so the regular paste saves it
+/// beside the note after a wait. The save is still on its way when this returns.
+fn start_beside_paste(vault: &mut Vault) {
+    std::fs::write(vault.folder.join("attachments"), "a file, not a folder").expect("a file");
+    paste_item(
+        vault,
+        ClipboardItem::new_image(&picture(gpui::ImageFormat::Png, (30, 40))),
+    );
+}
+
+/// After the delayed paste has finished, the words at `alpha` are the picture, the words at
+/// `beta` and the marks on them stay, and one Undo gives the original note and marks back.
+async fn check_delayed_paste_with_newer_marks(
+    vault: &mut Vault<'_>,
+    alpha: std::ops::Range<usize>,
+    beta: std::ops::Range<usize>,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    let expected = beside_picture(DELAYED_NOTE, alpha);
+    let new = note_text(&vault.editor, vault.cx);
+    if new != expected {
+        problems.push(format!("the text is {new:?}, not {expected:?}"));
+    }
+    if !vault.fs.is_file(&vault.folder.join("image.png")).await {
+        problems.push("the picture is not beside the note".to_string());
+    }
+    let beta_after = word_range(&expected, "beta");
+    let marks = newest_mark(&vault.editor, vault.cx);
+    if marks != (beta_after.start, beta_after.end, false) {
+        problems.push(format!("the newer marks are {marks:?}, not {beta_after:?}"));
+    }
+
+    vault.cx.dispatch_action(editor::actions::Undo);
+    draw(vault);
+    let undone = note_text(&vault.editor, vault.cx);
+    if undone != DELAYED_NOTE {
+        problems.push(format!("one Undo gave {undone:?}, not the original note"));
+    }
+    let marks = newest_mark(&vault.editor, vault.cx);
+    if marks != (beta.start, beta.end, false) {
+        problems.push(format!("after Undo the newer marks are {marks:?}"));
+    }
+    problems
+}
+
+async fn delayed_paste_with_newer_marks(cx: &mut TestAppContext) -> Result<(), String> {
+    let mut vault = Vault::open(cx, &[("Note.md", DELAYED_NOTE)], "Note.md", "").await;
+    draw(&mut vault);
+    let alpha = word_range(DELAYED_NOTE, "alpha");
+    let beta = word_range(DELAYED_NOTE, "beta");
+    mark_words(&vault.editor, vault.cx, &[(alpha.clone(), false)]);
+    draw(&mut vault);
+    start_beside_paste(&mut vault);
+    // The save is still on its way when the reader marks other words.
+    mark_words(&vault.editor, vault.cx, &[(beta.clone(), false)]);
+    vault.cx.run_until_parked();
+    draw(&mut vault);
+    let problems = check_delayed_paste_with_newer_marks(&mut vault, alpha, beta).await;
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join(", "))
+    }
+}
+
+async fn delayed_paste_with_later_typing(cx: &mut TestAppContext) -> Result<(), String> {
+    let mut vault = Vault::open(cx, &[("Note.md", DELAYED_NOTE)], "Note.md", "").await;
+    draw(&mut vault);
+    let alpha = word_range(DELAYED_NOTE, "alpha");
+    mark_words(&vault.editor, vault.cx, &[(alpha.clone(), false)]);
+    draw(&mut vault);
+    start_beside_paste(&mut vault);
+    // The save is still on its way when the reader types at the end of the note.
+    put_caret_at(&mut vault, DELAYED_NOTE.len());
+    vault.editor.update_in(vault.cx, |editor, window, cx| {
+        editor.insert(" later", window, cx)
+    });
+    vault.cx.run_until_parked();
+    draw(&mut vault);
+
+    let mut problems = Vec::new();
+    let typed = format!("{DELAYED_NOTE} later");
+    let expected = format!("{} later", beside_picture(DELAYED_NOTE, alpha));
+    let new = note_text(&vault.editor, vault.cx);
+    if new != expected {
+        problems.push(format!("the text is {new:?}, not {expected:?}"));
+    }
+    let marks = newest_mark(&vault.editor, vault.cx);
+    if marks != (expected.len(), expected.len(), false) {
+        problems.push(format!("the caret is at {marks:?}, not at the typed end"));
+    }
+
+    vault.cx.dispatch_action(editor::actions::Undo);
+    draw(&mut vault);
+    let undone = note_text(&vault.editor, vault.cx);
+    if undone != typed {
+        problems.push(format!(
+            "one Undo gave {undone:?}, not the typed note {typed:?}"
+        ));
+    }
+    let marks = newest_mark(&vault.editor, vault.cx);
+    if marks != (typed.len(), typed.len(), false) {
+        problems.push(format!(
+            "after Undo the caret is at {marks:?}, not at {}",
+            typed.len()
+        ));
+    }
+
+    vault.cx.dispatch_action(editor::actions::Redo);
+    draw(&mut vault);
+    let redone = note_text(&vault.editor, vault.cx);
+    if redone != expected {
+        problems.push(format!("one Redo gave {redone:?}, not {expected:?}"));
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join(", "))
+    }
+}
+
+async fn delayed_paste_with_typing_at_an_edge(cx: &mut TestAppContext) -> Result<(), String> {
+    let mut vault = Vault::open(cx, &[("Note.md", DELAYED_NOTE)], "Note.md", "").await;
+    draw(&mut vault);
+    let alpha = word_range(DELAYED_NOTE, "alpha");
+    mark_words(&vault.editor, vault.cx, &[(alpha.clone(), false)]);
+    draw(&mut vault);
+    start_beside_paste(&mut vault);
+    // The save is still on its way when the reader types just after the marked words.
+    put_caret_at(&mut vault, alpha.end);
+    vault.editor.update_in(vault.cx, |editor, window, cx| {
+        editor.insert("++", window, cx)
+    });
+    vault.cx.run_until_parked();
+    draw(&mut vault);
+
+    let mut problems = Vec::new();
+    let typed = format!(
+        "{}++{}",
+        &DELAYED_NOTE[..alpha.end],
+        &DELAYED_NOTE[alpha.end..]
+    );
+    let expected = format!(
+        "{}![](image.png)++{}",
+        &DELAYED_NOTE[..alpha.start],
+        &DELAYED_NOTE[alpha.end..]
+    );
+    let new = note_text(&vault.editor, vault.cx);
+    if new != expected {
+        problems.push(format!("the text is {new:?}, not {expected:?}"));
+    }
+    vault.cx.dispatch_action(editor::actions::Undo);
+    draw(&mut vault);
+    let undone = note_text(&vault.editor, vault.cx);
+    if undone != typed {
+        problems.push(format!(
+            "one Undo gave {undone:?}, not the typed note {typed:?}"
+        ));
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join(", "))
+    }
+}
+
+async fn delayed_paste_with_typing_inside_the_marks(cx: &mut TestAppContext) -> Result<(), String> {
+    let mut vault = Vault::open(cx, &[("Note.md", DELAYED_NOTE)], "Note.md", "").await;
+    draw(&mut vault);
+    let alpha = word_range(DELAYED_NOTE, "alpha");
+    mark_words(&vault.editor, vault.cx, &[(alpha.clone(), false)]);
+    draw(&mut vault);
+    start_beside_paste(&mut vault);
+    // The save is still on its way when the reader writes inside the marked words.
+    let inside = alpha.start + 2;
+    put_caret_at(&mut vault, inside);
+    vault.editor.update_in(vault.cx, |editor, window, cx| {
+        editor.insert("ZZ", window, cx)
+    });
+    vault.cx.run_until_parked();
+    draw(&mut vault);
+
+    let mut problems = Vec::new();
+    let typed = format!("{}ZZ{}", &DELAYED_NOTE[..inside], &DELAYED_NOTE[inside..]);
+    let expected = format!(
+        "{}![](image.png){}",
+        &DELAYED_NOTE[..alpha.start],
+        &typed[alpha.start..]
+    );
+    let new = note_text(&vault.editor, vault.cx);
+    if new != expected {
+        problems.push(format!("the text is {new:?}, not {expected:?}"));
+    }
+    vault.cx.dispatch_action(editor::actions::Undo);
+    draw(&mut vault);
+    let undone = note_text(&vault.editor, vault.cx);
+    if undone != typed {
+        problems.push(format!(
+            "one Undo gave {undone:?}, not the typed note {typed:?}"
+        ));
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join(", "))
+    }
+}
+
+async fn delayed_paste_from_a_caret(cx: &mut TestAppContext) -> Result<(), String> {
+    let mut vault = Vault::open(cx, &[("Note.md", DELAYED_NOTE)], "Note.md", "").await;
+    draw(&mut vault);
+    let alpha = word_range(DELAYED_NOTE, "alpha");
+    let beta = word_range(DELAYED_NOTE, "beta");
+    put_caret_at(&mut vault, alpha.start);
+    draw(&mut vault);
+    start_beside_paste(&mut vault);
+    // The save is still on its way when the reader marks other words.
+    mark_words(&vault.editor, vault.cx, &[(beta.clone(), false)]);
+    vault.cx.run_until_parked();
+    draw(&mut vault);
+
+    let mut problems = Vec::new();
+    let expected = format!(
+        "{}![](image.png){}",
+        &DELAYED_NOTE[..alpha.start],
+        &DELAYED_NOTE[alpha.start..]
+    );
+    let new = note_text(&vault.editor, vault.cx);
+    if new != expected {
+        problems.push(format!("the text is {new:?}, not {expected:?}"));
+    }
+    let beta_after = word_range(&expected, "beta");
+    let marks = newest_mark(&vault.editor, vault.cx);
+    if marks != (beta_after.start, beta_after.end, false) {
+        problems.push(format!("the newer marks are {marks:?}, not {beta_after:?}"));
+    }
+
+    vault.cx.dispatch_action(editor::actions::Undo);
+    draw(&mut vault);
+    let undone = note_text(&vault.editor, vault.cx);
+    if undone != DELAYED_NOTE {
+        problems.push(format!("one Undo gave {undone:?}, not the original note"));
+    }
+    let marks = newest_mark(&vault.editor, vault.cx);
+    if marks != (beta.start, beta.end, false) {
+        problems.push(format!("after Undo the newer marks are {marks:?}"));
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join(", "))
+    }
+}
+
+async fn delayed_paste_on_another_computer(cx: &mut TestAppContext) -> Result<(), String> {
+    let mut vault = Vault::open(cx, &[("Note.md", DELAYED_NOTE)], "Note.md", "").await;
+    vault.editor.update(vault.cx, |editor, cx| {
+        let buffer = editor.buffer().read(cx).as_singleton().expect("one text");
+        let file = buffer.read(cx).file().cloned();
+        let mut file = project::File::from_dyn(file.as_ref())
+            .expect("a file")
+            .clone();
+        file.is_local = false;
+        buffer.update(cx, |buffer, cx| buffer.file_updated(Arc::new(file), cx));
+    });
+    draw(&mut vault);
+    let alpha = word_range(DELAYED_NOTE, "alpha");
+    let beta = word_range(DELAYED_NOTE, "beta");
+    mark_words(&vault.editor, vault.cx, &[(alpha.clone(), false)]);
+    draw(&mut vault);
+    start_beside_paste(&mut vault);
+    mark_words(&vault.editor, vault.cx, &[(beta.clone(), false)]);
+    vault.cx.run_until_parked();
+    draw(&mut vault);
+    let problems = check_delayed_paste_with_newer_marks(&mut vault, alpha, beta).await;
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join(", "))
+    }
+}
+
+async fn delayed_paste_on_a_folded_heading(cx: &mut TestAppContext) -> Result<(), String> {
+    let mut vault = Vault::open(cx, &[("Note.md", HEADING)], "Note.md", "").await;
+    draw(&mut vault);
+    fold_heading(&mut vault)?;
+    let old = note_text(&vault.editor, vault.cx);
+    let hidden = HEADING.find("hidden one").expect("the hidden text");
+    let marked = 0..hidden + "hidden".len();
+    let below = word_range(HEADING, "after");
+    mark_words(&vault.editor, vault.cx, &[(marked.clone(), false)]);
+    draw(&mut vault);
+    still_folded(&mut vault)?;
+    start_beside_paste(&mut vault);
+    // The reader moves to the line below the fold while the picture is saved.
+    mark_words(&vault.editor, vault.cx, &[(below, false)]);
+    vault.cx.run_until_parked();
+    draw(&mut vault);
+
+    let mut problems = Vec::new();
+    let with_picture = note_text(&vault.editor, vault.cx);
+    if !vault.fs.is_file(&vault.folder.join("image.png")).await {
+        problems.push("the picture is not beside the note".to_string());
+    }
+    vault.cx.dispatch_action(editor::actions::Undo);
+    draw(&mut vault);
+    let undone = note_text(&vault.editor, vault.cx);
+    if undone != old {
+        problems.push(format!("one Undo gave {undone:?}, not {old:?}"));
+    }
+    if still_folded(&mut vault).is_err() {
+        fold_heading(&mut vault)?;
+    }
+    // The same marks given X give the same words, so the picture took what the reader sees.
+    mark_words(&vault.editor, vault.cx, &[(marked, false)]);
+    draw(&mut vault);
+    still_folded(&mut vault)?;
+    paste_item(&mut vault, ClipboardItem::new_string("X".to_string()));
+    vault.cx.run_until_parked();
+    draw(&mut vault);
+    let typed = note_text(&vault.editor, vault.cx);
+    let picture_as_x = with_picture.replacen("![](image.png)", "X", 1);
+    if letters_of(&picture_as_x) != letters_of(&typed) {
+        problems.push(format!(
+            "the picture took out other than X does: {with_picture:?} against {typed:?}"
+        ));
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join(", "))
+    }
+}
+
+async fn delayed_paste_from_a_folded_caret(cx: &mut TestAppContext) -> Result<(), String> {
+    let mut vault = Vault::open(cx, &[("Note.md", HEADING)], "Note.md", "").await;
+    draw(&mut vault);
+    fold_heading(&mut vault)?;
+    let old = note_text(&vault.editor, vault.cx);
+    let at = "# Heading".len();
+    put_caret_at(&mut vault, at);
+    draw(&mut vault);
+    still_folded(&mut vault)?;
+    start_beside_paste(&mut vault);
+    // The reader moves below the fold while the picture is saved.
+    let after = word_range(HEADING, "after");
+    mark_words(&vault.editor, vault.cx, &[(after, false)]);
+    vault.cx.run_until_parked();
+    draw(&mut vault);
+
+    let mut problems = Vec::new();
+    let expected = format!("{}![](image.png){}", &HEADING[..at], &HEADING[at..]);
+    let new = note_text(&vault.editor, vault.cx);
+    if new != expected {
+        problems.push(format!("the text is {new:?}, not {expected:?}"));
+    }
+    let after_now = word_range(&expected, "after");
+    let marks = newest_mark(&vault.editor, vault.cx);
+    if marks != (after_now.start, after_now.end, false) {
+        problems.push(format!("the newer marks are {marks:?}, not {after_now:?}"));
+    }
+    vault.cx.dispatch_action(editor::actions::Undo);
+    draw(&mut vault);
+    let undone = note_text(&vault.editor, vault.cx);
+    if undone != old {
+        problems.push(format!("one Undo gave {undone:?}, not {old:?}"));
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join(", "))
+    }
+}
+
+async fn delayed_paste_that_cannot_be_saved(cx: &mut TestAppContext) -> Result<(), String> {
+    let mut vault = Vault::open(cx, &[("Note.md", DELAYED_NOTE)], "Note.md", "").await;
+    draw(&mut vault);
+    let alpha = word_range(DELAYED_NOTE, "alpha");
+    let beta = word_range(DELAYED_NOTE, "beta");
+    mark_words(&vault.editor, vault.cx, &[(alpha, false)]);
+    draw(&mut vault);
+    // The worktree still believes the picture's name is free, but the folder on disk has a
+    // directory there, so the write beside the note fails after the reader has moved on.
+    vault.fs.pause_events();
+    vault
+        .fs
+        .create_dir(&vault.folder.join("image.png"))
+        .await
+        .expect("a folder where the picture would go");
+    start_beside_paste(&mut vault);
+    mark_words(&vault.editor, vault.cx, &[(beta.clone(), false)]);
+    vault.cx.run_until_parked();
+    draw(&mut vault);
+    let problems = kept(
+        &vault.editor,
+        vault.cx,
+        DELAYED_NOTE,
+        (beta.start, beta.end, false),
+    );
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join(", "))
+    }
+}
+
+/// The reader marks other words and the note becomes read-only while the picture is saved. When
+/// the save finishes, the note and the newer marks stay as they are.
+async fn delayed_paste_after_the_note_became_read_only(
+    cx: &mut TestAppContext,
+) -> Result<(), String> {
+    let mut vault = Vault::open(cx, &[("Note.md", DELAYED_NOTE)], "Note.md", "").await;
+    draw(&mut vault);
+    let alpha = word_range(DELAYED_NOTE, "alpha");
+    let beta = word_range(DELAYED_NOTE, "beta");
+    mark_words(&vault.editor, vault.cx, &[(alpha, false)]);
+    draw(&mut vault);
+    start_beside_paste(&mut vault);
+    mark_words(&vault.editor, vault.cx, &[(beta.clone(), false)]);
+    vault.editor.update(vault.cx, |editor, cx| {
+        editor.set_read_only(true);
+        cx.notify();
+    });
+    vault.cx.run_until_parked();
+    draw(&mut vault);
+    let mut problems = Vec::new();
+    let new = note_text(&vault.editor, vault.cx);
+    if new != DELAYED_NOTE {
+        problems.push(format!("the text is {new:?}, not {DELAYED_NOTE:?}"));
+    }
+    let marks = newest_mark(&vault.editor, vault.cx);
+    if marks != (beta.start, beta.end, false) {
+        problems.push(format!(
+            "the newer marks are {marks:?}, not {:?}",
+            (beta.start, beta.end, false)
+        ));
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join(", "))
+    }
+}
+
+#[gpui::test]
+async fn test_a_delayed_picture_paste_leaves_a_read_only_note_alone(cx: &mut TestAppContext) {
+    if let Err(failure) = delayed_paste_after_the_note_became_read_only(cx).await {
+        panic!("{failure}");
+    }
+}
+
+/// A picture whose attachments folder cannot be made is saved beside the note after a wait. What
+/// it replaces is what was marked when Paste was pressed: later words, a newer mark and the text
+/// typed in the meantime stay, and one Undo takes back only the picture.
+#[gpui::test]
+async fn test_a_delayed_picture_paste_keeps_later_text_and_the_original_marks(
+    cx: &mut TestAppContext,
+) {
+    let mut failures = Vec::new();
+    for (what, result) in [
+        (
+            "newer words marked",
+            delayed_paste_with_newer_marks(cx).await,
+        ),
+        (
+            "later words typed",
+            delayed_paste_with_later_typing(cx).await,
+        ),
+        (
+            "typed at the edge of the marks",
+            delayed_paste_with_typing_at_an_edge(cx).await,
+        ),
+        (
+            "typed inside the marks",
+            delayed_paste_with_typing_inside_the_marks(cx).await,
+        ),
+        (
+            "a caret, then newer words marked",
+            delayed_paste_from_a_caret(cx).await,
+        ),
+        (
+            "a note on another computer",
+            delayed_paste_on_another_computer(cx).await,
+        ),
+        (
+            "a picture that cannot be saved",
+            delayed_paste_that_cannot_be_saved(cx).await,
+        ),
+    ] {
+        if let Err(failure) = result {
+            failures.push(format!("{what}: {failure}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A delayed picture pasted over words that reach into a closed fold takes out what the text X
+/// takes out, and one Undo gives the folded note back.
+#[gpui::test]
+async fn test_a_delayed_picture_paste_at_a_folded_heading_takes_only_what_is_marked(
+    cx: &mut TestAppContext,
+) {
+    let mut failures = Vec::new();
+    for (what, result) in [
+        (
+            "words reaching into the fold",
+            delayed_paste_on_a_folded_heading(cx).await,
+        ),
+        (
+            "a caret at the folded heading",
+            delayed_paste_from_a_folded_caret(cx).await,
+        ),
+    ] {
+        if let Err(failure) = result {
+            failures.push(format!("{what}: {failure}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 #[gpui::test]
 async fn test_two_places_marked_only_the_newest_loses_its_words(cx: &mut TestAppContext) {
     let mut vault = open_note(cx, 700.).await;
