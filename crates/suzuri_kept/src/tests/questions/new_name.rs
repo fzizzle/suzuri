@@ -410,7 +410,7 @@ async fn a_renaming_may_be_cut_off_anywhere(cx: &mut TestAppContext) {
                 fault("nothing is written down".to_string());
             }
             let store = Store::new(STORE.into());
-            clean(fs.as_ref(), &store, |_| false).await.unwrap();
+            clean_up(fs.as_ref(), &store).await.unwrap();
             let owner = if is_known { now_at } else { old };
             for found in mine.faults(owner, &fs).await {
                 fault(format!("the kiln: {found}"));
@@ -503,7 +503,7 @@ async fn the_last_words_stay_with_the_note(cx: &mut TestAppContext) {
         let second = store.home(fs, dest).await.unwrap();
         match change {
             Returned | SecondWindow | SecondProgram => {
-                clean(fs, &again, |_| false).await.unwrap();
+                clean_up(fs, &again).await.unwrap();
                 fs.insert_file(a, BASE.as_bytes().to_vec()).await;
                 report(&store, fs, &second, a).await.unwrap();
                 if matches!(change, SecondWindow) {
@@ -542,7 +542,7 @@ async fn the_last_words_stay_with_the_note(cx: &mut TestAppContext) {
             _ => {}
         }
         let restart = Store::new(STORE.into());
-        clean(fs, &restart, |_| false).await.unwrap();
+        clean_up(fs, &restart).await.unwrap();
         assert_eq!(
             restart.home(fs, dest).await.unwrap().folder,
             first.folder,
@@ -597,7 +597,7 @@ async fn an_earlier_note_is_safe_even_before_a_new_file_is_written(cx: &mut Test
     fs.remove_file(a, Default::default()).await.unwrap();
     store.fresh(fs, a).await.unwrap();
     let store = Store::new(STORE.into());
-    clean(fs, &store, |_| false).await.unwrap();
+    clean_up(fs, &store).await.unwrap();
     let kept = store.versions(fs, a).await.unwrap();
     assert!(
         kept.iter()
@@ -920,7 +920,7 @@ async fn a_folder_rename_is_one_step(cx: &mut TestAppContext) {
         restart.insert_file(&path, contents).await;
     }
     let store = Store::new(STORE.into());
-    clean(restart.as_ref(), &store, |_| false).await.unwrap();
+    clean_up(restart.as_ref(), &store).await.unwrap();
     let again = store.all_untold(restart.as_ref()).await.unwrap();
     for (name, thing) in [(new(a), &one), (new(b), &two)] {
         assert!(

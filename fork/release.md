@@ -4,6 +4,14 @@ After renaming notes, avoid going back to Preview c. It looks up history and que
 
 For a note opened through a link, versions kept before this app are no longer in its list. Their files are still in the folder of kept versions. Newer ones are kept for the file that the link leads to.
 
+In Preview d, "Replace in all notes" also changes words that lie under the sheet or are covered by an exam. It says nothing about it, and the sheet is gone afterwards. Lift the sheet or end the exam first.
+
+Below a table that has a row without a word, Enter does not go on with a quote or a box, and the outline shows no headings. Take the empty row away first.
+
+In a note that shows another note inside it, Undo can move the page by many lines when that other note was out of sight. Nothing in the text changes by it.
+
+Rename a note in the file list and not with F2 in its text: F2 leaves its names of signs behind. Links to it in other notes have to be changed by hand.
+
 ## Cutting a release
 
 This is how the original Suzuri (harrywang/suzuri) publishes. The apps of this fork are built on

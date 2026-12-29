@@ -26,6 +26,8 @@ permissions:
 jobs:
   save-tests:
     if: github.repository == 'fzizzle/suzuri'
+    # On a try/ branch a red test is an answer that somebody asked for: the job shows it, no letter goes out.
+    continue-on-error: ${{ startsWith(github.ref, 'refs/heads/try/') }}
     # Apple Silicon, as in the app.
     runs-on: macos-26
     timeout-minutes: 150
@@ -61,7 +63,6 @@ jobs:
         run: cargo nextest run --locked --profile github --no-fail-fast -p suzuri_rules
       - if: ${{ !cancelled() }}
         run: cargo nextest run --locked --profile github --no-fail-fast -p suzuri_sync
-      # Some of its tests expect Zed's own settings, which the script sets for them.
       - if: ${{ !cancelled() }}
         run: script/suzuri-check tests --crate workspace
       - if: ${{ !cancelled() }}

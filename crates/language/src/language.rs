@@ -18,6 +18,7 @@ pub mod modeline;
 mod outline;
 pub mod proto;
 mod runnable;
+mod suzuri_empty_rows; // SUZURI
 mod syntax_map;
 mod task_context;
 mod text_diff;

@@ -64,7 +64,9 @@ pub use journey::{is_page_on_its_way, uncover};
 pub(crate) use links::{jump_to, link_at, link_in_text, link_text};
 pub(crate) use place::remember_top;
 pub use place::{WayBack, show_text};
-pub(crate) use place::{first_text_on_screen, hold_page, measured_text, screen_y, show_line};
+pub(crate) use place::{
+    first_text_on_screen, hold_page, line_height, measured_text, screen_y, show_line,
+};
 #[cfg(test)]
 pub(crate) use screens::{TestScreen, test_screens};
 pub(crate) use search::{marked, marked_title, marks_result, redraw as mark_matches, show_result};

@@ -18,10 +18,8 @@ fn open_views(path: &str, cx: &mut VisualTestContext) -> usize {
         let notes = note_editors(cx).into_iter();
         let notes = notes.filter(|note| path_of(note, cx).as_deref() == Some(Path::new(path)));
         let notes = notes.collect::<Vec<_>>();
-        let is_open = |note: &Entity<Editor>, cx: &mut App| {
-            under_sheet(note, cx).is_none() && !is_partly_off_page(note.read(cx))
-        };
-        notes.iter().filter(|note| is_open(note, cx)).count()
+        let is_open = |note: &&Entity<Editor>| covered_in_view(note.read(cx), cx).is_empty();
+        notes.iter().filter(is_open).count()
     })
 }
 
@@ -55,7 +53,13 @@ async fn test_a_covered_note_gets_no_open_view(cx: &mut TestAppContext) {
                         let from = snapshot.text().find("## Axial").expect("it");
                         let range = snapshot.anchor_before(MultiBufferOffset(from))
                             ..snapshot.anchor_after(snapshot.len());
-                        hide_on_page(note, vec![range], window, cx);
+                        lay_cover(
+                            note,
+                            CoverOf::Exam,
+                            Cover::parts(vec![range], vec![]),
+                            window,
+                            cx,
+                        );
                     });
                     wait(300, cx);
                 } else {
@@ -81,7 +85,7 @@ async fn test_a_covered_note_gets_no_open_view(cx: &mut TestAppContext) {
                 }
                 vessels.update_in(cx, |note, window, cx| {
                     uncover_below(note, window, cx);
-                    hide_on_page(note, vec![], window, cx);
+                    lay_cover(note, CoverOf::Exam, None, window, cx);
                 });
                 cx.dispatch_action(workspace::JoinAll);
                 wait(500, cx);
@@ -548,7 +552,13 @@ async fn test_a_cover_in_one_column_counts_in_the_other(cx: &mut TestAppContext)
             let from = snapshot.text().find("## Hoop").expect("the heading");
             let range = snapshot.anchor_before(MultiBufferOffset(from))
                 ..snapshot.anchor_after(snapshot.len());
-            hide_on_page(note, vec![range], window, cx);
+            lay_cover(
+                note,
+                CoverOf::Exam,
+                Cover::parts(vec![range], vec![]),
+                window,
+                cx,
+            );
         });
         wait(300, cx);
         assert_eq!(ask(&desk, "contents", cx), ["# Vessels"]);

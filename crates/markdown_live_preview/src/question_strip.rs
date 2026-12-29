@@ -604,7 +604,7 @@ fn strip_at(
 ) -> Option<Strip> {
     let addon = editor.addon::<LivePreviewAddon>()?;
     // The top row does not tell what is being read while a layer shows only a part of the note.
-    if !addon.hidden_by_layer.is_empty() || addon.other_views.keep_something_off() {
+    if addon.covers.off_page().next().is_some() {
         return None;
     }
     let strip = &addon.question_strip;
@@ -1268,6 +1268,12 @@ pub(crate) fn holds_hint(kind: &str, title: &str) -> bool {
     let title = fold(title);
     let mut words = title.split(|character: char| !character.is_alphanumeric());
     is_of_kind(kind, &["hint"]) || words.any(|word| matches!(word, "hint" | "hints"))
+}
+
+/// Whether the title of a callout asks for what is in it. In the box of an exercise that is what
+/// was given.
+pub(crate) fn title_asks(kind: &str, title: &str) -> bool {
+    !is_of_kind(kind, &["question"]) && title.trim_end_matches(['*', '_', ' ']).ends_with('?')
 }
 
 /// The kind can have more behind it, as in `hint|wide`.

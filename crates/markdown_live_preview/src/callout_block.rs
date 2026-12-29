@@ -836,14 +836,13 @@ impl gpui::Element for CalloutBodyElement {
         // the box. Complete a temporary opening to a whole row at the foot,
         // so that it cannot change the space above any of the text.
         if !reading::is_reading(self.editor.read(cx))
-            && let Some((_, rows)) = self.editor.read(cx).opening(cx)
-            && rows.fract() > 0.
+            && let Some((_, height)) = self.editor.read(cx).opening(cx)
         {
             let line = self.editor.update(cx, |body, cx| {
                 body.style(cx).text.line_height_in_pixels(window.rem_size())
             });
             self.child = div()
-                .pb(line * (rows.ceil() - rows))
+                .pb(line * (height / line).ceil() - height)
                 .child(self.editor.clone())
                 .into_any_element();
         }

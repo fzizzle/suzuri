@@ -758,6 +758,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         init_test(cx);
+        cx.update(settings::zed_defaults::usage_counted); // SUZURI: Zed's default
         let clock = Arc::new(FakeSystemClock::new());
         let http = FakeHttpClient::with_200_response();
         let system_id = Some("system_id".to_string());
@@ -835,6 +836,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         init_test(cx);
+        cx.update(settings::zed_defaults::usage_counted); // SUZURI: Zed's default
         let clock = Arc::new(FakeSystemClock::new());
         let http = FakeHttpClient::with_200_response();
         let system_id = Some("system_id".to_string());
@@ -884,6 +886,7 @@ mod tests {
     #[gpui::test]
     async fn test_report_remote_event_tags_origin(cx: &mut TestAppContext) {
         init_test(cx);
+        cx.update(settings::zed_defaults::usage_counted); // SUZURI: Zed's default
         let clock = Arc::new(FakeSystemClock::new());
         let http = FakeHttpClient::with_200_response();
 

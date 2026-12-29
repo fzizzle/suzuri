@@ -86,8 +86,8 @@ struct LocalBufferStore {
     _subscription: Subscription,
 }
 
-// SUZURI: The two names of a move can arrive in consecutive reports.
-type RemovedNotes = HashMap<ProjectEntryId, (Arc<RelPath>, std::path::PathBuf, u64)>;
+// SUZURI: The old name of a move can go in one report, and the new one come in a later one.
+type RemovedNotes = HashMap<ProjectEntryId, (Arc<RelPath>, std::path::PathBuf)>;
 
 enum OpenBuffer {
     Complete { buffer: WeakEntity<Buffer> },
@@ -548,7 +548,7 @@ impl LocalBufferStore {
                 }
             });
             // Excluded files get no worktree event. Use the refreshed file unless a watcher
-            // has already reported a different change since the write.
+            // has already reported a different change since the write, or another name.
             buffer_handle.update(cx, |buffer, cx| {
                 let current = buffer.file().map(|file| file.disk_state());
                 if has_changed_file {
@@ -560,6 +560,7 @@ impl LocalBufferStore {
                 }
                 if new_name
                     || (current != Some(new_file.disk_state())
+                        && buffer.file().is_none_or(|it| *it.path() == new_file.path)
                         && (current == old_disk_state
                             || current.and_then(|state| state.mtime()) == mtime))
                 {
@@ -606,6 +607,8 @@ impl LocalBufferStore {
             Self::local_worktree_entries_changed(
                 this, &worktree, &previous, changes, &mut gone, cx,
             );
+            let tree = worktree.read(cx).as_local();
+            gone.retain(|id, _| tree.is_some_and(|tree| tree.remembers(*id)));
             previous = worktree.read(cx).snapshot();
         })
         .detach();
@@ -632,7 +635,6 @@ impl LocalBufferStore {
                 .entry_for_path(path)
                 .is_some_and(|e| e.is_file() && !moved.contains_key(&e.id))
         };
-        let last = std::mem::take(gone);
         let moves = changes.iter().filter_map(|(path, id, how)| {
             let removed =
                 *how == PathChange::Removed && moved.contains_key(id) && !replacement(path);
@@ -643,10 +645,11 @@ impl LocalBufferStore {
                     && old.is_file()
                     && old.canonical_path.is_none()
                 {
-                    gone.insert(*id, (path.clone(), before(), old.inode));
+                    gone.insert(*id, (path.clone(), before()));
                 }
                 return None;
             };
+            let was = gone.remove(id);
             if !entry.is_file() || entry.canonical_path.is_some() {
                 return None;
             }
@@ -661,11 +664,11 @@ impl LocalBufferStore {
                     before()
                 }
                 PathChange::Added | PathChange::AddedOrUpdated | PathChange::Loaded => {
-                    let (old, file, inode) = last.get(id)?;
-                    if *inode != entry.inode || snapshot.entry_for_path(old).is_some() {
+                    let (old, file) = was?;
+                    if snapshot.entry_for_path(&old).is_some() {
                         return None;
                     }
-                    file.clone()
+                    file
                 }
                 _ => return None,
             };

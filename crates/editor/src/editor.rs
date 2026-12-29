@@ -1010,11 +1010,6 @@ pub trait Addon: 'static {
         false
     }
 
-    // SUZURI: Where a sheet starts, including in the middle of a drawing.
-    fn copy_limit(&self, _editor: &Editor, _cx: &mut App) -> Option<Point> {
-        None
-    }
-
     // SUZURI: Whether the keys are for something this addon has over the text, so that no
     // command may change the text under it. It looks as before and can be saved.
     fn holds_text(&self) -> bool {
@@ -12345,7 +12340,11 @@ impl Editor {
         if let Some((buffer_id, symbols)) = self.outline_symbols_at_cursor.as_ref()
             && multi_buffer.buffer(*buffer_id).is_some()
         {
-            breadcrumbs.extend(symbols.iter().map(|symbol| HighlightedText {
+            // SUZURI: They can be from before a cover was laid.
+            let symbols = symbols
+                .iter()
+                .filter(|symbol| !self.is_range_covered(&symbol.selection_range, cx));
+            breadcrumbs.extend(symbols.map(|symbol| HighlightedText {
                 text: symbol.text.clone(),
                 highlights: symbol.highlight_ranges.clone(),
             }));

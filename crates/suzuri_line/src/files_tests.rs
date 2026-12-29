@@ -53,7 +53,8 @@ fn told(found: Vec<FoundFile>) -> Vec<String> {
 
 fn find(typed: &str) -> Vec<String> {
     let named = Named::new(typed);
-    told(files().find(&named, named.is_path() || named.place.is_some(), &[]))
+    let is_whole = named.is_path() || named.place.is_some();
+    told(files().find(&named, |_| !is_whole, &[]))
 }
 
 #[test]
@@ -213,7 +214,7 @@ fn test_what_was_open_lately_comes_first() {
         "gone.pdf",
     ];
     let recent = recent.map(|path| Path::new(ROOT).join(path).into());
-    let find = |typed: &str| told(files().find(&Named::new(typed), false, &recent));
+    let find = |typed: &str| told(files().find(&Named::new(typed), |_| true, &recent));
     assert_eq!(
         find("kiln"),
         [

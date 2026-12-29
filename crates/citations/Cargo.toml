@@ -25,6 +25,7 @@ hayagriva.workspace = true
 http_client.workspace = true
 language.workspace = true
 log.workspace = true
+lsp.workspace = true
 picker.workspace = true
 project.workspace = true
 reqwest.workspace = true

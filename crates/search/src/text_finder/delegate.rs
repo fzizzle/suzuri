@@ -38,7 +38,7 @@ use gpui::{
 use gpui::{Entity, FocusHandle, WeakEntity};
 use language::{Buffer, Language, LanguageAwareStyling};
 use picker::{Picker, PickerDelegate};
-use project::{Project, ProjectPath, Search};
+use project::{Project, ProjectPath, Search, project_search::LeftOut};
 use project::{SearchResults, search::SearchQuery, search::SearchResult};
 use settings::Settings;
 use smol::future::yield_now;
@@ -149,6 +149,10 @@ fn multibuffer_ranges_to_search_matches<'a>(
             path: Arc::clone(file.path()),
         };
         let buffer = multi_buffer.buffer(buffer_snapshot.remote_id())?;
+        // SUZURI: The page of results can be from before a cover was laid.
+        if LeftOut::contains(&buffer, cx) {
+            return None;
+        }
 
         let start_offset: usize = buffer_snapshot.summary_for_anchor(&text_range.start);
         let end_offset: usize = buffer_snapshot.summary_for_anchor(&text_range.end);
@@ -403,6 +407,15 @@ impl Delegate {
             })
             .or_else(|| self.first_selectable_index())
             .unwrap_or(0);
+    }
+
+    /// SUZURI: At once. The new search takes a moment, and does not look at what is selected.
+    pub(crate) fn leave_out_covered(&mut self, cx: &App) {
+        self.matches
+            .retain(|found| !LeftOut::contains(&found.buffer, cx));
+        self.selected_matches
+            .retain(|found| !LeftOut::contains(&found.0.buffer, cx));
+        self.rebuild_entries();
     }
 
     fn first_selectable_index(&self) -> Option<usize> {
@@ -1031,6 +1044,17 @@ impl PickerDelegate for Delegate {
 
     fn dismissed(&mut self, _window: &mut Window, cx: &mut Context<Picker<Self>>) {
         cx.emit(DismissEvent);
+    }
+
+    // SUZURI
+    fn render_footer(
+        &self,
+        _window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) -> Option<AnyElement> {
+        let words = LeftOut::notice(self.project(cx), cx)?;
+        let words = Label::new(words).size(LabelSize::Small).color(Color::Muted);
+        Some(div().px_2().py_1().child(words).into_any_element())
     }
 
     fn try_get_preview_data_for_match(&self, _cx: &App) -> Option<picker::PreviewUpdate> {

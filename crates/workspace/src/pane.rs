@@ -8651,6 +8651,7 @@ mod tests {
     #[gpui::test]
     async fn test_close_all_items(cx: &mut TestAppContext) {
         init_test(cx);
+        cx.update(settings::zed_defaults::autosave_off); // SUZURI: Zed's default
         let fs = FakeFs::new(cx.executor());
 
         let project = Project::test(fs, None, cx).await;
@@ -8858,6 +8859,7 @@ mod tests {
     #[gpui::test]
     async fn test_dont_save_single_file_reloads_from_disk(cx: &mut TestAppContext) {
         init_test(cx);
+        cx.update(settings::zed_defaults::autosave_off); // SUZURI: Zed's default
         let fs = FakeFs::new(cx.executor());
 
         let project = Project::test(fs, None, cx).await;

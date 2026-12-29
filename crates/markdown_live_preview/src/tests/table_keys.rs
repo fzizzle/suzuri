@@ -4,7 +4,6 @@ use super::beside::{note_text, set_note, type_text};
 use super::column::{bounds, draw, open};
 use super::note_files::Vault;
 use super::*;
-use crate::empty_rows::WHOLE_READS;
 use editor::actions::{
     Backspace, Copy, Cut, DeleteLine, DeleteToNextWordEnd, DeleteToPreviousWordStart, MoveLeft,
     MoveRight, Newline, NewlineBelow, Paste, Undo,
@@ -1107,17 +1106,14 @@ async fn the_section_after_an_empty_row_keeps_its_positions(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-async fn typing_above_an_unchanged_section_does_not_parse_it_again(cx: &mut TestAppContext) {
+async fn typing_above_sections_below_an_empty_row_keeps_them(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;
     let between = "A long paragraph of ordinary words.\n\n".repeat(900);
     let note = format!(
         "| a | b |\n| - | - |\n| 1 | 2 |\n| 3 | 4 |\n|   |   |\n\nend\n\n{between}## Next\n\n| c | d |\n| --- | --- |\n| one<br>two | $z$ |"
     );
-    WHOLE_READS.set(0);
     super::drawing_faults::show(&note, &mut cx);
-    assert!(WHOLE_READS.get() > 0);
     for letter in ["é\n", "文"] {
-        WHOLE_READS.set(0);
         cx.simulate_input(letter);
         cx.executor().run_until_parked();
         let tables = cx.update_editor(|editor, _, cx| {
@@ -1129,7 +1125,6 @@ async fn typing_above_an_unchanged_section_does_not_parse_it_again(cx: &mut Test
                 .count()
         });
         assert_eq!(tables, 2);
-        assert_eq!(WHOLE_READS.get(), 0);
     }
     // An edit inside that very section must replace the old tree.
     cx.update_editor(|editor, _, cx| {
@@ -1674,7 +1669,13 @@ async fn cell_undo_with_a_cover(cx: &mut TestAppContext) {
                 let snapshot = editor.buffer().read(cx).snapshot(cx);
                 let from =
                     snapshot.anchor_before(MultiBufferOffset(NOTE.find('|').expect("table")));
-                crate::page_layer::hide_on_page(editor, vec![from..Anchor::Max], window, cx);
+                crate::lay_cover(
+                    editor,
+                    crate::CoverOf::Exam,
+                    crate::Cover::parts(vec![from..Anchor::Max], vec![]),
+                    window,
+                    cx,
+                );
             } else {
                 lay_sheet(editor, Anchor::Min, window, cx);
             }

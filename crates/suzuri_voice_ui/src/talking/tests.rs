@@ -1375,11 +1375,9 @@ async fn test_an_exam_keeps_the_question_from_the_partner(cx: &mut TestAppContex
         draw(desk.cx);
     }
     let note = desk.note.clone();
-    let kept = desk.cx.update(|_, cx| {
-        note.update(cx, |note, cx| {
-            crate::covers::rows_kept_from_view(note, cx.entity_id(), cx)
-        })
-    });
+    let kept = desk
+        .cx
+        .update(|_, cx| crate::covers::rows_kept_from_view(note.read(cx), cx));
     let is_kept = |row: u32| kept.iter().any(|kept| kept.contains(&row));
     assert!(
         is_kept(row_of("namely-1")) && is_kept(row_of("namely-2")),

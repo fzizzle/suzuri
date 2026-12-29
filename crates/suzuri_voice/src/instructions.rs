@@ -1,7 +1,12 @@
+/// Added after the instructions, which a student may replace one day.
+const FOLDED: &str = include_str!("folded.md");
+
 /// Everything Claude is told before a talk. The wording was measured in a trial:
 /// change it only together with what `context` sends and `reply` reads.
 pub fn instructions() -> String {
-    include_str!("instructions.md").trim_end().to_string()
+    [include_str!("instructions.md"), FOLDED]
+        .map(str::trim_end)
+        .join("\n\n")
 }
 
 #[cfg(test)]
@@ -21,6 +26,7 @@ mod tests {
             "\"Beside\"",
             "\"Selected\"",
             "\"Covered\"",
+            "\"Folded\"",
             "\"Changed\"",
             "\"New line after\"",
             "\"gone\"",
@@ -43,6 +49,9 @@ mod tests {
             .split_once("Examples of whole replies")
             .and_then(|(_, examples)| examples.split_once("\n\n"))
             .expect("the examples come last");
+        let examples = examples
+            .split_once(&format!("\n\n{}", FOLDED.trim_end()))
+            .map_or(examples, |(examples, _)| examples);
         let mut count = 0;
         for example in examples.split("\n\n") {
             let mut reply = Reply::new();

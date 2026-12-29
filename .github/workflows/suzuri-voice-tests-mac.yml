@@ -40,9 +40,12 @@ jobs:
         with:
           tool: nextest
       - run: cargo nextest run --locked --no-run -p suzuri_claude -p suzuri_voice -p suzuri_voice_ui
-      - run: cargo nextest run --locked --no-fail-fast -p suzuri_claude -p suzuri_voice
+      # The time a test may take is that of our other checks here: this Mac is many times
+      # slower than one of today, and some tests play through a long talk.
+      - run: cargo nextest run --locked --no-fail-fast --profile github -p suzuri_claude -p suzuri_voice
       - if: ${{ !cancelled() }}
-        run: cargo nextest run --locked --no-fail-fast -p suzuri_voice_ui
-      # Parts of it are compiled for the Mac only.
+        run: cargo nextest run --locked --no-fail-fast --profile github -p suzuri_voice_ui
+      # Parts of it are compiled for the Mac only. Our own crates are named and nothing
+      # else is checked: a borrowed one that lies here keeps its own rules.
       - if: ${{ !cancelled() }}
-        run: cargo clippy --locked -p suzuri_claude -p suzuri_voice --all-targets -- -D warnings
+        run: cargo clippy --locked -p suzuri_claude -p suzuri_note_text -p suzuri_voice -p suzuri_voice_helper --all-targets --no-deps -- -D warnings

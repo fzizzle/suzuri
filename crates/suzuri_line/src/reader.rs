@@ -18,7 +18,7 @@ use gpui::{
     App, AppContext as _, AsyncApp, BackgroundExecutor, Context, Entity, Global, Priority,
     Subscription, Task, WeakEntity,
 };
-use markdown_live_preview::{callout_bodies, folded_on_page, in_both, note_editors};
+use markdown_live_preview::{callout_bodies, covered_files, folded_on_page, in_both, note_editors};
 use project::Project;
 use serde::{Deserialize, Serialize, de::IgnoredAny};
 pub use suzuri_note_text::is_markdown as is_note;
@@ -199,9 +199,20 @@ impl CourseReader {
         this
     }
 
-    /// The course as its pages show it now: a hint or an answer that is folded in every view of its
-    /// note is not in it, and one that is open in some view is. What no view has drawn is as its
-    /// own marks say.
+    /// The notes of which a part is covered in some view, by all their names. They answer nothing
+    /// until that is over, since what answers could be what is covered.
+    pub(crate) fn covered(&self, cx: &App) -> HashSet<Arc<Path>> {
+        let files = covered_files(cx);
+        let names = files
+            .iter()
+            .filter_map(|file| self.other_names.get(file.as_path()));
+        let names = names.flatten().cloned().collect::<Vec<_>>();
+        files.into_iter().map(Arc::from).chain(names).collect()
+    }
+
+    /// The course as its pages show it now, without the covered notes. A hint or an answer that is
+    /// folded in every view of its note is not in it, and one that is open in some view is. What no
+    /// view has drawn is as its own marks say.
     pub fn course_now(&mut self, cx: &App) -> Course {
         let mut pages = HashMap::<Arc<Path>, (String, Vec<Range<usize>>)>::default();
         for page in note_editors(cx) {
@@ -237,7 +248,7 @@ impl CourseReader {
             course.put(note.clone());
             self.on_pages.push(note);
         }
-        course
+        course.without(&self.covered(cx))
     }
 
     pub fn files(&self) -> &Files {
@@ -637,26 +648,6 @@ fn names_in(snapshots: &[Snapshot], before: u64) -> Option<(u64, Files)> {
         })
     });
     Some((sum, Files::new(entries)))
-}
-
-/// A covered note can be listed under a link or with different capitals.
-pub(crate) fn include_other_names(paths: &mut HashSet<Arc<Path>>, cx: &App) {
-    if paths.is_empty() {
-        return;
-    }
-    let Some(readers) = cx.try_global::<Readers>() else {
-        return;
-    };
-    let mut names = Vec::new();
-    for (_, reader) in &readers.0 {
-        let other_names = &reader.read(cx).other_names;
-        for path in paths.iter() {
-            if let Some(also) = other_names.get(path) {
-                names.extend(also.iter().cloned());
-            }
-        }
-    }
-    paths.extend(names);
 }
 
 fn notes_in(snapshots: &[Snapshot], case_sensitive: bool) -> (Vec<File>, OtherNames) {

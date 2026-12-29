@@ -367,6 +367,42 @@ const FIRST_SAVE: &[Row] = &[
             &[Press(keys::SAVE), Wait(AT_REST), File(BLUE, BREAKS_KEPT)],
         ],
     },
+    Row {
+        says: "before Markdown is loaded, trailing line breaks are kept when the tab is closed",
+        saves: &[Saves::ByHand],
+        steps: &[
+            &[NoMarkdown],
+            TWO_BREAKS,
+            &[Press(keys::TAB), File(BLUE, BREAKS_KEPT), Tabs(&[])],
+        ],
+    },
+    Row {
+        says: "before Markdown is loaded, trailing line breaks are kept when saved by hand",
+        saves: &[Saves::ByHand],
+        steps: &[
+            &[NoMarkdown],
+            TWO_BREAKS,
+            &[Press(keys::SAVE), Wait(AT_REST), File(BLUE, BREAKS_KEPT)],
+        ],
+    },
+    Row {
+        says: "before Markdown is loaded, trailing line breaks are kept when quitting",
+        saves: &[Saves::ByHand],
+        steps: &[
+            &[NoMarkdown],
+            TWO_BREAKS,
+            &[Quit, Gone, File(BLUE, BREAKS_KEPT)],
+        ],
+    },
+    Row {
+        says: "before Markdown is loaded, trailing line breaks are kept when the window is closed",
+        saves: &[Saves::ByHand],
+        steps: &[
+            &[NoMarkdown],
+            TWO_BREAKS,
+            &[Press(keys::WINDOW), Gone, File(BLUE, BREAKS_KEPT)],
+        ],
+    },
 ];
 
 #[gpui::test]

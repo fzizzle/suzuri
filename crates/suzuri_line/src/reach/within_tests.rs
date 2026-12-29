@@ -5,7 +5,8 @@ use gpui::{
 };
 use language::{Language, LanguageConfig};
 use markdown_live_preview::{
-    LayerOwner, formulas_on_page, reading::ToggleReadingMode, set_page_layer, text_on_page,
+    Cover, CoverOf, LayerOwner, formulas_on_page, lay_cover, reading::ToggleReadingMode,
+    text_on_page,
 };
 use pdf_viewer::PdfViewer;
 use project::Project;
@@ -755,32 +756,6 @@ const ON_THE_PAGE: [&str; 9] = [
 
 const NO_SHEET: [&str; 1] = ["no sheet"];
 
-struct Covers(Vec<Range<Anchor>>);
-
-impl markdown_live_preview::PageLayer for Covers {
-    fn keeps_from_view(&self, _: &Editor) -> bool {
-        true
-    }
-
-    fn covered_ranges(&self, _: &Editor) -> Vec<Range<Anchor>> {
-        self.0.clone()
-    }
-
-    fn draw(
-        &self,
-        _: &editor::TextOverlayContext,
-        _: &Entity<Editor>,
-        _: &mut Window,
-        _: &mut App,
-    ) -> markdown_live_preview::LayerElements {
-        Default::default()
-    }
-
-    fn dismiss(&self, _: &mut Window, _: &mut App) -> bool {
-        false
-    }
-}
-
 impl Desk<'_> {
     /// Holds Space at the line until the sheet is beside it, if it comes at all.
     fn hold_for_the_sheet(&mut self) -> bool {
@@ -977,11 +952,18 @@ async fn the_old_copy_goes_with_its_visibility(cx: &mut TestAppContext) {
                     ..snapshot.anchor_after(snapshot.len());
                 match change {
                     "cover" => markdown_live_preview::cover_below(note, rest.start, window, cx),
-                    "exam" => markdown_live_preview::hide_on_page(note, vec![rest], window, cx),
-                    _ => set_page_layer(
+                    "exam" => lay_cover(
                         note,
-                        LayerOwner::Paper,
-                        Some(Rc::new(Covers(vec![rest]))),
+                        CoverOf::Exam,
+                        Cover::parts(vec![rest], vec![]),
+                        window,
+                        cx,
+                    ),
+                    _ => lay_cover(
+                        note,
+                        CoverOf::Paper,
+                        Cover::parts(vec![], vec![rest]),
+                        window,
                         cx,
                     ),
                 }
@@ -1048,11 +1030,22 @@ async fn test_what_is_folded_or_covered_on_the_page_is_so_beside_a_sheet(cx: &mu
     // Nothing comes to a page that a layer keeps something of, and what has come already goes.
     let below = "> [!hint]- Hint below";
     let exam = |note: &mut Editor, rest, window: &mut Window, cx: &mut Context<Editor>| {
-        markdown_live_preview::hide_on_page(note, vec![rest], window, cx)
+        lay_cover(
+            note,
+            CoverOf::Exam,
+            Cover::parts(vec![rest], vec![]),
+            window,
+            cx,
+        )
     };
-    let paper = |note: &mut Editor, rest, _: &mut Window, cx: &mut Context<Editor>| {
-        let paper = Rc::new(Covers(vec![rest]));
-        set_page_layer(note, LayerOwner::Paper, Some(paper), cx)
+    let paper = |note: &mut Editor, rest, window: &mut Window, cx: &mut Context<Editor>| {
+        lay_cover(
+            note,
+            CoverOf::Paper,
+            Cover::parts(vec![], vec![rest]),
+            window,
+            cx,
+        )
     };
     for is_exam in [true, false] {
         let name = if is_exam { "exam" } else { "paper" };
@@ -1070,8 +1063,8 @@ async fn test_what_is_folded_or_covered_on_the_page_is_so_beside_a_sheet(cx: &mu
         desk.let_go();
         check(name, desk.beside_the_sheet(&all), &NO_SHEET);
         desk.note.update_in(desk.cx, |note, window, cx| {
-            markdown_live_preview::hide_on_page(note, Vec::new(), window, cx);
-            set_page_layer(note, LayerOwner::Paper, None, cx);
+            lay_cover(note, CoverOf::Exam, None, window, cx);
+            lay_cover(note, CoverOf::Paper, None, window, cx);
         });
         desk.wait(300);
     }
@@ -1391,6 +1384,70 @@ async fn a_hint_that_was_just_folded_in_the_book_is_not_shown(cx: &mut TestAppCo
     desk.cx.simulate_click(title, Modifiers::none());
     desk.wait(50);
     assert_eq!([before, is_held(&mut desk)], [true, false]);
+}
+
+/// The book is a note as well, and a part of it can be covered in its own view.
+#[gpui::test]
+async fn a_covered_book_shows_nothing_beside_a_line(cx: &mut TestAppContext) {
+    let note = "# A wall\n\n$$F = m a + m g$$\n";
+    let book = "# Formula Book\n\n## Forces\n\nThey add up.\n\n$$F = m a + m g$$\n";
+    let files = [("Formula Book.md", book.into())];
+    let mut desk = Desk::new(note, &files, 2560., cx).await;
+    desk.cx.dispatch_action(SplitRight {
+        mode: SplitMode::EmptyPane,
+    });
+    desk.go_to("Formula Book.md").await;
+    let open_book = desk.workspace.read_with(desk.cx, |workspace, cx| {
+        workspace.active_item_as::<Editor>(cx).expect("the book")
+    });
+    desk.note.update_in(desk.cx, |note, window, cx| {
+        window.focus(&gpui::Focusable::focus_handle(note, cx), cx)
+    });
+    let mut faults = Vec::new();
+    for by in [CoverOf::Sheet, CoverOf::Exam, CoverOf::Paper] {
+        let cover = |is_laid: bool, desk: &mut Desk| {
+            open_book.update_in(desk.cx, |book, window, cx| {
+                let text = book.buffer().read(cx).snapshot(cx);
+                let from = text.text().find("They add").expect("the line above");
+                match by {
+                    CoverOf::Sheet if is_laid => {
+                        let from = text.anchor_before(MultiBufferOffset(from));
+                        markdown_live_preview::cover_below(book, from, window, cx)
+                    }
+                    CoverOf::Sheet => {
+                        markdown_live_preview::lift_sheet(book, window, cx);
+                    }
+                    _ => {
+                        let rest = text.anchor_before(MultiBufferOffset(from))
+                            ..text.anchor_after(text.len());
+                        let rest = is_laid.then_some(rest).into_iter().collect();
+                        lay_cover(book, by, Cover::parts(rest, Vec::new()), window, cx);
+                    }
+                }
+            });
+            desk.wait(50);
+        };
+        desk.rest_at("$$F");
+        assert_eq!(desk.ready(), [Thing::Book], "{by:?}");
+        desk.hold();
+        assert_eq!(desk.shown(), Some(Thing::Book), "{by:?}");
+        cover(true, &mut desk);
+        if desk.drawn().contains(&NAMES[1]) {
+            faults.push(format!("{by:?}: what is held up stays"));
+        }
+        desk.let_go();
+        desk.hold();
+        if desk.drawn().contains(&NAMES[1]) {
+            faults.push(format!("{by:?}: it comes again at once"));
+        }
+        desk.let_go();
+        desk.rest_at("$$F");
+        if desk.ready().contains(&Thing::Book) {
+            faults.push(format!("{by:?}: it is made ready"));
+        }
+        cover(false, &mut desk);
+    }
+    assert!(faults.is_empty(), "{faults:#?}");
 }
 
 /// Its formula needs the sheet that the note links to, and nothing else.

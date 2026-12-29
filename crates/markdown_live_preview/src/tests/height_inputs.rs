@@ -312,7 +312,10 @@ fn compared(vault: &mut Vault) -> (Entity<Editor>, Anchor) {
 /// What opens below a line, as for a question about it, leaves the line where it is.
 fn open_a_gap(vault: &mut Vault) {
     let (editor, at) = compared(vault);
-    for (after, gap) in [("opening a gap", Some((at, 2.5))), ("closing a gap", None)] {
+    for (after, gap) in [
+        ("opening a gap", Some((at, px(60.)))),
+        ("closing a gap", None),
+    ] {
         let before = super::book::place_of(vault, "Compare [").top();
         editor.update(vault.cx, |editor, cx| editor.set_opening(gap, cx));
         at_rest(vault, after);

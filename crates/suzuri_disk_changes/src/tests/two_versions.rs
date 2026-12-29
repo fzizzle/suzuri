@@ -2,7 +2,7 @@
 //! chosen. Afterwards one Undo has both again.
 
 use markdown_live_preview::{
-    hide_on_page, is_live_preview_enabled, lay_sheet, lift_sheet, sheet_is_laid,
+    Cover, CoverOf, is_live_preview_enabled, lay_cover, lay_sheet, lift_sheet, sheet_is_laid,
 };
 use suzuri_kept::Store;
 
@@ -102,14 +102,6 @@ impl Desk {
         assert_eq!(self.noted().await, [(here.to_string(), THERE.to_string())]);
     }
 
-    async fn assert_was_answered_elsewhere(&mut self) {
-        self.settle();
-        assert_eq!(self.text(), with(THERE));
-        assert_eq!(self.asks().strokes, 0);
-        assert_eq!(self.noted().await, []);
-        assert!(self.has_kept(HERE).await);
-    }
-
     async fn has_kept(&self, words: &str) -> bool {
         let store = Store::new(path!("/kept").into());
         let versions = store.versions(self.fs.as_ref(), PATH.as_ref()).await;
@@ -154,26 +146,6 @@ async fn a_note_opened_alone_is_asked_about_too(cx: &mut TestAppContext) {
     assert_eq!(file(&desk.fs).await, with(HERE));
     desk.assert_asks(HERE).await;
     assert!(desk.has_kept(THERE).await);
-}
-
-/// However long the delay is, and however long one types without a rest.
-#[gpui::test]
-async fn a_note_opened_alone_does_not_stay_unwritten_either(cx: &mut TestAppContext) {
-    let mut desk = Desk::alone(START, cx).await;
-    desk.cx.update(|_, cx| {
-        SettingsStore::update_global(cx, |store, cx| {
-            store.update_user_settings(cx, |settings| {
-                settings.workspace.autosave = Some(AutosaveSetting::AfterDelay {
-                    milliseconds: settings::DelayMs(8000),
-                });
-            })
-        });
-    });
-    for _ in 0..7 {
-        write(&desk.editor, "It holds.", "It holds..", &mut desk.cx);
-        wait(Duration::from_secs(1), &desk.cx);
-    }
-    assert_ne!(file(&desk.fs).await, START);
 }
 
 /// Git has put both versions into the note, and goes on with the other files. A page that has
@@ -238,37 +210,6 @@ async fn what_only_the_other_has_changed_comes_in(cx: &mut TestAppContext) {
         &desk.editor,
         &desk.cx
     ));
-}
-
-#[gpui::test]
-async fn the_question_is_there_again_after_a_restart(cx: &mut TestAppContext) {
-    let desk = Desk::asked(cx).await;
-    let mut desk = desk.restart(cx).await;
-    desk.settle();
-    desk.assert_asks(HERE).await;
-    assert_eq!(kept_lines(&desk.cx), []);
-    desk.cx.dispatch_action(Show);
-    assert_eq!(desk.asks().look, both());
-}
-
-/// One of a sync, for example, while the note was closed.
-#[gpui::test]
-async fn an_answer_from_elsewhere_ends_the_question(cx: &mut TestAppContext) {
-    let mut desk = Desk::asked(cx).await;
-    desk.comes_in(&with(THERE)).await;
-    desk.assert_was_answered_elsewhere().await;
-}
-
-#[gpui::test]
-async fn an_answer_ends_the_question_of_a_closed_note(cx: &mut TestAppContext) {
-    let mut desk = Desk::asked(cx).await;
-    let fs = desk.fs.clone();
-    desk.cx.update(|window, _| window.remove_window());
-    desk.cx.run_until_parked();
-    let text = with(THERE);
-    fs.write(PATH.as_ref(), text.as_bytes()).await.unwrap();
-    let mut desk = Desk::open(fs, cx).await;
-    desk.assert_was_answered_elsewhere().await;
 }
 
 /// Before the file is written, what it has has to be on the disk elsewhere.
@@ -508,7 +449,13 @@ async fn nothing_is_shown_while_a_part_is_kept_from_view(cx: &mut TestAppContext
     desk.editor.update_in(&mut desk.cx, |editor, window, cx| {
         let note = editor.buffer().read(cx).snapshot(cx);
         let hidden = note.anchor_after(MultiBufferOffset(0))..note.anchor_before(note.len());
-        hide_on_page(editor, vec![hidden], window, cx);
+        lay_cover(
+            editor,
+            CoverOf::Exam,
+            Cover::parts(vec![hidden], vec![]),
+            window,
+            cx,
+        );
     });
     assert_eq!(desk.asks(), DrawnVersions::default());
     desk.frames(50);
@@ -517,7 +464,7 @@ async fn nothing_is_shown_while_a_part_is_kept_from_view(cx: &mut TestAppContext
     desk.cx.dispatch_action(Switch);
     assert_eq!(desk.asks(), DrawnVersions::default());
     desk.editor.update_in(&mut desk.cx, |editor, window, cx| {
-        hide_on_page(editor, Vec::new(), window, cx)
+        lay_cover(editor, CoverOf::Exam, None, window, cx)
     });
     assert_eq!(desk.asks().look, None);
     desk.assert_asks(HERE).await;

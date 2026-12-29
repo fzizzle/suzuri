@@ -17405,6 +17405,7 @@ mod tests {
     #[gpui::test]
     async fn test_toggle_without_repository(cx: &mut TestAppContext) {
         init_test(cx);
+        cx.update(settings::zed_defaults::panel_sides); // SUZURI: Zed's default
 
         let (_, _project, workspace, panel, mut cx) =
             setup_git_panel_with_changes(cx, json!({ "file": "" }), &[]).await;
@@ -17431,6 +17432,7 @@ mod tests {
     #[gpui::test]
     async fn test_history_tab_pane_navigation_focuses_rendered_panel(cx: &mut TestAppContext) {
         init_test(cx);
+        cx.update(settings::zed_defaults::panel_sides); // SUZURI: Zed's default
 
         let (_, _project, workspace, panel, mut cx) =
             setup_git_panel_with_changes(cx, json!({ ".git": {} }), &[]).await;

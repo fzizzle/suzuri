@@ -28,7 +28,7 @@ pub struct PendingSelection {
 
 #[derive(Debug, Clone)]
 pub struct SelectionsCollection {
-    excluded: Vec<Range<Anchor>>,
+    covered: Vec<Range<Anchor>>,
     next_selection_id: usize,
     line_mode: bool,
     /// The non-pending, non-overlapping selections.
@@ -40,10 +40,21 @@ pub struct SelectionsCollection {
     is_extending: bool,
 }
 
+/// Whether something of `range` lies in one of the `covered` ones.
+pub(crate) fn is_covered(
+    range: &Range<Anchor>,
+    covered: &[Range<Anchor>],
+    buffer: &MultiBufferSnapshot,
+) -> bool {
+    covered.iter().any(|hidden| {
+        range.start.cmp(&hidden.end, buffer).is_lt() && hidden.start.cmp(&range.end, buffer).is_lt()
+    })
+}
+
 impl SelectionsCollection {
     pub fn new() -> Self {
         Self {
-            excluded: Vec::new(),
+            covered: Vec::new(),
             next_selection_id: 1,
             line_mode: false,
             disjoint: Arc::default(),
@@ -65,17 +76,17 @@ impl SelectionsCollection {
 
     /// Text kept off a page can lie between two pieces of the same selection.
     /// Apply a new cover to the selections already in this view as well.
-    pub(crate) fn set_excluded_ranges(
-        &mut self,
-        ranges: Vec<Range<Anchor>>,
-        buffer: &MultiBufferSnapshot,
-    ) {
-        self.excluded = ranges;
+    pub(crate) fn set_covered(&mut self, ranges: Vec<Range<Anchor>>, buffer: &MultiBufferSnapshot) {
+        self.covered = ranges;
         self.keep_visible(buffer);
     }
 
-    pub fn has_excluded_ranges(&self) -> bool {
-        !self.excluded.is_empty()
+    pub fn covered(&self) -> &[Range<Anchor>] {
+        &self.covered
+    }
+
+    pub fn has_covered(&self) -> bool {
+        !self.covered.is_empty()
     }
 
     /// Check again after expanding a whole line or drawing for Copy.
@@ -86,7 +97,7 @@ impl SelectionsCollection {
     ) -> Vec<Range<usize>> {
         let mut start = range.start;
         let mut visible = Vec::new();
-        for hidden in &self.excluded {
+        for hidden in &self.covered {
             let from = hidden.start.to_offset(buffer).0;
             if from >= range.end {
                 break;
@@ -103,7 +114,7 @@ impl SelectionsCollection {
     }
 
     fn keep_visible(&mut self, buffer: &MultiBufferSnapshot) {
-        if self.excluded.is_empty() {
+        if self.covered.is_empty() {
             return;
         }
         let split = |selection: &Selection<Anchor>| {
@@ -249,7 +260,7 @@ impl SelectionsCollection {
     where
         D: 'a + MultiBufferDimension + Sub + AddAssign<<D as Sub>::Output> + Ord,
     {
-        let expand_blocks = expand_blocks && self.excluded.is_empty();
+        let expand_blocks = expand_blocks && self.covered.is_empty();
         let mut disjoint =
             resolve_selections::<D, _>(self.disjoint.iter(), snapshot, expand_blocks).peekable();
         let mut pending_opt =

@@ -4,7 +4,7 @@
 use std::{iter, ops::Range};
 
 use editor::{
-    DisplayPoint, Editor, RowExt as _,
+    DisplayPoint, Editor, MeasuredPage, RowExt as _,
     display_map::{BlockId, DisplayRow, DisplaySnapshot, ToDisplayPoint as _},
 };
 use gpui::{App, Context, Entity, EntityId, Pixels, WeakEntity, Window, WindowId, px};
@@ -19,7 +19,7 @@ use crate::{
     diagram_tab,
     markers::BlockRenderKind,
     note_style::block_markdown_style,
-    page::{self, Page, Thing},
+    page::{self, Thing},
     page_layer, question_strip,
 };
 
@@ -105,7 +105,7 @@ pub(super) fn keep(
     }
 }
 
-pub(super) fn line_height(editor: &mut Editor, window: &Window, cx: &Context<Editor>) -> Pixels {
+pub(crate) fn line_height(editor: &mut Editor, window: &Window, cx: &Context<Editor>) -> Pixels {
     editor
         .style(cx)
         .text
@@ -168,6 +168,21 @@ fn row_in_widget(
 ) -> Option<Range<Pixels>> {
     let addon = editor.addon::<LivePreviewAddon>()?;
     let widget = widget_at(addon, position, snapshot)?;
+    drawn_row(
+        editor, editor_id, addon, widget, position, snapshot, window, cx,
+    )
+}
+
+fn drawn_row(
+    editor: &Editor,
+    editor_id: EntityId,
+    addon: &LivePreviewAddon,
+    widget: &AppliedBlock,
+    position: Point,
+    snapshot: &MultiBufferSnapshot,
+    window: &Window,
+    cx: &App,
+) -> Option<Range<Pixels>> {
     let start = widget.range.start.to_point(snapshot);
     if position <= start {
         return None;
@@ -229,23 +244,28 @@ fn is_on_screen(
         .is_some_and(|distance| distance.abs() <= px(1.))
 }
 
-/// The same for a row that can be chosen, with all its lines.
-pub(super) fn past_edge_of_row(
+/// How many lines the page has to move for all lines of a row that can be chosen.
+pub(super) fn lines_to_row(
     editor: &mut Editor,
     row: &Thing,
     window: &Window,
     cx: &mut Context<Editor>,
-) -> Option<Pixels> {
-    let height = Page::of(cx.entity_id(), editor, cx)?.height_of_formula(row);
-    let y = match height {
-        Some(y) => y,
-        None => {
-            let first = screen_y(editor, row.range.start, window, cx)?;
-            let last = screen_y(editor, row.range.end, window, cx)?;
-            first.start..last.end.max(first.end)
-        }
+) -> Option<f64> {
+    let map = editor.display_snapshot(cx);
+    let page = MeasuredPage {
+        map: &map,
+        window,
+        bounds: editor.last_bounds().copied()?,
+        line_height: line_height(editor, window, cx),
+        scrolled: map.visual_y_for_row(editor.scroll_position(cx).y),
     };
-    past_edge_of(editor, y)
+    let mut span = |at| editor.text_span(at, None, &map, page.line_height, window, cx);
+    let row = span(row.range.start).start..span(row.range.end).end;
+    let (above, below) = (
+        question_strip::covered(editor),
+        page_layer::covered_foot(editor),
+    );
+    Some(page.fit(row, above, below) - page.scrolled)
 }
 
 fn past_edge_of(editor: &Editor, y: Range<Pixels>) -> Option<Pixels> {
@@ -491,8 +511,15 @@ pub(super) fn leave_widget(
     let Some(widget) = widget_at(addon, head.to_point(&snapshot), &snapshot) else {
         return true;
     };
-    let fence = matches!(widget.kind, BlockRenderKind::Markdown)
-        && lines_of_code(widget, Look::of(editor), window, cx).is_some();
+    let has_own_text = matches!(
+        widget.kind,
+        BlockRenderKind::Callout { .. } | BlockRenderKind::Quote
+    );
+    let start = matches!(
+        widget.kind,
+        BlockRenderKind::Table(_) | BlockRenderKind::Math { .. }
+    )
+    .then_some(widget.range.start);
     let after = widget.range.end.to_point(&snapshot).row + 1;
     let before = widget.range.start.to_point(&snapshot).row.checked_sub(1);
     let beside = [Some(after), before]
@@ -519,10 +546,14 @@ pub(super) fn leave_widget(
         .or_else(|| first_text(editor, Wanted::Paragraph, window, cx).map(|p| p.text));
     if let Some(place) = place {
         super::behaviour::put_cursor(editor, place, window, cx);
-    } else if fence && let Some((_, line)) = nearest {
-        // A box has a cursor in its own text. A fence has none. Park
-        // the cursor beside it until the reader actually types.
+    } else if !has_own_text && let Some((_, line)) = nearest {
+        // A box has a cursor in its own text. Code, a table and a formula have none. Park
+        // the cursor beside them until the reader actually types.
         super::behaviour::put_cursor(editor, line, window, cx);
+        return false;
+    } else if let Some(start) = start {
+        // There is no line beside it. A letter in one of its rows would change what that says.
+        super::behaviour::put_cursor(editor, start, window, cx);
         return false;
     }
     true
@@ -594,25 +625,41 @@ fn first_text_within(
                 return Some(widget);
             }
             let start = range.start.to_offset(snapshot);
-            // The font of a code block changes with the look. Anchor a
-            // visible line of the example, not the top of its fence.
-            if let Some(block) = widget_at(
-                editor.addon::<LivePreviewAddon>()?,
-                range.start.to_point(snapshot),
-                snapshot,
-            ) && matches!(block.kind, BlockRenderKind::Markdown)
-                && let Some((above, height)) = lines_of_code(block, Look::of(editor), window, cx)
+            // A row is higher or lower in the other look. Anchor one that is in sight, not the
+            // top of the code, the table or the formula.
+            let addon = editor.addon::<LivePreviewAddon>()?;
+            let first = range.start.to_point(snapshot).row + 1;
+            let mut rows = first..range.end.to_point(snapshot).row + 1;
+            let in_sight =
+                widget_at(addon, Point::new(first - 1, 0), snapshot).and_then(|block| match &block
+                    .kind
+                {
+                    BlockRenderKind::Markdown => {
+                        let (above, height) = lines_of_code(block, Look::of(editor), window, cx)?;
+                        let index = ((screen.start - y - above) / height).ceil().max(0.) as u32;
+                        let line = y + above + height * index as f32;
+                        Some((first + index, line))
+                    }
+                    BlockRenderKind::Table(_) | BlockRenderKind::Math { .. } => {
+                        rows.find_map(|row| {
+                            let at = Point::new(row, 0);
+                            let id = cx.entity_id();
+                            let line =
+                                drawn_row(editor, id, addon, block, at, snapshot, window, cx)?;
+                            (line.start >= screen.start).then_some((row, line.start))
+                        })
+                    }
+                    _ => None,
+                });
+            if let Some((row, line)) = in_sight
+                && row <= range.end.to_point(snapshot).row
+                && line < screen.end
             {
-                let index = ((screen.start - y - above) / height).ceil().max(0.) as u32;
-                let row = range.start.to_point(snapshot).row + 1 + index;
-                let line = y + above + height * index as f32;
-                if row <= range.end.to_point(snapshot).row && line < screen.end {
-                    return Some(Place {
-                        text: snapshot.anchor_after(Point::new(row, 0)),
-                        y: line,
-                        widget_top: Some(y),
-                    });
-                }
+                return Some(Place {
+                    text: snapshot.anchor_after(Point::new(row, 0)),
+                    y: line,
+                    widget_top: Some(y),
+                });
             }
             let inside = body_at(editor, start, snapshot).and_then(|(parent, body)| {
                 body.update(cx, |body, cx| {

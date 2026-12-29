@@ -8,7 +8,7 @@ use crate::{
     },
     comments,
     display_lines::{DisplayLine, display_line, pair_signs},
-    empty_rows, frames_page, line_break, line_pictures,
+    frames_page, line_break, line_pictures,
     links::wikilink_words,
     markers::{BlockMarker, BlockRenderKind, InlineKind, InlineMarker, LinkDestination, MarkerSet},
     reading,
@@ -118,17 +118,6 @@ pub(super) fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
             MARKDOWN_INLINE => inline_roots.push(layer.node()),
             _ => {}
         }
-    }
-    let read_again = empty_rows::read_again(
-        &text,
-        &block_roots,
-        &inline_roots,
-        editor
-            .addon::<LivePreviewAddon>()
-            .and_then(|addon| addon.markers.as_ref()?.read_again.as_ref()),
-    );
-    if let Some(read_again) = &read_again {
-        read_again.replace(&mut block_roots, &mut inline_roots);
     }
     let mut retry_dollars = Vec::new();
     let mut delimiters = Vec::new();
@@ -256,7 +245,6 @@ pub(super) fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
     Some(MarkerSet {
         edits: (*buffer.parse_status().borrow() == ParseStatus::Idle)
             .then_some(multibuffer_snapshot.edit_count()),
-        read_again,
         inline,
         blocks,
         pictures,
@@ -1121,7 +1109,6 @@ impl Extraction<'_> {
                     push_children(node, &mut stack);
                 }
                 "pipe_table" => {
-                    // Tree-sitter can end a table early at an all-empty row.
                     if let Some((range, table)) =
                         parse_table_at(self.snapshot, MultiBufferOffset(node.start_byte()))
                     {
