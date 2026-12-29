@@ -392,6 +392,50 @@ pub fn is_hidden_folder(name: &str) -> bool {
     name.starts_with('.')
 }
 
+/// The notes of [`Files`] by the names a link can call them, for work that asks about very many
+/// links. A lookup among [`NoteNames::answering`] finds what a lookup among all notes finds.
+#[derive(Default)]
+pub struct NoteNames(HashMap<String, Vec<usize>>);
+
+impl NoteNames {
+    pub fn new(notes: &[(String, PathBuf)]) -> Self {
+        let mut names = Self::default();
+        for (index, (_, path)) in notes.iter().enumerate() {
+            let part = |part: Option<&std::ffi::OsStr>| part?.to_str().map(str::to_lowercase);
+            let file = part(path.file_name());
+            let short = file.as_deref().map(WikilinkTarget::key);
+            for name in [part(path.file_stem()), short, file].into_iter().flatten() {
+                let named = names.0.entry(name).or_default();
+                if named.last() != Some(&index) {
+                    named.push(index);
+                }
+            }
+        }
+        names
+    }
+
+    /// Where in the list every note stands that `target` could mean, in the order of the list.
+    pub fn answering(&self, target: &str) -> Vec<usize> {
+        let target = target.trim().to_lowercase();
+        let file = Path::new(&target)
+            .file_name()
+            .and_then(|name| name.to_str());
+        let short = WikilinkTarget::new(&target).map(|target| target.stem);
+        let key = file.map(WikilinkTarget::key);
+        let names = [file, short.as_deref(), key.as_deref()];
+        let mut found = names
+            .into_iter()
+            .flatten()
+            .filter_map(|name| self.0.get(name))
+            .flatten()
+            .copied()
+            .collect::<Vec<_>>();
+        found.sort_unstable();
+        found.dedup();
+        found
+    }
+}
+
 /// The files that links can lead to.
 #[derive(Default)]
 pub struct Files {
@@ -412,6 +456,18 @@ impl Files {
         folder: Option<&Path>,
         there: &dyn Fn(&Path) -> Option<PathBuf>,
     ) -> Option<PathBuf> {
+        self.follow_among(&self.notes, target, written, folder, there)
+    }
+
+    /// [`Self::follow`] with only `notes` to choose from among the notes.
+    pub fn follow_among<'a>(
+        &self,
+        notes: impl IntoIterator<Item = &'a (String, PathBuf)>,
+        target: &str,
+        written: Written,
+        folder: Option<&Path>,
+        there: &dyn Fn(&Path) -> Option<PathBuf>,
+    ) -> Option<PathBuf> {
         let ending = Path::new(target.trim())
             .extension()
             .and_then(|ending| ending.to_str())
@@ -425,7 +481,7 @@ impl Files {
         if is_file {
             self.file(target.trim(), folder, there)
         } else {
-            self.note(target, folder, there)
+            self.note_among(notes, target, folder, there)
         }
     }
 
@@ -437,8 +493,18 @@ impl Files {
         folder: Option<&Path>,
         there: &dyn Fn(&Path) -> Option<PathBuf>,
     ) -> Option<PathBuf> {
+        self.note_among(&self.notes, name, folder, there)
+    }
+
+    fn note_among<'a>(
+        &self,
+        notes: impl IntoIterator<Item = &'a (String, PathBuf)>,
+        name: &str,
+        folder: Option<&Path>,
+        there: &dyn Fn(&Path) -> Option<PathBuf>,
+    ) -> Option<PathBuf> {
         let name = name.trim();
-        let notes = self.notes.iter().map(|(path, full)| (path, full));
+        let notes = notes.into_iter().map(|(path, full)| (path, full));
         let beside = |full: &&PathBuf| folder.is_some() && full.parent() == folder;
         if let Some(found) = WikilinkTarget::new(name).and_then(|name| name.best(notes, beside)) {
             return Some(found.clone());
@@ -679,5 +745,39 @@ mod tests {
             .map(|destination| destination.target(note))
             .collect::<Vec<_>>();
         assert_eq!(targets, ["my%20note", "a b.md", "my note.md", "a(1).md"]);
+    }
+
+    #[test]
+    fn the_notes_that_could_answer_hold_every_one_that_would() {
+        let paths = [
+            "Old.md",
+            "sub/Old.md",
+            "sub/old.qmd",
+            "Old.b.md",
+            "v1.2.md",
+            "a/b.c.md",
+            "Notes.MD",
+            "a/b/Old.md",
+        ];
+        let notes = paths.map(|path| (path.to_string(), Path::new("/v").join(path)));
+        let names = NoteNames::new(&notes);
+        let here = Path::new("/v/sub/R.md");
+        let beside = |full: &&PathBuf| full.parent() == here.parent();
+        for target in [
+            "Old", "old.md", "sub/Old", "b/Old", "Old.qmd", "Old.b", "v1.2", "v1.2.md", "b.c",
+            "a/b.c.md", "Notes", "notes.md", "b/Old.md", " Old ", "Old/", "New", "",
+        ] {
+            let among = names.answering(target);
+            let among = || among.iter().map(|index| &notes[*index]);
+            let click = |notes: &mut dyn Iterator<Item = &(String, PathBuf)>| {
+                let notes = notes.map(|(path, full)| (path, full));
+                WikilinkTarget::new(target.trim()).and_then(|target| target.best(notes, beside))
+            };
+            assert_eq!(click(&mut among()), click(&mut notes.iter()), "{target:?}");
+            let line = |notes: &mut dyn Iterator<Item = &(String, PathBuf)>| {
+                named_by_line(target, here, notes, |(_, full)| full.as_path())
+            };
+            assert_eq!(line(&mut among()), line(&mut notes.iter()), "{target:?}");
+        }
     }
 }

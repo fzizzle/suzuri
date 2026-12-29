@@ -2,6 +2,7 @@
 //! afterwards. Nothing here reads or writes: the files are given as they are.
 
 use std::{
+    cell::RefCell,
     collections::{HashMap, HashSet},
     ops::Range,
     path::{Component, Path, PathBuf},
@@ -11,8 +12,8 @@ use unicode_normalization::UnicodeNormalization as _;
 use util::paths::normalize_path;
 
 use crate::{
-    Destination, Files, Written, destinations, is_hidden_folder, is_note_ending, name_key,
-    named_by_line, study_file_for,
+    Destination, Files, NoteNames, Written, destinations, is_hidden_folder, is_note_ending,
+    name_key, named_by_line, study_file_for,
 };
 
 /// A file or folder that gets another path.
@@ -82,6 +83,10 @@ pub struct Renaming<'a> {
 
 struct World {
     files: Files,
+    /// Filled once the notes are settled.
+    names: NoteNames,
+    /// The book near a note of each folder that was asked about.
+    near: RefCell<HashMap<PathBuf, Option<PathBuf>>>,
     /// The files that are listed.
     present: HashSet<PathBuf>,
     /// The files that are links, and what each leads to.
@@ -100,6 +105,8 @@ impl World {
             .cloned()
             .collect();
         Self {
+            names: NoteNames::new(&files.notes),
+            near: RefCell::default(),
             files,
             present,
             links,
@@ -224,13 +231,23 @@ impl World {
     fn answers(&self, link: &Link, note: &Path, on_disk: &dyn Fn(&Path) -> bool) -> Answers {
         let folder = note.parent();
         let there = |path: &Path| self.there(path, on_disk);
+        let named = self.names.answering(link.target);
+        let notes = || {
+            named
+                .iter()
+                .filter_map(|index| self.files.notes.get(*index))
+        };
         let click = (!link.only_line)
-            .then(|| self.files.follow(link.target, link.written, folder, &there))
+            .then(|| {
+                let (target, written) = (link.target, link.written);
+                self.files
+                    .follow_among(notes(), target, written, folder, &there)
+            })
             .flatten();
         let line = link
             .for_line
             .then(|| {
-                let notes = self.files.notes.iter().map(|(_, full)| full);
+                let notes = notes().map(|(_, full)| full);
                 named_by_line(link.target, note, notes, |full| full.as_path()).cloned()
             })
             .flatten();
@@ -271,6 +288,7 @@ impl<'a> Renaming<'a> {
             after.present.remove(link);
             after.files.notes.retain(|(_, full)| full != link);
         }
+        after.names = NoteNames::new(&after.files.notes);
         Self {
             before: World::new(files, links),
             after,
@@ -301,10 +319,15 @@ impl<'a> Renaming<'a> {
     /// afterwards takes nothing from the note.
     pub fn near_book(&self, text: &str, path: &Path) -> Result<(), Refusal> {
         let near = |world: &World, note: &Path| {
-            let notes = world.files.notes.iter().map(|(_, full)| full.as_path());
-            let book = (self.rules.book_near)(note, &notes.collect::<Vec<_>>());
+            // It is the same for every note of a folder.
+            let folder = note.parent().unwrap_or(note).to_path_buf();
+            let mut known = world.near.borrow_mut();
+            let book = known.entry(folder).or_insert_with(|| {
+                let notes = world.files.notes.iter().map(|(_, full)| full.as_path());
+                (self.rules.book_near)(note, &notes.collect::<Vec<_>>())
+            });
             // A book is not looked up for its own formulas.
-            book.filter(|book| book != note)
+            book.clone().filter(|book| book != note)
         };
         let Some(book) = near(&self.before, path) else {
             return Ok(());
