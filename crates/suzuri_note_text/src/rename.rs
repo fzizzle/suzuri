@@ -1332,7 +1332,7 @@ pub(crate) mod tests {
         // A nearer book would take over the formulas of a note without a word.
         let nearer = renaming(files, &["/v"], "sub/Notes.md", "sub/Formulas.md");
         let note = Path::new("/v/sub/R.md");
-        assert_eq!(nearer.near_book("$a = b$", note), lost.clone().map(drop));
+        assert_eq!(nearer.near_book("$a = b$", note), lost.map(drop));
         // The book has none of the formulas of this one.
         assert_eq!(nearer.near_book("$x = y$", note), Ok(()));
         assert_eq!(
