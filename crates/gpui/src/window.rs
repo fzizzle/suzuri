@@ -12543,6 +12543,76 @@ mod tests {
         })
     }
 
+    // SUZURI: begin. A held Enter does not go on in what it opened.
+    crate::actions!(held_enter_test, [OpenTheField, BreakTheLine]);
+
+    struct ButtonAndField {
+        button: FocusHandle,
+        field: FocusHandle,
+        breaks: usize,
+    }
+
+    impl Render for ButtonAndField {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .child(
+                    div()
+                        .key_context("Button")
+                        .track_focus(&self.button)
+                        .on_action(cx.listener(|this, _: &OpenTheField, window, cx| {
+                            window.focus(&this.field, cx);
+                        })),
+                )
+                .child(
+                    div()
+                        .key_context("Field")
+                        .track_focus(&self.field)
+                        .on_action(cx.listener(|this, _: &BreakTheLine, _, _| this.breaks += 1)),
+                )
+        }
+    }
+
+    /// Enter on a name in a list opens a note. Held a moment too long, it must not put line
+    /// breaks into that note.
+    #[gpui::test]
+    fn test_a_held_enter_does_not_go_on_in_what_it_opened(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.bind_keys([
+                crate::KeyBinding::new("enter", OpenTheField, Some("Button")),
+                crate::KeyBinding::new("enter", BreakTheLine, Some("Field")),
+            ]);
+        });
+        let (view, cx) = cx.add_window_view(|_, cx| ButtonAndField {
+            button: cx.focus_handle(),
+            field: cx.focus_handle(),
+            breaks: 0,
+        });
+        cx.update(|window, cx| {
+            let button = view.read(cx).button.clone();
+            window.focus(&button, cx);
+        });
+        cx.run_until_parked();
+        // Whether the platform may still type the key, and the breaks in the field.
+        let mut enter = |is_held: bool| {
+            let event = PlatformInput::KeyDown(KeyDownEvent {
+                keystroke: Keystroke::parse("enter").expect("a key"),
+                is_held,
+                prefer_character_input: false,
+            });
+            let result = cx.update(|window, cx| window.dispatch_event(event, cx));
+            cx.run_until_parked();
+            (result.propagate, view.read_with(cx, |view, _| view.breaks))
+        };
+
+        assert_eq!(enter(false), (false, 0), "the press opens the field");
+        assert_eq!(enter(true), (false, 0), "its first repeat does nothing");
+        assert_eq!(enter(true), (false, 0), "nor does the next");
+        assert_eq!(enter(false), (false, 1), "a new press breaks the line");
+        assert_eq!(enter(true), (false, 2), "and held in the field it goes on");
+        assert_eq!(enter(true), (false, 3));
+    }
+    // SUZURI: end
+
     #[gpui::test]
     fn test_dropped_svg_stays_while_a_page_that_shows_it_is_held(cx: &mut TestAppContext) {
         let (view, cx) = svg_test_view(&[], cx);
