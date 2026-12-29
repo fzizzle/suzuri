@@ -1121,6 +1121,87 @@ After. %%secret%%";
     }
 
     #[test]
+    fn spaced_path_first_abbreviation_and_colon() {
+        let cases = [
+            (
+                "Read \"./Dr. Delta exam/a.pdf\", then go.",
+                "Read \"\", then go.",
+            ),
+            (
+                r"Read 'C:\Dr. Delta exam\a.pdf', then go.",
+                "Read '', then go.",
+            ),
+            (
+                "Run `open(\"./Dr. Delta exam/a.pdf\")` now.",
+                "Run `open(\"\")` now.",
+            ),
+            (
+                "Read \"./Dr. Delta exam/a.pdf then notes/b.pdf\", go.",
+                "Read \" then \", go.",
+            ),
+            (
+                "Read \"./My Folder/Week 12: Heat loss/a.pdf\", then go.",
+                "Read \"\", then go.",
+            ),
+            (
+                "Read \"./My Folder/Week 3: Heat loss/a.pdf\", then go.",
+                "Read \"\", then go.",
+            ),
+            ("Read Dr. Delta today.", "Read Dr. Delta today."),
+            (
+                "He said \"Week 12: Heat loss\", then go.",
+                "He said \"Week 12: Heat loss\", then go.",
+            ),
+            (
+                "Read ./notes: use mass/length notes/a.pdf, go.",
+                "Read : use mass/length , go.",
+            ),
+            (
+                "Use mass/length notes/a.pdf, then go.",
+                "Use mass/length , then go.",
+            ),
+            (
+                "Read \"./one.pdf. Use mass/length notes/a.pdf\", go.",
+                "Read \". Use mass/length \", go.",
+            ),
+            (
+                "Read \"./one.pdf: use mass/length notes/a.pdf\", go.",
+                "Read \": use mass/length \", go.",
+            ),
+            (
+                "Read \"./notes. Use mass/length notes/a.pdf\", go.",
+                "Read \". Use mass/length \", go.",
+            ),
+            (
+                "Read \"./notes: use mass/length notes/a.pdf\", go.",
+                "Read \": use mass/length \", go.",
+            ),
+            (
+                "Read ./notes. Use mass/length notes/a.pdf, go.",
+                "Read . Use mass/length , go.",
+            ),
+            ("Read \"./notes then go.", "Read \" then go."),
+            ("Read \"./notes\nnext/a.pdf\" end.", "Read \"\n\" end."),
+        ];
+        let mut outcomes = Vec::new();
+        for (input, expected) in cases {
+            let source = input.to_owned();
+            for (route, actual) in [("for_talk", for_talk(&source)), ("asked", asked(&source))] {
+                outcomes.push((input, route, expected, actual));
+            }
+            assert_eq!(source, input);
+        }
+        let ambiguous = "\"./My Folder/Week 12: use mass/length notes/a.pdf\"";
+        let diagnostic = (ambiguous, for_talk(ambiguous), asked(ambiguous));
+        assert!(
+            outcomes
+                .iter()
+                .all(|(_, _, expected, actual)| *expected == actual.as_str()),
+            "input, route, expected, actual: {outcomes:#?}; ambiguous input, talk, asked: {diagnostic:?}"
+        );
+    }
+
+    #[test]
     fn spaced_path_quoted_names() {
         let cases = [
             ("\"~/My and http://x.org/a.pdf\"", "\" and \""),
