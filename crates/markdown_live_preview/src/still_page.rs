@@ -8,7 +8,7 @@ use std::{
 
 use collections::HashMap;
 use editor::{Editor, display_map::BlockId};
-use gpui::{Empty, Hsla, Size, Svg};
+use gpui::{Empty, Hsla, Size, Svg, WeakEntity};
 use math_render::NumbersPlace;
 use multi_buffer::{Anchor, MultiBufferRow, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
 use text::Point;
@@ -364,6 +364,57 @@ fn formula_in_rows(
     let range =
         snapshot.anchor_before(Point::new(first_row, 0))..snapshot.anchor_after(row_end(last_row));
     Some((range, source.to_string()))
+}
+
+/// Whether the formula fails only because there is more to come, and the caret is where that
+/// would be typed.
+pub(crate) fn is_being_typed(
+    entry: &MathEntry,
+    editor: &WeakEntity<Editor>,
+    range: &Range<Anchor>,
+    cx: &App,
+) -> bool {
+    let (MathEntry::Failed { message }, Some(editor)) = (entry, editor.upgrade()) else {
+        return false;
+    };
+    let editor = editor.read(cx);
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let end = range.end.to_offset(&snapshot);
+    let caret = editor
+        .selections
+        .newest_anchor()
+        .head()
+        .to_offset(&snapshot);
+    let behind: String = snapshot.text_for_range(caret.min(end)..end).collect();
+    let behind = behind.trim_end();
+    let Some(behind) = behind
+        .strip_suffix("$$")
+        .or_else(|| behind.strip_suffix("\\]"))
+    else {
+        return false;
+    };
+    // A lone backslash is a command about to be typed, whatever stands behind it.
+    let backslashes = snapshot.reversed_chars_at(caret).take_while(|&c| c == '\\');
+    // Behind the caret may stand what the editor typed ahead, and the end of an environment with
+    // all that follows it.
+    let signs = behind
+        .split_once("\\end{")
+        .map_or(behind, |(signs, _)| signs);
+    // What the parser says when the input ran out or an argument is missing.
+    let ran_out = [
+        "end of input",
+        "got 'EOF'",
+        r"got '\end'",
+        "size: 'EOF'",
+        "Expected group",
+        "Expected delimiter",
+    ];
+    backslashes.count() % 2 == 1
+        || signs
+            .chars()
+            .all(|c| c.is_whitespace() || "})]".contains(c))
+            && (ran_out.iter().any(|said| message.contains(said))
+                || message.contains("Extra }") && signs.contains('}'))
 }
 
 /// What stays under the source of a display formula that is not typeset yet,

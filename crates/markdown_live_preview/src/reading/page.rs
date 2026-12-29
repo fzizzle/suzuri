@@ -16,14 +16,14 @@ use editor::{
     },
 };
 use gpui::{
-    AnyElement, App, Context, Font, HighlightStyle, Hsla, Pixels, SharedString, StrikethroughStyle,
-    TextStyleRefinement, WeakEntity, relative,
+    AnyElement, App, Context, Font, FontWeight, HighlightStyle, Hsla, Pixels, SharedString,
+    StrikethroughStyle, TextStyleRefinement, WeakEntity, relative,
 };
 use multi_buffer::{Anchor, MultiBufferRow, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
 use settings::Settings as _;
 use text::Point;
 use theme_settings::ThemeSettings;
-use ui::prelude::*;
+use ui::{prelude::*, utils::calculate_contrast_ratio};
 
 use super::{
     book::Book,
@@ -116,6 +116,14 @@ impl Look {
         measures::formula_scale(&self.font(cx), cx)
     }
 
+    /// The weight of a table's header cells in this view.
+    pub(crate) fn table_header_weight(self) -> FontWeight {
+        match self {
+            Self::Writing => FontWeight::BOLD,
+            Self::Reading => measures::TABLE_HEADER_WEIGHT,
+        }
+    }
+
     pub(crate) fn text_style(self, cx: &App) -> TextStyleRefinement {
         let font = self.font(cx);
         TextStyleRefinement {
@@ -182,10 +190,28 @@ pub(crate) fn background(editor: &WeakEntity<Editor>, cx: &App) -> Hsla {
     }
 }
 
-/// The colour of thin lines. Some themes hide theirs, and then a table is a heap of words. On the
-/// fill of a callout those of the page would hide as well.
+/// The least contrast between a thin line and the page under it for the line to be seen. A line
+/// below it cannot be told from the page on a dark or a light paper.
+pub(crate) const LINE_CONTRAST: f32 = 1.215;
+
+/// The colour of a table's thin lines. Some themes hide theirs, and then a table is a heap of
+/// words. On the fill of a callout those of the page would hide as well.
 pub(crate) fn line_color(editor: &WeakEntity<Editor>, cx: &App) -> Hsla {
     let colors = cx.theme().colors();
+    let (preferred, other) = match Look::of_weak(editor, cx) {
+        Look::Writing => (colors.border_variant, colors.border),
+        Look::Reading => (colors.border, colors.border_variant),
+    };
+    first_seen_line(editor, [preferred, other], cx)
+}
+
+/// The colour of an embed's frame, in both views.
+pub(crate) fn embed_line_color(editor: &WeakEntity<Editor>, cx: &App) -> Hsla {
+    let colors = cx.theme().colors();
+    first_seen_line(editor, [colors.border, colors.border_variant], cx)
+}
+
+fn first_seen_line(editor: &WeakEntity<Editor>, lines: [Hsla; 2], cx: &App) -> Hsla {
     let is_body = editor
         .upgrade()
         .and_then(|editor| {
@@ -198,17 +224,19 @@ pub(crate) fn line_color(editor: &WeakEntity<Editor>, cx: &App) -> Hsla {
             )
         })
         .unwrap_or(false);
+    let muted = cx.theme().colors().text_muted.opacity(0.25);
     if is_body {
-        return colors.text_muted.opacity(0.25);
+        return muted;
     }
-    [colors.border, colors.border_variant]
+    let page = background(editor, cx);
+    lines
         .into_iter()
-        .find(|color| is_seen(*color))
-        .unwrap_or(colors.text_muted.opacity(0.25))
+        .find(|color| is_seen(*color, page))
+        .unwrap_or(muted)
 }
 
-pub(crate) fn is_seen(color: Hsla) -> bool {
-    color.a > 0.1
+pub(crate) fn is_seen(color: Hsla, background: Hsla) -> bool {
+    calculate_contrast_ratio(background.blend(color), background) >= LINE_CONTRAST
 }
 
 /// What [`refresh`](super::refresh) has put on an editor.

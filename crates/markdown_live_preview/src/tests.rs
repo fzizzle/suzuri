@@ -131,6 +131,7 @@ mod speed_page;
 mod still_page;
 mod svg_block;
 mod table_keys;
+mod table_look;
 mod table_model;
 mod table_rewrites;
 mod tables;
@@ -5720,7 +5721,10 @@ fn embed_block_sources(editor: &Entity<Editor>, cx: &mut gpui::VisualTestContext
             .filter_map(|block| block.embed.as_deref())
             .map(|state| match state {
                 EmbedState::Loading => "loading".into(),
-                EmbedState::Missing | EmbedState::MissingSection => "missing".into(),
+                EmbedState::Missing
+                | EmbedState::MissingSection
+                | EmbedState::MissingBlock
+                | EmbedState::Unreadable => "missing".into(),
                 EmbedState::Covered { .. } => "covered".into(),
                 EmbedState::Recursive { .. } => "recursive".into(),
                 EmbedState::Ready { body, .. } | EmbedState::OwnSection { body } => {
@@ -5788,6 +5792,148 @@ async fn test_an_unresolved_embed_reports_itself(cx: &mut TestAppContext) {
         "expected the missing state, got {:?}",
         sources[0]
     );
+}
+
+#[gpui::test]
+async fn test_an_embed_reports_what_is_really_missing(cx: &mut TestAppContext) {
+    use project::Fs as _;
+
+    let (editor, fs, cx) = markdown_vault_test_context(
+        cx,
+        &[
+            ("Note.md", "Opening line.\n"),
+            ("Source.md", "# Small heading\n\nSection body.\n"),
+            ("Broken.md", ""),
+        ],
+        "Note.md",
+    )
+    .await;
+    fs.insert_file("/vault/Broken.md", vec![0xff, 0xfe]).await;
+    cx.run_until_parked();
+
+    let paint = |cx: &mut gpui::VisualTestContext| {
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        }
+        cx.update(|window, _| {
+            window
+                .painted_text()
+                .into_iter()
+                .filter(|(_, _, inked)| !inked)
+                .map(|(_, text, _)| text.to_string())
+                .collect::<Vec<_>>()
+        })
+    };
+    let show = |embed: &str, cx: &mut gpui::VisualTestContext| {
+        editor.update_in(cx, |editor, window, cx| {
+            editor.set_text(format!("Opening line.\n\n{embed}\n"), window, cx);
+            let start = MultiBufferOffset(0);
+            editor.change_selections(Default::default(), window, cx, |selections| {
+                selections.select_ranges([start..start]);
+            });
+        });
+        paint(cx)
+    };
+
+    let rows = [
+        (
+            "missing note",
+            "![[Nowhere]]",
+            "No note in this project answers to that name.",
+        ),
+        (
+            "missing heading",
+            "![[Source#Missing heading]]",
+            "This note has no such section.",
+        ),
+        (
+            "missing block",
+            "![[Source#^missing]]",
+            "This note has no such block.",
+        ),
+        (
+            "unreadable note",
+            "![[Broken]]",
+            "This note cannot be read.",
+        ),
+        (
+            "same-note missing heading",
+            "![[#Missing heading]]",
+            "This note has no such section.",
+        ),
+        (
+            "same-note missing block",
+            "![[#^missing]]",
+            "This note has no such block.",
+        ),
+    ];
+
+    let mut wrong = Vec::new();
+    for (case, embed, expected) in rows {
+        let painted = show(embed, cx);
+        if !painted.iter().any(|line| line.contains(expected)) {
+            wrong.push(format!(
+                "{case}: expected {expected:?}, painted {painted:?}"
+            ));
+        }
+    }
+
+    let before = show("![[Source#Small heading]]", cx);
+    if !before.iter().any(|line| line.contains("Section body.")) {
+        wrong.push(format!(
+            "heading present: expected \"Section body.\", painted {before:?}"
+        ));
+    }
+
+    fs.save(
+        "/vault/Source.md".as_ref(),
+        &"# Renamed heading\n\nSection body.\n".into(),
+        Default::default(),
+    )
+    .await
+    .expect("failed to rename the heading");
+    let renamed = paint(cx);
+    if !renamed
+        .iter()
+        .any(|line| line.contains("This note has no such section."))
+    {
+        wrong.push(format!(
+            "heading renamed: expected missing-section message, painted {renamed:?}"
+        ));
+    }
+    if renamed.iter().any(|line| line.contains("Section body.")) {
+        wrong.push(format!(
+            "heading renamed: old body still painted {renamed:?}"
+        ));
+    }
+
+    fs.save(
+        "/vault/Source.md".as_ref(),
+        &"# Small heading\n\nSection body.\n".into(),
+        Default::default(),
+    )
+    .await
+    .expect("failed to restore the heading");
+    let restored = paint(cx);
+    if !restored.iter().any(|line| line.contains("Section body.")) {
+        wrong.push(format!(
+            "heading restored: expected \"Section body.\", painted {restored:?}"
+        ));
+    }
+    if restored
+        .iter()
+        .any(|line| line.contains("This note has no such section."))
+    {
+        wrong.push(format!(
+            "heading restored: missing-section message still painted {restored:?}"
+        ));
+    }
+
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// The keys carried by a highlight namespace, as buffer text, so citation

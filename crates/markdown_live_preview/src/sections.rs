@@ -48,13 +48,18 @@ pub(super) fn embeds_own_section(text: &str) -> bool {
 /// What an embed of a section of its own note draws. `embed_offset` is where
 /// the embed is in the note, when it is drawn by the note's own editor.
 pub(super) fn own_section_state(
+    name: Option<&str>,
     section: Option<&OwnSection>,
     embed_offset: Option<usize>,
     ancestors: &[PathBuf],
     ancestor_sections: &[SharedString],
 ) -> EmbedState {
     let Some(section) = section else {
-        return EmbedState::MissingSection;
+        return if name.and_then(block_id).is_some() {
+            EmbedState::MissingBlock
+        } else {
+            EmbedState::MissingSection
+        };
     };
     // A body draws the same wherever it is, so one inside itself would never
     // end. Its text stays the same while the note around it is edited, which
