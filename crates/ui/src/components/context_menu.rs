@@ -615,6 +615,7 @@ impl ContextMenu {
         self.items.push(item.into());
     }
 
+    // SUZURI: application menu tests inspect the state a rebuilt item shows.
     #[cfg(any(test, feature = "test-support"))]
     pub fn action_state(&self, label: &str) -> Option<(bool, bool)> {
         self.items.iter().find_map(|item| match item {

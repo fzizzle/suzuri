@@ -473,7 +473,7 @@ mod tests {
         let (app_menu, cx) = cx.add_window_view(|window, cx| ApplicationMenu::new(window, cx));
         let entry = app_menu.read_with(cx, |menu, _| menu.entries[0].clone());
 
-        for (checked, disabled) in [(true, true), (false, false)] {
+        for (checked, disabled) in [(true, true), (true, false), (false, true), (false, false)] {
             cx.update(|_, cx| cx.set_menus(vec![state_menu(checked, disabled)]));
             let rebuilt = cx.update(|window, cx| {
                 ApplicationMenu::build_menu_from_items(entry.clone(), window, cx)

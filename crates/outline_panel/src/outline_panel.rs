@@ -12032,10 +12032,7 @@ outline: struct Foo  <==== selected
                 entry: plain_text.clone(),
             });
         });
-        let open = |entry: &PanelEntry, cx: &mut VisualTestContext| {
-            panel.update_in(cx, |panel, window, cx| {
-                panel.scroll_editor_to_entry(entry, true, true, window, cx);
-            });
+        let draw = |cx: &mut VisualTestContext| {
             cx.run_until_parked();
             cx.update(|window, cx| {
                 window.simulate_next_frame(cx);
@@ -12043,6 +12040,12 @@ outline: struct Foo  <==== selected
                 window.draw(cx).clear(cx);
             });
             cx.run_until_parked();
+        };
+        let open = |entry: &PanelEntry, cx: &mut VisualTestContext| {
+            panel.update_in(cx, |panel, window, cx| {
+                panel.scroll_editor_to_entry(entry, true, true, window, cx);
+            });
+            draw(cx);
         };
         let selected_position = |cx: &mut VisualTestContext| {
             editor.read_with(cx, |editor, _| {
@@ -12067,8 +12070,15 @@ outline: struct Foo  <==== selected
         });
         let (distant, page_top, band) = selected_position(cx);
         assert!((page_top..=band).contains(&distant), "heading at {distant}");
+        editor.update_in(cx, |editor, _, cx| {
+            let anchor = editor.selections.newest_anchor().head();
+            editor.scroll_text_to_window_y(anchor, page_top + (band - page_top) / 2., cx);
+        });
+        draw(cx);
+        let near = selected_position(cx).0;
+        assert!(page_top < near && near < band, "near heading at {near}");
         open(&heading, cx);
-        assert_eq!(selected_position(cx).0, distant, "near heading stays put");
+        assert_eq!(selected_position(cx).0, near, "near heading stays put");
         open(&plain_text, cx);
         cx.update(|_, cx| {
             assert_eq!(selected_row_text(&editor, cx), "plain control");

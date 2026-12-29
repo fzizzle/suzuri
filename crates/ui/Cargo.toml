@@ -41,4 +41,5 @@ ignored = ["log"]
 
 [features]
 default = []
+# SUZURI: exposes the application menu's test-only item-state accessor.
 test-support = []
