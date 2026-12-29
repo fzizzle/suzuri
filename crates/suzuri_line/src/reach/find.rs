@@ -3,7 +3,11 @@
 //! the note, then the formula itself. Where nothing fits, or two places do, there is nothing: a
 //! wrong page is worse than none.
 
-use std::{ops::Range, path::Path, sync::Arc};
+use std::{
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use markdown_live_preview::only_picture;
 use serde::Deserialize;
@@ -111,6 +115,29 @@ pub fn study_places(note: &str, list: &str) -> Vec<(usize, Option<usize>)> {
             (*block, asked.map(|question| question.block))
         })
         .collect()
+}
+
+/// Whether a link to a heading of the note that `link` names, standing in a note of these words,
+/// is one into a formula book.
+pub fn names_a_book(note: &str, link: &str) -> bool {
+    is_a_book(property(note, "book").as_deref(), link)
+}
+
+/// Whether the Line finds a formula of the note in this book, where the note names no book itself.
+pub fn finds_formulas(note: &str, book: &str) -> bool {
+    let reach = Reach::new("", note.into(), None);
+    let book = Blocks::read(book);
+    reach.book.is_none()
+        && (0..reach.blocks.all.len()).any(|block| match reach.wishes(block).book {
+            Some(BookWish::Formula(latex)) => formula_place(&book, &latex).is_some(),
+            _ => false,
+        })
+}
+
+/// Of these notes, the book that a formula of the note at `here` is looked up in, where the note
+/// names none.
+pub fn book_near_path(here: &Path, notes: &[&Path]) -> Option<PathBuf> {
+    book_among(here, notes.iter().copied(), |note| note).map(Path::to_path_buf)
 }
 
 impl Reach {
@@ -305,7 +332,7 @@ impl Reach {
             .filter(|link| sheet_link(link).is_none())
             .filter(|link| {
                 link.split_once('#').is_some_and(|(note, heading)| {
-                    !heading.trim().is_empty() && (is_book(name_of(note)) || self.is_own_book(note))
+                    !heading.trim().is_empty() && is_a_book(self.book.as_deref(), note)
                 })
             })
             .collect::<Vec<_>>();
@@ -328,12 +355,6 @@ impl Reach {
             _ => return None,
         };
         Some(BookWish::Formula(formula))
-    }
-
-    fn is_own_book(&self, note: &str) -> bool {
-        let own = self.book.as_deref().map(|own| own.split('#').next());
-        own.flatten()
-            .is_some_and(|own| plain_text(name_of(own)) == plain_text(name_of(note)))
     }
 
     fn sheet_of(&self, block: usize) -> Option<SheetWish> {
@@ -490,14 +511,7 @@ impl BookPlace {
 
     fn of_formula(note: Arc<Note>, latex: &str) -> Option<Self> {
         let blocks = Blocks::read(&note.text);
-        let wanted = Formula::read(latex, Reading::Exact);
-        let mut found = blocks.all.iter().enumerate().filter(|(_, block)| {
-            block.kind == Kind::Formula
-                && Formula::read(&block.text, Reading::Exact).is_same_as(&wanted)
-        });
-        let (formula, _) = found.next().filter(|_| found.next().is_none())?;
-        drop(found);
-        let heading = blocks.headings_over(formula).next()?;
+        let (formula, heading) = formula_place(&blocks, latex)?;
         Some(Self {
             note,
             blocks,
@@ -505,6 +519,17 @@ impl BookPlace {
             formula: Some(formula),
         })
     }
+}
+
+/// Where the one formula of a book that is this one stands, and the heading it is under.
+fn formula_place(book: &Blocks, latex: &str) -> Option<(usize, usize)> {
+    let wanted = Formula::read(latex, Reading::Exact);
+    let mut found = book.all.iter().enumerate().filter(|(_, block)| {
+        block.kind == Kind::Formula
+            && Formula::read(&block.text, Reading::Exact).is_same_as(&wanted)
+    });
+    let (formula, _) = found.next().filter(|_| found.next().is_none())?;
+    Some((formula, book.headings_over(formula).next()?))
 }
 
 fn read_beside(file: &str, blocks: &Blocks) -> Vec<(usize, Beside)> {
@@ -563,18 +588,33 @@ fn is_book(name: &str) -> bool {
 
 /// The formula book of the folder a note is in, or of the nearest one above that has one. A folder
 /// with two has none that is the right one.
-fn book_near(here: &Path, course: &Course) -> Option<Arc<Note>> {
-    let books = course
-        .notes()
-        .filter(|note| is_book(&note.name))
+fn book_among<T: Copy>(
+    here: &Path,
+    notes: impl Iterator<Item = T>,
+    path: fn(&T) -> &Path,
+) -> Option<T> {
+    let books = notes
+        .filter(|note| is_book(name_of(&path(note).to_string_lossy())))
         .collect::<Vec<_>>();
     here.ancestors().skip(1).find_map(|folder| {
         let mut near = books
             .iter()
-            .filter(|book| book.path.parent() == Some(folder));
-        let book = near.next()?;
-        Some((near.next().is_none()).then(|| Arc::clone(book)))
+            .filter(|book| path(book).parent() == Some(folder));
+        let book = *near.next()?;
+        Some(near.next().is_none().then_some(book))
     })?
+}
+
+fn book_near(here: &Path, course: &Course) -> Option<Arc<Note>> {
+    book_among(here, course.notes(), |note| &note.path).map(Arc::clone)
+}
+
+/// Whether the note that `link` names is a book: by its name, or because `own`, the property of the
+/// note that links, says so.
+fn is_a_book(own: Option<&str>, link: &str) -> bool {
+    let own = own.and_then(|own| own.split('#').next());
+    is_book(name_of(link))
+        || own.is_some_and(|own| plain_text(name_of(own)) == plain_text(name_of(link)))
 }
 
 /// The note that a link names: the one beside it, or the only one of that name.

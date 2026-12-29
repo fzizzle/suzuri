@@ -237,7 +237,7 @@ fn start_scan(root: Root, cx: &mut App) {
                     let is_hidden = path
                         .rsplit('/')
                         .skip(1)
-                        .any(|folder| folder.starts_with('.'));
+                        .any(suzuri_note_text::is_hidden_folder);
                     if let Some(name) = entry.path.file_name()
                         && entry.is_file()
                         && !is_hidden
@@ -291,7 +291,7 @@ fn files_on_disk(root: PathBuf) -> FilesByName {
             let name = name_key(&entry.file_name().to_string_lossy());
             // A linked folder is not followed: it can lead back to its parent.
             if file_type.is_dir() {
-                if !name.starts_with('.') {
+                if !suzuri_note_text::is_hidden_folder(&name) {
                     folders.push(entry.path());
                 }
             } else if file_type.is_file() || entry.path().is_file() {
