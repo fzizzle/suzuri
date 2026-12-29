@@ -796,7 +796,7 @@ enum RemovalKind {
 }
 
 impl ProjectPanel {
-    fn new(
+    pub fn new(
         workspace: &mut Workspace,
         window: &mut Window,
         cx: &mut Context<Workspace>,
@@ -5552,7 +5552,7 @@ impl ProjectPanel {
         Self::file_drag_paths_for_selections(&self.project, entries, cx)
     }
 
-    fn drag_onto(
+    pub fn drag_onto(
         &mut self,
         selections: &DraggedSelection,
         target_entry_id: ProjectEntryId,

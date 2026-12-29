@@ -6,6 +6,8 @@
 mod links;
 mod rename;
 mod rename_decision;
+#[cfg(test)]
+mod trial_firm;
 
 use std::borrow::Cow;
 use std::ops::Range;

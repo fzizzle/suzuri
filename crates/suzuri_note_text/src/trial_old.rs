@@ -1,0 +1,785 @@
+// What a rename has to write so that every link that leads somewhere leads to the same file
+// afterwards. Nothing here reads or writes: the files are given as they are.
+
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    ops::Range,
+    path::{Component, Path, PathBuf},
+};
+
+use unicode_normalization::UnicodeNormalization as _;
+use util::paths::normalize_path;
+
+use crate::{
+    Destination, Files, NoteNames, Written, destinations, is_hidden_folder, is_note_ending,
+    name_key, named_by_line, study_file_for,
+};
+
+/// A file or folder that gets another path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Move {
+    pub from: PathBuf,
+    pub to: PathBuf,
+}
+
+/// The path that `path` has after `moves`.
+pub fn after_moves(moves: &[Move], path: &Path) -> PathBuf {
+    moves
+        .iter()
+        .find_map(|moved| {
+            let rest = path.strip_prefix(&moved.from).ok()?;
+            let parts = moved.to.components().chain(rest.components());
+            Some(parts.collect())
+        })
+        .unwrap_or_else(|| path.to_path_buf())
+}
+
+/// The bytes to put in place of other bytes of a text, from the start of it to the end.
+pub type Edits = Vec<(Range<usize>, String)>;
+
+pub fn edited(text: &str, edits: &Edits) -> String {
+    let mut new = text.to_string();
+    for (range, replacement) in edits.iter().rev() {
+        new.replace_range(range.clone(), replacement);
+    }
+    new
+}
+
+/// The rules of the Line that a rename has to ask about. Their home is the Line's own crate.
+#[derive(Clone, Copy)]
+pub struct LineRules<'a> {
+    /// Whether the Line takes a link in the note of these words to name a formula book.
+    pub names_a_book: &'a dyn Fn(&str, &str) -> bool,
+    /// Whether the Line finds a formula of a note of these words in the book at a path, where the
+    /// note names no book.
+    pub finds_formulas: &'a dyn Fn(&str, &Path) -> bool,
+    /// Of these notes, the book near a note.
+    pub book_near: &'a dyn Fn(&Path, &[&Path]) -> Option<PathBuf>,
+}
+
+/// Why a note cannot be kept as it is.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Refusal {
+    /// No spelling keeps this link.
+    Link(String),
+    /// The Line would no longer look formulas up in this book.
+    Book(PathBuf),
+}
+
+/// The files before and after the moves, and what a link can find in them.
+pub struct Renaming<'a> {
+    moves: Vec<Move>,
+    /// The opened folders.
+    roots: Vec<PathBuf>,
+    /// The folder under which names are looked up.
+    searched: PathBuf,
+    before: World,
+    after: World,
+    /// Whether the disk has a file at a path.
+    on_disk: &'a dyn Fn(&Path) -> bool,
+    rules: LineRules<'a>,
+}
+
+struct World {
+    files: Files,
+    /// Filled once the notes are settled.
+    names: NoteNames,
+    /// The book near a note of each folder that was asked about.
+    near: RefCell<HashMap<PathBuf, Option<PathBuf>>>,
+    /// The files that are listed.
+    present: HashSet<PathBuf>,
+    /// The files that are links, and what each leads to.
+    links: HashMap<PathBuf, PathBuf>,
+    /// The moves that have been made in this world.
+    moves: Vec<Move>,
+    /// Links that the moves left leading nowhere.
+    gone: HashSet<PathBuf>,
+}
+
+impl World {
+    fn new(files: Files, links: HashMap<PathBuf, PathBuf>) -> Self {
+        let notes = files.notes.iter().map(|(_, full)| full);
+        let present = notes
+            .chain(files.named.values().flatten())
+            .cloned()
+            .collect();
+        Self {
+            names: NoteNames::new(&files.notes),
+            near: RefCell::default(),
+            files,
+            present,
+            links,
+            moves: Vec::new(),
+            gone: HashSet::new(),
+        }
+    }
+
+    /// The path of the file there, if there is one. The listing passes over hidden and linked
+    /// folders, so the disk is asked as well, at the path the file had before the moves.
+    fn there(&self, path: &Path, on_disk: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
+        let path = normalize_path(path);
+        if self.present.contains(&path) {
+            return Some(path);
+        }
+        let came = self.moves.iter().find_map(|moved| {
+            let rest = path.strip_prefix(&moved.to).ok()?;
+            Some(moved.from.components().chain(rest.components()).collect())
+        });
+        let went = self.moves.iter().any(|moved| path.starts_with(&moved.from));
+        let before = came.or_else(|| (!went).then(|| path.clone()))?;
+        (!self.gone.contains(&path) && on_disk(&before)).then_some(path)
+    }
+
+    /// The file itself, where `path` is a link to it.
+    fn real(&self, path: PathBuf) -> PathBuf {
+        self.links.get(&path).cloned().unwrap_or(path)
+    }
+}
+
+/// The notes and names of `files` once `moves` are made.
+fn moved_files(files: &Files, moves: &[Move], roots: &[PathBuf], searched: &Path) -> Files {
+    let is_note = |path: &Path| {
+        path.extension()
+            .and_then(|ending| ending.to_str())
+            .is_some_and(is_note_ending)
+    };
+    // A file can become a note by its new name, or stop being one. One that comes out of a
+    // hidden folder is listed from then on.
+    let listed = files
+        .notes
+        .iter()
+        .map(|(_, full)| full)
+        .collect::<HashSet<_>>();
+    let new_notes = files.named.values().flatten().filter(|full| {
+        !listed.contains(full) && (!is_note(full) || after_moves(moves, full) != **full)
+    });
+    let mut notes = files
+        .notes
+        .iter()
+        .map(|(_, full)| full)
+        .chain(new_notes)
+        .filter_map(|full| {
+            let full = after_moves(moves, full);
+            let (root, inside) = roots
+                .iter()
+                .enumerate()
+                .find_map(|(index, root)| Some((index, full.strip_prefix(root).ok()?)))?;
+            let inside = slashed(inside);
+            is_note(&full).then(|| (root, inside, full))
+        })
+        .collect::<Vec<_>>();
+    // In the order in which a folder is listed: part by part.
+    notes.sort_by(|(left_root, left, _), (right_root, right, _)| {
+        (left_root, Path::new(left)).cmp(&(right_root, Path::new(right)))
+    });
+    let mut named: HashMap<String, Vec<PathBuf>> = HashMap::new();
+    for full in files.named.values().flatten() {
+        let full = after_moves(moves, full);
+        if let Some(name) = full.file_name().filter(|_| !is_hidden_in(&full, searched)) {
+            let name = name_key(&name.to_string_lossy());
+            named.entry(name).or_default().push(full);
+        }
+    }
+    Files {
+        notes: notes
+            .into_iter()
+            .map(|(_, inside, full)| (inside, full))
+            .collect(),
+        named,
+    }
+}
+
+/// Whether a search by name under `searched` passes over the file.
+fn is_hidden_in(file: &Path, searched: &Path) -> bool {
+    file.strip_prefix(searched).is_ok_and(|inside| {
+        let folders = inside.parent().into_iter().flat_map(Path::components);
+        folders
+            .into_iter()
+            .any(|folder| is_hidden_folder(&folder.as_os_str().to_string_lossy()))
+    })
+}
+
+fn slashed(path: &Path) -> String {
+    let parts = path.components().filter_map(|part| match part {
+        Component::Normal(part) => Some(part.to_string_lossy()),
+        _ => None,
+    });
+    parts.collect::<Vec<_>>().join("/")
+}
+
+/// The way from `folder` to `file`, as a link spells it.
+fn way_from(folder: &Path, file: &Path) -> String {
+    let shared = folder
+        .components()
+        .zip(file.components())
+        .take_while(|(left, right)| left == right)
+        .count();
+    let up = folder.components().skip(shared).map(|_| "..".to_string());
+    let down = file
+        .components()
+        .skip(shared)
+        .map(|part| part.as_os_str().to_string_lossy().into_owned());
+    up.chain(down).collect::<Vec<_>>().join("/")
+}
+
+/// Where a link leads, by the click and by the Line: the paths that are found.
+struct Answers {
+    click: Option<PathBuf>,
+    line: Option<PathBuf>,
+}
+
+/// One link and where it stands, before or after.
+struct Link<'a> {
+    written: Written,
+    /// The Line follows it.
+    for_line: bool,
+    /// Only the Line follows it.
+    only_line: bool,
+    target: &'a str,
+}
+
+impl World {
+    fn answers(&self, link: &Link, note: &Path, on_disk: &dyn Fn(&Path) -> bool) -> Answers {
+        let folder = note.parent();
+        let there = |path: &Path| self.there(path, on_disk);
+        let named = self.names.answering(link.target);
+        let notes = || {
+            named
+                .iter()
+                .filter_map(|index| self.files.notes.get(*index))
+        };
+        let click = (!link.only_line)
+            .then(|| {
+                let (target, written) = (link.target, link.written);
+                self.files
+                    .follow_among(notes(), target, written, folder, &there)
+            })
+            .flatten();
+        let line = link
+            .for_line
+            .then(|| {
+                let notes = notes().map(|(_, full)| full);
+                named_by_line(link.target, note, notes, |full| full.as_path()).cloned()
+            })
+            .flatten()
+            // The Line follows no link of a note to itself.
+            .filter(|found| found != note);
+        Answers { click, line }
+    }
+}
+
+impl<'a> Renaming<'a> {
+    /// `files` are those that links can find now, with `searched` the folder they are looked up in
+    /// and `roots` the opened folders.
+    pub fn new(
+        files: Files,
+        links: HashMap<PathBuf, PathBuf>,
+        moves: Vec<Move>,
+        roots: Vec<PathBuf>,
+        searched: PathBuf,
+        on_disk: &'a dyn Fn(&Path) -> bool,
+        rules: LineRules<'a>,
+    ) -> Self {
+        let notes = moved_files(&files, &moves, &roots, &searched);
+        // A link that stays while its file goes leads nowhere.
+        let is_dangling = |link: &Path, real: &Path| {
+            after_moves(&moves, real) != real && after_moves(&moves, link) == link
+        };
+        let links_after = links
+            .iter()
+            .filter(|(link, real)| !is_dangling(link, real))
+            .map(|(link, real)| (after_moves(&moves, link), after_moves(&moves, real)))
+            .collect();
+        let mut after = World::new(notes, links_after);
+        after.moves = moves.clone();
+        after.gone = links
+            .iter()
+            .filter(|(link, real)| is_dangling(link, real))
+            .map(|(link, _)| link.clone())
+            .collect();
+        for link in &after.gone {
+            after.present.remove(link);
+            after.files.notes.retain(|(_, full)| full != link);
+        }
+        after.names = NoteNames::new(&after.files.notes);
+        let mut files = files;
+        for paths in files.named.values_mut() {
+            paths.retain(|full| !is_hidden_in(full, &searched));
+        }
+        Self {
+            before: World::new(files, links),
+            after,
+            moves,
+            roots,
+            searched,
+            on_disk,
+            rules,
+        }
+    }
+
+    /// Whether the path in a link leads to `file` as it stands: from the folder of the note, or
+    /// from a folder that names are looked up under.
+    fn names_place(&self, target: &str, note: &Path, file: &Path) -> bool {
+        let key = |path: &Path| name_key(&path.to_string_lossy());
+        let ending = file.extension().and_then(|ending| ending.to_str());
+        let shorter = ending
+            .is_some_and(is_note_ending)
+            .then(|| key(&file.with_extension("")));
+        let mut folders = note
+            .parent()
+            .into_iter()
+            .chain(self.roots.iter().map(PathBuf::as_path))
+            .chain([self.searched.as_path()]);
+        folders.any(|folder| {
+            let named = key(&normalize_path(&folder.join(target.trim())));
+            named == key(file) || Some(named) == shorter
+        })
+    }
+
+    pub fn moves(&self) -> &[Move] {
+        &self.moves
+    }
+
+    /// Where the file at `path` is after the moves.
+    pub fn after(&self, path: &Path) -> PathBuf {
+        after_moves(&self.moves, path)
+    }
+
+    /// Whether the file is in one of the opened folders.
+    pub fn is_opened(&self, path: &Path) -> bool {
+        self.roots.iter().any(|root| path.starts_with(root))
+    }
+
+    /// A formula of a note that names no book is looked up in one near it. Where the Line finds one
+    /// of them there now, that is to be the same book afterwards. A book that is found only
+    /// afterwards takes nothing from the note.
+    pub fn near_book(&self, text: &str, path: &Path) -> Result<(), Refusal> {
+        let near = |world: &World, note: &Path| {
+            // It is the same for every note of a folder.
+            let folder = note.parent().unwrap_or(note).to_path_buf();
+            let mut known = world.near.borrow_mut();
+            let book = known.entry(folder).or_insert_with(|| {
+                let notes = world.files.notes.iter().map(|(_, full)| full.as_path());
+                (self.rules.book_near)(note, &notes.collect::<Vec<_>>())
+            });
+            // A book is not looked up for its own formulas.
+            book.clone().filter(|book| book != note)
+        };
+        let Some(book) = near(&self.before, path) else {
+            return Ok(());
+        };
+        let now = near(&self.after, &after_moves(&self.moves, path));
+        if now != Some(after_moves(&self.moves, &book)) && (self.rules.finds_formulas)(text, &book)
+        {
+            return Err(Refusal::Book(book));
+        }
+        Ok(())
+    }
+
+    /// The edits that keep every link of the note at `path` (as it is now) leading where it led.
+    pub fn note(&self, text: &str, path: &Path) -> Result<Edits, Refusal> {
+        let path_after = after_moves(&self.moves, path);
+        let found = destinations(text);
+        let mut edits = Edits::new();
+        let mut expected = Vec::new();
+        let mut below_properties = None;
+        for destination in &found {
+            let target = destination.target(text);
+            // The properties stand first. What they say afterwards is what the Line goes by.
+            if destination.written != Written::Property {
+                below_properties.get_or_insert_with(|| edited(text, &edits));
+            }
+            let text_after = below_properties.as_deref().unwrap_or(text);
+            let texts = (text, text_after);
+            let new = self.respelled(texts, destination, &target, path, &path_after)?;
+            expected.push(new.as_ref().map_or(target, |(target, _)| target.clone()));
+            if let Some((_, written)) = new {
+                edits.push((destination.range.clone(), written));
+            }
+        }
+        // Read the new text again: it has to say what was meant.
+        let new = edited(text, &edits);
+        let read = destinations(&new)
+            .iter()
+            .map(|destination| destination.target(&new))
+            .collect::<Vec<_>>();
+        if read != expected {
+            return Err(Refusal::Link(expected.join(", ")));
+        }
+        Ok(edits)
+    }
+
+    /// The new name that a link needs, and how to write it. None if it can stay.
+    fn respelled(
+        &self,
+        (text, text_after): (&str, &str),
+        destination: &Destination,
+        target: &str,
+        path: &Path,
+        path_after: &Path,
+    ) -> Result<Option<(String, String)>, Refusal> {
+        let before_it = text[..destination.range.start].trim_end_matches([' ', '"', '\'', '[']);
+        let is_book = destination.written == Written::Property
+            && before_it
+                .rsplit(['\n', '\r'])
+                .next()
+                .is_some_and(|line| line.trim_start().to_lowercase().starts_with("book"));
+        let has_part = text[destination.range.end..]
+            .strip_prefix('#')
+            .is_some_and(|part| !part.starts_with([']', '|', ')', '>']));
+        let followed = is_book || has_part && (self.rules.names_a_book)(text, target);
+        let answers = |world: &World, note: &Path, target: &str, for_line: bool| {
+            let link = Link {
+                written: destination.written,
+                for_line,
+                only_line: is_book,
+                target,
+            };
+            world.answers(&link, note, self.on_disk)
+        };
+        let before = answers(&self.before, path, target, followed);
+        let real = |file: &Option<PathBuf>| {
+            let real = self.before.real(file.clone()?);
+            Some(after_moves(&self.moves, &real))
+        };
+        let (click, line) = (real(&before.click), real(&before.line));
+        let is_followed_after =
+            |target: &str| is_book || has_part && (self.rules.names_a_book)(text_after, target);
+        // What led nowhere may lead anywhere.
+        let keeps = |target: &str| {
+            let followed_after = is_followed_after(target);
+            let after = answers(&self.after, path_after, target, followed_after);
+            let after_click = after.click.map(|file| self.after.real(file));
+            let after_line = after.line.map(|file| self.after.real(file));
+            let line_keeps = match &line {
+                Some(line) => followed_after && after_line.as_ref() == Some(line),
+                // A book the Line did not know before is to be the one a click opens.
+                None => {
+                    followed || !followed_after || after_line.is_none() || after_line == after_click
+                }
+            };
+            (click.is_none() || after_click == click) && line_keeps
+        };
+        // The path that was found is spelled, though the file behind it is what counts.
+        let found = before.click.as_ref().or(before.line.as_ref());
+        // A folder in a link says where the file is. Found by its name alone afterwards, the file
+        // would lose the link to the next one of that name.
+        let goes_astray = target.contains('/')
+            && found.is_some_and(|file| {
+                self.names_place(target, path, file)
+                    && !self.names_place(target, path_after, &after_moves(&self.moves, file))
+            });
+        if keeps(target) && !goes_astray {
+            return Ok(None);
+        }
+        let no_way = || Refusal::Link(target.to_string());
+        let found = after_moves(&self.moves, found.ok_or_else(no_way)?);
+        let angled = text[..destination.range.start].ends_with('<');
+        let as_written = |spelling: &str| match destination.written {
+            Written::Address if !angled => encoded(spelling),
+            _ => spelling.to_string(),
+        };
+        // A link does not hold every sign: `[[C#/Note]]` reads as `C`.
+        let holds = |spelling: &str| {
+            let new = vec![(destination.range.clone(), as_written(spelling))];
+            let new = edited(text, &new);
+            destinations(&new).iter().any(|link| {
+                link.range.start == destination.range.start && link.target(&new) == spelling
+            })
+        };
+        let spellings = self.spellings(target, destination.written, &found, path_after);
+        // Where the old words still lead there, only a spelling that says the new place is worth
+        // writing, and without one they are left rather than the rename refused.
+        let is_led = keeps(target);
+        let spelling = spellings.iter().find(|spelling| {
+            (!is_led || self.names_place(spelling, path_after, &found))
+                && holds(spelling)
+                && keeps(spelling)
+        });
+        let Some(spelling) = spelling.cloned() else {
+            if is_led {
+                return Ok(None);
+            }
+            let knows_none = !spellings.iter().any(|spelling| is_followed_after(spelling));
+            return Err(match before.line {
+                Some(book) if knows_none => Refusal::Book(book),
+                _ => no_way(),
+            });
+        };
+        let written = as_written(&spelling);
+        Ok(Some((spelling, written)))
+    }
+
+    /// The ways to name `file`, the one most like the old one first.
+    fn spellings(&self, old: &str, written: Written, file: &Path, note: &Path) -> Vec<String> {
+        let ending = file.extension().map(|ending| ending.to_string_lossy());
+        let spells_ending = ending.as_ref().is_some_and(|ending| {
+            let dotted = format!(".{}", ending.to_lowercase());
+            old.to_lowercase().ends_with(&dotted)
+        }) || Path::new(old)
+            .extension()
+            .and_then(|ending| ending.to_str())
+            .is_some_and(is_note_ending);
+        let name = file
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
+        let inside = |folder: &Path| Some(slashed(file.strip_prefix(folder).ok()?));
+        let in_root = self.roots.iter().find_map(|root| inside(root));
+        let in_searched = inside(&self.searched);
+        let from_note = note.parent().map(|folder| {
+            let way = way_from(folder, file);
+            if old.starts_with("./") && !way.starts_with("../") {
+                format!("./{way}")
+            } else {
+                way
+            }
+        });
+        let has_folder = old.contains('/');
+        let spellings = match written {
+            _ if Path::new(old).is_absolute() => vec![Some(file.to_string_lossy().into_owned())],
+            Written::Address if old.starts_with('.') => vec![from_note, name, in_root],
+            Written::Address if has_folder => vec![from_note, in_root, in_searched, name],
+            Written::Address => vec![name, from_note, in_root, in_searched],
+            _ if has_folder => vec![in_root, in_searched, name, from_note],
+            _ => vec![name, in_root, in_searched, from_note],
+        };
+        let spellings = spellings.into_iter().flatten().collect::<Vec<_>>();
+        // The ending of a note is left out where it was, and written where nothing else will do.
+        let shorter = ending
+            .filter(|ending| !spells_ending && is_note_ending(ending))
+            .map(|ending| {
+                let cut = ending.len() + 1;
+                spellings
+                    .iter()
+                    .map(|path| path[..path.len() - cut].to_string())
+                    .collect::<Vec<_>>()
+            });
+        shorter.into_iter().flatten().chain(spellings).collect()
+    }
+
+    /// The edits of a Canvas board: the files of its cards, which are named from the board's
+    /// folder. The second value says that a link in the words of a card would stop leading there.
+    pub fn board(&self, json: &str, path: &Path) -> Result<(Edits, bool), Refusal> {
+        let folder = |board: &Path| {
+            let root = self.roots.iter().find(|root| board.starts_with(root));
+            root.map(PathBuf::as_path)
+                .or_else(|| board.parent())
+                .map(Path::to_path_buf)
+        };
+        let path_after = after_moves(&self.moves, path);
+        let (Some(folder), Some(folder_after)) = (folder(path), folder(&path_after)) else {
+            return Ok((Edits::new(), false));
+        };
+        let mut edits = Edits::new();
+        let mut breaks_words = false;
+        for value in json_strings(json) {
+            if value.key == "file" {
+                // As a board finds it: however the accents of the two are written.
+                let card = normalize_path(&folder.join(&value.says));
+                let composed = |path: &Path| path.to_string_lossy().nfc().collect::<String>();
+                let wanted_name = composed(&card);
+                let file = self.before.there(&card, self.on_disk).or_else(|| {
+                    let mut present = self.before.present.iter();
+                    present.find(|file| composed(file) == wanted_name).cloned()
+                });
+                let Some(file) = file else {
+                    continue;
+                };
+                let wanted = after_moves(&self.moves, &file);
+                if composed(&normalize_path(&folder_after.join(&value.says))) == composed(&wanted) {
+                    continue;
+                }
+                let new = wanted
+                    .strip_prefix(&folder_after)
+                    .map_err(|_| Refusal::Link(value.says.clone()))?;
+                edits.push((value.range, json_string(&slashed(new))));
+            } else if value.key == "text" {
+                let card = self.note(&value.says, path);
+                breaks_words |= !card.is_ok_and(|edits| edits.is_empty());
+            }
+        }
+        Ok((edits, breaks_words))
+    }
+
+    /// The edits of a note's study list: its links, and the words of the note that it finds its
+    /// lines by, where the note's `edits` change them.
+    pub fn study_list(
+        &self,
+        list: &str,
+        note_path: &Path,
+        note: &str,
+        edits: &Edits,
+    ) -> Result<Edits, Refusal> {
+        let mut changes = Edits::new();
+        for value in json_strings(list) {
+            let new = match value.key.as_str() {
+                key @ ("book" | "sheet") => {
+                    // The same rules as for the property of that name.
+                    let text = format!("---\n{key}: {}\n---\n", value.says);
+                    let edited_text = edited(&text, &self.note(&text, note_path)?);
+                    let start = "---\n: ".len() + key.len();
+                    edited_text[start..edited_text.len() - "\n---\n".len()].to_string()
+                }
+                "at" | "question" => respelled_words(&value.says, note, edits),
+                _ => continue,
+            };
+            if new != value.says {
+                changes.push((value.range, json_string(&new)));
+            }
+        }
+        Ok(changes)
+    }
+}
+
+/// How a link is written: its kind, whether its address stands in `<>`, and its bytes.
+fn as_written(text: &str, destination: &Destination) -> (Written, bool, String) {
+    let angled = text[..destination.range.start].ends_with('<');
+    let written = text[destination.range.clone()].to_string();
+    (destination.written, angled, written)
+}
+
+/// The words by which a study list finds a line of `note`, with each of their links written as
+/// the `edits` write the same link of the note. They may break off in the middle of one.
+fn respelled_words(words: &str, note: &str, edits: &Edits) -> String {
+    let changed = destinations(note)
+        .iter()
+        .filter_map(|destination| {
+            let (_, new) = edits
+                .iter()
+                .find(|(range, _)| *range == destination.range)?;
+            Some((as_written(note, destination), new.clone()))
+        })
+        .collect::<Vec<_>>();
+    let closed = ["", "]]", ")", ">)"].map(|closing| format!("{words}{closing}"));
+    let found = closed.iter().map(|text| {
+        let links = destinations(text).into_iter();
+        let inside = links.filter(|link| link.range.end <= words.len());
+        inside.collect::<Vec<_>>()
+    });
+    let found = found.rev().max_by_key(Vec::len).unwrap_or_default();
+    let new = found
+        .iter()
+        .filter_map(|link| {
+            let link_as_written = as_written(words, link);
+            let (_, new) = changed.iter().find(|(old, _)| *old == link_as_written)?;
+            Some((link.range.clone(), new.clone()))
+        })
+        .collect();
+    edited(words, &new)
+}
+
+/// An address as Markdown can hold it.
+fn encoded(path: &str) -> String {
+    let mut encoded = String::with_capacity(path.len());
+    for character in path.chars() {
+        match character {
+            ' ' | '%' | '(' | ')' | '<' | '>' | '#' | ':' | '\\' => {
+                encoded.push_str(&format!("%{:02X}", u32::from(character)));
+            }
+            _ => encoded.push(character),
+        }
+    }
+    encoded
+}
+
+/// A string value of JSON, with its key.
+struct JsonString {
+    key: String,
+    /// Where it stands, with its quotes.
+    range: Range<usize>,
+    says: String,
+}
+
+fn json_string(says: &str) -> String {
+    serde_json::Value::from(says).to_string()
+}
+
+/// The strings that stand behind a key, in a text of JSON. Only they are written over, so that the
+/// rest of the file stays as it is.
+fn json_strings(json: &str) -> Vec<JsonString> {
+    let mut found = Vec::new();
+    let mut key = None;
+    let mut from = 0;
+    while let Some(open) = json[from..].find('"') {
+        let start = from + open;
+        let mut characters = json[start + 1..].char_indices();
+        let mut end = None;
+        while let Some((index, character)) = characters.next() {
+            match character {
+                '\\' => {
+                    characters.next();
+                }
+                '"' => {
+                    end = Some(start + 1 + index + 1);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let Some(end) = end else {
+            break;
+        };
+        from = end;
+        let Ok(says) = serde_json::from_str::<String>(&json[start..end]) else {
+            continue;
+        };
+        if json[end..].trim_start().starts_with(':') {
+            key = Some(says);
+        } else if let Some(key) = key.take()
+            && json[..start].trim_end().ends_with(':')
+        {
+            found.push(JsonString {
+                key,
+                range: start..end,
+                says,
+            });
+        }
+    }
+    found
+}
+
+/// What becomes of the study list when a note gets another name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ListFate {
+    /// There is none to move and none in the way.
+    Nothing,
+    Moves {
+        from: PathBuf,
+        to: PathBuf,
+    },
+    /// Another note of the same name reads it too, so it stays.
+    Stays {
+        list: PathBuf,
+        with: PathBuf,
+    },
+    /// The note brings a list and another one has the new name.
+    Taken(PathBuf),
+    /// The note brings none and would read the one that is there.
+    Adopts(PathBuf),
+}
+
+/// `is_file` says whether there is a file of exactly this spelling.
+pub fn list_fate(from: &Path, to: &Path, is_file: &dyn Fn(&Path) -> bool) -> ListFate {
+    let (Some(old), Some(new)) = (study_file_for(from), study_file_for(to)) else {
+        return ListFate::Nothing;
+    };
+    if old == new {
+        return ListFate::Nothing;
+    }
+    let brings_one = is_file(&old);
+    let shares = ["md", "qmd", "markdown"]
+        .iter()
+        .map(|ending| from.with_extension(ending))
+        .find(|other| other != from && is_file(other));
+    if brings_one && let Some(with) = shares {
+        return ListFate::Stays { list: old, with };
+    }
+    match (brings_one, is_file(&new)) {
+        (true, false) => ListFate::Moves { from: old, to: new },
+        (true, true) => ListFate::Taken(new),
+        (false, true) => ListFate::Adopts(new),
+        (false, false) => ListFate::Nothing,
+    }
+}
+
