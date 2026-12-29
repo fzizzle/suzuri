@@ -1596,22 +1596,39 @@ svg { --ink: #e4e3ec; --page: #121314; fill: none; stroke: var(--ink); }
             ))
             .expect("PDF typeset");
             let pdf = std::fs::read(output).expect("read PDF");
-            let page = pdf_viewer::render_page_image(&pdf, 0, 800).expect("render PDF");
-            let glyphs = pdf_viewer::page_glyphs(&pdf, 0..1).expect("read PDF text");
-            let glyphs = &glyphs.pages[0].glyphs;
-            assert!(
-                glyphs.iter().any(|glyph| glyph.character.contains('F')),
-                "{name} lost text"
-            );
-            let text = glyphs
+            let pages = pdf_viewer::page_glyphs(&pdf, 0..usize::MAX).expect("read PDF text");
+            let texts: Vec<String> = pages
+                .pages
                 .iter()
-                .map(|glyph| glyph.character.as_str())
-                .collect::<String>();
-            if !text.contains("Third paragraph")
-                || (name == "metadata" && !text.contains("UniqueHeaderMarker"))
+                .map(|page| {
+                    page.glyphs
+                        .iter()
+                        .map(|glyph| glyph.character.as_str())
+                        .collect()
+                })
+                .collect();
+            let quote_page = texts
+                .iter()
+                .position(|text| text.contains("First paragraph"));
+            let marker_page = texts
+                .iter()
+                .position(|text| text.contains("UniqueHeaderMarker"));
+            eprintln!(
+                "{name}: {} pages; marker page {marker_page:?}; quote page {quote_page:?}; page text: {texts:?}",
+                pages.page_count
+            );
+            let Some(quote_page) = quote_page else {
+                missing.push(format!("{name} lost first paragraph: {texts:?}"));
+                continue;
+            };
+            if !texts[quote_page].contains("Second paragraph")
+                || !texts[quote_page].contains("Third paragraph")
+                || (name == "metadata" && marker_page.is_none())
             {
-                missing.push(format!("{name} lost text: {text}"));
+                missing.push(format!("{name} lost text: {texts:?}"));
             }
+            let page = pdf_viewer::render_page_image(&pdf, quote_page, 800).expect("render PDF");
+            let glyphs = &pages.pages[quote_page].glyphs;
             let quote_top = glyphs
                 .iter()
                 .find(|glyph| glyph.character.contains('F'))
