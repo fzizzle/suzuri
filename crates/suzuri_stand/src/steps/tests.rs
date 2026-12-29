@@ -622,17 +622,12 @@ fn step_view(
 #[test]
 fn step_view_cases() {
     let note = "## Question\n\nFind the moment.\n\n### Step 1: Integrate\n\nThe result is $M(x) = 37 x$.\n\n$$\nM(x) = R x\n$$\n\n$$\n= 37 x\n$$";
-    step_view(
-        note,
-        "say hides 37; worked contains continued formula",
-        &["= 37 x"],
-        |_, step| {
-            !texts(&step.say).join(" ").contains("37")
-            && step.worked.iter().any(|piece| {
+    step_view(note, "say hides 37", &["= 37 x"], |_, step| {
+        let formula = step.worked.iter().any(|piece| {
                 matches!(&piece.kind, PieceKind::Formula(formula) if formula.contains("= 37 x"))
-            })
-        },
-    );
+            });
+        !texts(&step.say).join(" ").contains("37") && formula
+    });
     for relation in [r"\approx", r"\simeq", "≈"] {
         let note = format!(
             "## Question\n\nFind the speed.\n\n### Step 1: Speed $v {relation} 13.5$\n\nIt reaches $v = 13.5$ m/s.\n\n$$\n\\boxed{{v {relation} 13.5\\,\\mathrm{{m/s}}}}\n$$"
@@ -640,21 +635,20 @@ fn step_view_cases() {
         let boxed = format!(r"\boxed{{v {relation} 13.5\,\mathrm{{m/s}}}}");
         step_view(
             &note,
-            "title and say hide rounded result; worked contains box",
+            "title hides 13.5, say empty",
             &[&boxed],
             |_, step| {
-                !step.title.contains("13.5")
-                && step.say.is_empty()
-                && step.worked.iter().any(
+                let formula = step.worked.iter().any(
                     |piece| matches!(&piece.kind, PieceKind::Formula(formula) if formula == &boxed),
-                )
+                );
+                !step.title.contains("13.5") && step.say.is_empty() && formula
             },
         );
     }
     let note = "## Question\n\nFind the reaction.\n\n### Step 1: Balance\n\nWe obtain $R = 31$ kN.\n\n| Load | $R$ |\n| --- | --- |\n| left | $31$ |";
     step_view(
         note,
-        "say hides 31; worked contains sentence and table",
+        "say hides 31, worked has table",
         &["We obtain $R = 31$ kN."],
         |_, step| {
             !texts(&step.say).join(" ").contains("31")
@@ -691,7 +685,7 @@ fn step_view_cases() {
     let note = "## Question\n\nFind both reactions.\n\n### Step 1: Balance, $B = 19$\n\nTake moments.\n\n$$\nA = 13\n$$\n\nThen use force balance.\n\n$$\nB = 19\n$$";
     step_view(
         note,
-        "titles hide 19; say retains both prompts",
+        "titles hide 19, say keeps prompts",
         &["A = 13", "B = 19"],
         |exercise, step| {
             exercise.steps.iter().all(|step| !step.title.contains("19"))
@@ -843,7 +837,7 @@ fn step_view_words() {
     };
     words(
         ENDS,
-        "first and second say and worked retain own words",
+        "say and worked retain own words",
         |exercise, first| {
             let second = &exercise.steps[1];
             texts(&first.say).is_empty()
@@ -853,45 +847,31 @@ fn step_view_words() {
         },
     );
     let note = ENDS.replace("The load pulls there.\n\nThat gives", "The load gives");
-    words(
-        &note,
-        "second say empty; worked retains first words",
-        |exercise, _| {
-            let step = &exercise.steps[1];
-            texts(&step.say).is_empty()
-                && texts(&step.worked) == ["The load gives $B = F / S$.", "Nothing else acts."]
-        },
-    );
+    words(&note, "second say empty", |exercise, _| {
+        let step = &exercise.steps[1];
+        texts(&step.say).is_empty()
+            && texts(&step.worked) == ["The load gives $B = F / S$.", "Nothing else acts."]
+    });
     let note = ENDS
         .replace("so $A = 0$.", "so $A = 0$.\n\nLater $B = F / S$.")
         .replace("The wall holds", "It is built in.\n\nThe wall holds");
-    words(
-        &note,
-        "first worked retains own words and hides later paragraph",
-        |_, step| texts(&step.worked) == ["The wall holds it, so $A = 0$."],
-    );
+    words(&note, "worked hides later paragraph", |_, step| {
+        texts(&step.worked) == ["The wall holds it, so $A = 0$."]
+    });
     let note = ENDS.replace("so $A = 0$.", "so $A = 0,\\ B = F / S$.");
-    words(
-        &note,
-        "first worked retains A and hides B in equation",
-        |_, step| {
-            let read = texts(&step.worked).join(" ");
-            read.contains("A = 0") && !read.contains("F / S")
-        },
-    );
+    words(&note, "worked hides B in equation", |_, step| {
+        let read = texts(&step.worked).join(" ");
+        read.contains("A = 0") && !read.contains("F / S")
+    });
     for join in [" ", "\n", " Then "] {
         let note = ENDS.replace(
             "so $A = 0$.",
             &format!("so $A = 0$.{join}Later $B = F / S$."),
         );
-        words(
-            &note,
-            "first worked retains A and hides later sentence",
-            |_, step| {
-                let read = texts(&step.worked).join(" ");
-                read.contains("$A = 0$") && !read.contains("F / S")
-            },
-        );
+        words(&note, "worked hides next sentence", |_, step| {
+            let read = texts(&step.worked).join(" ");
+            read.contains("$A = 0$") && !read.contains("F / S")
+        });
     }
 }
 
