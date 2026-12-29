@@ -295,8 +295,9 @@ impl<'a> Renaming<'a> {
         self.roots.iter().any(|root| path.starts_with(root))
     }
 
-    /// A formula of a note that names no book is looked up in one near it. Where the Line found one
-    /// of them, or would find one now, that is to be the same book afterwards.
+    /// A formula of a note that names no book is looked up in one near it. Where the Line finds one
+    /// of them there now, that is to be the same book afterwards. A book that is found only
+    /// afterwards takes nothing from the note.
     pub fn near_book(&self, text: &str, path: &Path) -> Result<(), Refusal> {
         let near = |world: &World, note: &Path| {
             let notes = world.files.notes.iter().map(|(_, full)| full.as_path());
@@ -308,17 +309,11 @@ impl<'a> Renaming<'a> {
             return Ok(());
         };
         let now = near(&self.after, &after_moves(&self.moves, path));
-        if now == Some(after_moves(&self.moves, &book)) {
-            return Ok(());
+        if now != Some(after_moves(&self.moves, &book)) && (self.rules.finds_formulas)(text, &book)
+        {
+            return Err(Refusal::Book(book));
         }
-        let mut notes = self.before.files.notes.iter().map(|(_, full)| full);
-        let other = now.and_then(|now| notes.find(|full| after_moves(&self.moves, full) == now));
-        let finds = |book: &Path| (self.rules.finds_formulas)(text, book);
-        if finds(&book) || other.is_some_and(|other| finds(other)) {
-            Err(Refusal::Book(book))
-        } else {
-            Ok(())
-        }
+        Ok(())
     }
 
     /// The edits that keep every link of the note at `path` (as it is now) leading where it led.
@@ -704,11 +699,11 @@ pub(crate) mod tests {
     const NOTHING_ELSEWHERE: &dyn Fn(&Path) -> bool = &|_| false;
 
     /// As the Line knows a book, for these rows: by the words in its name, or by the property.
-    /// Every book has the formula `$a = b$`, which is looked up in the one book of the nearest
-    /// folder that has one.
+    /// Every book but a `Formulary` has the formula `$a = b$`, which is looked up in the one book
+    /// of the nearest folder that has one.
     pub(crate) const RULES: LineRules<'static> = LineRules {
         names_a_book: BOOKS,
-        finds_formulas: &|note, _| note.contains("$a = b$"),
+        finds_formulas: &|note, book| note.contains("$a = b$") && !book.ends_with("Formulary.md"),
         book_near: &|here, notes| {
             here.ancestors().skip(1).find_map(|folder| {
                 let mut books = notes.iter().filter(|note| {
@@ -1007,6 +1002,10 @@ pub(crate) mod tests {
         // The one near it gets another name of a book.
         let renamed = renaming(files, &["/v"], "Formula book.md", "Formulas.md");
         assert_eq!(renamed.near_book("$a = b$", note), Ok(()));
+        // The book that was near has none of them, and the one that comes nearer has.
+        let gains = &["Formulary.md", "sub/Laws.md", "sub/R.md"];
+        let gained = renaming(gains, &["/v"], "sub/Laws.md", "sub/Formulas.md");
+        assert_eq!(gained.near_book("$a = b$", note), Ok(()));
         // A second book beside a book takes nothing from the book itself.
         let second = renaming(files, &["/v"], "Heat/R.md", "Formulas.md");
         let book = Path::new("/v/Formula book.md");
