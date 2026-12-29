@@ -84,8 +84,10 @@ fn rename(
             .await
             .and_then(|kept| kept.keep(&record))
             .context("Nothing was renamed, as that could not be written down.")?;
+        let arriving = project.read_with(cx, |project, cx| arriving_notes(project, &moved, cx));
         let after: AfterRename = Box::new(move |cx: &mut App| {
             cx.spawn(async move |cx| {
+                list_at_once(&project, &arriving, cx).await;
                 write_links(&project, &moved, writes, cx).await;
                 fs.remove_file(&record, Default::default()).await.log_err();
                 drop(turn);
@@ -93,6 +95,50 @@ fn rename(
         });
         Ok(after)
     })
+}
+
+/// Where the notes that are listed under what moves will be.
+fn arriving_notes(project: &Project, moved: &Move, cx: &App) -> Vec<PathBuf> {
+    let mut arriving = Vec::new();
+    for worktree in project.worktrees(cx) {
+        let worktree = worktree.read(cx);
+        for entry in worktree.entries(false, 0).filter(|entry| entry.is_file()) {
+            let path = worktree.absolutize(&entry.path);
+            if let Ok(rest) = path.strip_prefix(&moved.from)
+                && is_markdown(&path)
+            {
+                arriving.push(moved.to.components().chain(rest.components()).collect());
+            }
+        }
+    }
+    arriving
+}
+
+/// A moved folder is listed at once, the notes in it a moment later. The rename that waits behind
+/// this one has to see them.
+async fn list_at_once(project: &Entity<Project>, notes: &[PathBuf], cx: &mut AsyncApp) {
+    let listed = project.update(cx, |project, cx| {
+        let mut by_folder = HashMap::default();
+        for note in notes {
+            if let Some(found) = project.find_project_path(note, cx) {
+                let paths = by_folder.entry(found.worktree_id).or_insert_with(Vec::new);
+                paths.push(found.path);
+            }
+        }
+        by_folder
+            .into_iter()
+            .filter_map(|(folder, mut paths)| {
+                let worktree = project.worktree_for_id(folder, cx)?;
+                let first = paths.pop()?;
+                worktree.update(cx, |worktree, cx| {
+                    Some(worktree.as_local()?.refresh_entry(first, paths, cx))
+                })
+            })
+            .collect::<Vec<_>>()
+    });
+    for listed in listed {
+        listed.await.log_err();
+    }
 }
 
 /// What is to be written, once the reader has agreed to all that needs it, and the folder under
@@ -389,7 +435,9 @@ async fn write_one(project: &Entity<Project>, write: &Write, cx: &mut AsyncApp) 
             !page.is_dirty() && !page.has_conflict() && page.text() == before,
             "changed on its page"
         );
-        Ok(page.diff(on_page(&write.after), cx))
+        // The page takes its line endings from these words, so only the mark is taken off them.
+        let after = write.after.strip_prefix('\u{feff}').unwrap_or(&write.after);
+        Ok(page.diff(after.to_string(), cx))
     })?;
     let diff = diff.await;
     buffer.update(cx, |page, cx| {
