@@ -3086,30 +3086,37 @@ fn handle_project_entry_drop_on_markdown(
 }
 
 /// What became of a picture, or of files copied from Finder, pasted into a note.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum ImagePaste {
     /// Not for this path: the regular paste goes on, and a picture that cannot
     /// be saved beside the note is pasted by it.
     NotMine,
-    /// Files were tried and none could be copied: the note is unchanged.
+    /// Nothing was saved, and the note is unchanged: files were tried and none
+    /// could be copied, or a picture has no folder to be saved in.
     NothingSaved,
-    /// The link is written over the newest selection's words.
-    Pasted,
+    /// The picture is saved; this link is still to be written with `paste_markdown`.
+    Saved(String),
 }
 
 /// Saves a picture on the clipboard into the note's attachments folder and
-/// writes an embed link over the newest selection, Obsidian-style. The file is
-/// saved before the note changes.
-pub fn paste_clipboard_image(
-    editor: &mut Editor,
-    window: &mut Window,
-    cx: &mut Context<Editor>,
-) -> ImagePaste {
-    let Some(note_directory) = markdown_note_directory(editor, cx) else {
-        return ImagePaste::NotMine;
-    };
+/// gives the embed link to it, Obsidian-style. The note itself is not changed:
+/// the caller writes the link with `paste_markdown`.
+pub fn save_clipboard_image(editor: &mut Editor, cx: &mut Context<Editor>) -> ImagePaste {
     let Some(item) = cx.read_from_clipboard() else {
         return ImagePaste::NotMine;
+    };
+    let Some(note_directory) = markdown_note_directory(editor, cx) else {
+        // A note never saved has no folder for a picture: a picture alone is left out and the
+        // note stays as it is. Text on the clipboard is pasted as text, as before.
+        let picture = item.entries().iter().any(
+            |entry| matches!(entry, gpui::ClipboardEntry::Image(image) if !image.bytes.is_empty()),
+        );
+        let text = item.text().is_some_and(|text| !text.is_empty());
+        return if picture && !text {
+            ImagePaste::NothingSaved
+        } else {
+            ImagePaste::NotMine
+        };
     };
 
     // Files copied in Finder (e.g. ⌘C on a saved screenshot) arrive as
@@ -3134,10 +3141,7 @@ pub fn paste_clipboard_image(
         return match attachment_links(editor, &present, cx) {
             None => ImagePaste::NotMine,
             Some(links) if links.is_empty() => ImagePaste::NothingSaved,
-            Some(links) => {
-                paste_markdown(editor, links, window, cx);
-                ImagePaste::Pasted
-            }
+            Some(links) => ImagePaste::Saved(links),
         };
     }
 
@@ -3189,14 +3193,13 @@ pub fn paste_clipboard_image(
         std::path::Path::new(&attachments_folder).join(file_name)
     };
     let link_target = markdown_link_target(&relative);
-    paste_markdown(editor, format!("![]({link_target})\n"), window, cx);
-    ImagePaste::Pasted
+    ImagePaste::Saved(format!("![]({link_target})\n"))
 }
 
 /// Writes `markdown` over the words of the newest selection as one change that
 /// one Undo takes back. With a caret there, the text goes in at the caret and
 /// the caret stands behind it.
-fn paste_markdown(
+pub fn paste_markdown(
     editor: &mut Editor,
     markdown: String,
     window: &mut Window,
@@ -3215,11 +3218,19 @@ fn paste_markdown(
         editor.finalize_last_transaction(cx);
     }
     editor.transact(window, cx, |this, window, cx| {
-        // The range is read from the anchors inside the change: the drawings are off the page
-        // by now, so a caret beside one stays a caret.
-        let snapshot = this.buffer().read(cx).snapshot(cx);
-        let selection = this.selections.newest_anchor();
-        let range = selection.start.to_offset(&snapshot)..selection.end.to_offset(&snapshot);
+        // Read inside the change: the drawings are off the page by now.
+        // Marked words are read as the reader sees them, so a closed fold they reach into goes too.
+        // A caret keeps its anchor's place, since a display range can widen to a fold and make it a range.
+        let range = if marked {
+            let map = this.display_snapshot(cx);
+            this.selections
+                .newest::<multi_buffer::MultiBufferOffset>(&map)
+                .range()
+        } else {
+            let snapshot = this.buffer().read(cx).snapshot(cx);
+            let selection = this.selections.newest_anchor();
+            selection.start.to_offset(&snapshot)..selection.end.to_offset(&snapshot)
+        };
         let end = insert_dropped_markdown(this, range, markdown, cx);
         if marked {
             this.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {

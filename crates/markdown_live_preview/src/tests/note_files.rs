@@ -1305,28 +1305,8 @@ async fn test_a_letter_typed_before_the_paste_stays_after_one_undo(cx: &mut Test
 }
 
 async fn never_saved(cx: &mut TestAppContext) -> Result<(), String> {
-    let mut vault = Vault::open(cx, &[("Note.md", "top\n")], "Note.md", "Note.md").await;
-    vault.cx.dispatch_action(workspace::NewFile);
-    vault.cx.run_until_parked();
-    let note = vault
-        .workspace
-        .read_with(vault.cx, |workspace, cx| {
-            workspace.active_item_as::<Editor>(cx)
-        })
-        .expect("a new note");
-    let markdown = vault.workspace.read_with(vault.cx, |workspace, cx| {
-        let languages = workspace.project().read(cx).languages().clone();
-        languages.language_for_name("Markdown")
-    });
-    let markdown = markdown.await.expect("the language is there");
     let old = "top\n\nsome words here\n";
-    note.update_in(vault.cx, |note, window, cx| {
-        note.set_text(old, window, cx);
-        let buffer = note.buffer().read(cx).as_singleton().expect("one text");
-        buffer.update(cx, |buffer, cx| buffer.set_language(Some(markdown), cx));
-    });
-    vault.editor = note;
-    draw(&mut vault);
+    let mut vault = unsaved_note(cx, old).await;
     let at = old.find("words").expect("the word");
     let marks = (at, at + 5, false);
     mark_words(&vault.editor, vault.cx, &[(at..at + 5, false)]);
@@ -1682,13 +1662,52 @@ fn typed_step(vault: &mut Vault, old: &str) -> Result<String, String> {
     Ok(typed)
 }
 
+/// Folds the heading from its end to the end of the hidden text, as the reader sees it. `Fold`
+/// finds no range here; a fold given by hand is the one the reader gets.
+fn fold_heading(vault: &mut Vault) -> Result<(), String> {
+    vault.editor.update_in(vault.cx, |editor, window, cx| {
+        editor.fold_ranges(vec![Point::new(0, 9)..Point::new(2, 10)], false, window, cx);
+    });
+    draw(vault);
+    still_folded(vault)
+}
+
+fn still_folded(vault: &mut Vault) -> Result<(), String> {
+    let shown = vault
+        .editor
+        .update(vault.cx, |editor, cx| editor.display_text(cx));
+    if shown.contains('⋯') {
+        Ok(())
+    } else {
+        Err(format!("the heading is not folded: {shown:?}"))
+    }
+}
+
+fn fold_if(vault: &mut Vault, folded: bool) -> Result<(), String> {
+    if folded { fold_heading(vault) } else { Ok(()) }
+}
+
+fn still_folded_if(vault: &mut Vault, folded: bool) -> Result<(), String> {
+    if folded { still_folded(vault) } else { Ok(()) }
+}
+
 /// The rows of a picture at each caret: one link where the caret was, and every letter still
 /// there.
-fn caret_rows(vault: &mut Vault, old: &str, name: &str, offsets: &[usize]) -> Vec<String> {
+fn caret_rows(
+    vault: &mut Vault,
+    old: &str,
+    name: &str,
+    offsets: &[usize],
+    folded: bool,
+) -> Vec<String> {
     let mut problems = Vec::new();
     for &offset in offsets {
         put_caret_at(vault, offset);
         draw(vault);
+        if let Err(problem) = fold_if(vault, folded) {
+            problems.push(format!("{name}, a caret at {offset}: {problem}"));
+            continue;
+        }
         match picture_step(vault, old) {
             Ok(new) => {
                 let one_link = new.matches("pasted-image-").count() == 1;
@@ -1713,11 +1732,21 @@ fn marks_rows(
     old: &str,
     name: &str,
     rows: &[(&str, std::ops::Range<usize>, bool)],
+    folded: bool,
 ) -> Vec<String> {
     let mut problems = Vec::new();
     for (what, marks, backwards) in rows {
-        mark_words(&vault.editor, vault.cx, &[(marks.clone(), *backwards)]);
-        draw(vault);
+        // The fold comes before the marks, and the check that it is still shut comes after
+        // them and before the paste: marks that open it are a fault.
+        let shut = fold_if(vault, folded).and_then(|()| {
+            mark_words(&vault.editor, vault.cx, &[(marks.clone(), *backwards)]);
+            draw(vault);
+            still_folded_if(vault, folded)
+        });
+        if let Err(problem) = shut {
+            problems.push(format!("{name}, {what}: {problem}"));
+            continue;
+        }
         let with_picture = match picture_step(vault, old) {
             Ok(new) => new,
             Err(problem) => {
@@ -1725,8 +1754,15 @@ fn marks_rows(
                 continue;
             }
         };
-        mark_words(&vault.editor, vault.cx, &[(marks.clone(), *backwards)]);
-        draw(vault);
+        let shut = fold_if(vault, folded).and_then(|()| {
+            mark_words(&vault.editor, vault.cx, &[(marks.clone(), *backwards)]);
+            draw(vault);
+            still_folded_if(vault, folded)
+        });
+        if let Err(problem) = shut {
+            problems.push(format!("{name}, {what}: {problem}"));
+            continue;
+        }
         let typed = match typed_step(vault, old) {
             Ok(typed) => typed,
             Err(problem) => {
@@ -1774,8 +1810,15 @@ async fn test_a_picture_beside_a_drawing_takes_only_what_is_marked(cx: &mut Test
             &old,
             name,
             &[range.start, range.end],
+            false,
         ));
-        failures.extend(marks_rows(&mut vault, &old, name, &drawing_marks(&range)));
+        failures.extend(marks_rows(
+            &mut vault,
+            &old,
+            name,
+            &drawing_marks(&range),
+            false,
+        ));
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
@@ -1790,17 +1833,7 @@ async fn test_a_picture_at_a_folded_heading_takes_only_what_is_marked(cx: &mut T
     let mut vault = Vault::open(cx, &[("Note.md", HEADING)], "Note.md", "Note.md").await;
     draw(&mut vault);
     group_edits(&mut vault);
-    put_caret_at(&mut vault, 0);
-    draw(&mut vault);
-    vault.cx.dispatch_action(editor::actions::Fold);
-    draw(&mut vault);
-    let shown = vault
-        .editor
-        .update(vault.cx, |editor, cx| editor.display_text(cx));
     let mut failures = Vec::new();
-    if !shown.contains('⋯') {
-        failures.push(format!("the heading did not fold: {shown:?}"));
-    }
     let old = note_text(&vault.editor, vault.cx);
     let hidden = HEADING.find("hidden one").expect("the hidden text");
     let below = HEADING.find("after the fold").expect("the line below");
@@ -1809,6 +1842,7 @@ async fn test_a_picture_at_a_folded_heading_takes_only_what_is_marked(cx: &mut T
         &old,
         "a folded heading",
         &["# Heading".len()],
+        true,
     ));
     let rows = [
         (
@@ -1824,7 +1858,13 @@ async fn test_a_picture_at_a_folded_heading_takes_only_what_is_marked(cx: &mut T
         ("over all of it", 0..below + "after".len(), false),
         ("over all of it, backwards", 0..below + "after".len(), true),
     ];
-    failures.extend(marks_rows(&mut vault, &old, "a folded heading", &rows));
+    failures.extend(marks_rows(
+        &mut vault,
+        &old,
+        "a folded heading",
+        &rows,
+        true,
+    ));
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
@@ -1931,11 +1971,49 @@ async fn unsaved_note<'a>(cx: &'a mut TestAppContext, text: &str) -> Vault<'a> {
     vault
 }
 
+/// Whether the table is drawn in the note as it is.
+fn table_is_drawn(vault: &mut Vault) -> bool {
+    vault.editor.read_with(vault.cx, |editor, _| {
+        let addon = editor.addon::<LivePreviewAddon>().expect("live preview");
+        addon
+            .applied_blocks
+            .iter()
+            .any(|block| matches!(block.kind, BlockRenderKind::Table(_)))
+    })
+}
+
+/// Gives the note the keys, as the reader has them when pasting.
+fn focus_note(vault: &mut Vault) {
+    vault.editor.update_in(vault.cx, |editor, window, cx| {
+        window.focus(&editor.focus_handle(cx), cx)
+    });
+}
+
+/// A note never saved, with a table: a picture pasted at the table leaves the text alone. The
+/// text `X`, pasted the same way first, shows that the paste reaches this note.
 async fn failed_paste_in_unsaved_note(cx: &mut TestAppContext) -> Result<(), String> {
+    let mut problems = Vec::new();
+    {
+        let mut vault = unsaved_note(cx, PROPERTIES_AND_TABLE).await;
+        let table = PROPERTIES_AND_TABLE.find("| a | b |").expect("a table");
+        put_caret_at(&mut vault, table);
+        draw(&mut vault);
+        focus_note(&mut vault);
+        let old = note_text(&vault.editor, vault.cx);
+        paste_item(&mut vault, ClipboardItem::new_string("X".to_string()));
+        draw(&mut vault);
+        if note_text(&vault.editor, vault.cx) == old {
+            problems.push("the text X did not reach the note".to_string());
+        }
+    }
     let mut vault = unsaved_note(cx, PROPERTIES_AND_TABLE).await;
     let table = PROPERTIES_AND_TABLE.find("| a | b |").expect("a table");
     put_caret_at(&mut vault, table);
     draw(&mut vault);
+    if !table_is_drawn(&mut vault) {
+        problems.push("the table is not drawn".to_string());
+    }
+    focus_note(&mut vault);
     let old = note_text(&vault.editor, vault.cx);
     paste_item(
         &mut vault,
@@ -1944,10 +2022,13 @@ async fn failed_paste_in_unsaved_note(cx: &mut TestAppContext) -> Result<(), Str
     vault.cx.run_until_parked();
     draw(&mut vault);
     let new = note_text(&vault.editor, vault.cx);
-    if new == old {
+    if new != old {
+        problems.push(format!("the text is {new:?}"));
+    }
+    if problems.is_empty() {
         Ok(())
     } else {
-        Err(format!("the text is {new:?}"))
+        Err(problems.join(", "))
     }
 }
 
