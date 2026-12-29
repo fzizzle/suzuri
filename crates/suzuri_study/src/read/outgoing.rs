@@ -1103,6 +1103,8 @@ After. %%secret%%";
                 "Use mass/length notes/barrel.pdf, then go.",
                 "Use mass/length , then go.",
             ),
+            ("Read Folder/Exercise 3.pdf, then go.", "Read , then go."),
+            ("Read TD/my notes/a.pdf, then go.", "Read , then go."),
         ];
         let mut outcomes = Vec::new();
         for (input, expected) in cases {
