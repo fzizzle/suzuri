@@ -14,7 +14,7 @@ use util::paths::normalize_path;
 
 use crate::{
     Destination, Files, NoteNames, Written, destinations, is_hidden_folder, is_looked_up_as_a_file,
-    is_note_ending, name_key, named_by_line, study_file_for,
+    is_note_ending, is_picture_ending, name_key, named_by_line, study_file_for,
 };
 
 /// A file or folder that gets another path.
@@ -511,7 +511,37 @@ impl<'a> Renaming<'a> {
         };
         let goes_astray =
             found.is_some_and(|file| !is_as_sure(target, &after_moves(&self.moves, file)));
-        if keeps(target) && !goes_astray {
+        let is_direct = |spelling: &str, file: &Path| {
+            self.way(spelling, destination.written, path_after, file) == Some(Way::FromNote)
+        };
+        let root_of = |note: &Path| {
+            self.roots
+                .iter()
+                .filter(|root| note.starts_with(root))
+                .max_by_key(|root| root.components().count())
+                .cloned()
+        };
+        let foldered_file = target.contains('/')
+            && !Path::new(target).is_absolute()
+            && !is_book
+            && !followed
+            && match destination.written {
+                Written::Address => true,
+                Written::Embed => Path::new(target)
+                    .extension()
+                    .and_then(|ending| ending.to_str())
+                    .is_some_and(is_picture_ending),
+                _ => false,
+            };
+        let loses_anchor = foldered_file
+            && keeps(target)
+            && found.is_some_and(|file| {
+                let after = after_moves(&self.moves, file);
+                !is_direct(target, &after)
+                    && (after.as_path() != file.as_path()
+                        || root_of(path) != root_of(path_after))
+            });
+        if keeps(target) && !goes_astray && !loses_anchor {
             return Ok(None);
         }
         let no_way = || Refusal::Link(target.to_string());
@@ -533,8 +563,20 @@ impl<'a> Renaming<'a> {
         // Where the old words still lead there, only a spelling that says the new place is worth
         // writing, and without one they are left rather than the rename refused.
         let is_led = keeps(target);
-        let spelling = spellings.iter().find(|spelling| {
-            (!is_led || is_as_sure(spelling, &found)) && holds(spelling) && keeps(spelling)
+        let direct = if loses_anchor {
+            spellings.iter().find(|spelling| {
+                is_direct(spelling, &found)
+                    && (!is_led || is_as_sure(spelling, &found))
+                    && holds(spelling)
+                    && keeps(spelling)
+            })
+        } else {
+            None
+        };
+        let spelling = direct.or_else(|| {
+            spellings.iter().find(|spelling| {
+                (!is_led || is_as_sure(spelling, &found)) && holds(spelling) && keeps(spelling)
+            })
         });
         let Some(spelling) = spelling.cloned() else {
             if is_led {
@@ -928,6 +970,23 @@ pub(crate) mod tests {
         )
     }
 
+    fn renaming_under(
+        paths: &[&str],
+        roots: &[&str],
+        moves: Vec<Move>,
+        searched: &'static dyn Fn(&Path) -> PathBuf,
+    ) -> Renaming<'static> {
+        Renaming::new(
+            files(paths, roots),
+            HashMap::new(),
+            moves,
+            roots.iter().map(PathBuf::from).collect(),
+            searched,
+            disk(paths),
+            RULES,
+        )
+    }
+
     /// A note looks its names up under the opened folder that holds it.
     fn opened(roots: &[&str]) -> &'static dyn Fn(&Path) -> PathBuf {
         let roots = roots.iter().map(PathBuf::from).collect::<Vec<_>>();
@@ -1232,6 +1291,111 @@ pub(crate) mod tests {
                 "{from} to {to}: {text}"
             );
         }
+    }
+
+    /// A foldered address or picture that would rely on suffix search after the reader crosses
+    /// opened roots, or its file moves away, gets a direct spelling. Bare names, books, wiki
+    /// notes, direct spellings and same-root links keep their words.
+    #[test]
+    fn a_moved_reader_or_file_keeps_the_target_beside_it() {
+        for roots in [["/v/one", "/v/two"], ["/v/two", "/v/one"]] {
+            let renaming = renaming_under(
+                &[
+                    "two/sub/R.md",
+                    "two/sub/Flow/Notes.md",
+                    "two/sub/Formula.md",
+                    "one/sub/Direct.md",
+                ],
+                &roots,
+                vec![Move {
+                    from: "/v/two/sub/R.md".into(),
+                    to: "/v/one/sub/R.md".into(),
+                }],
+                VAULT,
+            );
+            assert_eq!(
+                after(&renaming, "two/sub/R.md", "[t](sub/Flow/Notes.md)"),
+                Ok("[t](../../two/sub/Flow/Notes.md)".to_string()),
+                "{roots:?}"
+            );
+            assert_eq!(
+                after(
+                    &renaming,
+                    "one/sub/Direct.md",
+                    "[t](../../two/sub/Flow/Notes.md)"
+                ),
+                Ok("[t](../../two/sub/Flow/Notes.md)".to_string()),
+                "{roots:?}"
+            );
+            assert_eq!(
+                after(
+                    &renaming,
+                    "two/sub/R.md",
+                    "[t](Notes.md) [[Flow/Notes]] [b](sub/Formula.md#Heat)"
+                ),
+                Ok("[t](Notes.md) [[Flow/Notes]] [b](sub/Formula.md#Heat)".to_string()),
+                "{roots:?}"
+            );
+        }
+
+        for extension in ["png", "svg"] {
+            let picture = format!("sub/Flow/pic.{extension}");
+            let link = format!("![[Flow/pic.{extension}]]");
+            let direct = format!("![[../../Flow/pic.{extension}]]");
+            let near = format!("![[../Flow/pic.{extension}]]");
+            let paths = ["sub/notes/R.md", "sub/R.md", picture.as_str()];
+            let single: &[&str] = &["/v"];
+            let nested: &[&str] = &["/v/sub", "/v"];
+            for roots in [single, nested] {
+                let renaming = renaming_under(
+                    &paths,
+                    roots,
+                    vec![Move {
+                        from: "/v/sub/Flow".into(),
+                        to: "/v/Flow".into(),
+                    }],
+                    VAULT,
+                );
+                assert_eq!(
+                    after(&renaming, "sub/notes/R.md", &link),
+                    Ok(direct.clone()),
+                    "{extension} {roots:?}"
+                );
+                assert_eq!(
+                    after(&renaming, "sub/R.md", &link),
+                    Ok(near.clone()),
+                    "{extension} {roots:?}"
+                );
+            }
+        }
+
+        let renaming = renaming_under(
+            &["sub/notes/R.md", "sub/Flow/Notes.md"],
+            &["/v"],
+            vec![Move {
+                from: "/v/sub/Flow".into(),
+                to: "/v/Flow".into(),
+            }],
+            VAULT,
+        );
+        assert_eq!(
+            after(&renaming, "sub/notes/R.md", "[t](Flow/Notes.md)"),
+            Ok("[t](../../Flow/Notes.md)".to_string())
+        );
+
+        let renaming = renaming_under(
+            &["deep/R.md", "Flow/pic.png"],
+            &["/v"],
+            vec![Move {
+                from: "/v/deep/R.md".into(),
+                to: "/v/deep/er/R.md".into(),
+            }],
+            VAULT,
+        );
+        assert_eq!(
+            after(&renaming, "deep/R.md", "![[Flow/pic.png]]"),
+            Ok("![[Flow/pic.png]]".to_string())
+        );
     }
 
     /// A wikilink cannot hold `#`. Where no spelling says the new place, what still leads right is
