@@ -36,6 +36,7 @@ async fn open_reader(
     cx: &mut TestAppContext,
 ) -> (
     TempTree,
+    TempTree,
     Entity<Workspace>,
     Entity<Editor>,
     VisualTestContext,
