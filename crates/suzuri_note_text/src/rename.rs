@@ -232,6 +232,15 @@ fn slashed(path: &Path) -> String {
     parts.collect::<Vec<_>>().join("/")
 }
 
+/// How many folder parts an explicit path names before its file.
+fn folder_parts(path: &str) -> usize {
+    path.trim()
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .count()
+        .saturating_sub(1)
+}
+
 /// The way from `folder` to `file`, as a link spells it.
 fn way_from(folder: &Path, file: &Path) -> String {
     let shared = folder
@@ -498,10 +507,13 @@ impl<'a> Renaming<'a> {
         };
         // The path that was found is spelled, though the file behind it is what counts.
         let found = before.click.as_ref().or(before.line.as_ref());
+        // The Line finds an explicit book path by the end of its path, not by a click. A spelling
+        // that still leads to the same book stays as it is, so its folder parts stay.
+        let explicit_book = is_book && target.contains('/');
         // A folder in a link says where the file is. Found by its name alone afterwards, the file
         // would lose the link to the next one of that name.
         let way_before = found
-            .filter(|_| target.contains('/'))
+            .filter(|_| !explicit_book && target.contains('/'))
             .and_then(|file| self.way(target, destination.written, path, file));
         let is_as_sure = |spelling: &str, file: &Path| {
             way_before.is_none_or(|before| {
@@ -533,9 +545,24 @@ impl<'a> Renaming<'a> {
         // Where the old words still lead there, only a spelling that says the new place is worth
         // writing, and without one they are left rather than the rename refused.
         let is_led = keeps(target);
-        let spelling = spellings.iter().find(|spelling| {
-            (!is_led || is_as_sure(spelling, &found)) && holds(spelling) && keeps(spelling)
-        });
+        let spelling = if explicit_book {
+            // Now that the old words no longer lead there, write the spelling with the most
+            // folder parts so a later file of the same name cannot take it.
+            let mut best: Option<&String> = None;
+            for candidate in &spellings {
+                if holds(candidate)
+                    && keeps(candidate)
+                    && best.is_none_or(|chosen| folder_parts(candidate) > folder_parts(chosen))
+                {
+                    best = Some(candidate);
+                }
+            }
+            best
+        } else {
+            spellings.iter().find(|spelling| {
+                (!is_led || is_as_sure(spelling, &found)) && holds(spelling) && keeps(spelling)
+            })
+        };
         let Some(spelling) = spelling.cloned() else {
             if is_led {
                 return Ok(None);
@@ -1504,6 +1531,75 @@ pub(crate) mod tests {
         let list = r#"{"at": "[[Older]] and [[Old]]"}"#;
         let changes = renaming.study_list(list, path, note, &edits).unwrap();
         assert_eq!(edited(list, &changes), r#"{"at": "[[Older]] and [[New]]"}"#);
+    }
+
+    #[test]
+    fn explicit_book_keeps_its_folders_when_the_note_moves() {
+        let book = "---\nbook: sub/Flow/Notes\n---\n$a = b$\n";
+        let renaming = renaming(&["sub/Flow/Notes.md", "R.md"], &["/v"], "R.md", "sub/R.md");
+        let moved = after(&renaming, "R.md", book).unwrap();
+        assert_eq!(moved, book);
+        // A later note of the short name does not take the specific book path.
+        let later = files(&["sub/Flow/Notes.md", "Flow/Notes.md", "R.md"], &["/v"]);
+        let target = destinations(&moved)[0].target(&moved);
+        let notes = later.notes.iter().map(|(_, full)| full);
+        let found = named_by_line(&target, Path::new("/v/sub/R.md"), notes, |full| {
+            full.as_path()
+        });
+        assert_eq!(found, Some(&PathBuf::from("/v/sub/Flow/Notes.md")));
+    }
+
+    #[test]
+    fn explicit_book_leaves_unrelated_and_bare_books_alone() {
+        let other = "---\nbook: Flow/Notes\n---\n$a = b$\n";
+        let with_other = renaming(
+            &["sub/Flow/Notes.md", "R.md", "Other.md"],
+            &["/v"],
+            "R.md",
+            "sub/R.md",
+        );
+        assert_eq!(after(&with_other, "Other.md", other), Ok(other.to_string()));
+        let bare = "---\nbook: Notes\n---\n$a = b$\n";
+        let with_bare = renaming(&["sub/Flow/Notes.md", "R.md"], &["/v"], "R.md", "sub/R.md");
+        assert_eq!(after(&with_bare, "R.md", bare), Ok(bare.to_string()));
+    }
+
+    #[test]
+    fn explicit_book_rewrite_keeps_the_most_folders() {
+        let book = "---\nbook: sub/in/Flow/Notes\n---\n$a = b$\n";
+        let wanted = "---\nbook: sub/Flow/Notes\n---\n$a = b$\n";
+        let renaming = renaming(
+            &["sub/in/Flow/Notes.md", "sub/R.md"],
+            &["/v"],
+            "sub/in/Flow",
+            "sub/Flow",
+        );
+        assert_eq!(
+            after(&renaming, "sub/R.md", book),
+            Ok(wanted.to_string()),
+            "one root"
+        );
+
+        // The opened folder is narrower than the vault around the note, as in a folder opened
+        // inside a vault. The vault path is more specific than the opened folder's path.
+        let paths = &["sub/in/Flow/Notes.md", "sub/R.md"];
+        let renaming = Renaming::new(
+            files(paths, &["/v/sub"]),
+            HashMap::new(),
+            vec![Move {
+                from: PathBuf::from("/v/sub/in/Flow"),
+                to: PathBuf::from("/v/sub/Flow"),
+            }],
+            vec![PathBuf::from("/v/sub")],
+            VAULT,
+            disk(paths),
+            RULES,
+        );
+        assert_eq!(
+            after(&renaming, "sub/R.md", book),
+            Ok(wanted.to_string()),
+            "narrow root"
+        );
     }
 
     #[test]
