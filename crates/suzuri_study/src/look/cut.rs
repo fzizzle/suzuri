@@ -3,10 +3,10 @@
 use super::*;
 
 pub(super) struct Cutting {
-    pub(super) source: SharedString,
+    source: SharedString,
     /// `None` while it is being cut.
-    pub(super) cut: Option<Option<Arc<Cut>>>,
-    pub(super) _task: Task<()>,
+    cut: Option<Option<Arc<Cut>>>,
+    _task: Task<()>,
 }
 
 /// Tells where a range of the note is in the LaTeX that the page drew the formula from, which may
@@ -27,7 +27,7 @@ pub fn places_in<'a>(
 }
 
 /// The same for the text of the note, spaces aside.
-pub(super) fn place_in<'a>(
+fn place_in<'a>(
     formula: &'a Formula,
     text: &str,
 ) -> Option<impl Fn(&Range<usize>) -> Option<Range<usize>> + use<'a>> {
@@ -53,11 +53,7 @@ pub(super) fn place_in<'a>(
 
 /// What a formula is cut at: the names of the second file, the relation of each row, and the words
 /// that are `cited` in it. `None` when what the page drew is not the text the file was read from.
-pub(super) fn marks_of(
-    formula: &Formula,
-    cited: &[Range<usize>],
-    drawn: &FormulaOnPage,
-) -> Option<Vec<Mark>> {
+fn marks_of(formula: &Formula, cited: &[Range<usize>], drawn: &FormulaOnPage) -> Option<Vec<Mark>> {
     let places = places_in(formula, drawn)?;
     let mut marks: Vec<Mark> = Vec::new();
     for row in &formula.rows {

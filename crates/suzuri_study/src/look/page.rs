@@ -60,7 +60,7 @@ impl Stop {
 }
 
 /// Whether a line of the list has anything to say about its sign.
-pub(super) fn says(name: &crate::Name) -> bool {
+fn says(name: &crate::Name) -> bool {
     !name.means.is_empty() || name.value.is_some() || name.sub.is_some() || name.fig.is_some()
 }
 
@@ -204,7 +204,7 @@ impl Page {
 
     /// The rows wholly in sight that there is something to look at, in the order of the note. A
     /// move is only shown when the row it comes from is in sight too.
-    pub(super) fn rows_to_look_at(&self, study: &Study) -> Vec<(RowAt, Stop)> {
+    fn rows_to_look_at(&self, study: &Study) -> Vec<(RowAt, Stop)> {
         let mut stops = self
             .rows
             .keys()
@@ -232,7 +232,7 @@ impl Page {
 
     /// The row at `y` or nearest to it that there is something to look at, with how far it is.
     /// Either of those that have only words, or of the others.
-    pub(super) fn row_near(
+    fn row_near(
         &self,
         study: &Study,
         y: Pixels,

@@ -49,21 +49,20 @@ use multi_buffer::ToOffset as _;
 use theme::ActiveTheme as _;
 use util::ResultExt as _;
 
+#[cfg(test)]
+pub(crate) use self::cut::cut;
 pub use self::cut::places_in;
+pub(crate) use self::page::{has_anything, part_ids};
 use self::{
     carried::Carrying,
-    cut::*,
-    draw::*,
+    cut::{Cutting, cut_of, parts},
+    draw::{StudyLayer, colors, faded, milliseconds},
     elsewhere::{FromElsewhere, looked_at},
-    figures::*,
+    figures::{Reading, Shown, figure_shown, figure_targets, light_figure},
     leans::{Leaning, Stage},
-    page::*,
+    page::{Line, Page, RowPlace, Stop, distance, entries_at, entries_of, nearer},
     reason::InPlace,
     unknown::{Nothing, Silence},
-};
-pub(crate) use self::{
-    cut::cut,
-    page::{has_anything, part_ids},
 };
 use crate::{
     Formula, KeepLook, LookAtRow, NextRow, RowAt, Study,

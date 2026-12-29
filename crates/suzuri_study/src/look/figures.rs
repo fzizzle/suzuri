@@ -6,19 +6,19 @@ use super::*;
 /// is. It is read again when a look opens on it after the file was saved anew.
 pub(super) struct Reading {
     /// `None` until it is read, or when it cannot be.
-    pub(super) figure: Option<Arc<Figure>>,
+    figure: Option<Arc<Figure>>,
     /// When the file that was read had last been changed.
-    pub(super) changed: Option<SystemTime>,
-    pub(super) _task: Task<()>,
+    changed: Option<SystemTime>,
+    _task: Task<()>,
 }
 
 /// The figure that the names of a row speak of.
 pub(super) struct Shown {
-    pub(super) figure: Arc<Figure>,
+    figure: Arc<Figure>,
     /// In whole pixels of the screen.
     pub(super) picture: Bounds<f32>,
     /// What tells its pictures from those of another reading of it.
-    pub(super) name: String,
+    name: String,
 }
 
 /// Of the figures in sight, the one that has most of the parts `ids` speak of, and of those
@@ -222,7 +222,7 @@ pub(super) fn light_figure(
 }
 
 /// The parts of the figure that are there for a thing, in shares of the figure.
-pub(super) fn ids_of<'a>(
+fn ids_of<'a>(
     laid: &Laid,
     part_ids: &'a HashMap<usize, String>,
     thing: Option<usize>,

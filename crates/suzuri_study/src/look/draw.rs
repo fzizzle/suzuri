@@ -57,7 +57,7 @@ impl PageLayer for StudyLayer {
 }
 
 impl NoteStudy {
-    pub(super) fn draw(
+    fn draw(
         &mut self,
         page: &TextOverlayContext,
         window: &mut Window,
@@ -110,7 +110,7 @@ impl NoteStudy {
         self.with_nothing(elements, page, window, cx)
     }
 
-    pub(super) fn draw_look(
+    fn draw_look(
         &mut self,
         page: &TextOverlayContext,
         window: &mut Window,
@@ -696,7 +696,7 @@ impl NoteStudy {
 
 /// How far to the left and to the right the row above may reach where it comes down: as far as the
 /// page is seen, but not into the number of the row.
-pub(super) fn room_for(
+fn room_for(
     target: &FormulaOnPage,
     page: &TextOverlayContext,
     column: TextColumn,
