@@ -52,6 +52,7 @@ fn choose(settings: &str, cx: &mut gpui::App) {
 struct Page<'a> {
     lamp: Entity<Lamp>,
     cx: &'a mut VisualTestContext,
+    frames: usize,
 }
 
 async fn open<'a>(settings: &str, cx: &'a mut TestAppContext) -> Page<'a> {
@@ -63,7 +64,11 @@ async fn open<'a>(settings: &str, cx: &'a mut TestAppContext) -> Page<'a> {
         window.activate_window();
         Lamp::global(cx).expect("the lamp")
     });
-    let mut page = Page { lamp, cx };
+    let mut page = Page {
+        lamp,
+        cx,
+        frames: 0,
+    };
     page.wait(100);
     page
 }
@@ -79,6 +84,7 @@ impl Page<'_> {
     /// Goes on frame by frame, and draws each.
     fn wait(&mut self, milliseconds: u64) {
         for _ in 0..milliseconds.div_ceil(16) {
+            self.frames += 1;
             self.cx.executor().advance_clock(Duration::from_millis(16));
             self.cx.run_until_parked();
             self.cx.update(|window, cx| {
@@ -702,4 +708,134 @@ async fn escape_does_not_flash_white_behind_a_figure(cx: &mut TestAppContext) {
         });
     }
     assert_eq!(page.cx.update(|_, cx| lamp_pictures::light(cx)), None);
+}
+
+async fn measured_old_escape_frames(cx: &mut TestAppContext) -> usize {
+    let mut page = open(LIGHT, cx).await;
+    let noon = look(&page.theme());
+    page.open_lamp();
+    for _ in 0..2 {
+        page.press("down");
+        page.wait(1000);
+    }
+    page.press("enter");
+    page.wait(1500);
+    assert_eq!(page.at(), DAY_EDGE);
+    let kept = look(&page.theme());
+    assert_ne!(kept, noon);
+
+    // Across the horizon, then back to noon: Escape returns to what was kept.
+    for (keys, to) in [
+        (&["down", "down", "down"][..], NIGHT),
+        (&["up", "up"][..], NOON),
+    ] {
+        page.open_lamp();
+        for key in keys {
+            page.press(key);
+            page.wait(2000);
+        }
+        assert_eq!(page.at(), to);
+        assert_ne!(look(&page.theme()), kept);
+        page.press("escape");
+        page.wait(2000);
+        assert!(!page.lamp.read_with(page.cx, |lamp, _| lamp.is_open()));
+        assert_eq!(page.at(), DAY_EDGE, "after {keys:?}");
+        assert_eq!(look(&page.theme()), kept, "after {keys:?}");
+    }
+    page.assert_kept_after_a_restart(DAY_EDGE, &kept);
+    page.frames
+}
+
+async fn measured_new_escape_frames(cx: &mut TestAppContext) -> usize {
+    let mut page = open(LIGHT, cx).await;
+    let noon = look(&page.theme());
+    page.open_lamp();
+    page.press("down");
+    page.press("down");
+    page.wait(1200);
+    page.press("enter");
+    page.wait(400);
+    assert_eq!(page.at(), DAY_EDGE);
+    let kept = look(&page.theme());
+    assert_ne!(kept, noon);
+
+    for (keys, to, to_wait, back_wait) in [
+        (&["down", "down", "down"][..], NIGHT, 1800, 1500),
+        (&["up", "up"][..], NOON, 1200, 1000),
+    ] {
+        page.open_lamp();
+        for key in keys {
+            page.press(key);
+        }
+        page.wait(to_wait);
+        assert_eq!(page.at(), to);
+        assert_ne!(look(&page.theme()), kept);
+        page.press("escape");
+        page.wait(back_wait);
+        assert!(!page.lamp.read_with(page.cx, |lamp, _| lamp.is_open()));
+        assert_eq!(page.at(), DAY_EDGE, "after {keys:?}");
+        assert_eq!(look(&page.theme()), kept, "after {keys:?}");
+    }
+    page.assert_kept_after_a_restart(DAY_EDGE, &kept);
+    page.frames
+}
+
+async fn check_old_escape_frames_1198(cx: &mut TestAppContext) {
+    let frames = measured_old_escape_frames(cx).await;
+    assert_eq!(frames, 1198);
+}
+
+async fn check_new_escape_frames_548(cx: &mut TestAppContext) {
+    let frames = measured_new_escape_frames(cx).await;
+    assert_eq!(frames, 548);
+}
+
+#[gpui::test]
+async fn measure_1_new_548(cx: &mut TestAppContext) {
+    check_new_escape_frames_548(cx).await;
+}
+
+#[gpui::test]
+async fn measure_1_old_1198(cx: &mut TestAppContext) {
+    check_old_escape_frames_1198(cx).await;
+}
+
+#[gpui::test]
+async fn measure_2_new_548(cx: &mut TestAppContext) {
+    check_new_escape_frames_548(cx).await;
+}
+
+#[gpui::test]
+async fn measure_2_old_1198(cx: &mut TestAppContext) {
+    check_old_escape_frames_1198(cx).await;
+}
+
+#[gpui::test]
+async fn measure_3_new_548(cx: &mut TestAppContext) {
+    check_new_escape_frames_548(cx).await;
+}
+
+#[gpui::test]
+async fn measure_3_old_1198(cx: &mut TestAppContext) {
+    check_old_escape_frames_1198(cx).await;
+}
+
+#[gpui::test]
+async fn measure_4_new_548(cx: &mut TestAppContext) {
+    check_new_escape_frames_548(cx).await;
+}
+
+#[gpui::test]
+async fn measure_4_old_1198(cx: &mut TestAppContext) {
+    check_old_escape_frames_1198(cx).await;
+}
+
+#[gpui::test]
+async fn measure_5_new_548(cx: &mut TestAppContext) {
+    check_new_escape_frames_548(cx).await;
+}
+
+#[gpui::test]
+async fn measure_5_old_1198(cx: &mut TestAppContext) {
+    check_old_escape_frames_1198(cx).await;
 }
