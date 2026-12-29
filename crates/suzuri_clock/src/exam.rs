@@ -862,7 +862,9 @@ fn save_exam(editor: &Editor, starting: bool, cx: &App) {
         asked: row.and_then(|row| LineMark::at(&snapshot.text(), row)),
         answers,
         shown: exam.shows_answer().then(|| {
-            if exam.has_answer_on_page() {
+            // Nothing where no answer was there: nobody has asked for one that is written later.
+            let has_answer = exam.question().is_some_and(|it| !it.answer.is_empty());
+            if exam.has_answer_on_page() && has_answer {
                 exam.asked.get(exam.current).cloned().unwrap_or_default()
             } else {
                 String::new()
