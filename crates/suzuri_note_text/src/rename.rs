@@ -346,9 +346,16 @@ impl<'a> Renaming<'a> {
         let found = destinations(text);
         let mut edits = Edits::new();
         let mut expected = Vec::new();
+        let mut below_properties = None;
         for destination in &found {
             let target = destination.target(text);
-            let new = self.respelled(text, destination, &target, path, &path_after)?;
+            // The properties stand first. What they say afterwards is what the Line goes by.
+            if destination.written != Written::Property {
+                below_properties.get_or_insert_with(|| edited(text, &edits));
+            }
+            let text_after = below_properties.as_deref().unwrap_or(text);
+            let texts = (text, text_after);
+            let new = self.respelled(texts, destination, &target, path, &path_after)?;
             expected.push(new.as_ref().map_or(target, |(target, _)| target.clone()));
             if let Some((_, written)) = new {
                 edits.push((destination.range.clone(), written));
@@ -369,7 +376,7 @@ impl<'a> Renaming<'a> {
     /// The new name that a link needs, and how to write it. None if it can stay.
     fn respelled(
         &self,
-        text: &str,
+        (text, text_after): (&str, &str),
         destination: &Destination,
         target: &str,
         path: &Path,
@@ -384,10 +391,7 @@ impl<'a> Renaming<'a> {
         let has_part = text[destination.range.end..]
             .strip_prefix('#')
             .is_some_and(|part| !part.starts_with([']', '|', ')', '>']));
-        // By its name alone, or because the note says that it is its book.
-        let by_name = (self.rules.names_a_book)("", target);
-        let is_own = has_part && !by_name && (self.rules.names_a_book)(text, target);
-        let followed = is_book || has_part && (by_name || is_own);
+        let followed = is_book || has_part && (self.rules.names_a_book)(text, target);
         let answers = |world: &World, note: &Path, target: &str, for_line: bool| {
             let link = Link {
                 written: destination.written,
@@ -404,7 +408,7 @@ impl<'a> Renaming<'a> {
         };
         let (click, line) = (real(&before.click), real(&before.line));
         let is_followed_after =
-            |target: &str| is_book || has_part && (is_own || (self.rules.names_a_book)("", target));
+            |target: &str| is_book || has_part && (self.rules.names_a_book)(text_after, target);
         // What led nowhere may lead anywhere.
         let keeps = |target: &str| {
             let followed_after = is_followed_after(target);
