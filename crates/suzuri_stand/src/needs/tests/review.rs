@@ -142,20 +142,25 @@ fn check_side(rule: &str, name: &str, note: &str, checks: &[Check<'_>]) {
     }
 }
 
+macro_rules! example {
+    ($rule:ident, $note:ident, $checks:expr) => {
+        check_side(stringify!($rule), stringify!($note), $note, $checks)
+    };
+}
+
 #[test]
 fn side_view_scope_and_correction() {
     use Check::*;
-    let s = |n, note: &str, cs: &[Check<'_>]| check_side("N1", n, note, cs);
-    let redefine_in_new_question = "## Question 1\n\nFind the radius.\n\n### Step 1: Divide\n\n$$\nR = 71\n$$\n\n## Question 2\n\nGiven $R = 13$ Ω, find the voltage.\n\n### Step 1: Multiply\n\n$$\nV = R I = 26\n$$";
-    s(
-        "redefine_in_new_question",
-        redefine_in_new_question,
+    let new_radius = "## Question 1\n\nFind the radius.\n\n### Step 1: Divide\n\n$$\nR = 71\n$$\n\n## Question 2\n\nGiven $R = 13$ Ω, find the voltage.\n\n### Step 1: Multiply\n\n$$\nV = R I = 26\n$$";
+    example!(
+        N1,
+        new_radius,
         &[
             SECOND_QUESTION,
             Work("V = R I = 26"),
             Giv("$R = 13$ Ω"),
             No("71"),
-        ],
+        ]
     );
     for old in ["18", "32"] {
         let name = format!("correction_replaces_unit_{old}");
@@ -175,64 +180,63 @@ fn side_view_scope_and_correction() {
         );
     }
     let later_value_same_point = "## Question\n\nStart with $M(0)=13$ Nm.\n\nNow $M(0)=17$ Nm.\n\n### Step 1: Transfer\n\n$$\nM(x)=M(0)+Fx\n$$";
-    s(
-        "later_value_same_point",
+    example!(
+        N1,
         later_value_same_point,
-        &[Work("M(x)=M(0)+Fx"), Exact("$M(0) = 17$ Nm"), No("13")],
+        &[Work("M(x)=M(0)+Fx"), Exact("$M(0) = 17$ Nm"), No("13")]
     );
-    let same_line_replacement = "## Question\n\nInitially $L=18$ m. Now take $L=23$ mm.\n\n### Step 1: Double\n\n$$\nD=2L\n$$";
-    s(
-        "same_line_replacement",
-        same_line_replacement,
-        &[Work("D=2L"), Exact("$L = 23$ mm"), No("18")],
+    let same_line = "## Question\n\nInitially $L=18$ m. Now take $L=23$ mm.\n\n### Step 1: Double\n\n$$\nD=2L\n$$";
+    example!(
+        N1,
+        same_line,
+        &[Work("D=2L"), Exact("$L = 23$ mm"), No("18")]
     );
-    let new_question_new_meaning = "## Question 1\n\nFind the radius.\n\n### Step 1: Divide\n\n$$\nR=81\n$$\n\n## Question 2\n\nFind the voltage across the resistance $R$.\n\n### Step 1: Multiply\n\n$$\nV=R I\n$$";
-    s(
-        "new_question_new_meaning",
-        new_question_new_meaning,
-        &[SECOND_QUESTION, Work("V=R I"), No("81")],
+    let new_question = "## Question 1\n\nFind the radius.\n\n### Step 1: Divide\n\n$$\nR=81\n$$\n\n## Question 2\n\nFind the voltage across the resistance $R$.\n\n### Step 1: Multiply\n\n$$\nV=R I\n$$";
+    example!(
+        N1,
+        new_question,
+        &[SECOND_QUESTION, Work("V=R I"), No("81")]
     );
     let second_meaning_new_result = "## Question 1\n\nFind the radius.\n\n### Step 1: Divide\n\n$$\nR=81\n$$\n\n## Question 2\n\nFind the resistance.\n\n### Step 1: Divide\n\n$$\nR=V/I=24\n$$";
-    s(
-        "second_meaning_new_result",
+    example!(
+        N1,
         second_meaning_new_result,
-        &[SECOND_QUESTION, Work("R=V/I=24"), No("81")],
+        &[SECOND_QUESTION, Work("R=V/I=24"), No("81")]
     );
     let new_section_same_letter = "## Radius\n\n**Step 1: Divide.**\n\n$$\nR=85\n$$\n\n## Resistance\n\n**Step 1: Divide.**\n\n$$\nR=V/I=24\n$$";
-    s(
-        "new_section_same_letter",
+    example!(
+        N1,
         new_section_same_letter,
-        &[SECOND_QUESTION, Work("R=V/I=24"), No("85")],
+        &[SECOND_QUESTION, Work("R=V/I=24"), No("85")]
     );
-    let product_uses_new_factor = "## Question 1\n\nFind the side.\n\n### Step 1: Divide\n\n$$\nR=71\n$$\n\n## Question 2\n\nGiven $R = 13$ Ω, find the voltage.\n\n### Step 1: Multiply\n\n$$\nR I = V\n$$";
-    s(
-        "product_uses_new_factor",
-        product_uses_new_factor,
+    let new_factor = "## Question 1\n\nFind the side.\n\n### Step 1: Divide\n\n$$\nR=71\n$$\n\n## Question 2\n\nGiven $R = 13$ Ω, find the voltage.\n\n### Step 1: Multiply\n\n$$\nR I = V\n$$";
+    example!(
+        N1,
+        new_factor,
         &[
             SECOND_QUESTION,
             Work("R I = V"),
             Giv("$R = 13$ Ω"),
             No("71"),
-        ],
+        ]
     );
     let constant_different_exercise = "## Exercise 1\n\nFind the speed.\n\n### Step 1: Add\n\n$$\nv = 471 + C\n$$\n\n## Exercise 2\n\nFind the charge.\n\n### Step 1: Charge\n\n$$\nC = 17\n$$";
-    s(
-        "constant_different_exercise",
+    example!(
+        N1,
         constant_different_exercise,
-        &[SECOND_QUESTION, Work("C = 17"), No("471")],
+        &[SECOND_QUESTION, Work("C = 17"), No("471")]
     );
     let open_letter_named_in_new_question = "## Question 1\n\nFind the speed.\n\n### Step 1: Add\n\n$$\nv = 471 + C\n$$\n\n## Question 2\n\nFind the charge $C$.\n\n### Step 1: Charge\n\n$$\nC = 17\n$$";
-    s(
-        "open_letter_named_in_new_question",
+    example!(
+        N1,
         open_letter_named_in_new_question,
-        &[SECOND_QUESTION, Work("C = 17"), No("471")],
+        &[SECOND_QUESTION, Work("C = 17"), No("471")]
     );
 }
 
 #[test]
 fn side_view_units_and_locations() {
     use Check::*;
-    let s = |n: &str, note: &str, cs: &[Check<'_>]| check_side("N2", n, note, cs);
     if Left::new("w(L)").place.is_none() || Left::new("w(x)").place.is_some() {
         fail(
             "N2",
@@ -272,32 +276,38 @@ fn side_view_units_and_locations() {
             &[Work("v = 2 u"), Empty],
         );
     }
-    let table_cell_existing_unit = "## Question\n\n| $L$ (mm) | $H$ (m) |\n| --- | --- |\n| 35 mm | 48 |\n\n### Step 1: Double\n\n$$\nD=2L\n$$";
-    s(
-        "table_cell_existing_unit",
-        table_cell_existing_unit,
-        &[Work("D=2L"), Exact("$L$ = 35 mm"), No("mm mm")],
+    let unit_in_cell = "## Question\n\n| $L$ (mm) | $H$ (m) |\n| --- | --- |\n| 35 mm | 48 |\n\n### Step 1: Double\n\n$$\nD=2L\n$$";
+    example!(
+        N2,
+        unit_in_cell,
+        &[Work("D=2L"), Exact("$L$ = 35 mm"), No("mm mm")]
     );
     let closing_paren_keeps_unit =
         "## Question\n\nUse the smaller beam ($L=39$ mm).\n\n### Step 1: Divide\n\n$$\nD=L/2\n$$";
-    s(
-        "closing_paren_keeps_unit",
+    example!(
+        N2,
         closing_paren_keeps_unit,
-        &[Work("D=L/2"), Exact("$L = 39$ mm"), No("mm)")],
+        &[Work("D=L/2"), Exact("$L = 39$ mm"), No("mm)")]
     );
     let pt = "## Question\n\nGiven $w(L)=37$ mm, find the deflection.\n\n### Step 1: Work\n\n$$\ny=2w(x)\n$$\n\n### Step 2: At the end\n\n$$\nz=2w(L)\n$$";
-    s("point_vs_function_step1", pt, &[Work("y=2w(x)"), No("37")]);
-    s(
+    check_side(
+        "N2",
+        "point_vs_function_step1",
+        pt,
+        &[Work("y=2w(x)"), No("37")],
+    );
+    check_side(
+        "N2",
         "point_vs_function_step2",
         pt,
         &[At(1, 0, 1), Work("z=2w(L)"), Exact("$w(L) = 37$ mm")],
     );
     let multiline_no_heading =
         "Given $a=31$ m and $b=19$ m.\n\n**Step 1: Add.**\n\n$$\nc = a +\n b\n = 50\n$$";
-    s(
-        "multiline_no_heading",
+    example!(
+        N2,
         multiline_no_heading,
-        &[Work("c = a +"), Giv("$a = 31$ m"), Giv("$b = 19$ m")],
+        &[Work("c = a +"), Giv("$a = 31$ m"), Giv("$b = 19$ m")]
     );
 }
 
@@ -310,11 +320,10 @@ fn side_view_ambiguity_and_captions() {
     let fh = serde_json::json!({"list":["L  length, $D=9$  value: 18 mm"]}).to_string();
     let fw = serde_json::json!({"list":["R  resistance  value: 81 ohm"]}).to_string();
     let two_column_table_ambiguous = "## Question\n\n| Sign | Cold | Hot |\n| --- | --- | --- |\n| $L$ | 35 mm | 48 mm |\n\n### Step 1: Double\n\n$$\nD = 2L\n$$";
-    check_side(
-        "N3",
-        "two_column_table_ambiguous",
+    example!(
+        N3,
         two_column_table_ambiguous,
-        &[Work("D = 2L"), No("$L$ = 35")],
+        &[Work("D = 2L"), No("$L$ = 35")]
     );
     for (name, file) in [
         ("two_study_names_no_first_pick", &f2),
@@ -333,16 +342,15 @@ fn side_view_ambiguity_and_captions() {
         );
     }
     let study_caption_hides_answer = "## Question\n\nGiven $L=18$ mm, find the diameter.\n\n### Step 1: Divide\n\n$$\nD=L/2=9\n$$";
-    check_side(
-        "N3",
-        "study_caption_hides_answer",
+    example!(
+        N3,
         study_caption_hides_answer,
         &[
             File(&fh),
             Work("D=L/2=9"),
             Cap("given", "$L = 18$ mm"),
             NoCap("D=9"),
-        ],
+        ]
     );
 }
 
@@ -351,39 +359,30 @@ fn side_view_future_result_leakage() {
     use Check::*;
     let fa = serde_json::json!({"list":["S  area  value: 759"]}).to_string();
     let table_cell_smuggled_answer = "## Question\n\n| Sign | Value |\n| --- | --- |\n| $L$ | 13 mm ($D=733$) |\n\n### Step 1: Measure\n\n$$\nP = 2L\n$$\n\n### Step 2: Count\n\n$$\nD=733\n$$";
-    check_side(
-        "N4",
-        "table_cell_smuggled_answer",
+    example!(
+        N4,
         table_cell_smuggled_answer,
-        &[Work("P = 2L"), NoAll("733")],
+        &[Work("P = 2L"), NoAll("733")]
     );
-    let warning_after_fact = "## Question\n\nFind the area.\n\n> [!warning] Check\n> The result is $S=759$.\n\n### Step 1: Begin\n\n$$\nx=2S\n$$\n\n### Step 2: Count\n\n$$\nS=759\n$$";
-    check_side(
-        "N4",
-        "warning_after_fact",
-        warning_after_fact,
-        &[Work("x=2S"), NoAll("759")],
-    );
+    let later_warning = "## Question\n\nFind the area.\n\n> [!warning] Check\n> The result is $S=759$.\n\n### Step 1: Begin\n\n$$\nx=2S\n$$\n\n### Step 2: Count\n\n$$\nS=759\n$$";
+    example!(N4, later_warning, &[Work("x=2S"), NoAll("759")]);
     let table_and_study_label = "## Question\n\nFind the area.\n\n### Step 1: Begin\n\n$$\nx=2S=1518\n$$\n\n### Step 2: Count\n\n| Sign | Value |\n| --- | --- |\n| $S$ | 759 |";
-    check_side(
-        "N4",
-        "table_and_study_label",
+    example!(
+        N4,
         table_and_study_label,
-        &[File(&fa), Work("x=2S=1518"), NoAll("759")],
+        &[File(&fa), Work("x=2S=1518"), NoAll("759")]
     );
     let split_equation_table_given = "## Question\n\n| Sign | Value |\n| --- | --- |\n| $S$ | 244 |\n\n### Step 1: Begin\n\n$$\nP = 2 S\n$$\n\n### Step 2: Find the area\n\n$$\nS=244\n$$";
-    check_side(
-        "N4",
-        "split_equation_table_given",
+    example!(
+        N4,
         split_equation_table_given,
-        &[Work("P = 2 S"), NoAll("244")],
+        &[Work("P = 2 S"), NoAll("244")]
     );
     let caption_proof_target = "## Question\n\nShow that $V = 526$.\n\n> [!note] Rule for $V = 526$\n> $$\n> V = R I\n> $$\n\n### Step 1: Multiply\n\n$$\nV = 263 \\cdot 2 = 526\n$$";
-    check_side(
-        "N4",
-        "caption_proof_target",
+    example!(
+        N4,
         caption_proof_target,
-        &[Work("526"), No("526"), ResFormula("V = R I")],
+        &[Work("526"), No("526"), ResFormula("V = R I")]
     );
 }
 
@@ -391,21 +390,19 @@ fn side_view_future_result_leakage() {
 fn side_view_earlier_reuse() {
     use Check::*;
     let earlier_section_answer_reused = "## Question\n\nFind the area.\n\n### Step 1: Work\n\n$$\nL=13\n$$\n\n## Question 2\n\nGiven $h=29$, find the total.\n\n### Step 1: Work\n\n$$\nS=hL\n$$";
-    check_side(
-        "N5",
-        "earlier_section_answer_reused",
+    example!(
+        N5,
         earlier_section_answer_reused,
         &[
             SECOND_QUESTION,
             Work("S=hL"),
             Cap("given", "$h = 29$"),
             From("from Step 1", "L=13"),
-        ],
+        ]
     );
     let product_replaces_factors = "## Given\n\nTake $F=21$ N, $L=15$ mm, $E=40$ MPa and $A=11$ mm².\n\n## Solution\n\n### Step 1: Law\n\n$$\nu = \\frac{F L}{E A}\n$$\n\n### Step 2: Stiffness\n\n$$\nE A = 440\\,\\mathrm{N}\n$$\n\n### Step 3: Insert numbers\n\n$$\nu = \\frac{21 \\cdot 15}{440} = 0.716\n$$";
-    check_side(
-        "N5",
-        "product_replaces_factors",
+    example!(
+        N5,
         product_replaces_factors,
         &[
             At(1, 0, 2),
@@ -415,7 +412,7 @@ fn side_view_earlier_reuse() {
             Giv("$L = 15$ mm"),
             No("40$"),
             No("11$"),
-        ],
+        ]
     );
 }
 
@@ -438,11 +435,7 @@ fn lookup_in_three_thousand_lines() {
             .map(|exercise| exercise.steps.len())
             .collect();
         assert!(
-            lines == 3000
-                && exercises.len() == 1
-                && exercises
-                    .first()
-                    .is_some_and(|exercise| exercise.steps.len() == count),
+            lines == 3000 && step_counts == [count],
             "Rule N5 | case lookup_in_three_thousand_lines | input count={count} | expected 3000 lines, one exercise, {count} steps | observed {lines} lines, step counts {step_counts:?}"
         );
         let rows = needs_for(&note, "", &exercises[0], &exercises, &Default::default());
