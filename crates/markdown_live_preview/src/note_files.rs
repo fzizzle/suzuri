@@ -94,13 +94,7 @@ impl Root {
         }
         let opened_folder =
             opened_folder.map(|worktree| worktree.read(cx).abs_path().to_path_buf());
-        // Whichever is wider: a figure may lie outside the part of a vault
-        // that is open, and a vault can hold a repository of its own.
-        let folder = note_directory
-            .and_then(enclosing_root)
-            .into_iter()
-            .chain(opened_folder)
-            .min_by_key(|folder| folder.components().count())?;
+        let folder = search_root(note_directory, opened_folder)?;
         Some(Self {
             folder,
             remote: None,
@@ -183,6 +177,21 @@ pub(crate) fn find_file(
         None if first_scan => Lookup::Searching,
         None => Lookup::Missing,
     }
+}
+
+/// Where the names of a note on this machine are looked up: the opened folder that holds it, or
+/// the vault around it.
+pub fn search_root(
+    note_directory: Option<&Path>,
+    opened_folder: Option<PathBuf>,
+) -> Option<PathBuf> {
+    // Whichever is wider: a figure may lie outside the part of a vault that is open, and a vault
+    // can hold a repository of its own.
+    note_directory
+        .and_then(enclosing_root)
+        .into_iter()
+        .chain(opened_folder)
+        .min_by_key(|folder| folder.components().count())
 }
 
 /// The nearest ancestor of `directory` holding `.obsidian` or `.git`.

@@ -243,7 +243,7 @@ async fn look(
         });
     }
     let folder = moved.from.parent().map(Path::to_path_buf);
-    let (files, searched, roots, fs) = cx.update(|cx| {
+    let (files, searched, roots, opened, fs) = cx.update(|cx| {
         let files = markdown_live_preview::link_files(project, folder.as_deref(), cx);
         let searched = markdown_live_preview::searched_folder(project, folder.as_deref(), cx);
         let project = project.read(cx);
@@ -251,7 +251,12 @@ async fn look(
             .visible_worktrees(cx)
             .map(|worktree| worktree.read(cx).abs_path().to_path_buf())
             .collect::<Vec<_>>();
-        (files, searched, roots, project.fs().clone())
+        let opened = project
+            .visible_worktrees(cx)
+            .filter(|worktree| !worktree.read(cx).is_single_file())
+            .map(|worktree| worktree.read(cx).abs_path().to_path_buf())
+            .collect::<Vec<_>>();
+        (files, searched, roots, opened, project.fs().clone())
     });
     let searched = searched.context("The links cannot be looked for here.")?;
     let files = files.await;
@@ -259,7 +264,7 @@ async fn look(
     let looked_under = searched.clone();
     let decision = cx
         .background_spawn(async move {
-            read_and_decide(files, moved, roots, looked_under, unsaved, fs).await
+            read_and_decide(files, moved, roots, opened, looked_under, unsaved, fs).await
         })
         .await
         .map_err(|refusal| anyhow!(refusal))?;
@@ -294,10 +299,43 @@ fn list_hidden(files: &mut Files, moved: &Path, searched: &Path) {
     }
 }
 
+/// Under which folder the notes of each folder of `paths` look their names up, before the move
+/// and after it.
+fn search_folders(
+    paths: &BTreeSet<PathBuf>,
+    moved: &Move,
+    opened: &[PathBuf],
+) -> HashMap<PathBuf, PathBuf> {
+    let root_of = |folder: &Path| {
+        let holding = opened.iter().filter(|root| folder.starts_with(root));
+        let opened = holding.max_by_key(|root| root.components().count());
+        markdown_live_preview::search_root(Some(folder), opened.cloned())
+    };
+    let after_move = |path: &Path| match path.strip_prefix(&moved.from) {
+        Ok(rest) => moved.to.components().chain(rest.components()).collect(),
+        Err(_) => path.to_path_buf(),
+    };
+    let mut folders = HashMap::default();
+    for path in paths {
+        for path in [path.clone(), after_move(path)] {
+            let Some(folder) = path.parent() else {
+                continue;
+            };
+            if !folders.contains_key(folder)
+                && let Some(root) = root_of(folder)
+            {
+                folders.insert(folder.to_path_buf(), root);
+            }
+        }
+    }
+    folders
+}
+
 async fn read_and_decide(
     mut files: Files,
     moved: Move,
     roots: Vec<PathBuf>,
+    opened: Vec<PathBuf>,
     searched: PathBuf,
     unsaved: Unsaved,
     fs: Arc<dyn Fs>,
@@ -316,8 +354,25 @@ async fn read_and_decide(
         .chain(files.named.values().flatten())
         .cloned()
         .collect::<BTreeSet<_>>();
+    // The notes of another opened folder find their names under it, not where the moved file is.
+    let mut folders = search_folders(&every_file, &moved, &opened);
+    let mut listed = every_file.clone();
+    for folder in folders.values().collect::<BTreeSet<_>>() {
+        if *folder == searched {
+            continue;
+        }
+        for (name, paths) in markdown_live_preview::files_by_name(folder.clone()) {
+            let named = files.named.entry(name).or_default();
+            for path in paths {
+                if !named.contains(&path) {
+                    named.push(path.clone());
+                    listed.insert(path);
+                }
+            }
+        }
+    }
     let mut links = std::collections::HashMap::new();
-    for path in &every_file {
+    for path in &listed {
         let is_link = fs.metadata(path).await.ok().flatten();
         if is_link.is_some_and(|file| file.is_symlink)
             && let Some(real) = fs.canonicalize(path).await.log_err()
@@ -403,7 +458,20 @@ async fn read_and_decide(
         finds_formulas: &finds_formulas,
         book_near: &suzuri_line::book_near_path,
     };
-    let looked_under = |_: &Path| searched.clone();
+    // A note that is written through its real path looks where its link does.
+    for (link, real) in &linked {
+        let root = link
+            .parent()
+            .and_then(|folder| folders.get(folder))
+            .cloned();
+        if let (Some(root), Some(folder)) = (root, real.parent()) {
+            folders.entry(folder.to_path_buf()).or_insert(root);
+        }
+    }
+    let looked_under = |note: &Path| {
+        let root = note.parent().and_then(|folder| folders.get(folder));
+        root.unwrap_or(&searched).clone()
+    };
     let renaming = Renaming::new(
         files,
         links,
