@@ -108,6 +108,9 @@ impl Block {
 }
 
 pub fn exercises(note: &str) -> Vec<Exercise> {
+    if crate::fault::is(20) {
+        return Vec::new();
+    }
     let blocks = blocks(note);
     let questions = note_questions(note);
     let mut groups = named_steps(&blocks, &questions);
@@ -356,6 +359,11 @@ fn before_answer(text: &str) -> &str {
         };
         let word = word.trim_end_matches(['*', '_', ' ']).to_lowercase();
         if matches!(word.as_str(), "answer" | "réponse" | "solution") {
+            if (crate::fault::is(4) && (before.is_empty() || before.ends_with('\n')))
+                || (crate::fault::is(5) && !before.is_empty() && !before.ends_with('\n'))
+            {
+                continue;
+            }
             return before.trim_end();
         }
     }
@@ -533,11 +541,15 @@ fn keep_back(exercise: &mut Exercise, later: &mut Vec<crate::results::Found>) {
             }
         }
         if !later.is_empty() {
-            step.title = without_results(&step.title, later, Wording::Title);
+            if !crate::fault::is(6) {
+                step.title = without_results(&step.title, later, Wording::Title);
+            }
             // What a step in words alone finds is its own, also when a later one says it again.
             let mut first = None;
-            if step.worked.iter().all(is_text) {
-                if let Some(from) = step.say.iter().position(|piece| !safe(piece)) {
+            if !crate::fault::is(15) && step.worked.iter().all(is_text) {
+                if !crate::fault::is(16)
+                    && let Some(from) = step.say.iter().position(|piece| !safe(piece))
+                {
                     step.worked.splice(0..0, step.say.split_off(from));
                 }
                 first = step.worked.iter().find_map(|piece| {
@@ -545,7 +557,9 @@ fn keep_back(exercise: &mut Exercise, later: &mut Vec<crate::results::Found>) {
                     Some((piece.range.clone(), found.into_iter().next()?))
                 });
             }
-            step.say.retain(safe);
+            if !crate::fault::is(7) {
+                step.say.retain(safe);
+            }
             step.worked.retain_mut(|piece| {
                 if !is_text(piece) || safe(piece) {
                     return true;
@@ -553,7 +567,7 @@ fn keep_back(exercise: &mut Exercise, later: &mut Vec<crate::results::Found>) {
                 // The same sentence or formula can also give away another step.
                 let Some((_, own)) = first.as_ref().filter(|(range, _)| *range == piece.range)
                 else {
-                    return false;
+                    return crate::fault::is(17);
                 };
                 let others = later
                     .iter()
@@ -563,7 +577,9 @@ fn keep_back(exercise: &mut Exercise, later: &mut Vec<crate::results::Found>) {
                     })
                     .cloned()
                     .collect::<Vec<_>>();
-                if let PieceKind::Text(text) = &mut piece.kind {
+                if !crate::fault::is(18)
+                    && let PieceKind::Text(text) = &mut piece.kind
+                {
                     *text = without_results(text, &others, Wording::Title);
                 }
                 true
@@ -574,7 +590,9 @@ fn keep_back(exercise: &mut Exercise, later: &mut Vec<crate::results::Found>) {
         let own = results(&step.worked);
         later.retain(|result| !own.contains(result));
         later.extend(own);
-        step.ask = without_results(&step.ask, later, Wording::QuietLine);
+        if !crate::fault::is(4) && !crate::fault::is(5) {
+            step.ask = without_results(&step.ask, later, Wording::QuietLine);
+        }
     }
     let is_question = !exercise.told.is_empty();
     let mut proof_follows = false;
@@ -586,9 +604,9 @@ fn keep_back(exercise: &mut Exercise, later: &mut Vec<crate::results::Found>) {
                 *text = without_results(text, later, Wording::Statement);
                 true
             }
-            PieceKind::Text(text) => !tells(text, later),
+            PieceKind::Text(text) => crate::fault::is(4) || !tells(text, later),
             PieceKind::Formula(latex) if is_question => {
-                if !target {
+                if (crate::fault::is(13) || !target) && !crate::fault::is(9) {
                     crate::results::hide_formula(latex, later, true);
                 }
                 true
