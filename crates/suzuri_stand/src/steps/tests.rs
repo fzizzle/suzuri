@@ -596,25 +596,115 @@ fn test_the_drawing_of_the_statement_is_there_for_every_step() {
     );
 }
 
-#[test]
-fn a_display_row_can_continue_in_a_second_display() {
-    let note = "## Question\n\nFind the moment.\n\n### Step 1: Integrate\n\nThe result is $M(x) = 37 x$.\n\n$$\nM(x) = R x\n$$\n\n$$\n= 37 x\n$$";
-    let step = &exercises(note)[0].steps[0];
-    assert!(!texts(&step.say).join(" ").contains("37"), "{step:?}");
+fn step_view(
+    note: &str,
+    case: &str,
+    worked: &[&str],
+    check: impl FnOnce(&Exercise, &Step) -> bool,
+) {
+    let all = exercises(note);
+    assert!(
+        all.first().is_some_and(|exercise| {
+            all.len() == 1
+                && exercise.steps.len() == worked.len()
+                && !exercise.steps.is_empty()
+                && exercise
+                    .steps
+                    .iter()
+                    .zip(worked)
+                    .all(|(step, result)| texts(&step.worked).join(" ").contains(*result))
+                && check(exercise, &exercise.steps[0])
+        }),
+        "Rule step view case {case}: input {note:?}, expected worked {worked:?}, observed {all:?}"
+    );
 }
 
 #[test]
-fn the_rounded_result_waits_as_well() {
+fn step_view_cases() {
+    let note = "## Question\n\nFind the moment.\n\n### Step 1: Integrate\n\nThe result is $M(x) = 37 x$.\n\n$$\nM(x) = R x\n$$\n\n$$\n= 37 x\n$$";
+    step_view(note, "say hides 37", &["= 37 x"], |_, step| {
+        let formula = step.worked.iter().any(|piece| {
+                matches!(&piece.kind, PieceKind::Formula(formula) if formula.contains("= 37 x"))
+            });
+        !texts(&step.say).join(" ").contains("37") && formula
+    });
     for relation in [r"\approx", r"\simeq", "≈"] {
         let note = format!(
             "## Question\n\nFind the speed.\n\n### Step 1: Speed $v {relation} 13.5$\n\nIt reaches $v = 13.5$ m/s.\n\n$$\n\\boxed{{v {relation} 13.5\\,\\mathrm{{m/s}}}}\n$$"
         );
-        let step = &exercises(&note)[0].steps[0];
-        assert!(
-            !step.title.contains("13.5") && step.say.is_empty(),
-            "{step:?}"
+        let boxed = format!(r"\boxed{{v {relation} 13.5\,\mathrm{{m/s}}}}");
+        step_view(
+            &note,
+            "title hides 13.5, say empty",
+            &[&boxed],
+            |_, step| {
+                let formula = step.worked.iter().any(
+                    |piece| matches!(&piece.kind, PieceKind::Formula(formula) if formula == &boxed),
+                );
+                !step.title.contains("13.5") && step.say.is_empty() && formula
+            },
         );
     }
+    let note = "## Question\n\nFind the reaction.\n\n### Step 1: Balance\n\nWe obtain $R = 31$ kN.\n\n| Load | $R$ |\n| --- | --- |\n| left | $31$ |";
+    step_view(
+        note,
+        "say hides 31, worked has table",
+        &["We obtain $R = 31$ kN."],
+        |_, step| {
+            !texts(&step.say).join(" ").contains("31")
+                && step.worked.iter().any(|piece| match &piece.kind {
+                    PieceKind::Table(rows) => rows.iter().flatten().any(|cell| cell.contains("31")),
+                    _ => false,
+                })
+        },
+    );
+    for (separator, answer) in [
+        ("\n\n", "Answer: $V = 17$ kN."),
+        (" ", "Answer: $V = 17$ kN."),
+        (" ", "Réponse : $V = 17$ kN."),
+    ] {
+        let note = format!(
+            "## Question\n\nFor $L = 12$ m find the shear.{separator}{answer}\n\n### Step 1: Cut\n\n$$\nV = 17\n$$"
+        );
+        step_view(
+            &note,
+            "question retains 12; ask and question hide answer",
+            &["V = 17"],
+            |exercise, step| {
+                let question = texts(&exercise.question).join(" ");
+                !step.ask.is_empty()
+                    && question.contains("12")
+                    && [step.ask.as_str(), question.as_str()].iter().all(|text| {
+                        !text.contains("17")
+                            && !text.contains("Answer")
+                            && !text.contains("Réponse")
+                    })
+            },
+        );
+    }
+    let note = "## Question\n\nFind both reactions.\n\n### Step 1: Balance, $B = 19$\n\nTake moments.\n\n$$\nA = 13\n$$\n\nThen use force balance.\n\n$$\nB = 19\n$$";
+    step_view(
+        note,
+        "titles hide 19, say keeps prompts",
+        &["A = 13", "B = 19"],
+        |exercise, step| {
+            exercise.steps.iter().all(|step| !step.title.contains("19"))
+                && texts(&step.say).join(" ").contains("Take moments")
+                && texts(&exercise.steps[1].say)
+                    .join(" ")
+                    .contains("Then use force balance")
+        },
+    );
+    let note = "## Question\n\nFind both reactions.\n\n### Step 1: Left\n\nAfterwards $B = 19$ kN.\n\n$$\nA = 13\n$$\n\n### Step 2: Right\n\n$$\nA+B=32 \\implies \\boxed{B = 19}\n$$";
+    step_view(
+        note,
+        "first say and worked hide 19",
+        &["A = 13", "B = 19"],
+        |_, step| {
+            !texts(&step.say).join(" ").contains("19")
+                && !texts(&step.worked).join(" ").contains("19")
+        },
+    );
 }
 
 #[test]
@@ -639,67 +729,8 @@ fn incomplete_french_notes_still_open() {
 }
 
 #[test]
-fn a_table_of_results_waits_for_the_key() {
-    let note = "## Question\n\nFind the reaction.\n\n### Step 1: Balance\n\nWe obtain $R = 31$ kN.\n\n| Load | $R$ |\n| --- | --- |\n| left | $31$ |";
-    let step = &exercises(note)[0].steps[0];
-    assert!(!texts(&step.say).join(" ").contains("31"), "{step:?}");
-    assert!(
-        step.worked
-            .iter()
-            .any(|piece| matches!(piece.kind, PieceKind::Table(_)))
-    );
-}
-
-#[test]
-fn no_result_in_the_question_or_its_expansion() {
-    let note = "## Question\n\nFor $L = 12$ m find the shear.\n\nAnswer: $V = 17$ kN.\n\n### Step 1: Cut\n\n$$\nV = 17\n$$";
-    let exercise = &exercises(note)[0];
-    assert!(!exercise.steps[0].ask.contains("17"), "{exercise:?}");
-    let question = texts(&exercise.question).join(" ");
-    assert!(
-        question.contains("12") && !question.contains("17"),
-        "{exercise:?}"
-    );
-}
-
-#[test]
-fn an_answer_on_the_same_line_is_not_the_question() {
-    for answer in ["Answer: $V = 17$ kN.", "Réponse : $V = 17$ kN."] {
-        let note = format!(
-            "## Question\n\nFor $L = 12$ m find the shear. {answer}\n\n### Step 1: Cut\n\n$$\nV = 17\n$$"
-        );
-        let exercise = &exercises(&note)[0];
-        let question = texts(&exercise.question).join(" ");
-        assert!(
-            question.contains("12") && !question.contains("17"),
-            "{exercise:?}"
-        );
-        assert!(!exercise.steps[0].ask.contains("17"), "{exercise:?}");
-    }
-}
-
-#[test]
-fn a_second_task_does_not_name_its_result_on_the_first() {
-    let note = "## Question\n\nFind both reactions.\n\n### Step 1: Balance, $B = 19$\n\nTake moments.\n\n$$\nA = 13\n$$\n\nThen use force balance.\n\n$$\nB = 19\n$$";
-    let exercise = &exercises(note)[0];
-    assert_eq!(exercise.steps.len(), 2);
-    for step in &exercise.steps {
-        assert!(!step.title.contains("19"), "{step:?}");
-    }
-}
-
-#[test]
-fn the_early_lines_do_not_repeat_a_later_result() {
-    let note = "## Question\n\nFind both reactions.\n\n### Step 1: Left\n\nAfterwards $B = 19$ kN.\n\n$$\nA = 13\n$$\n\n### Step 2: Right\n\n$$\nA+B=32 \\implies \\boxed{B = 19}\n$$";
-    let exercise = &exercises(note)[0];
-    let step = &exercise.steps[0];
-    assert!(!texts(&step.say).join(" ").contains("19"), "{step:?}");
-    assert!(!texts(&step.worked).join(" ").contains("19"), "{step:?}");
-}
-
-#[test]
-fn masking_keeps_the_other_statements_and_units() {
-    for (written, expected) in [
+fn step_view_masking() {
+    let find = &[
         (r"S = 5,\ D = 385", r"S = 5,\ D = ?"),
         (r"D = 385,\ S = 5", r"D = ?,\ S = 5"),
         (r"D = 385\ \text{mm} \pm 2", r"D = ?\ \text{mm} \pm 2"),
@@ -711,69 +742,60 @@ fn masking_keeps_the_other_statements_and_units() {
             r"\begin{aligned} S &= 5 \\ D &= 385 \\ H &= 12 \end{aligned}",
             r"\begin{aligned} S &= 5 \\ D &= ? \\ H &= 12 \end{aligned}",
         ),
-    ] {
-        let note = format!(
-            "## Question\n\nFind the value in ${written}$.\n\n### Step 1: Work\n\n$$\nD=385\n$$"
-        );
-        let all = exercises(&note);
-        let exercise = &all[0];
-        let expected = format!("Find the value in ${expected}$.");
-        assert_eq!(exercise.steps[0].ask, expected, "{written}");
-        assert_eq!(texts(&exercise.question), [expected.as_str()]);
-    }
-}
-
-#[test]
-fn masking_keeps_the_other_rows_of_a_display() {
-    let note = "## Question\n\nFind $D$.\n\n$$\n\\begin{aligned}\nS &= 5 \\\\\nD &= 385\\,\\mathrm{mm}\n\\end{aligned}\n$$\n\n### Step 1: Work\n\n$$\nD=385\n$$";
-    let all = exercises(note);
-    let shown = texts(&all[0].question).join("\n");
-    assert!(
-        shown.contains("S &= 5")
-            && shown.contains(r"D &= ?\,\mathrm{mm}")
-            && !shown.contains("385"),
-        "{shown}"
-    );
-}
-
-#[test]
-fn masking_keeps_spacing_around_the_answer() {
-    for (written, expected) in [
+    ];
+    let show = &[
         (r"D=\,385\,\mathrm{mm}", r"D=\,?\,\mathrm{mm}"),
         (r"D=\boxed{385}\,\mathrm{mm}", r"D=\boxed{?}\,\mathrm{mm}"),
         (r"D=385\,\mathrm{mm},\ S = 5", r"D=?\,\mathrm{mm},\ S = 5"),
-    ] {
-        let note =
-            format!("## Question\n\nShow that ${written}$.\n\n### Step 1: Work\n\n$$\nD=385\n$$");
-        assert_eq!(
-            exercises(&note)[0].steps[0].ask,
-            format!("Show that ${expected}$."),
-            "{written}"
-        );
-    }
-}
-
-#[test]
-fn masking_keeps_boxes_closed_and_hides_a_repeated_answer() {
-    for (written, expected) in [
         (
             r"S=5,\ D=5\cdot77=\boxed{385}\,\mathrm{mm}",
             r"S=5,\ D=5\cdot77=\boxed{?}\,\mathrm{mm}",
         ),
         (r"D=385\,\mathrm{mm}=385,\ S=5", r"D=?\,\mathrm{mm}=?,\ S=5"),
+    ];
+    for (prefix, pairs, check_question) in [
+        ("Find the value in", &find[..], true),
+        ("Show that", &show[..], false),
     ] {
-        let note =
-            format!("## Question\n\nShow that ${written}$.\n\n### Step 1: Work\n\n$$\nD=385\n$$");
-        assert_eq!(
-            exercises(&note)[0].steps[0].ask,
-            format!("Show that ${expected}$."),
-            "{written}"
-        );
+        for &(written, expected) in pairs {
+            let question = format!("{prefix} ${written}$.");
+            let note = format!("## Question\n\n{question}\n\n### Step 1: Work\n\n$$\nD=385\n$$");
+            let expected = format!("{prefix} ${expected}$.");
+            let case = format!("ask equals {expected:?}; question matches when required");
+            step_view(&note, &case, &["D=385"], |exercise, step| {
+                texts(&step.worked) == ["D=385"]
+                    && step.ask == expected
+                    && (!check_question || texts(&exercise.question) == [expected.as_str()])
+            });
+        }
     }
+    let note = "## Question\n\nFind $D$.\n\n$$\n\\begin{aligned}\nS &= 5 \\\\\nD &= 385\\,\\mathrm{mm}\n\\end{aligned}\n$$\n\n### Step 1: Work\n\n$$\nD=385\n$$";
+    step_view(
+        note,
+        "question retains first row and masks second row exactly",
+        &["D=385"],
+        |exercise, step| {
+            texts(&step.worked) == ["D=385"]
+                && texts(&exercise.question)
+                    == [
+                        "Find $D$.",
+                        "\\begin{aligned}\nS &= 5 \\\\\nD &= ?\\,\\mathrm{mm}\n\\end{aligned}",
+                    ]
+        },
+    );
 }
 
 #[test]
-fn the_statement_keeps_only_the_target_of_a_proof() {
+fn step_view_proof_targets() {
+    let check_text = |prompt: &str, statement: &str, result: &str| {
+        let note = format!("## Question\n\n{prompt}\n\n### Step 1: Work\n\n$$\n{result}\n$$");
+        let case = format!("question equals {statement:?}; ask hides 385 and 512");
+        step_view(&note, &case, &[result], |exercise, step| {
+            texts(&exercise.question) == [statement]
+                && !step.ask.contains("385")
+                && !step.ask.contains("512")
+        });
+    };
     for verb in [
         "Show that",
         "Prove",
@@ -783,38 +805,25 @@ fn the_statement_keeps_only_the_target_of_a_proof() {
         "Vérifier que",
     ] {
         let prompt = format!("{verb} $D = 385$ mm. Find $H$. ($H = 512$ mm)");
-        let note = format!("## Question\n\n{prompt}\n\n### Step 1: Work\n\n$$\nD=385, H=512\n$$");
-        let all = exercises(&note);
-        assert_eq!(
-            texts(&all[0].question),
-            [format!("{verb} $D = 385$ mm. Find $H$. ($H = ?$ mm)")]
-        );
-        assert!(!all[0].steps[0].ask.contains("385"));
+        let expected = format!("{verb} $D = 385$ mm. Find $H$. ($H = ?$ mm)");
+        check_text(&prompt, &expected, "D=385, H=512");
     }
-}
-
-#[test]
-fn the_proof_target_can_be_on_its_own_line() {
     let note = "## Question\n\nShow that\n\n$$\nD = 385\\,\\mathrm{mm}\n$$\n\n$$\nH = 512\n$$\n\n### Step 1: Work\n\n$$\nD=385, H=512\n$$";
-    let all = exercises(note);
-    let shown = texts(&all[0].question).join("\n");
-    assert!(shown.contains("385") && !shown.contains("512"), "{shown}");
-}
-
-#[test]
-fn a_proof_target_can_be_written_without_dollars() {
+    step_view(
+        note,
+        "question retains proof target and masks H; ask hides 385 and 512",
+        &["D=385, H=512"],
+        |exercise, step| {
+            texts(&exercise.question) == ["Show that", r"D = 385\,\mathrm{mm}", "H = ?"]
+                && !step.ask.contains("385")
+                && !step.ask.contains("512")
+        },
+    );
     for (prompt, statement) in [
         ("Show that D = 385 mm.", "Show that D = 385 mm."),
         ("Find D. (D = 385 mm)", "Find D. (D = ? mm)"),
     ] {
-        let note = format!("## Question\n\n{prompt}\n\n### Step 1: Work\n\n$$\nD=385\n$$");
-        let all = exercises(&note);
-        assert_eq!(texts(&all[0].question), [statement]);
-        assert!(
-            !all[0].steps[0].ask.contains("385"),
-            "{:?}",
-            all[0].steps[0].ask
-        );
+        check_text(prompt, statement, "D=385");
     }
 }
 
@@ -822,67 +831,48 @@ fn a_proof_target_can_be_written_without_dollars() {
 const ENDS: &str = "## Question\n\nFind how the rod moves.\n\n### Step 1: Left end\n\nThe wall holds it, so $A = 0$.\n\n### Step 2: Right end\n\nThe load pulls there.\n\nThat gives $B = F / S$.\n\nNothing else acts.\n\n### Step 3: All of it\n\n$$\nu = \\frac{F x}{E S},\\quad A = 0,\\quad B = F / S\n$$\n";
 
 #[test]
-fn a_step_in_words_keeps_its_line_when_a_later_one_says_it_again() {
-    let exercise = &exercises(ENDS)[0];
-    let steps = exercise.steps.iter();
-    let shown = steps.map(|step| (texts(&step.say), texts(&step.worked)));
-    assert_eq!(
-        shown.take(2).collect::<Vec<_>>(),
-        [
-            (vec![], vec!["The wall holds it, so $A = 0$."]),
-            (
-                vec!["The load pulls there."],
-                vec!["That gives $B = F / S$.", "Nothing else acts."]
-            ),
-        ]
+fn step_view_words() {
+    let words = |note: &str, case: &str, check: fn(&Exercise, &Step) -> bool| {
+        step_view(note, case, &["A = 0", "B = F / S", "B = F / S"], check);
+    };
+    words(
+        ENDS,
+        "say and worked retain own words",
+        |exercise, first| {
+            let second = &exercise.steps[1];
+            texts(&first.say).is_empty()
+                && texts(&first.worked) == ["The wall holds it, so $A = 0$."]
+                && texts(&second.say) == ["The load pulls there."]
+                && texts(&second.worked) == ["That gives $B = F / S$.", "Nothing else acts."]
+        },
     );
-}
-
-#[test]
-fn what_a_step_finds_in_its_first_words_waits_and_is_not_lost() {
     let note = ENDS.replace("The load pulls there.\n\nThat gives", "The load gives");
-    let step = &exercises(&note)[0].steps[1];
-    assert_eq!(texts(&step.say), Vec::<&str>::new());
-    assert_eq!(
-        texts(&step.worked),
-        ["The load gives $B = F / S$.", "Nothing else acts."]
-    );
-}
-
-#[test]
-fn a_step_in_words_does_not_say_what_a_later_one_finds_as_well() {
-    let note = ENDS.replace("so $A = 0$.", "so $A = 0$.\n\nLater $B = F / S$.");
-    let note = note.replace("The wall holds", "It is built in.\n\nThe wall holds");
-    let step = &exercises(&note)[0].steps[0];
-    assert_eq!(texts(&step.worked), ["The wall holds it, so $A = 0$."]);
-}
-
-#[test]
-fn words_keep_the_current_result_but_not_the_next_sentence() {
+    words(&note, "second say empty", |exercise, _| {
+        let step = &exercise.steps[1];
+        texts(&step.say).is_empty()
+            && texts(&step.worked) == ["The load gives $B = F / S$.", "Nothing else acts."]
+    });
+    let note = ENDS
+        .replace("so $A = 0$.", "so $A = 0$.\n\nLater $B = F / S$.")
+        .replace("The wall holds", "It is built in.\n\nThe wall holds");
+    words(&note, "worked hides later paragraph", |_, step| {
+        texts(&step.worked) == ["The wall holds it, so $A = 0$."]
+    });
+    let note = ENDS.replace("so $A = 0$.", "so $A = 0,\\ B = F / S$.");
+    words(&note, "worked hides B in equation", |_, step| {
+        let read = texts(&step.worked).join(" ");
+        read.contains("A = 0") && !read.contains("F / S")
+    });
     for join in [" ", "\n", " Then "] {
         let note = ENDS.replace(
             "so $A = 0$.",
             &format!("so $A = 0$.{join}Later $B = F / S$."),
         );
-        let ex = &exercises(&note)[0];
-        let first = &ex.steps[0];
-        let read = texts(&first.worked).join(" ");
-        assert!(
-            read.contains("$A = 0$") && !read.contains("F / S"),
-            "{read:?}"
-        );
+        words(&note, "worked hides next sentence", |_, step| {
+            let read = texts(&step.worked).join(" ");
+            read.contains("$A = 0$") && !read.contains("F / S")
+        });
     }
-}
-
-#[test]
-fn the_next_result_stays_hidden_even_in_the_same_equation() {
-    let note = ENDS.replace("so $A = 0$.", "so $A = 0,\\ B = F / S$.");
-    let ex = &exercises(&note)[0];
-    let read = texts(&ex.steps[0].worked).join(" ");
-    assert!(
-        read.contains("A = 0") && !read.contains("F / S"),
-        "{read:?}"
-    );
 }
 
 #[test]
