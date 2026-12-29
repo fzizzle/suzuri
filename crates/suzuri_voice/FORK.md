@@ -6,7 +6,7 @@ Read the entry you need, not the whole file. It describes; the code decides.
 
 Shift pressed twice in a note starts a talk with Claude about it, and so does
 Document → Talk About This Note. Shift twice ends it, and so do spoken words, by the one
-rule of `ending` in `talk.rs`: words that name the listening or the talk ("stop listening",
+rule of `ending` in `talk/speech.rs`: words that name the listening or the talk ("stop listening",
 "microphone off") at the end of the joined speech, even while Claude speaks. Punctuation
 does not count. A direct question about how, why or when to stop keeps the talk open,
 as does a direct negation like "don't stop listening". A goodbye on its own ends the talk
@@ -19,8 +19,8 @@ for Shift and no section in the settings. The two entries of the Document menu s
 nothing: macOS draws them grey, while the menu that Linux and Windows draw in the window
 does not ask whether an action is available.
 
-**Where what is.** Every rule of the conversation is in `suzuri_voice/src/talk.rs`,
-which has no window, no clock and no network: inputs go in, outputs come out.
+**Where what is.** The conversation state machine is in `suzuri_voice/src/talk.rs`, with spoken-word rules in
+`talk/speech.rs`; neither has a window, clock or network: inputs go in, outputs come out.
 `suzuri_voice_ui/src/talking.rs` carries them out, and `apply.rs` is the only file that
 knows both the talk and the page. What the student reads is in `sentences.rs`, what
 Claude reads in `suzuri_voice/src/context.rs`, `instructions.md`, `folded.md` and `instructions.rs`.
