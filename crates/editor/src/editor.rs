@@ -1067,7 +1067,12 @@ pub trait Addon: 'static {
 
     // SUZURI: What a plain click on the text of a page opens.
     /// SUZURI: F2 at `at` renames a file. `None` leaves it to the language server.
-    fn file_to_rename(&self, _: &Editor, _: Anchor, _: &App) -> Option<Task<Result<FileRename>>> {
+    fn file_to_rename(
+        &self,
+        _: &Editor,
+        _: Anchor,
+        _: &mut App,
+    ) -> Option<Task<Result<FileRename>>> {
         None
     }
 

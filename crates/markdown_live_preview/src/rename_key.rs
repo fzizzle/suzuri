@@ -10,7 +10,7 @@ use std::{
 use anyhow::{Context as _, Result};
 use collections::HashSet;
 use editor::{Editor, FileRename, RenameFile};
-use gpui::{App, Task, WeakEntity};
+use gpui::{App, AppContext as _, Task, WeakEntity};
 use multi_buffer::Anchor;
 use project::Project;
 use suzuri_note_text::{LinkAt, is_markdown, link_at, property_block};

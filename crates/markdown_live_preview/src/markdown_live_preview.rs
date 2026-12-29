@@ -1109,7 +1109,7 @@ impl Addon for LivePreviewAddon {
         &self,
         editor: &Editor,
         at: Anchor,
-        cx: &App,
+        cx: &mut App,
     ) -> Option<Task<anyhow::Result<editor::FileRename>>> {
         rename_key::file_to_rename(editor, at, cx)
     }
