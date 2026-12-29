@@ -260,6 +260,7 @@ async fn moved_reader_and_later_duplicate(
             "sub": {
                 "Anchor.md": "anchor in one\n",
                 "Control.md": "[c](Notes.md)\n",
+                "Direct.md": "[d](../../two/sub/Flow/Notes.md)\n",
                 "Flow": {},
             },
         },
@@ -359,7 +360,12 @@ async fn moved_reader_and_later_duplicate(
 
     // The first lookup asks for the name again and starts a new scan. Let the scan finish; the
     // control link then proves the fresh index holds the duplicate before the reader asks again.
-    let _ = opened_targets(&workspace, folder.path(), reader_after, cx).await;
+    let (immediate, _) = opened_targets(&workspace, folder.path(), reader_after, cx).await;
+    assert_eq!(fs::read_to_string(&original_file).unwrap(), original);
+    assert_ne!(
+        fs::canonicalize(&original_file).unwrap(),
+        fs::canonicalize(&duplicate_file).unwrap()
+    );
     cx.run_until_parked();
     let (control_targets, _) =
         opened_targets(&workspace, folder.path(), "one/sub/Control.md", cx).await;
@@ -374,6 +380,8 @@ async fn moved_reader_and_later_duplicate(
         fresh_page, after_disk,
         "{label}: the open reader after the duplicate appeared"
     );
+    let (direct, _) = opened_targets(&workspace, folder.path(), "one/sub/Direct.md", cx).await;
+    assert_eq!(direct, ["two/sub/Flow/Notes.md"]);
     let opened = fresh_targets
         .first()
         .map(String::as_str)
@@ -385,7 +393,7 @@ async fn moved_reader_and_later_duplicate(
     assert_eq!(
         fresh_targets,
         ["two/sub/Flow/Notes.md"],
-        "{label}: reader disk {after_disk:?}; the fresh click opened {opened:?} ({opened_words:?}), not two/sub/Flow/Notes.md ({original:?})"
+        "{label}: before and after move {after_targets:?} ({original:?}), reader disk {after_disk:?}, first lookup with duplicate {immediate:?}, direct control {direct:?}, fresh resolver selected {opened:?} ({opened_words:?}), not two/sub/Flow/Notes.md ({original:?})"
     );
 }
 
