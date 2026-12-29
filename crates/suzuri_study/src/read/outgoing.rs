@@ -565,17 +565,7 @@ fn length_of_address(rest: &str, before: Option<char>) -> Option<usize> {
         return None;
     }
     let (first, word) = address_word(rest);
-    let title = first.rsplit(['/', '\\']).next() == Some("Dr.")
-        && before
-            .filter(|c| matches!(c, '"' | '\''))
-            .is_some_and(|quote| {
-                rest.split('\n')
-                    .next()
-                    .is_some_and(|line| line.contains(quote))
-            });
-    if (first == word || title)
-        && let Some(length) = length_of_marked_path(rest, first, before)
-    {
+    if let Some(length) = length_of_marked_path(rest, first, word, before) {
         return Some(length);
     }
     let scheme = word.find(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '+' | '-' | '.'));
@@ -613,7 +603,19 @@ fn address_word(rest: &str) -> (&str, &str) {
 }
 
 /// A marked path may continue through spaces, but not through unrelated words.
-fn length_of_marked_path(rest: &str, first: &str, before: Option<char>) -> Option<usize> {
+fn length_of_marked_path(
+    rest: &str,
+    first: &str,
+    word: &str,
+    before: Option<char>,
+) -> Option<usize> {
+    let quoted = before
+        .filter(|c| matches!(c, '"' | '\''))
+        .and_then(|quote| rest.split('\n').next()?.find(quote));
+    let title = quoted.is_some() && first.rsplit(['/', '\\']).next() == Some("Dr.");
+    if first != word && !title {
+        return None;
+    }
     let marked = ["./", "../", "~/", "$HOME/"]
         .iter()
         .any(|prefix| first.starts_with(*prefix))
@@ -634,10 +636,6 @@ fn length_of_marked_path(rest: &str, first: &str, before: Option<char>) -> Optio
         return None;
     }
     let valid = |c: char| c.is_alphanumeric() || matches!(c, '/' | '\\' | '_' | '-' | '.');
-    let quoted = before
-        .filter(|c| matches!(c, '"' | '\''))
-        .and_then(|quote| rest.split('\n').next()?.find(quote));
-    let title = first.rsplit(['/', '\\']).next() == Some("Dr.");
     let mut end = first.len();
     loop {
         let limit = quoted.unwrap_or(rest.len());
@@ -662,7 +660,8 @@ fn length_of_marked_path(rest: &str, first: &str, before: Option<char>) -> Optio
             return None;
         }
         if is_file(token) {
-            return (!title || token.contains(['/', '\\'])).then_some(end + 1 + token.len());
+            return (!title || token.split(['?', '#']).next()?.contains(['/', '\\']))
+                .then_some(end + 1 + token.len());
         }
         if title && token.contains(['/', '\\']) {
             return None;
@@ -1221,20 +1220,12 @@ After. %%secret%%";
             ("Read \"./notes then go.", "Read \" then go."),
             ("Read \"./notes\nnext/a.pdf\" end.", "Read \"\n\" end."),
         ];
-        let mut outcomes = Vec::new();
         for (input, expected) in cases {
             let source = input.to_owned();
-            for (route, actual) in [("for_talk", for_talk(&source)), ("asked", asked(&source))] {
-                outcomes.push((input, route, expected, actual));
-            }
+            assert_eq!(for_talk(&source), expected, "for_talk: {input:?}");
+            assert_eq!(asked(&source), expected, "asked: {input:?}");
             assert_eq!(source, input);
         }
-        assert!(
-            outcomes
-                .iter()
-                .all(|(_, _, expected, actual)| *expected == actual.as_str()),
-            "input, route, expected, actual: {outcomes:#?}"
-        );
     }
 
     #[test]
