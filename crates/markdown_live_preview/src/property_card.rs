@@ -645,6 +645,20 @@ pub(super) fn render_frontmatter_block(
                 })
         });
 
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static LOGS: AtomicUsize = AtomicUsize::new(0);
+            if LOGS.fetch_add(1, Ordering::Relaxed) < 4000 {
+                eprintln!(
+                    "CARD_GEOMETRY editor={:?} block={:?} measuring={} active={} room={:?} rem={:?} key={:?}",
+                    editor.upgrade().map(|e| e.entity_id()), block_cx.block_id,
+                    editor.upgrade().is_some_and(|e| e.read(block_cx.app).is_measuring_ahead()),
+                    active.is_some(), room.width, block_cx.window.rem_size(), key_width
+                );
+            }
+        }
+
         let reveal_source = |address: Option<PropertyAddress>| {
             let weak = editor.clone();
             let reveal_range = range.clone();

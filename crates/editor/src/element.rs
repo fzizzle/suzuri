@@ -3782,6 +3782,19 @@ impl EditorElement {
         );
         if let BlockId::Custom(id) = block_id {
             let known = snapshot.rows_of(block);
+            // SUZURI: Temporary geometry diagnostics for the first-click investigation.
+            #[cfg(any(test, feature = "test-support"))]
+            {
+                use std::sync::atomic::{AtomicUsize, Ordering};
+                static LOGS: AtomicUsize = AtomicUsize::new(0);
+                if LOGS.fetch_add(1, Ordering::Relaxed) < 4000 {
+                    eprintln!(
+                        "CARD_DRAW editor={:?} block={:?} known={known} observed={rows}",
+                        self.editor.entity_id(),
+                        id
+                    );
+                }
+            }
             rows = self
                 .editor
                 .update(cx, |editor, _| editor.settling.take_drawn(id, rows, known));

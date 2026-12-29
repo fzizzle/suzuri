@@ -193,6 +193,19 @@ impl BlockSpace<'_> {
                 cx,
             )
         });
+        // SUZURI: Temporary geometry diagnostics for the first-click investigation.
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static LOGS: AtomicUsize = AtomicUsize::new(0);
+            if LOGS.fetch_add(1, Ordering::Relaxed) < 4000 {
+                eprintln!(
+                    "CARD_MEASURE editor={:?} block={:?} rows={rows}",
+                    editor.entity_id(),
+                    custom.id
+                );
+            }
+        }
         let body = editor.update(cx, |editor, _| {
             editor.blocks_ahead.is_measuring = false;
             editor.blocks_ahead.body.take()
