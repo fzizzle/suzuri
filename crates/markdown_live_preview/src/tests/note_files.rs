@@ -1509,6 +1509,7 @@ async fn test_two_places_marked_only_the_newest_loses_its_words(cx: &mut TestApp
 }
 
 async fn drop_over_words(cx: &mut TestAppContext, backwards: bool) -> Result<(), String> {
+    use workspace::Item as _;
     let mut vault = open_note(cx, 700.).await;
     vault.write("beam.png", "png").await;
     let marked = MARKED[0];
