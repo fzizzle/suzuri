@@ -169,24 +169,49 @@ pub fn check_note_link(page: &Entity<Buffer>, cx: &App) -> Option<Task<Result<Pa
         let missing = page.read_with(cx, |page, _| {
             File::from_dyn(page.file()).is_some_and(|file| file.disk_state.is_deleted())
         });
-        if linked && missing && target.is_some() {
-            match fs.metadata(&name).await {
-                Ok(Some(metadata)) => page.update(cx, |page, cx| {
-                    let same_file = File::from_dyn(page.file()) == Some(&file)
-                        && page.read_link_target == target;
-                    if same_file
-                        && let Some(mut file) = File::from_dyn(page.file())
-                            .filter(|file| file.disk_state.is_deleted())
-                            .cloned()
-                    {
-                        file.disk_state = DiskState::Present {
-                            mtime: metadata.mtime,
-                            size: metadata.len,
-                        };
-                        page.file_updated(Arc::new(file), cx);
+        if linked
+            && missing
+            && let Some(resolved) = target.clone()
+        {
+            let metadata = fs.metadata(&resolved).await;
+            // Read the link once more after the metadata, and apply nothing unless it still
+            // leads to the file that was resolved.
+            let current = worktree::read_link_target(fs.as_ref(), &name).await;
+            match current {
+                Ok(Some(current)) if current == resolved => match metadata {
+                    Ok(Some(metadata)) => page.update(cx, |page, cx| {
+                        let same_file = File::from_dyn(page.file()) == Some(&file)
+                            && page.read_link_target == target;
+                        if same_file
+                            && let Some(mut file) = File::from_dyn(page.file())
+                                .filter(|file| file.disk_state.is_deleted())
+                                .cloned()
+                        {
+                            file.disk_state = DiskState::Present {
+                                mtime: metadata.mtime,
+                                size: metadata.len,
+                            };
+                            page.file_updated(Arc::new(file), cx);
+                        }
+                    }),
+                    _ => {
+                        page.update(cx, |page, cx| {
+                            if File::from_dyn(page.file()) == Some(&file)
+                                && page.read_link_target == target
+                            {
+                                file.disk_state = DiskState::Deleted;
+                                page.file_updated(Arc::new(file), cx);
+                                page.check_link(&None, cx).ok();
+                            }
+                        });
+                        anyhow::bail!("Suzuri cannot find the linked file. Use Save As.");
                     }
-                }),
-                _ => {
+                },
+                Ok(current) => {
+                    page.update(cx, |page, cx| page.check_link(&current, cx))?;
+                    return Ok(current.unwrap_or(name));
+                }
+                Err(_) => {
                     page.update(cx, |page, cx| {
                         if File::from_dyn(page.file()) == Some(&file)
                             && page.read_link_target == target
@@ -1037,5 +1062,107 @@ mod tests {
         );
         assert_eq!(reloads.get(), 0, "the page was asked to reload");
         fs.unpause_events_and_flush();
+    }
+
+    /// A.md is back and the link still leads to it when the check reads it. The link is pointed at
+    /// B.md while the check awaits its metadata; the page must not end up with B.md's state.
+    #[gpui::test]
+    async fn a_link_pointed_elsewhere_while_checking_never_takes_its_metadata(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        for ticks in 0..=20 {
+            let fs = FakeFs::new(cx.executor());
+            let notes = Path::new(path!("/notes"));
+            fs.insert_tree(
+                notes,
+                serde_json::json!({"A.md": "First.", "B.md": "Second, longer."}),
+            )
+            .await;
+            fs.insert_symlink(notes.join("link.md"), "A.md".into())
+                .await;
+            cx.update(|cx| {
+                let settings = SettingsStore::test(cx);
+                cx.set_global(settings);
+                KeptVersions::init(path!("/kept").into(), fs.clone(), cx);
+            });
+            let project = crate::Project::test(fs.clone(), [notes], cx).await;
+            let page = project
+                .update(cx, |project, cx| {
+                    project.open_local_buffer(notes.join("link.md"), cx)
+                })
+                .await
+                .unwrap();
+            cx.run_until_parked();
+            let reloads = std::rc::Rc::new(std::cell::Cell::new(0));
+            let _subscription = {
+                let reloads = reloads.clone();
+                cx.update(|cx| {
+                    cx.subscribe(&page, move |_, event, _| {
+                        if matches!(
+                            event,
+                            language::BufferEvent::ReloadNeeded | language::BufferEvent::Reloaded
+                        ) {
+                            reloads.set(reloads.get() + 1);
+                        }
+                    })
+                })
+            };
+            fs.pause_events();
+            fs.remove_file(&notes.join("A.md"), Default::default())
+                .await
+                .unwrap();
+            let gone = cx
+                .update(|cx| check_note_link(&page, cx))
+                .expect("a note")
+                .await;
+            assert!(gone.is_err());
+            fs.write(&notes.join("A.md"), b"First.").await.unwrap();
+            let check = cx.update(|cx| check_note_link(&page, cx)).expect("a note");
+            for _ in 0..ticks {
+                cx.dispatcher.tick(false);
+            }
+            fs.insert_symlink(notes.join("link.md"), "B.md".into())
+                .await;
+            cx.run_until_parked();
+            let result = check.await;
+            let (state, read, link_changed, text) = page.read_with(cx, |page, _| {
+                (
+                    page.file().map(|file| file.disk_state()),
+                    page.read_link_target.clone(),
+                    page.link_changed,
+                    page.text(),
+                )
+            });
+            let first = fs.metadata(&notes.join("A.md")).await.unwrap().unwrap();
+            let second = fs.metadata(&notes.join("B.md")).await.unwrap().unwrap();
+            eprintln!(
+                "RESULT ticks {ticks}: result {result:?}, state {state:?}, read {read:?}, \
+                 changed {link_changed}, reloads {}, text {text:?}, A {:?}, B {:?}",
+                reloads.get(),
+                (first.mtime, first.len),
+                (second.mtime, second.len),
+            );
+            match state {
+                Some(DiskState::Present { mtime, size }) => {
+                    assert_eq!(
+                        (mtime, size),
+                        (first.mtime, first.len),
+                        "took another file's state after {ticks} ticks"
+                    );
+                    assert_eq!(text, "First.");
+                }
+                _ => {
+                    assert_eq!(state, Some(DiskState::Deleted), "after {ticks} ticks");
+                    assert!(
+                        link_changed,
+                        "the change of link was lost after {ticks} ticks"
+                    );
+                    assert_eq!(reloads.get(), 0, "the page was asked to reload");
+                }
+            }
+            assert_eq!(read, Some(notes.join("A.md")));
+            fs.unpause_events_and_flush();
+            cx.run_until_parked();
+        }
     }
 }
