@@ -576,6 +576,7 @@ pub(super) fn math_source_fallback(
     match entry {
         Some(MathEntry::Failed { message }) => text
             .id(id)
+            .debug_selector(|| "mdlp-math-wrong".into())
             .text_decoration_1()
             .text_decoration_wavy()
             .text_decoration_color(cx.theme().status().error)
@@ -800,7 +801,7 @@ pub(super) fn render_math_block(
             }
             entry if below => still_page::unfinished_formula(
                 last_drawing.lock().as_ref(),
-                entry,
+                entry.filter(|entry| !still_page::is_being_typed(entry, &editor, &range, cx)),
                 font_size,
                 text_width,
                 available_width,
