@@ -408,6 +408,8 @@ pub(super) struct CalloutParent {
     pub(super) embed_ancestors: Vec<PathBuf>,
     /// The same for the sections of one note that embed each other.
     pub(super) embed_sections: Vec<SharedString>,
+    /// How many quotes, callouts and embeds surround this body editor.
+    pub(super) box_depth: usize,
     /// The whole note this body is part of, when the body embeds a section of
     /// it. The body cannot read it from the note's editor, which is in the
     /// middle of an update when the body is recomputed.
@@ -929,21 +931,11 @@ pub(super) fn callout_parent(editor: &WeakEntity<Editor>, cx: &App) -> Option<Ca
 }
 
 /// How many quotes, callouts and embeds surround this editor.
-pub(super) fn box_depth(editor: &Editor, cx: &App) -> usize {
-    let mut depth = 0;
-    let mut next = editor
+pub(super) fn boxes_around(editor: &Editor) -> usize {
+    editor
         .addon::<LivePreviewAddon>()
         .and_then(|addon| addon.callout.as_ref())
-        .map(|parent| parent.editor.clone());
-    while let Some(parent) = next.and_then(|weak| weak.upgrade()) {
-        depth += 1;
-        next = parent
-            .read(cx)
-            .addon::<LivePreviewAddon>()
-            .and_then(|addon| addon.callout.as_ref())
-            .map(|parent| parent.editor.clone());
-    }
-    depth
+        .map_or(0, |parent| parent.box_depth)
 }
 
 /// The editor of the note itself, for an editor that may draw one of its

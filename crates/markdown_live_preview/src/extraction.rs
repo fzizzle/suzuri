@@ -2,7 +2,7 @@
 
 use crate::{
     LivePreviewAddon, MARKDOWN, MARKDOWN_INLINE, aim,
-    callout_block::box_depth,
+    callout_block::boxes_around,
     callout_text::{
         CalloutSyntax, MAX_BOX_DEPTH, QuartoCallout, is_quarto_div_closer, parse_callout_header,
         parse_quarto_div_opener, plain_heading_text, quarto_attribute_spans, quarto_heading_title,
@@ -75,7 +75,7 @@ pub(super) fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
     let buffer_snapshot = buffer.snapshot();
     let multibuffer_snapshot = editor.buffer().read(cx).snapshot(cx);
     let text = buffer_snapshot.text();
-    let at_box_limit = box_depth(editor, cx) >= MAX_BOX_DEPTH;
+    let at_box_limit = boxes_around(editor) >= MAX_BOX_DEPTH;
 
     let mut extraction = Extraction {
         at_box_limit,
