@@ -476,10 +476,29 @@ impl<'a> Renaming<'a> {
         let no_way = || Refusal::Link(target.to_string());
         let found = after_moves(&self.moves, found.ok_or_else(no_way)?);
         let angled = text[..destination.range.start].ends_with('<');
+        let as_written = |spelling: &str| match destination.written {
+            Written::Address if !angled => encoded(spelling),
+            _ => spelling.to_string(),
+        };
+        // A link does not hold every sign: `[[C#/Note]]` reads as `C`.
+        let holds = |spelling: &str| {
+            let new = vec![(destination.range.clone(), as_written(spelling))];
+            let new = edited(text, &new);
+            destinations(&new).iter().any(|link| {
+                link.range.start == destination.range.start && link.target(&new) == spelling
+            })
+        };
         let spellings = self.spellings(target, destination.written, &found, path_after);
-        let Some(spelling) = spellings.iter().find(|spelling| keeps(spelling)).cloned() else {
-            // What still leads right is left, rather than the rename refused.
-            if keeps(target) {
+        // Where the old words still lead there, only a spelling that says the new place is worth
+        // writing, and without one they are left rather than the rename refused.
+        let is_led = keeps(target);
+        let spelling = spellings.iter().find(|spelling| {
+            (!is_led || self.names_place(spelling, path_after, &found))
+                && holds(spelling)
+                && keeps(spelling)
+        });
+        let Some(spelling) = spelling.cloned() else {
+            if is_led {
                 return Ok(None);
             }
             let knows_none = !spellings.iter().any(|spelling| is_followed_after(spelling));
@@ -488,10 +507,7 @@ impl<'a> Renaming<'a> {
                 _ => no_way(),
             });
         };
-        let written = match destination.written {
-            Written::Address if !angled => encoded(&spelling),
-            _ => spelling.clone(),
-        };
+        let written = as_written(&spelling);
         Ok(Some((spelling, written)))
     }
 
