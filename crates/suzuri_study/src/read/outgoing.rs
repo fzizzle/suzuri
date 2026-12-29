@@ -643,11 +643,12 @@ fn length_of_marked_path(rest: &str, first: &str, before: Option<char>) -> Optio
             || token.starts_with("./")
             || token.starts_with("../")
             || token.as_bytes().get(1) == Some(&b':')
+            || token.split(['?', '#']).next()?.contains("://")
             || !token
                 .split(['?', '#'])
                 .next()?
                 .chars()
-                .all(|c| valid(c) || (quoted.is_some() && matches!(c, '&' | '=')))
+                .all(|c| valid(c) || (quoted.is_some() && matches!(c, '&' | '=' | '~' | '$' | ':')))
         {
             return None;
         }
@@ -1122,6 +1123,11 @@ After. %%secret%%";
     #[test]
     fn spaced_path_quoted_names() {
         let cases = [
+            ("\"~/My and http://x.org/a.pdf\"", "\" and \""),
+            (
+                r#"Read "C:\My Folder\a.pdf\lectureC:\draft notes\b.pdf", then go."#,
+                "Read \"\", then go.",
+            ),
             (
                 "Read \"./My Folder/old~ lecture notes/a.pdf\", then go.",
                 "Read \"\", then go.",
