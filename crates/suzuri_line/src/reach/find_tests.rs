@@ -589,6 +589,28 @@ fn test_each_subject_has_its_book() {
         ("TD_FLM_3", &["ML_FormulaBook"], None),
         ("TD FLM 3", &["ML_FormulaBook"], None),
         ("TD_FLM_3", flm_and_ml, Some("FLM_FormulaBook")),
+        // Short capitals need not name a subject. Where they are read as one, no book of another
+        // is taken.
+        ("TD_SOL", &["FLM_FormulaBook"], None),
+        ("CH 3", &["FLM_FormulaBook"], None),
+        (
+            "Physics/TD 3 - DC circuits",
+            &["Physics/Physics Formula Book", "Formula Book"],
+            Some("Physics/Physics Formula Book"),
+        ),
+        // After a kind of work, a sign makes a code at the end one, but not one with a title.
+        ("TD 3 - FLM", &["ML_FormulaBook"], None),
+        ("TD3_FLM_Heat", &["ML_FormulaBook"], None),
+        (
+            "Physics/TD 3 - DC circuits",
+            &["Physics/Physics Formula Book"],
+            Some("Physics/Physics Formula Book"),
+        ),
+        (
+            "Physics/TD 3 - DC circuits",
+            &["Physics/Physics Formula Book", "ML_FormulaBook"],
+            Some("Physics/Physics Formula Book"),
+        ),
         // A kind of work in the name of a book is no subject of it.
         ("FLM_TD3", &["TD Formula Book"], Some("TD Formula Book")),
         (

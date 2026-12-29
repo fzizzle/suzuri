@@ -1445,13 +1445,15 @@ pub(crate) mod tests {
     #[test]
     fn a_file_that_is_listed_twice_is_one_file() {
         let files = &["sub/Flow/Notes.md", "sub/R.md"];
-        for (roots, wanted) in [
-            (["/v/sub", "/v"], "---\nbook: Thermal/Notes\n---\n"),
-            (["/v", "/v/sub"], "---\nbook: sub/Thermal/Notes\n---\n"),
-        ] {
+        let note = Path::new("/v/sub/R.md");
+        let book = [PathBuf::from("/v/sub/Thermal/Notes.md")];
+        for roots in [["/v/sub", "/v"], ["/v", "/v/sub"]] {
             let renaming = renaming(files, &roots, "sub/Flow", "sub/Thermal");
-            let written = after(&renaming, "sub/R.md", "---\nbook: Flow/Notes\n---\n");
-            assert_eq!(written, Ok(wanted.to_string()), "{roots:?}");
+            let written = after(&renaming, "sub/R.md", "---\nbook: Flow/Notes\n---\n").unwrap();
+            // However it is spelled, the line names the book in its new place.
+            let named = written.lines().find_map(|line| line.strip_prefix("book: "));
+            let found = named_by_line(named.unwrap(), note, &book, |book| book.as_path());
+            assert_eq!(found, Some(&book[0]), "{roots:?}: {written}");
         }
     }
 
