@@ -485,3 +485,94 @@ async fn a_replacement_before_the_folder_moves_keeps_the_page_dirty_and_other_by
     }
     assert!(faults.is_empty(), "{faults:#?}");
 }
+
+/// With a disk the test can stop, Backspace takes a letter back while a save runs and another
+/// program puts its file in the note's place before the folder moves. The page keeps the text
+/// without the letter, stays asked about, and the moved replacement keeps its bytes.
+#[gpui::test]
+async fn a_backspace_during_a_replaced_save_keeps_the_page_and_the_moved_file(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/notes"), json!({ "week 1": { "note.md": NOTE } }))
+        .await;
+    let (workspace, editor, mut cx) =
+        open_window(fs.clone(), path!("/notes").as_ref(), "week 1/note.md", cx).await;
+    let cx = &mut cx;
+    write(&editor, "Second.", "Secondx.", cx);
+    let typed = page(&editor, cx);
+    let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+    let tree = project.read_with(cx, |project, cx| project.worktrees(cx).next().unwrap());
+    let first_inode = tree.read_with(cx, |tree, _| {
+        tree.entry_for_path(rel_path("week 1/note.md"))
+            .unwrap()
+            .inode
+    });
+    let buffer = cx.read(|cx| note_buffer(&editor, cx).unwrap());
+    fs.pause_events();
+    let saved = project.update(cx, |project, cx| project.save_buffer(buffer.clone(), cx));
+    while fs.read_file_sync(path!("/notes/week 1/note.md")).unwrap() != typed.as_bytes() {
+        assert!(
+            cx.dispatcher.tick(false),
+            "the save stopped before writing the note"
+        );
+    }
+    editor.update_in(cx, |editor, window, cx| {
+        let text = editor.text(cx);
+        let at = text.find("Secondx.").unwrap() + "Secondx.".len() - 1;
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([MultiBufferOffset(at)..MultiBufferOffset(at)])
+        });
+        editor.backspace(&editor::actions::Backspace, window, cx);
+    });
+    assert_eq!(page(&editor, cx), NOTE);
+    fs.insert_file(
+        path!("/notes/week 1/.new.part"),
+        ANOTHER.as_bytes().to_vec(),
+    )
+    .await;
+    finish(fs.rename(
+        path!("/notes/week 1/.new.part").as_ref(),
+        path!("/notes/week 1/note.md").as_ref(),
+        project::RenameOptions {
+            overwrite: true,
+            ..Default::default()
+        },
+    ))
+    .unwrap();
+    fs.unpause_events_and_flush();
+    while tree.read_with(cx, |tree, _| {
+        tree.entry_for_path(rel_path("week 1/note.md"))
+            .map(|entry| entry.inode)
+    }) == Some(first_inode)
+        || fs.read_file_sync(path!("/notes/week 1/note.md")).unwrap() != ANOTHER.as_bytes()
+    {
+        assert!(
+            cx.dispatcher.tick(false),
+            "the list stopped before seeing the other file"
+        );
+    }
+    let saved = saved.await;
+    assert!(saved.is_err());
+    fs.pause_events();
+    finish(fs.rename(
+        path!("/notes/week 1").as_ref(),
+        path!("/notes/week 2").as_ref(),
+        Default::default(),
+    ))
+    .unwrap();
+    fs.unpause_events_and_flush();
+    wait(SETTLED, cx);
+    assert_eq!(page(&editor, cx), NOTE);
+    assert_eq!(
+        fs.read_file_sync(path!("/notes/week 2/note.md")).unwrap(),
+        ANOTHER.as_bytes()
+    );
+    let conflict = buffer.read_with(cx, |buffer, _| buffer.has_conflict());
+    assert!(
+        conflict || is_told(&workspace, &editor, cx),
+        "neither a conflict nor a notice of the replacement"
+    );
+    cx.update(|window, _| window.remove_window());
+}
