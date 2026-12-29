@@ -52,6 +52,11 @@ pub fn known_as(path: &Path) -> String {
     name.unwrap_or_default().to_string_lossy().into_owned()
 }
 
+/// What the Line reads of a note: the words of its page, saved or not.
+pub fn shown_words(note: &Held) -> &str {
+    note.unsaved.as_ref().unwrap_or(&note.saved)
+}
+
 /// Why the new name cannot be taken, apart from what links say about it.
 fn refused_name(renaming: &Renaming) -> Option<String> {
     let signs = ['[', ']', '|', '#', '^'];
@@ -105,11 +110,9 @@ pub fn decide(
     let mut moved_writes = Vec::new();
     let mut edits_by_note = Vec::new();
     for note in notes {
-        for text in std::iter::once(&note.saved).chain(&note.unsaved) {
-            renaming
-                .near_book(text, &note.path)
-                .map_err(|refusal| no_way(refusal, &note.path))?;
-        }
+        renaming
+            .near_book(shown_words(note), &note.path)
+            .map_err(|refusal| no_way(refusal, &note.path))?;
         let edits = renaming
             .note(&note.saved, &note.path)
             .map_err(|refusal| no_way(refusal, &note.path))?;

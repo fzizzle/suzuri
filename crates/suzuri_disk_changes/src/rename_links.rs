@@ -17,7 +17,7 @@ use std::{
 };
 use suzuri_note_text::{
     Decision, Files, Held, HeldList, LineRules, ListFate, Move, Renaming, Write, decide,
-    is_markdown, known_as, list_fate, study_file_for,
+    is_markdown, known_as, list_fate, shown_words, study_file_for,
 };
 use util::ResultExt as _;
 use workspace::Workspace;
@@ -317,7 +317,7 @@ async fn read_and_decide(
     let outside = |path: &Path| path.is_file();
     let texts = notes
         .iter()
-        .map(|note| (note.path.as_path(), note.saved.as_str()))
+        .map(|note| (note.path.as_path(), shown_words(note)))
         .collect::<HashMap<_, _>>();
     let linked = links.clone();
     let finds_formulas = |note: &str, book: &Path| {

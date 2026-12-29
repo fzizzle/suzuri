@@ -4,10 +4,19 @@
 use super::*;
 use std::fs;
 
-/// Renames `Old.md` to `New.md`, answering what is asked on the way. The answer is the refusal, if
-/// there was one.
+/// Renames `Old.md` to `New.md`.
 async fn rename(
     workspace: &Entity<Workspace>,
+    answers: &[&str],
+    cx: &mut VisualTestContext,
+) -> Option<String> {
+    rename_file(workspace, ("Old.md", "New.md"), answers, cx).await
+}
+
+/// Renames a file, answering what is asked on the way. The answer is the refusal, if there was one.
+async fn rename_file(
+    workspace: &Entity<Workspace>,
+    (from, to): (&str, &str),
     answers: &[&str],
     cx: &mut VisualTestContext,
 ) -> Option<String> {
@@ -16,10 +25,10 @@ async fn rename(
     let renamed = project.update(cx, |project, cx| {
         let worktree = project.visible_worktrees(cx).next().unwrap().read(cx).id();
         let entry = project
-            .entry_for_path(&(worktree, rel_path("Old.md")).into(), cx)
+            .entry_for_path(&(worktree, rel_path(from)).into(), cx)
             .unwrap()
             .id;
-        project.rename_entry(entry, (worktree, rel_path("New.md")).into(), cx)
+        project.rename_entry(entry, (worktree, rel_path(to)).into(), cx)
     });
     for answer in answers {
         cx.run_until_parked();
@@ -84,6 +93,39 @@ async fn test_unsaved_words_are_asked_about_before_a_rename(cx: &mut TestAppCont
     assert_eq!(rename(&workspace, &["Save and rename"], cx).await, None);
     assert_eq!(read("Reader.md").as_deref(), Some("see [[New]]\n\nmine\n"));
     assert_eq!(read("New.md").as_deref(), Some("old\n"));
+}
+
+/// The formula is in the page of the book and not yet in its file. The Line reads the page.
+#[gpui::test]
+async fn test_a_formula_book_in_use_keeps_its_name(cx: &mut TestAppContext) {
+    init_test(cx);
+    cx.executor().allow_parking();
+    let folder = TempTree::new(json!({
+        "Formulas.md": "# Heat\n",
+        "Reader.md": "$$\na = b\n$$\n",
+    }));
+    let kept = keep_elsewhere(cx);
+    cx.update(|cx| crate::rename_links::init(kept.path().join("unfinished.json"), cx));
+    let fs = RealFs::new(None, cx.executor());
+    let (workspace, _reader, mut cx) = open_window(fs, folder.path(), "Reader.md", cx).await;
+    let cx = &mut cx;
+    let book = workspace
+        .update_in(cx, |workspace, window, cx| {
+            let project = workspace.project().read(cx);
+            let worktree = project.worktrees(cx).next().unwrap().read(cx).id();
+            let path = (worktree, rel_path("Formulas.md"));
+            workspace.open_path(path, None, true, window, cx)
+        })
+        .await
+        .unwrap()
+        .downcast::<Editor>()
+        .unwrap();
+    write(&book, "Heat", "Heat\n\n$$\na = b\n$$", cx);
+
+    let refused = rename_file(&workspace, ("Formulas.md", "Heat.md"), &[], cx).await;
+    let sentence = "“Reader” would no longer find its formulas in “Formulas”.";
+    assert_eq!(refused.as_deref(), Some(sentence));
+    assert!(folder.path().join("Formulas.md").is_file());
 }
 
 /// A rename of `Old.md` that was cut short: what had happened by then, and what the next start finds
