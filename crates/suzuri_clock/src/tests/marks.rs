@@ -93,10 +93,17 @@ async fn a_mark_is_still_there_when_i_go_back_after_a_restart(cx: &mut TestAppCo
     set_clock(before + 20 * MINUTE, cx);
     let note = desk.open("note.md", cx).await;
     assert!(!is_drawn(DIFFERED, cx));
+    // A mark here writes nothing about a question that has not been on the page since.
+    tap("tab", cx);
+    let expected = [
+        ("## Question 1".into(), midnight),
+        ("## Question 3".into(), next_day(midnight)),
+    ];
+    assert_eq!(kept(cx), expected);
     click_words("exam-question-0", cx);
     assert!(page(&note, cx).contains("namely long"));
     assert!(is_drawn(DIFFERED, cx));
-    assert_eq!(kept(cx), [("## Question 1".into(), midnight)]);
+    assert_eq!(kept(cx), expected);
 }
 
 #[gpui::test]
@@ -133,4 +140,48 @@ async fn a_mark_beside_an_answer_written_meanwhile_is_kept(cx: &mut TestAppConte
     tap("tab", cx);
     assert!(is_drawn(DIFFERED, cx));
     assert_eq!(kept(cx), [("## Question 3".into(), next_day(NOON as i64))]);
+}
+
+/// Goes to these questions, of which the last has no answer yet. It is written while the note is
+/// closed, and shows once it is asked for.
+async fn write_while_closed(
+    before: &str,
+    ways: &[&'static str],
+    question: &str,
+    answer: &str,
+    cx: &mut TestAppContext,
+) {
+    let (desk, cx) = Desk::new(&[("note.md", before)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin_answers(&note, cx);
+    for way in ways {
+        click_words(way, cx);
+    }
+    assert!(page(&note, cx).contains(question));
+    desk.close(note, cx);
+    let path = Path::new(path!("/notes/note.md")).to_path_buf();
+    let files = files(&desk, cx);
+    let written = files.atomic_write(path, format!("{NOTE}{LAST_ANSWER}"));
+    written.await.expect("the answer is written");
+
+    let note = desk.open("note.md", cx).await;
+    let opened = page(&note, cx);
+    assert!(opened.contains(question), "{opened}");
+    assert!(!opened.contains(answer), "nobody asked for it: {opened}");
+    tap("space", cx);
+    let asked = page(&note, cx);
+    assert!(takes_exam(&note, cx) && asked.contains(question) && asked.contains(answer));
+}
+
+#[gpui::test]
+async fn an_answer_written_while_the_note_is_closed_waits_for_space(cx: &mut TestAppContext) {
+    let ways = ["exam-question-2"];
+    write_while_closed(NOTE, &ways, "Find the mass", "namely heavy", cx).await;
+}
+
+#[gpui::test]
+async fn an_answer_written_before_one_that_was_read_waits_for_space(cx: &mut TestAppContext) {
+    let before = format!("{NOTE}{LAST_ANSWER}").replace("### Answer\n\nIt is namely wide.\n\n", "");
+    let ways = ["exam-question-2", "exam-question-1"];
+    write_while_closed(&before, &ways, "Find the width", "namely wide", cx).await;
 }
