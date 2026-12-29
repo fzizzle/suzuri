@@ -72,6 +72,11 @@ const STILL_MOVES: &[StillMoves] = &[
         why: LATE_BOX,
     },
     StillMoves {
+        row: once::JUST_TYPED,
+        steps: &[1],
+        why: "half of a name is no note to read, so a note is read ahead only once its name is saved",
+    },
+    StillMoves {
         row: once::SEED_9072,
         steps: &[3],
         why: "P4: the size of a drawing is forgotten when the note is opened again",

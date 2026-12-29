@@ -124,16 +124,45 @@ impl Drawn {
         format!("{:?}", words.collect::<String>())
     }
 
+    /// Whether from this frame to the next the page only went to the match of a search. Who searches
+    /// wants to see a few lines around it, so it goes as far as those need, and no further. In a note
+    /// that is read it shows the match alone.
+    pub(super) fn went_to_match(&self, next: &Drawn, room: Pixels) -> bool {
+        let is_asked = !next.is_reading && self.bounds == next.bounds;
+        let Some(found) = next.found.filter(|_| is_asked) else {
+            return false;
+        };
+        let found = next.at(found);
+        let by = next.row_top(found) - self.row_top(found);
+        let least = next.had_to_move_for_room(by, None, room);
+        let beyond = by - by.clamp(least.min(px(0.)), least.max(px(0.)));
+        let mut rows = self.rows.iter().filter_map(|(offset, at)| {
+            let (_, then) = next.rows.iter().find(|(other, _)| other == offset)?;
+            Some((then.x - at.x, then.y - at.y - by))
+        });
+        beyond.abs() < SAME && rows.all(|(x, y)| x.abs() < SAME && y.abs() < SAME)
+    }
+
     /// How far a page that was moved by so much had to be moved at the least, for the line of the
     /// cursor and, on F7, the instructions at the edge of the sheet to be whole on the screen.
     fn had_to_move(&self, by: Pixels, hint_bottom: Option<Pixels>) -> Pixels {
+        self.had_to_move_for_room(by, hint_bottom, px(0.))
+    }
+
+    /// The same with so much room above and below that line.
+    fn had_to_move_for_room(
+        &self,
+        by: Pixels,
+        hint_bottom: Option<Pixels>,
+        room: Pixels,
+    ) -> Pixels {
         let map = &self.text.snapshot().display_snapshot;
         let line = self
             .text
             .height_of_row(self.cursor.to_display_point(map).row());
-        let to_top = self.bounds.top() - (line.start - by);
+        let to_top = self.bounds.top() - (line.start - room - by);
         let bottom = hint_bottom.map_or(line.end, |hint| hint.max(line.end));
-        let to_bottom = self.bounds.bottom() - (bottom - by);
+        let to_bottom = self.bounds.bottom() - (bottom + room - by);
         // A line that is higher than the screen shows its beginning.
         to_bottom.min(px(0.)).max(to_top)
     }

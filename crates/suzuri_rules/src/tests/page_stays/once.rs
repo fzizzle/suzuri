@@ -381,6 +381,8 @@ const ONE_LONG_LINE: &str = concat!(
     "\n"
 );
 
+pub(super) const JUST_TYPED: &str = "an embedded note whose name is not saved yet";
+
 /// Shortened from random runs. Some still move, as recorded in STILL_MOVES.
 pub(super) const FOUND: &[Once] = &[
     Once {
@@ -401,6 +403,12 @@ pub(super) const FOUND: &[Once] = &[
         seed: 0,
         note: "![[tables#Tables]]\n\nBelow.\n",
         steps: &[Step::Reading],
+    },
+    Once {
+        what: JUST_TYPED,
+        seed: 0,
+        note: "\n\nBelow.\n",
+        steps: &[Step::Paste("![[tables#Tables]]"), Step::Reading],
     },
     Once {
         what: "an embedded note that an undo brings back",

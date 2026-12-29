@@ -814,6 +814,12 @@ impl World {
         let Some((message, moved)) = earlier.moved(later, was_reading) else {
             return Ok(());
         };
+        if let Some(room) = self.room_around_match()
+            && earlier.went_to_match(later, room)
+        {
+            self.count("went to the match of a search");
+            return Ok(());
+        }
         let find = Find {
             kind: Kind::Jump,
             step,
@@ -821,6 +827,21 @@ impl World {
             moved,
         };
         self.go_on(run, find)
+    }
+
+    /// How much the editor keeps free above and below a match, if a search has the keys.
+    fn room_around_match(&mut self) -> Option<Pixels> {
+        let editor = self.shown()?;
+        let is_search = keys_of(&mut self.desk).contains("BufferSearchBar");
+        is_search.then(|| {
+            self.desk.cx.update(|window, cx| {
+                editor.update(cx, |editor, cx| {
+                    let text = &editor.style(cx).text;
+                    let line_height = text.line_height_in_pixels(window.rem_size());
+                    line_height * editor.vertical_scroll_margin() as f32
+                })
+            })
+        })
     }
 
     /// Five seconds in which nobody does anything. The app draws for as long as it asks to, so
