@@ -564,16 +564,7 @@ fn length_of_address(rest: &str, before: Option<char>) -> Option<usize> {
     if !first.is_alphanumeric() && !matches!(first, '/' | '\\' | '~' | '.' | '_' | '$') {
         return None;
     }
-    let end = rest.find(|c: char| c.is_whitespace() || "<>\"`|*".contains(c));
-    let word = &rest[..end.unwrap_or(rest.len())];
-    let word = word.split('}').next().unwrap_or(word);
-    // In "read('a.png')" the path begins behind the mark.
-    let quoted = word
-        .match_indices('\'')
-        .find(|(at, _)| word[..*at].ends_with(['(', '[', '=', ',']));
-    let word = quoted.map_or(word, |(at, _)| &word[..at]);
-    let first = word;
-    let word = word.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '\'']);
+    let (first, word) = address_word(rest);
     if first == word
         && let Some(length) = length_of_marked_path(rest, first, before)
     {
@@ -598,6 +589,21 @@ fn length_of_address(rest: &str, before: Option<char>) -> Option<usize> {
     (is_address || is_file(word)).then_some(word.len())
 }
 
+/// The written word and its address without sentence punctuation.
+fn address_word(rest: &str) -> (&str, &str) {
+    let end = rest.find(|c: char| c.is_whitespace() || "<>\"`|*".contains(c));
+    let word = &rest[..end.unwrap_or(rest.len())];
+    let word = word.split('}').next().unwrap_or(word);
+    // In "read('a.png')" the path begins behind the mark.
+    let quoted = word
+        .match_indices('\'')
+        .find(|(at, _)| word[..*at].ends_with(['(', '[', '=', ',']));
+    let word = quoted.map_or(word, |(at, _)| &word[..at]);
+    let first = word;
+    let word = word.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '\'']);
+    (first, word)
+}
+
 /// A marked path may continue through spaces, but not through unrelated words.
 fn length_of_marked_path(rest: &str, first: &str, before: Option<char>) -> Option<usize> {
     let marked = ["./", "../", "~/", "$HOME/"]
@@ -613,7 +619,7 @@ fn length_of_marked_path(rest: &str, first: &str, before: Option<char>) -> Optio
                 s.starts_with(":/") && !s.starts_with("://") && begins_name(&s[2..])
             }));
     if !marked
-        || is_file(first.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '\'']))
+        || is_file(first)
         || first.contains("://")
         || first.chars().any(|c| ",;!?()[]{}<>\"'`|*".contains(c))
     {
@@ -642,10 +648,7 @@ fn length_of_marked_path(rest: &str, first: &str, before: Option<char>) -> Optio
     let mut end = first.len();
     loop {
         let next = rest.get(end..)?.strip_prefix(' ')?;
-        let token = next
-            .split(|c: char| c.is_whitespace() || "<>\"'`|*};:!(),[]".contains(c))
-            .next()?;
-        let token = token.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '\'']);
+        let (written, token) = address_word(next);
         if token.is_empty()
             || token.starts_with(['/', '\\', '~', '$'])
             || token.starts_with("./")
@@ -658,7 +661,7 @@ fn length_of_marked_path(rest: &str, first: &str, before: Option<char>) -> Optio
         if is_file(token) {
             return Some(end);
         }
-        if !token.contains(['/', '\\']) {
+        if written != token || !token.contains(['/', '\\']) {
             return None;
         }
     }
