@@ -14,7 +14,9 @@ use crate::{
     },
     callout_title::CalloutTitle,
     cell_text::{self, CellSegment, split_cell_math},
-    comments, diagram_tab,
+    comments,
+    covered::{note_is_covered, path_is_covered},
+    diagram_tab,
     embeds::{
         EmbedKey, EmbedState, MAX_EMBED_DEPTH, embed_ancestors, embed_state, render_embed_block,
     },
@@ -38,9 +40,7 @@ use crate::{
     markers::{BlockMarker, BlockRenderKind, InlineKind, InlineMarker},
     math_rows, note_files,
     note_style::MarkdownLivePreviewSettings,
-    open_row,
-    other_views::{self, note_is_covered},
-    page_layer, pdf_page,
+    open_row, page_layer, pdf_page,
     pictures::{image_destination, render_image_block},
     property_card::render_frontmatter_block,
     reading::{self, page::Look},
@@ -777,7 +777,7 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         };
         let embed = match embed {
             Some(EmbedState::Ready { absolute, .. })
-                if other_views::path_is_covered(&absolute, project.as_ref(), cx) =>
+                if path_is_covered(&absolute, project.as_ref(), cx) =>
             {
                 Some(EmbedState::Covered {
                     absolute: Some(absolute),
@@ -1770,7 +1770,7 @@ fn clear_decorations(
         sheet.cover(&mut cover, &mut Vec::new(), &text);
     }
     if let Some(addon) = editor.addon::<LivePreviewAddon>() {
-        cover.extend(addon.other_views.hidden().iter().map(|range| Concealment {
+        cover.extend(addon.covers.from_others().iter().map(|range| Concealment {
             range: range.clone(),
             placeholder: hidden_placeholder(),
             content_key: 0,

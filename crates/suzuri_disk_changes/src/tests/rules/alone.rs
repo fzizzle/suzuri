@@ -2,10 +2,7 @@
 //! name is by now. If the file is gone it says so, the words stay, and closing asks. All that as in
 //! a window with the folder.
 
-use super::super::{
-    ways_to_lose::{keep_in, pass_time},
-    *,
-};
+use super::super::{ways_to_lose::pass_time, *};
 use super::program::{App, Change, Start};
 use anyhow::ensure;
 
@@ -107,7 +104,7 @@ const CLOSED: &str = "Book/Part/closed.md";
 
 fn book(saves: AutosaveSetting, cx: &TestAppContext) -> App {
     let notes = json!({
-        "Book": {"Part": {"note.md": NOTE, "closed.md": "Closed."}},
+        "Book": {"Part": {"note.md": NOTE, "note.study": "{}", "closed.md": "Closed."}},
         "Other": {}
     });
     let mut app = App::new(notes, saves, cx);
@@ -250,6 +247,8 @@ fn a_new_name_here_is_followed(cx: &mut TestAppContext) {
                 app.hold_news(false);
                 app.wait(SEEN);
                 ensure!(!app.has_file(old), "old file came back");
+                let list = new.replace(".md", ".study");
+                ensure!(app.has_file(&list), "the list of names stayed behind");
                 ensure!(app.kept(old).is_empty(), "versions left behind");
                 ensure!(
                     app.kept(new).iter().filter(|v| *v == "Before.").count() == 1,
@@ -402,25 +401,11 @@ async fn real_files_are_followed_too(cx: &mut TestAppContext) {
         DeleteAndPutBack,
     }
 
-    async fn until(
-        cx: &mut VisualTestContext,
-        is_so: impl Fn(&mut VisualTestContext) -> bool,
-    ) -> bool {
-        for _ in 0..200 {
-            wait(Duration::from_millis(100), cx);
-            if is_so(cx) {
-                return true;
-            }
-            pass_time(cx).await;
-        }
-        false
-    }
-
     init_test(cx);
     cx.executor().allow_parking();
     let folder = TempTree::new(json!({ ".Trash-1000": { "files": {} } }));
     let trash = folder.path().join(".Trash-1000/files/note.md");
-    keep_in(&folder, cx);
+    let _kept = keep_elsewhere(cx);
     let real_fs = RealFs::new(None, cx.executor());
     let mut faults = Vec::new();
     for saves in 0..=2 {
@@ -443,7 +428,7 @@ async fn real_files_are_followed_too(cx: &mut TestAppContext) {
                 let words = format!("Beam {save}");
                 write(&editor, &last, &words, cx);
                 // The file has the words a moment before the page knows of it.
-                let is_saved = until(cx, |cx| {
+                let is_saved = until(cx, &row, || {
                     let is_unsaved = editor.read_with(cx, |editor, cx| editor.is_dirty(cx));
                     !is_unsaved && fs::read_to_string(&note).unwrap().contains(&words)
                 });
@@ -473,7 +458,7 @@ async fn real_files_are_followed_too(cx: &mut TestAppContext) {
                     write(&editor, &last, "Later", cx);
                 }
             }
-            let is_right = until(cx, |cx| match does {
+            let is_right = until(cx, &row, || match does {
                 Does::Rename => {
                     let page = page(&editor, cx);
                     page.contains("Later") && fs::read_to_string(&new).unwrap() == page

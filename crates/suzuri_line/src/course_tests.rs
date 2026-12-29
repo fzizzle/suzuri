@@ -411,8 +411,12 @@ fn test_a_key_in_six_hundred_notes() {
         slowest.1,
     );
     assert!(course.bytes() < 32 << 20);
-    // This is a slow build, and the answer is made beside the window.
-    assert!(slowest.0 < Duration::from_millis(400), "{slowest:?}");
+    // A key is answered from what was read, and the notes are not gone through again for it. That
+    // is held against the reading, which a busy computer slows alike.
+    assert!(
+        all < reading * 10,
+        "{keys} keys took {all:?}, and reading the notes {reading:?}"
+    );
 }
 
 #[test]

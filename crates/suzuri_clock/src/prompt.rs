@@ -25,8 +25,8 @@ const GAP_AROUND_CARD: Pixels = gpui::px(12.);
 /// Room made in a note, and what was there before.
 #[derive(Clone, Copy)]
 struct Room {
-    ours: (Anchor, f32),
-    before: Option<(Anchor, f32)>,
+    ours: (Anchor, Pixels),
+    before: Option<(Anchor, Pixels)>,
 }
 
 pub(crate) struct Prompt {
@@ -120,7 +120,7 @@ impl Prompt {
                     .filter(|(at, _)| {
                         at.to_display_point(&map).row() == place.to_display_point(&map).row()
                     })
-                    .map_or(px(0.), |(_, rows)| line_height * rows);
+                    .map_or(px(0.), |(_, height)| height);
                 let end = bottom - opened;
                 if end > usual_top && above.is_some() {
                     break;
@@ -133,10 +133,10 @@ impl Prompt {
             let (place, end) = above?;
             let last = bounds.bottom() - card.size.height - GAP_AROUND_CARD;
             let top = usual_top.max((end + GAP_AROUND_CARD).min(last));
-            let rows = (top + card.size.height + GAP_AROUND_CARD - end) / line_height;
+            let height = top + card.size.height + GAP_AROUND_CARD - end;
             let before = note.opening(cx).filter(|opening| Some(*opening) != ours);
-            note.set_opening(Some((place, rows)), cx);
-            Some(((place, rows), before, top - usual_top))
+            note.set_opening(Some((place, height)), cx);
+            Some(((place, height), before, top - usual_top))
         });
         if let Some((ours, before, lowered)) = room {
             if self.lowered != lowered {

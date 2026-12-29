@@ -92,6 +92,35 @@ impl SearchResultsHandle {
     }
 }
 
+/// SUZURI: Notes that are partly covered now. No search gives them out. It says how many there are,
+/// but neither which ones nor whether they have the word.
+pub struct LeftOut {
+    pub contains: fn(&Entity<Buffer>, &App) -> bool,
+    pub count: fn(&Entity<Project>, &App) -> usize,
+}
+
+impl gpui::Global for LeftOut {}
+
+impl LeftOut {
+    pub fn contains(buffer: &Entity<Buffer>, cx: &App) -> bool {
+        cx.try_global::<Self>()
+            .is_some_and(|left_out| (left_out.contains)(buffer, cx))
+    }
+
+    pub fn count(project: &Entity<Project>, cx: &App) -> usize {
+        cx.try_global::<Self>()
+            .map_or(0, |left_out| (left_out.count)(project, cx))
+    }
+
+    pub fn notice(project: &Entity<Project>, cx: &App) -> Option<String> {
+        match Self::count(project, cx) {
+            0 => None,
+            1 => Some("1 partly covered note is left out.".into()),
+            count => Some(format!("{count} partly covered notes are left out.")),
+        }
+    }
+}
+
 #[derive(Clone)]
 enum FindSearchCandidates {
     Local {
@@ -615,6 +644,10 @@ impl Search {
     ) {
         _ = maybe!(async move {
             while let Ok((buffer, line_hint)) = rx.recv().await {
+                // SUZURI
+                if cx.update(|cx| LeftOut::contains(&buffer, cx)) {
+                    continue;
+                }
                 let snapshot = buffer.read_with(&mut cx, |buffer, _| buffer.snapshot());
                 let (tx, rx) = oneshot::channel();
                 find_all_matches_tx

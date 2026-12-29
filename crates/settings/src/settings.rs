@@ -6,6 +6,8 @@ mod keymap_file;
 mod settings_file;
 mod settings_store;
 mod vscode_import;
+#[cfg(any(test, feature = "test-support"))]
+pub mod zed_defaults; // SUZURI
 
 pub use settings_macros::RegisterSetting;
 

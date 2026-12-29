@@ -189,7 +189,7 @@ Files: `crates/editor/src/editor.rs` (`Addon::context_menu`), `crates/editor/src
 
 An editor with a live preview can retry its layout when a widget has a different height as drawn. A note records the text at the top inside a box for the next change of height (`reading::remember_top`). The editor measures where that text is before scrolling (`Editor::apply_hold`). Only the editor itself applies a hold. If row geometry changes it repeats the original request within the frame. After ten frames that did not settle it stops, in case two heights take turns.
 
-Files: `crates/editor/src/settled_layout.rs`, `crates/editor/src/element.rs` (the first lines of `prepaint`, `is_settling`, the end of the prepaint depth), `crates/editor/src/scroll.rs` (`autoscroll_request`), `crates/editor/src/editor.rs` (`Addon::after_layout`, `settling`), `crates/editor/src/display_map/row_layout.rs` (`resolve_opening`), `crates/markdown_live_preview/src/callout_block.rs` (`CalloutBodyElement`), `crates/suzuri_clock/src/exam.rs`
+Files: `crates/editor/src/settled_layout.rs`, `crates/editor/src/element.rs` (the first lines of `prepaint`, `is_settling`, the end of the prepaint depth), `crates/editor/src/scroll.rs` (`autoscroll_request`), `crates/editor/src/editor.rs` (`Addon::after_layout`, `settling`), `crates/editor/src/display_map/row_layout.rs` (`set_line_height`), `crates/markdown_live_preview/src/callout_block.rs` (`CalloutBodyElement`), `crates/suzuri_clock/src/exam.rs`
 
 What that takes is counted for tests in `crates/editor/src/page_counts.rs`, from one tagged call each in `element.rs` (`prepaint`, and where blocks are resized), `scroll.rs` (`set_anchor`) and `scroll/autoscroll.rs` (`request_autoscroll`). None of it is built into the app. The rows of `page_stays.rs` in `suzuri_rules` fail if a merge drops the count of layouts
 
@@ -303,7 +303,7 @@ Files: `crates/grammars/src/markdown/config.toml`
 
 ### No LaTeX colors between the dollars of a note
 
-The inline grammar of Markdown takes far more for a formula than the live preview draws, so that "$120 and $85" was colored as LaTeX. The fork does not inject LaTeX there. Zed's test of that injection stays on `FAIL_ANYWAY` in `script/suzuri-check`
+The inline grammar of Markdown takes far more for a formula than the live preview draws, so that "$120 and $85" was colored as LaTeX. The fork does not inject LaTeX there. Zed's test of layers with one start brings that injection itself
 
 Files: `crates/grammars/src/markdown-inline/injections.scm`
 
@@ -314,6 +314,12 @@ Files: `crates/grammars/src/markdown-inline/injections.scm`
 It reads the colors at once, and a buffer of a test waits only 10 ms for its parser, which a busy computer does not keep
 
 Files: `crates/language/src/buffer_tests.rs`
+
+### A table row with nothing in it does not end the tree of a note
+
+The grammar of Markdown gives up at such a row: below it there was no heading, box or quote for the outline, Enter, the colors and the page. Its parser is told of a letter there, in the same byte count, and of every edited line anew. The text is not touched.
+
+Files: `crates/language/src/syntax_map.rs` (`parse_text`, `reparse_with_ranges`), `crates/language/src/language.rs`, `crates/language/src/suzuri_empty_rows.rs`
 
 ### What is taken back while a note is being saved stays taken back
 
@@ -512,6 +518,12 @@ Files: `crates/worktree/src/worktree.rs` (`LocalWorktree::create_entry`, tagged)
 Zed opens a handle on a lone file, and watches it, once at the start. Who saves a file by putting a new one in its place, as Suzuri and sync programs do, leaves both on the old one: a new name, a change or a deletion elsewhere was not seen any more, and what was typed went into no file. Now both are set anew whenever the file is looked at. A lone file that is deleted, or put in a bin of the system, goes from the list of files as one in a folder does, so that its page says so, and it is found again when it is there again. Plain Zed has the same fault when another program saves in this way. `rules/alone.rs` of `suzuri_disk_changes` fails if a merge drops it
 
 Files: `crates/worktree/src/worktree.rs` (`run`, `report_root_moved_or_deleted`, `reload_entries_for_paths`, `is_in_bin`, tagged)
+
+### A note renamed at the moment of its save stays the same note
+
+A save puts another file, with another number, at the name of the note. If the note or its folder is renamed before the list of files has looked again, only the save knows that number. It tells the list as soon as the file is in place, and the list uses it when the old name goes. Number and time must both fit, so a file that another program put there is not taken for the note. What reached the file counts as saved, also if the file has another name by then. What the note had until then is looked for in the folder's new place, and is removed only as it was read last. If it cannot be found the save has failed. A page that has followed the note to its new name keeps that name when the save ends. The old name can go in one report and the new one come several reports later: the kept versions wait for it as long as the list remembers the old one (`save_after_a_rename_in_three_reports`). A note that is gone between two looks of the list at it is gone, and does not stay as it was. `save_while_the_list_hears_of_a_rename` holds both ends of this. `rename_at_save.rs` of `suzuri_disk_changes` fails if a merge drops it
+
+Files: `crates/worktree/src/worktree.rs` (`PutInPlace`, `RemovedEntries::insert`, `RemovedEntries::ids`, `remembers`, `put_in_place`, `write_with`), `crates/suzuri_kept/src/store.rs` (`placed`), `crates/suzuri_kept/src/save.rs` (`run`, `look_at_old`), `crates/project/src/suzuri_note.rs` (`save`), `crates/project/src/buffer_store.rs` (`save_local_buffer`), `crates/fs/src/fs.rs` (`FileHandle::current_path`)
 
 ### A page knows which file it read
 

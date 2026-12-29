@@ -44,7 +44,7 @@ impl Reply {
         let named = &reply.named;
         if named.place.is_some() {
             // Only a file has a line of that number.
-            reply.names = known.files.find(named, true, &known.recent);
+            reply.names = known.files.find(named, |_| false, &known.recent);
             if !reply.names.is_empty() {
                 return reply;
             }
@@ -54,8 +54,10 @@ impl Reply {
         let has_all = !answer.found.is_empty() && answer.said.is_none();
         let may_be_name = named.is_path() || !answer.asked.has_formula();
         if named.place.is_none() && may_be_name {
-            let with_notes = named.is_path() || !has_all;
-            reply.names = known.files.find(named, with_notes, &known.recent);
+            // The course answers with its notes itself. A covered one is not in it.
+            let is_answered = has_all && !named.is_path();
+            let skips = |path: &Path| is_answered && known.course.note(path).is_some();
+            reply.names = known.files.find(named, skips, &known.recent);
         }
         let is_missing = matches!(answer.said, Some(Said::Missing(_) | Said::NotTogether));
         if !reply.names.is_empty() && !has_all {

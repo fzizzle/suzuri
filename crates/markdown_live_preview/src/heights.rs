@@ -28,7 +28,8 @@ use editor::{BlockSpace, Editor, block_rows, display_map::CustomBlockId};
 use gpui::{App, Context, Entity, Pixels, Subscription, Task, WeakEntity, Window, px, size};
 use markdown::Markdown;
 use math_render::NumbersPlace;
-use multi_buffer::{Anchor, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
+use multi_buffer::{Anchor, MultiBufferRow, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
+use text::Point;
 
 use crate::{
     LivePreviewAddon, LivePreviewFoldTag,
@@ -658,9 +659,15 @@ fn set_widths(editor: &mut Editor, cx: &mut Context<Editor>) {
             let map = editor.display_snapshot(cx);
             let top = editor.scroll_position(cx).y;
             let at = editor.block_destination(&map).unwrap_or(top);
+            let buffer = map.buffer_snapshot();
+            // A line is wrapped as one, so a formula far up in it moves the words that I see.
             let distance = |range: &Range<Anchor>| {
-                let row = f64::from(range.start.to_display_point(&map).row().0);
-                (row - top).abs().min((row - at).abs()) as u32
+                let line = MultiBufferRow(range.start.to_point(buffer).row);
+                let end = Point::new(line.0, buffer.line_len(line));
+                let row = |place: Point| f64::from(place.to_display_point(&map).row().0);
+                let (first, last) = (row(Point::new(line.0, 0)), row(end));
+                let from = |place: f64| (first - place).max(place - last).max(0.);
+                from(top).min(from(at)) as u32
             };
             new.sort_by_cached_key(|(range, _)| distance(range));
             let screens = (editor.visible_line_count().unwrap_or_default() * 3.).ceil() as u32;

@@ -112,7 +112,7 @@ async fn the_program_may_stop_at_every_step_of_asking(cx: &mut TestAppContext) {
             drop(work);
 
             let store = Store::new(STORE.into());
-            clean(fs.as_ref(), &store, |_| false).await.unwrap();
+            clean_up(fs.as_ref(), &store).await.unwrap();
             let file = text_of(&fs, note);
             assert_eq!(files_beside(&fs), 0, "after {steps} steps");
             store.opened(fs.as_ref(), note, &file, &file).await.unwrap();
@@ -1107,7 +1107,7 @@ async fn the_next_start_asks_about_the_file_as_it_is(cx: &mut TestAppContext) {
                     found.push(("for another page", open(&fs).await));
                 }
                 let store = Store::new(STORE.into());
-                clean(fs.as_ref(), &store, |_| false).await.unwrap();
+                clean_up(fs.as_ref(), &store).await.unwrap();
                 assert_eq!(text_of(&fs, note), file);
                 store.opened(fs.as_ref(), note, &file, &file).await.unwrap();
                 found.push(("after the next start", open(&fs).await));

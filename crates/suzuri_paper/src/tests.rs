@@ -1030,10 +1030,10 @@ How long is the second?
 fn kept_from_view(desk: &Desk, cx: &mut VisualTestContext) -> String {
     desk.note.read_with(cx, |note, cx| {
         let snapshot = note.buffer().read(cx).snapshot(cx);
-        let kept = markdown_live_preview::ranges_kept_from_view(note);
-        let words = kept
-            .into_iter()
-            .map(|range| snapshot.text_for_range(range).collect::<String>());
+        let kept = markdown_live_preview::covered_in_view(note, cx).into_iter();
+        let at = multi_buffer::MultiBufferOffset;
+        let kept = kept.map(|range| at(range.start)..at(range.end));
+        let words = kept.map(|range| snapshot.text_for_range(range).collect::<String>());
         words.collect::<Vec<_>>().join("|")
     })
 }

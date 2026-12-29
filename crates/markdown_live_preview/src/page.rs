@@ -30,7 +30,7 @@ use text::Bias;
 use crate::{
     LivePreviewAddon,
     blocks::AppliedBlock,
-    callout_block::CalloutParent,
+    callout_block::{CalloutParent, toggle_callout},
     callout_text::{
         CalloutSyntax, callout_body, plain_quote_body, quarto_callout_body, quote_line_prefix_len,
     },
@@ -193,7 +193,7 @@ pub fn thing_of_attention(editor: &Entity<Editor>, cx: &mut App) -> Option<Thing
 /// The last paragraph above the sheet, the one being attended to, or the one at reading height.
 pub fn evening_line(editor: &Entity<Editor>, cx: &mut App) -> Option<Thing> {
     // The evening shows one line over all else, and what covers a part of the note keeps the keys.
-    if crate::page_layer::is_partly_off_page(editor.read(cx)) {
+    if crate::covered::is_partly_off_page(editor.read(cx)) {
         return None;
     }
     evening_line_as_drawn(editor, cx)
@@ -241,18 +241,18 @@ pub fn evening_line_as_drawn(editor: &Entity<Editor>, cx: &mut App) -> Option<Th
 /// The paragraph at a saved source position, using the current layout of the note.
 pub fn evening_line_at(editor: &Entity<Editor>, at: Anchor, cx: &App) -> Option<Thing> {
     let page = Page::new(editor, cx)?;
-    if page.is_covered(&at) || crate::page_layer::is_partly_off_page(editor.read(cx)) {
+    if page.is_covered(&at) || crate::covered::is_partly_off_page(editor.read(cx)) {
         return None;
     }
     let offset = at.to_offset(&page.snapshot).0;
-    let thing = if page.block_around(&(offset..offset)).is_some() {
-        page.containing(offset..offset)?
+    let row = at.to_point(&page.snapshot).row;
+    let edge = |column| text::Point::new(row, column).to_offset(&page.snapshot).0;
+    let row = edge(0)..edge(page.snapshot.line_len(MultiBufferRow(row)));
+    let is_empty = page.source(row.clone()).trim().is_empty();
+    let thing = if is_empty && page.block_around(&(offset..offset)).is_none() {
+        page.thing(row, ThingKind::Text)
     } else {
-        let row = at.to_point(&page.snapshot).row;
-        let edge = |column| text::Point::new(row, column).to_offset(&page.snapshot).0;
-        let start = edge(0);
-        let end = edge(page.snapshot.line_len(MultiBufferRow(row)));
-        page.thing(start..end, ThingKind::Text)
+        page.containing(offset..offset)?
     };
     Some(page.paragraph(thing, offset, None))
 }
@@ -284,23 +284,6 @@ pub fn evening_line_bounds(
     Some(bounds)
 }
 
-/// Where the paragraph around `at` ends, in the note and in the window. `None` when that is no
-/// text, as in a heading or in a formula that is open.
-pub(crate) fn end_of_paragraph(
-    editor: &Entity<Editor>,
-    at: Anchor,
-    cx: &App,
-) -> Option<(Anchor, Pixels)> {
-    let page = Page::new(editor, cx)?;
-    let at = at.to_offset(&page.snapshot).0;
-    let text = page.containing(at..at)?;
-    if text.kind != ThingKind::Text {
-        return None;
-    }
-    let text = page.paragraph(text, at, None);
-    Some((text.range.end, page.bottom_of_text(&text)?))
-}
-
 /// The editor that draws what is at `at`, and that place in it. What is written in a callout has an
 /// editor of its own, and only there the lines below a place can be moved.
 pub fn drawn_in(editor: &Entity<Editor>, at: Anchor, cx: &App) -> (Entity<Editor>, Anchor) {
@@ -314,6 +297,30 @@ pub fn drawn_in(editor: &Entity<Editor>, at: Anchor, cx: &App) -> (Entity<Editor
         Some((body, at)) => drawn_in(&body, at, cx),
         None => (editor.clone(), at),
     }
+}
+
+/// Does what a click at `position` does in the note if the title of a callout is there, for a layer
+/// that has the clicks of the page. `None` if there is no title that opens or closes one.
+pub fn toggle_callout_at(
+    editor: &Entity<Editor>,
+    position: Point<Pixels>,
+    window: &Window,
+    cx: &mut App,
+) -> Option<()> {
+    let page = Page::new(editor, cx)?;
+    let is_there = |place: &BlockPlace| place.whole.is_some_and(|it| it.contains(&position));
+    let (block, _) = page.drawn_blocks().find(|(_, place)| is_there(place))?;
+    if let Some(Body { page: body, .. }) = page.body_around(&page.offsets(&block.range))
+        && body.drawn.as_ref()?.bounds().top() <= position.y
+    {
+        return toggle_callout_at(&body.drawn_by?.upgrade()?, position, window, cx);
+    }
+    if !matches!(block.kind, BlockRenderKind::Callout { collapse, .. } if collapse.is_some()) {
+        return None;
+    }
+    let (range, collapsed) = (block.range.clone(), block.collapsed);
+    toggle_callout(&editor.downgrade(), &range, collapsed, window, cx);
+    Some(())
 }
 
 /// A step of a derivation set like a book, as it was drawn last.
@@ -2109,22 +2116,6 @@ impl<'a> Page<'a> {
             && bounds.top() < reason.bottom()
             && reason.right() <= bounds.left();
         is_beside.then(|| reason.right())
-    }
-
-    /// From where to where a formula or a row of one is drawn, with what of it is out of sight.
-    /// `None` for a text.
-    pub(crate) fn height_of_formula(&self, row: &Thing) -> Option<Range<Pixels>> {
-        if row.kind == ThingKind::Text {
-            return None;
-        }
-        if let Some((body, row)) = self.in_body(row) {
-            return body.page.height_of_formula(&row);
-        }
-        let bounds = match row.kind {
-            ThingKind::FormulaRow { .. } => self.row_bounds(&row.range),
-            _ => self.whole_bounds(&row.range),
-        }?;
-        Some(bounds.top()..bounds.bottom())
     }
 
     fn last_line_before(&self, end: usize) -> Option<Thing> {

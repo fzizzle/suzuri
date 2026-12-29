@@ -2030,6 +2030,7 @@ mod tests {
         cx.set_global(store);
         project::DisableAiSettings::register(cx);
         AgentSettings::register(cx);
+        settings::zed_defaults::panel_sides(cx); // SUZURI: Zed's default
 
         // Should be Agent with an empty user layout (user hasn't customized).
         let layout = AgentSettings::get_layout(cx);
@@ -2162,6 +2163,7 @@ mod tests {
             cx.set_global(store);
             project::DisableAiSettings::register(cx);
             AgentSettings::register(cx);
+            settings::zed_defaults::panel_sides(cx); // SUZURI: Zed's default
 
             // User has agent=left (matches preset) and project_panel=left (does not)
             SettingsStore::update_global(cx, |store, cx| {

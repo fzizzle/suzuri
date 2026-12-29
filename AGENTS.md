@@ -1,3 +1,6 @@
+<!-- SUZURI -->
+**This is Suzuri, a fork of Zed. Read `CLAUDE.md` first: it counts where the two differ.**
+
 # Rust coding guidelines
 
 * Prioritize code correctness and clarity. Speed and efficiency are secondary priorities unless otherwise specified.

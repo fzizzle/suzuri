@@ -24,11 +24,11 @@ use gpui::{
     Window, actions, point, px,
 };
 use markdown_live_preview::{
-    FootHeight, LayerElements, LayerOwner, LineMark, NoteCovers, PageLayer, TextColumn,
-    covered_from, drawn_end, foot_below_line, hide_on_page, hint_words, is_live_preview_enabled,
-    is_same_note, lay_sheet_again, line_cut_at, note_editors, on_a_click,
+    Cover, CoverOf, FootHeight, LayerElements, LayerOwner, LineMark, NoteCovers, PageLayer,
+    TextColumn, covered_from, drawn_end, foot_below_line, hint_words, is_live_preview_enabled,
+    is_same_note, lay_cover, lay_sheet_again, line_cut_at, note_editors, on_a_click,
     reading::{ToggleReadingMode, follow_window, is_page_on_its_way, is_reading, read},
-    set_page_layer, show_and_cover_below, text_column,
+    set_page_layer, show_and_cover_below, text_column, toggle_callout_at,
 };
 use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToPoint as _};
 use text::Selection;
@@ -625,7 +625,7 @@ fn show(editor: &mut Editor, from_its_top: bool, window: &mut Window, cx: &mut C
                 ..snapshot.anchor_after(MultiBufferOffset(range.end))
         })
         .collect();
-    hide_on_page(editor, hidden, window, cx);
+    cover(editor, hidden, window, cx);
     hang_layer(editor, cx);
     if from_its_top {
         editor.leave_opened_place();
@@ -820,7 +820,7 @@ fn end(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     exam.has_ended.set(true);
     forget_under_way(editor, exam.id, cx);
     set_page_layer(editor, LayerOwner::Exam, None, cx);
-    hide_on_page(editor, Vec::new(), window, cx);
+    lay_cover(editor, CoverOf::Exam, None, window, cx);
     exam.place_before.restore(editor, window, cx);
     // After the cursor is back, which would otherwise be under the sheet.
     lay_sheet_again(editor, window, cx);
@@ -1145,7 +1145,7 @@ fn take_over(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>)
         }
         let moving = exams.exam.take();
         set_page_layer(owner, LayerOwner::Exam, None, cx);
-        hide_on_page(owner, Vec::new(), window, cx);
+        lay_cover(owner, CoverOf::Exam, None, window, cx);
         moving
     });
     let Some(mut moving) = moving else { return };
@@ -1555,7 +1555,7 @@ fn follow(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
             show(editor, true, window, cx);
         } else {
             set_page_layer(editor, LayerOwner::Exam, None, cx);
-            hide_on_page(editor, Vec::new(), window, cx);
+            lay_cover(editor, CoverOf::Exam, None, window, cx);
         }
     }
     let has_come_back = editor
@@ -1608,7 +1608,21 @@ fn cover_all(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>)
     let snapshot = editor.buffer().read(cx).snapshot(cx);
     let start = snapshot.anchor_before(MultiBufferOffset(0));
     let all = start..snapshot.anchor_after(snapshot.len());
-    hide_on_page(editor, vec![all], window, cx);
+    cover(editor, vec![all], window, cx);
+}
+
+/// The page is that of the exam, even while nothing is off it.
+fn cover(
+    editor: &mut Editor,
+    off_page: Vec<Range<Anchor>>,
+    window: &Window,
+    cx: &mut Context<Editor>,
+) {
+    let cover = Cover::Parts {
+        off_page,
+        drawn_over: Vec::new(),
+    };
+    lay_cover(editor, CoverOf::Exam, Some(cover), window, cx);
 }
 
 // --- Drawing ---
@@ -1756,7 +1770,8 @@ impl ExamLayer {
             .child(line)
     }
 
-    fn mouse(&self, page: gpui::Div, height: Pixels, exam: &Exam) -> AnyElement {
+    /// The title of a box is no title below `seen_to`, where the foot covers the page.
+    fn mouse(&self, page: gpui::Div, height: Pixels, seen_to: Pixels, exam: &Exam) -> AnyElement {
         let on = self.action(go_on);
         let back = self.action(|editor, window, cx| walk(editor, false, window, cx));
         let close = self.action(|editor, window, cx| {
@@ -1777,12 +1792,16 @@ impl ExamLayer {
             })
         });
         let turn = self.action(read_on);
+        let note = self.0.clone();
         let page = page
             .id("exam-page")
             .h(height)
             .on_click(on_a_click(move |click, window, cx| {
+                let at = click.position();
+                let note = note.upgrade().filter(|_| at.y < seen_to);
+                let toggled = note.and_then(|note| toggle_callout_at(&note, at, window, cx));
                 // A double click would turn past a question, or bring the answers after the last.
-                if click.click_count() == 1 {
+                if toggled.is_none() && click.click_count() == 1 {
                     turn(window, cx);
                 }
             }));
@@ -1800,10 +1819,6 @@ impl ExamLayer {
 }
 
 impl PageLayer for ExamLayer {
-    fn keeps_from_view(&self, editor: &Editor) -> bool {
-        exam(editor).is_some_and(|exam| exam.is_on_page)
-    }
-
     fn ends_the_page(&self) -> bool {
         true
     }
@@ -1882,11 +1897,13 @@ impl PageLayer for ExamLayer {
             Some(thread.lying(page.text_bounds.size.width, margin, number, cx))
         };
 
-        let over_page = self.mouse(over_page, page.text_bounds.size.height, exam);
         let has_statement = !exam.has_answer_on_page() && exam.own_part().is_some();
         let short = page.text_bounds.size.width - column.left < px(660.);
         let foot_height = exams.foot_height.clone();
         let top_of_line = page.text_bounds.bottom() - foot_height.get();
+        let room = line_cut_at(editor, top_of_line, cx);
+        let seen_to = top_of_line - room.unwrap_or_default();
+        let over_page = self.mouse(over_page, page.text_bounds.size.height, seen_to, exam);
         let is_more = end.is_some_and(|end| end > top_of_line + px(1.));
         let more = is_more && exam.stage != Stage::Over;
         exam.more_below.set(more);
@@ -1939,7 +1956,6 @@ impl PageLayer for ExamLayer {
             .font(column.font(cx))
             .child(line_at_foot(line.child(directions), SLOT, column, cx))
             .children(lying);
-        let room = line_cut_at(editor, top_of_line, cx);
         let foot = foot_below_line(foot.into_any_element(), foot_height, room, cx);
         LayerElements {
             over_page: Some(over_page),

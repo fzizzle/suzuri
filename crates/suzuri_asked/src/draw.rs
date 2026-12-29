@@ -222,7 +222,16 @@ impl NoteAsked {
         let beside = column.left + column.width + BESIDE;
         let width = (room.size.width - beside - RIGHT).min(MOST_WIDTH);
         let is_wide = width >= LEAST_WIDTH;
-        self.is_at_foot = !is_wide;
+        let is_at_foot = !is_wide;
+        let was_at_foot = std::mem::replace(&mut self.is_at_foot, is_at_foot);
+        if was_at_foot != is_at_foot && self.question.is_some() {
+            // The window became narrower or wider under it.
+            let note = cx.weak_entity();
+            window.defer(cx, move |window, cx| {
+                note.update(cx, |note, cx| note.hold_page_anew(window, cx))
+                    .ok();
+            });
+        }
         let colors = cx.theme().colors();
         let pen = Pen {
             column,

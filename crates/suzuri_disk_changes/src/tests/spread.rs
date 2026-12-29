@@ -341,7 +341,7 @@ async fn they_leave_the_room_to_another(cx: &mut TestAppContext) {
     desk.act(Show);
     let other = desk.editor.update(&mut desk.cx, |editor, cx| {
         let note = editor.buffer().read(cx).snapshot(cx);
-        let opening = Some((note.anchor_before(MultiBufferOffset(6)), 2.));
+        let opening = Some((note.anchor_before(MultiBufferOffset(6)), px(50.)));
         editor.set_opening(opening, cx);
         opening
     });

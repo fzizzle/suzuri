@@ -163,7 +163,7 @@ mod tests {
         },
     };
 
-    use gpui::{TestAppContext, div, point, prelude::*};
+    use gpui::{TestAppContext, div, point, prelude::*, px};
 
     use super::*;
     use crate::{
@@ -218,7 +218,7 @@ mod tests {
         count(editor, cx);
         editor.update(cx, |editor, cx| {
             let count = editor.addon::<Restless>().expect("it acts").layouts.get();
-            let height = 1. + (count % 2) as f32;
+            let height = px(20. + 20. * (count % 2) as f32);
             editor.set_opening(Some((multi_buffer::Anchor::Min, height)), cx);
         });
     }

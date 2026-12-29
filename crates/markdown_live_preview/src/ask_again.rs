@@ -7,6 +7,8 @@ mod persistence;
 
 use std::{
     any::TypeId,
+    cell::Cell,
+    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -16,22 +18,23 @@ use editor::{DisplayPoint, Editor, EditorEvent, actions::SelectAll};
 use futures::{FutureExt as _, future::Shared};
 use gpui::{
     App, Bounds, Context, DismissEvent, DispatchPhase, Entity, EventEmitter, FocusHandle,
-    Focusable, Subscription, Task, WeakEntity, Window, actions, anchored, point, size,
+    Focusable, Subscription, Task, Window, actions, anchored, canvas, point, size,
 };
 use language::LocalFile;
 use multi_buffer::{Anchor, MultiBufferRow, MultiBufferSnapshot, ToPoint as _};
 use suzuri_kept::{KeptVersions, NoteHome};
-use text::Point;
+use text::{Bias, Point};
 use ui::prelude::*;
 use util::ResultExt as _;
 use workspace::{DismissDecision, Item as _, ModalView, notifications::NotifyResultExt as _};
 use zed_actions::editor::MoveUp;
 
 use crate::{
-    LivePreviewAddon, ToggleSheet,
+    LentRoom, LivePreviewAddon, ToggleSheet,
     cells::{active_cell_editor, fill_field},
     field_source::OpenField,
     let_go::PageClick as _,
+    page::{self, Thing},
     question_strip::{self, Strip, show_asked_again},
     reading,
     sheet::{self, Sheet},
@@ -583,7 +586,7 @@ pub(crate) fn register(editor: &mut Editor, cx: &mut Context<Editor>) -> Vec<Sub
             .addon::<LivePreviewAddon>()
             .is_some_and(|addon| addon.sheet.is_some());
         // Nor while an exam has the page, which going to the question would move.
-        let is_whole = !crate::page_layer::is_partly_off_page(editor);
+        let is_whole = !crate::covered::is_partly_off_page(editor);
         if !has_sheet
             && is_whole
             && crate::keys::table(editor).is_none()
@@ -675,12 +678,20 @@ pub(crate) fn ask_about(
     window: &mut Window,
     cx: &mut App,
 ) {
-    QuestionBox::open_at(editor, line, row, None, window, cx);
+    QuestionBox::open_at(editor, line, None, row, window, cx);
 }
 
-#[derive(Clone, Copy)]
+/// The box, and what it says after it, stand under a line of the note.
+#[derive(Clone)]
 struct BoxPlace {
-    row: Bounds<Pixels>,
+    /// `None` where nothing can open: the next row of a table is not to be parted from its own.
+    line: Option<Thing>,
+    /// The start of the line that is asked about.
+    asked: Anchor,
+    /// Open until both the question and its reply have gone.
+    room: LentRoom,
+    /// Where the line was drawn last.
+    row: Rc<Cell<Bounds<Pixels>>>,
     above: bool,
 }
 
@@ -688,103 +699,78 @@ impl BoxPlace {
     /// Between the row and the box. A formula is drawn down to the edge of its row.
     const GAP: Pixels = px(8.);
 
-    fn here(self) -> gpui::Anchored {
+    /// Call it when the note has been laid out.
+    fn here(&self, note: &Entity<Editor>, window: &Window, cx: &mut App) -> gpui::Anchored {
+        let bounds = match &self.line {
+            Some(line) => bounds_with_step(note, line, cx),
+            None => Some(row_as_drawn(note, self.asked, self.row.get(), window, cx)),
+        };
+        if let Some(bounds) = bounds {
+            self.row.set(bounds);
+        }
         let (row, field) = if self.above {
             (gpui::Anchor::TopLeft, gpui::Anchor::BottomLeft)
         } else {
             (gpui::Anchor::BottomLeft, gpui::Anchor::TopLeft)
         };
-        let mut beside = self.row;
+        let mut beside = self.row.get();
         beside.origin.y -= Self::GAP;
         beside.size.height += Self::GAP * 2.;
         anchored().attach(beside, row).anchor(field)
     }
+
+    fn open_room(&self, note: &Entity<Editor>, window: &mut Window, cx: &mut App) {
+        let Some(line) = self.line.clone() else {
+            return;
+        };
+        let step = page::book_step(note, &line, cx);
+        let height = note.update(cx, |note, cx| reading::line_height(note, window, cx));
+        self.room
+            .open(note, &line, step, height * 2. + window.rem_size(), cx);
+        let room = self.room.clone();
+        note.update(cx, |note, cx| {
+            self.room
+                .hold::<QuestionBox>(note, line, move || room.is_open(), window, cx);
+        });
+    }
 }
 
-/// Keep the gap until both the question and its reply have gone.
-struct Room {
-    /// The editor that draws the row, which in a callout is not that of the note.
-    drawn_in: WeakEntity<Editor>,
-    ours: (Anchor, f32),
-    before: Option<(Anchor, f32)>,
-    /// How far the note was scrolled before it was moved for this room, and since then.
-    moved: Option<(gpui::Point<f64>, f64)>,
+/// All of the line that starts at `asked`, a row of a table for one, as high as it is now.
+fn row_as_drawn(
+    note: &Entity<Editor>,
+    asked: Anchor,
+    row: Bounds<Pixels>,
+    window: &Window,
+    cx: &mut App,
+) -> Bounds<Pixels> {
+    let y = note.update(cx, |note, cx| {
+        let snapshot = note.buffer().read(cx).snapshot(cx);
+        let line = asked.to_point(&snapshot).row;
+        let end = Point::new(line, snapshot.line_len(MultiBufferRow(line)));
+        let text: String = snapshot
+            .text_for_range(asked..snapshot.anchor_before(end))
+            .collect();
+        let marks = text.len() - text.trim_start_matches([' ', '\t', '>']).len();
+        // The very start of a header stands for all of its table.
+        let within = snapshot.clip_point(Point::new(line, marks as u32 + 1), Bias::Right);
+        let first = reading::screen_y(note, snapshot.anchor_before(within), window, cx)?;
+        let last = reading::screen_y(note, snapshot.anchor_before(end), window, cx)?;
+        Some(first.start..last.end.max(first.end))
+    });
+    y.map_or(row, |y| {
+        Bounds::from_corners(point(row.left(), y.start), point(row.right(), y.end))
+    })
 }
 
-impl Room {
-    fn open(
-        note: &Entity<Editor>,
-        below: Anchor,
-        row: &mut Bounds<Pixels>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Self {
-        let (drawn_in, below) = crate::page::drawn_in(note, below, cx);
-        let height_of_line = |editor: &mut Editor, window: &Window, cx: &App| {
-            let text = editor.style(cx).text.clone();
-            text.line_height_in_pixels(window.rem_size())
-        };
-        let mut room = Self {
-            drawn_in: drawn_in.downgrade(),
-            ours: (below, 0.),
-            before: None,
-            moved: None,
-        };
-        let line = note.update(cx, |note, cx| height_of_line(note, window, cx));
-        let height = line * 2. + window.rem_size();
-        drawn_in.update(cx, |editor, cx| {
-            room.ours.1 = height / height_of_line(editor, window, cx);
-            room.before = editor.opening(cx);
-            editor.set_opening(Some(room.ours), cx);
-        });
-        note.update(cx, |editor, cx| {
-            let Some(page) = editor.drawn_text().map(|drawn| drawn.bounds()) else {
-                return;
-            };
-            let overflow = row.bottom() + height - page.bottom();
-            if overflow > px(0.) {
-                let map = editor.display_snapshot(cx);
-                let from = editor.scroll_position(cx);
-                let was = map.visual_y_for_row(from.y);
-                let mut scroll = from;
-                scroll.y = map.row_after_visual_offset(scroll.y, f64::from(overflow / line));
-                editor.set_scroll_position(scroll, window, cx);
-                let to = editor.scroll_position(cx).y;
-                room.moved = Some((from, to));
-                row.origin.y -= line * (map.visual_y_for_row(to) - was) as f32;
-            }
-        });
-        room
-    }
-
-    fn close(&self, note: &mut Editor, cx: &mut Context<Editor>) {
-        let close = |editor: &mut Editor, cx: &mut Context<Editor>| {
-            let opening = editor.opening(cx);
-            if opening.is_some_and(|(anchor, _)| anchor == self.ours.0) {
-                editor.set_opening(self.before, cx);
-            }
-        };
-        if self.drawn_in.entity_id() == cx.entity_id() {
-            close(note, cx);
-        } else {
-            self.drawn_in.update(cx, close).ok();
-        }
-    }
-
-    /// The same when nothing was asked: the page is where it was before.
-    fn undo(&self, note: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
-        self.close(note, cx);
-        if let Some((from, to)) = self.moved
-            && note.scroll_position(cx).y == to
-        {
-            note.set_scroll_position(from, window, cx);
-        }
-    }
+/// All of a formula, also when one row of it was chosen, and all of the step it is in.
+fn bounds_with_step(note: &Entity<Editor>, line: &Thing, cx: &App) -> Option<Bounds<Pixels>> {
+    let bounds = page::evening_line_bounds(note, line, cx)?;
+    let step = page::book_step(note, line, cx);
+    Some(step.map_or(bounds, |step| bounds.union(&step.bounds)))
 }
 
 struct Kept {
     place: BoxPlace,
-    room: Option<Room>,
     words: SharedString,
     _clear: Subscription,
     _timer: Task<()>,
@@ -795,9 +781,7 @@ fn clear_kept(editor: &mut Editor, cx: &mut Context<Editor>) {
         .addon_mut::<LivePreviewAddon>()
         .and_then(|addon| addon.ask_again.kept.take())
     {
-        if let Some(room) = kept.room {
-            room.close(editor, cx);
-        }
+        kept.place.room.close(editor, cx);
         cx.notify();
     }
 }
@@ -816,12 +800,12 @@ fn kept_words(due_at: i64) -> SharedString {
     format!("Kept. It comes back on {}.", day.format("%A, %-d %B")).into()
 }
 
-pub(crate) fn kept(editor: &Editor, cx: &App) -> Option<AnyElement> {
-    let state = &editor.addon::<LivePreviewAddon>()?.ask_again;
-    let kept = state.kept.as_ref()?;
+pub(crate) fn kept(note: &Entity<Editor>, window: &Window, cx: &mut App) -> Option<AnyElement> {
+    let state = &note.read(cx).addon::<LivePreviewAddon>()?.ask_again;
+    let (place, words) = (state.kept.as_ref()?.place.clone(), state.kept_words()?);
     Some(
-        kept.place
-            .here()
+        place
+            .here(note, window, cx)
             .child(
                 div()
                     .debug_selector(|| "mdlp-question-kept".into())
@@ -830,7 +814,7 @@ pub(crate) fn kept(editor: &Editor, cx: &App) -> Option<AnyElement> {
                     .bg(cx.theme().colors().editor_background)
                     .text_sm()
                     .text_color(cx.theme().colors().text_muted)
-                    .child(state.kept_words()?),
+                    .child(words),
             )
             .into_any_element(),
     )
@@ -842,7 +826,6 @@ pub(crate) struct QuestionBox {
     editor: Entity<Editor>,
     line: Anchor,
     place: BoxPlace,
-    room: Option<Room>,
     pub(crate) input: Entity<Editor>,
     /// The line as it read when the box opened.
     mark: LineMark,
@@ -870,48 +853,24 @@ impl QuestionBox {
         let Some(line) = line_to_ask_about(editor.read(cx), cx) else {
             return;
         };
-        if let Some((range, _)) = crate::keys::table(editor.read(cx)) {
-            let table = crate::page::Thing {
-                range: range.clone(),
-                kind: crate::page::ThingKind::Table,
-            };
-            if let Some(bounds) = crate::page::bounds_of(&editor, &table, cx) {
-                Self::open_at(editor, line, bounds, Some(table.range.end), window, cx);
-            }
-            return;
-        }
         let cell = active_cell_editor(editor.read(cx));
-        if cell.is_none()
-            && let Some(chosen) = reading::chosen_row(editor.read(cx))
-        {
-            // The chosen row can be in the middle of a formula. Leave all of it in view.
-            let Some(mut row) = crate::page::evening_line_bounds(&editor, chosen, cx) else {
-                return;
-            };
-            let mut below = chosen.range.start;
-            if let Some(step) = crate::page::book_step(&editor, chosen, cx) {
-                row = row.union(&step.bounds);
-                below = step.formula;
-            } else if chosen.kind == crate::page::ThingKind::Text {
-                below = chosen.range.end;
-            }
-            Self::open_at(editor, line, row, Some(below), window, cx);
-            return;
-        }
-        let has_cell = cell.is_some();
-        // The row of a table cannot be parted from the next one.
-        let mut below = (!has_cell).then(|| editor.read(cx).selections.newest_anchor().head());
-        let mut row = cell
-            .unwrap_or_else(|| editor.clone())
-            .update(cx, |editor, cx| cursor_row_bounds(editor, window, cx));
-        // Not in the middle of what the reader asks about.
-        if let Some(at) = below
-            && let Some((end, bottom)) = crate::page::end_of_paragraph(&editor, at, cx)
-        {
-            below = Some(end);
-            row.size.height = row.size.height.max(bottom - row.top());
-        }
-        if has_cell
+        let note = editor.read(cx);
+        let thing = if let Some((range, _)) = crate::keys::table(note) {
+            Some(Thing {
+                range: range.clone(),
+                kind: page::ThingKind::Table,
+            })
+        } else if cell.is_some() {
+            None
+        } else if let Some(chosen) = reading::chosen_row(note) {
+            Some(chosen.clone())
+        } else {
+            page::evening_line_at(&editor, note.selections.newest_anchor().head(), cx)
+        };
+        let row = cell.clone().unwrap_or_else(|| editor.clone());
+        let row = row.update(cx, |editor, cx| cursor_row_bounds(editor, window, cx));
+        if thing.is_none()
+            && cell.is_some()
             && editor
                 .update(cx, |editor, cx| {
                     crate::cells::leave_note_field(editor, window, cx)
@@ -920,14 +879,14 @@ impl QuestionBox {
         {
             return;
         }
-        Self::open_at(editor, line, row, below, window, cx);
+        Self::open_at(editor, line, thing, row, window, cx);
     }
 
     fn open_at(
         editor: Entity<Editor>,
         line: Anchor,
-        mut row: Bounds<Pixels>,
-        below: Option<Anchor>,
+        thing: Option<Thing>,
+        row: Bounds<Pixels>,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -949,12 +908,24 @@ impl QuestionBox {
         let top = editor.read(cx).last_bounds().map_or(px(0.), Bounds::top);
         workspace.update(cx, |workspace, cx| {
             workspace.toggle_modal(window, cx, |window, cx| {
-                let room = below.map(|below| Room::open(&editor, below, &mut row, window, cx));
+                let row = match &thing {
+                    Some(_) => row,
+                    None => row_as_drawn(&editor, line, row, window, cx),
+                };
+                let least = editor.update(cx, |note, cx| reading::line_height(note, window, cx));
+                let above = thing.is_none() && row.top() - top >= least * 2.;
+                let place = BoxPlace {
+                    line: thing,
+                    asked: line,
+                    room: LentRoom::default(),
+                    row: Rc::new(Cell::new(row)),
+                    above,
+                };
+                place.open_room(&editor, window, cx);
                 cx.on_release(|this: &mut Self, cx| {
                     this.keep(cx);
-                    if let Some(room) = this.room.take() {
-                        this.editor.update(cx, |editor, cx| room.close(editor, cx));
-                    }
+                    let room = &this.place.room;
+                    this.editor.update(cx, |editor, cx| room.close(editor, cx));
                 })
                 .detach();
                 let input = cx.new(|cx| {
@@ -972,11 +943,7 @@ impl QuestionBox {
                     editor,
                     line,
                     mark,
-                    place: BoxPlace {
-                        row,
-                        above: below.is_none() && row.top() - top >= row.size.height * 2.,
-                    },
-                    room,
+                    place,
                     input,
                     is_filled: false,
                     lost: None,
@@ -1133,9 +1100,11 @@ impl QuestionBox {
                 return;
             }
             this.update_in(cx, |this, window, cx| {
-                let (line, place, room) = (this.line, this.place, this.room.take());
+                let (line, place) = (this.line, this.place.clone());
+                // It has the room from now on.
+                this.place.room = LentRoom::default();
                 this.editor.update(cx, |editor, cx| {
-                    saved(editor, line, place, room, words, window, cx);
+                    saved(editor, line, place, words, window, cx);
                 });
                 cx.emit(DismissEvent);
             })
@@ -1159,7 +1128,6 @@ fn saved(
     editor: &mut Editor,
     line: Anchor,
     place: BoxPlace,
-    room: Option<Room>,
     words: Option<SharedString>,
     window: &mut Window,
     cx: &mut Context<Editor>,
@@ -1172,9 +1140,7 @@ fn saved(
         put_away(editor, cx);
     }
     let Some(words) = words else {
-        if let Some(room) = room {
-            room.close(editor, cx);
-        }
+        place.room.close(editor, cx);
         return;
     };
     let id = window.window_handle();
@@ -1191,7 +1157,6 @@ fn saved(
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
         addon.ask_again.kept = Some(Kept {
             place,
-            room,
             words,
             _clear: clear,
             _timer: timer,
@@ -1238,15 +1203,15 @@ fn cursor_row_bounds(
 impl EventEmitter<DismissEvent> for QuestionBox {}
 
 impl ModalView for QuestionBox {
-    fn on_before_dismiss(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> DismissDecision {
+    fn on_before_dismiss(&mut self, _: &mut Window, cx: &mut Context<Self>) -> DismissDecision {
         self.keep(cx);
-        if let Some(room) = self.room.take() {
-            self.editor
-                .update(cx, |editor, cx| room.undo(editor, window, cx));
+        let room = &self.place.room;
+        if room.is_open() {
+            // Nothing was asked.
+            self.editor.update(cx, |editor, cx| {
+                editor.show_no_longer::<Self>(cx);
+                room.close(editor, cx);
+            });
         }
         DismissDecision::Dismiss(true)
     }
@@ -1269,33 +1234,43 @@ impl Render for QuestionBox {
                 lost.mark.line
             ))
         });
-        self.place.here().child(
-            div()
-                .debug_selector(|| "mdlp-question-box".into())
-                .key_context("StudyDraft")
-                .occlude()
-                .on_action(cx.listener(Self::confirm))
-                // Catch the input's Escape before the search bar puts the draft aside.
-                .on_action(cx.listener(Self::cancel::<menu::Cancel>))
-                .on_action(cx.listener(Self::cancel::<editor::actions::Cancel>))
-                .on_action(cx.listener(|this, _: &MoveUp, window, cx| this.take_lost(window, cx)))
-                .w(rems(28.))
-                .px_2()
-                .py_1()
-                .elevation_2(cx)
-                .child(self.input.clone())
-                .children(lost.map(|lost| {
-                    div()
-                        .id("mdlp-question-lost")
-                        .debug_selector(|| "mdlp-question-lost".into())
-                        .text_sm()
-                        .text_color(cx.theme().colors().text_muted)
-                        .truncate()
-                        .child(lost)
-                        .on_page_click(
-                            cx.listener(|this, _, window, cx| this.take_lost(window, cx)),
-                        )
-                })),
+        let field = div()
+            .debug_selector(|| "mdlp-question-box".into())
+            .key_context("StudyDraft")
+            .occlude()
+            .on_action(cx.listener(Self::confirm))
+            // Catch the input's Escape before the search bar puts the draft aside.
+            .on_action(cx.listener(Self::cancel::<menu::Cancel>))
+            .on_action(cx.listener(Self::cancel::<editor::actions::Cancel>))
+            .on_action(cx.listener(|this, _: &MoveUp, window, cx| this.take_lost(window, cx)))
+            .w(rems(28.))
+            .px_2()
+            .py_1()
+            .elevation_2(cx)
+            .child(self.input.clone())
+            .children(lost.map(|lost| {
+                div()
+                    .id("mdlp-question-lost")
+                    .debug_selector(|| "mdlp-question-lost".into())
+                    .text_sm()
+                    .text_color(cx.theme().colors().text_muted)
+                    .truncate()
+                    .child(lost)
+                    .on_page_click(cx.listener(|this, _, window, cx| this.take_lost(window, cx)))
+            }));
+        let (note, place) = (self.editor.clone(), self.place.clone());
+        // The note is laid out by then, and the line may have moved.
+        canvas(
+            move |_, window, cx| {
+                let mut field = place
+                    .here(&note, window, cx)
+                    .child(field)
+                    .into_any_element();
+                let room = window.viewport_size().into();
+                field.prepaint_as_root(gpui::Point::default(), room, window, cx);
+                field
+            },
+            |_, mut field, window, cx| field.paint(window, cx),
         )
     }
 }

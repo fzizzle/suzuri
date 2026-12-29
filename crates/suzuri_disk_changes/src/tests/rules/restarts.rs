@@ -23,6 +23,11 @@ const ALPHA: &str = note!(
     "The wall stands.",
     "The roof stays."
 );
+const ALPHA_BETA: &str = note!(
+    "Alpha:BetaThe beam holds.",
+    "The wall stands.",
+    "The roof stays."
+);
 const BRAVO: &str = note!(
     "Bravo:The beam holds.",
     "The wall stands.",
@@ -265,6 +270,7 @@ const IN_TWO_COLUMNS: &[Twice] = &[
             &[InVain("Zulu"), Shows(KEEP_BOTH), Front(SHORT_ALPHA)],
             &[Button("Keep both"), Wait(AT_REST), Front(SHORT_BOTH)],
             &[File("short.md", SHORT_BOTH), ShowsNot(STRIP)],
+            &[UndoIsCalled("Out of reading mode, Undo")],
         ],
     },
     Twice {
@@ -791,6 +797,20 @@ const SAVED: &[Left] = &[
         after: &[&[Written("note.md", ALPHA)]],
         ..LEFT
     },
+    Left {
+        says: "saved, then started empty, where the note opens at the old place",
+        saves: BY_ITSELF,
+        leaving: &[QUIT],
+        // Quit at once, before the place is written down for the move itself.
+        before: &[&[EmptyStart], NOTE_OPEN, &[Top("Alpha:")]],
+        after: &[&[
+            Open("note.md"),
+            Type("Beta"),
+            Wait(AT_REST),
+            Written("note.md", ALPHA_BETA),
+        ]],
+        ..LEFT
+    },
 ];
 
 const UNSAVED: &[Left] = &[
@@ -991,6 +1011,7 @@ const WAITING: &[Left] = &[
             Front(ALPHA),
             PutAside("note.md", Why::OtherVersion, "The long beam"),
             Shows(QUESTION),
+            ShowsNot(LINE),
         ]],
         ..LEFT
     },
@@ -1234,7 +1255,10 @@ const CHANGED: &[Left] = &[
             SameTime("note.md"),
             Elsewhere("note.md", "The wall", "The old wall"),
         ],
-        after: &[NOT_JOINED],
+        after: &[
+            NOT_JOINED,
+            &[PutAside("note.md", Why::WhileClosed, "The old wall")],
+        ],
         ..LEFT
     },
     Left {
@@ -1314,6 +1338,8 @@ const DELETED: &[Left] = &[
     },
 ];
 
+const AGAIN: &[Step] = &[Quit, Start(Start::Nothing), Wait(AT_REST)];
+
 const DELETED_BEFORE_LEAVING: &[Left] = &[
     Left {
         says: "deleted elsewhere before leaving, then written in",
@@ -1321,6 +1347,8 @@ const DELETED_BEFORE_LEAVING: &[Left] = &[
         before: &[SAVED_ALPHA, &[Deletes("note.md"), Wait(AT_REST)]],
         meanwhile: &[NoFile("note.md")],
         after: &[
+            STILL_THERE,
+            AGAIN,
             STILL_THERE,
             &[
                 Open("note.md"),
@@ -1345,7 +1373,7 @@ const DELETED_BEFORE_LEAVING: &[Left] = &[
         leaving: &[QUIT, CRASH, CLOSE],
         before: &[SAVED_ALPHA, &[Deletes("note.md"), Wait(AT_REST)]],
         meanwhile: &[NoFile("note.md")],
-        after: &[STILL_THERE],
+        after: &[STILL_THERE, AGAIN, STILL_THERE],
         ..LEFT
     },
     Left {
@@ -1362,6 +1390,19 @@ const DELETED_BEFORE_LEAVING: &[Left] = &[
                 PutAside("note.md", Why::Deleted, ALPHA),
             ],
         ],
+        ..LEFT
+    },
+    Left {
+        says: "deleted elsewhere before leaving, and put back with other words while closed",
+        leaving: &[QUIT, CRASH, CLOSE],
+        before: &[SAVED_ALPHA, &[Deletes("note.md"), Wait(AT_REST)]],
+        meanwhile: &[Writes("note.md", "New words.\n")],
+        after: &[&[
+            Open("note.md"),
+            Front("New words.\n"),
+            File("note.md", "New words.\n"),
+            Kept("note.md", ALPHA),
+        ]],
         ..LEFT
     },
 ];

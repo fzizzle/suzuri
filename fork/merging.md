@@ -38,47 +38,31 @@ with a `SUZURI:` tag so the next merge keeps it. Order the checks so drift surfa
    Mac, `VisualTestAppContext` (see `crates/zed/src/visual_test_runner.rs`) also renders offscreen
    with real Metal and captures screenshots without Screen Recording permission.
 
-### Tests the fork breaks permanently
+### Tests of Zed where the fork differs
 
-A full `cargo nextest run --workspace` fails in the same places on every merge. (GitHub does not
-run it for the fork: see "Commands" in `CLAUDE.md`.) None of
-them mean the merge is broken, and those in this table are the fork's own doing, so do not spend a
-merge chasing them.
+No test is known to fail: whatever does, is worth investigating. A test of Zed that meets a
+difference of the fork says so itself, marked `SUZURI`, so that a merge keeps it:
 
-The lists that count are in `script/suzuri-check`; change the script and this text together.
+- **Zed's own defaults.** `autosave_off`, `panel_sides` or `usage_counted` of
+  `crates/settings/src/zed_defaults.rs`, called after the settings are made. The fork saves notes by
+  itself, so that a close asks nothing; has the panels of files, outline, git and collaboration at the
+  left and the agent at the right (#146); and counts no use. A new test of Zed that waits for a
+  question before a close, looks for a panel or for an event usually needs one of these lines.
+- **A rule of the fork.** `zed tests::test_quit_checks_all_workspaces_for_dirty_items` expects that
+  Cancel in one window keeps them all. `workspace tests::test_failed_close_window_resets_removing`
+  answers the question the fork asks when a save fails while a window closes. The `language` test
+  `test_markdown_injections_with_same_start_and_different_ends` brings the injection between dollars
+  itself, which the fork took out so that prices stay plain.
 
-`FAIL_ANYWAY` holds two tests, which fail with the fork's settings and with Zed's.
-`language`'s `test_markdown_injections_with_same_start_and_different_ends` expects the LaTeX colors
-between dollars that the fork took out of `crates/grammars/src/markdown-inline/injections.scm`, so
-that prices are not colored as formulas. `workspace`'s `test_failed_close_window_resets_removing`
-does not answer what the fork asks when a save fails while a window closes, whether to close all the
-same (`ask_to_lose` in `crates/workspace/src/pane.rs`), so the window is still closing when it looks.
-The script runs both with either settings and ends red if one passes: then it leaves the list, or
-moves to `WITH_ZED_DEFAULTS`. One test of `language`,
-`test_bracket_colorization_indices_remain_stable_across_row_chunks`, failed only on a busy computer:
-it read the colors after the 10 ms that a buffer of a test waits for its parser. It now waits longer
-(marked `SUZURI:`).
+`NEEDS` in `script/suzuri-check` holds the tests that need what not every computer has. Where it is
+missing the script leaves them out and says so: a graphics card (`gpui_wgpu`), a Postgres database on
+localhost (`collab`, `*_postgres`), and for one test of `sandbox` a system other than Linux, where
+Bubblewrap would have to start the test program inside the sandbox. GitHub's computers have neither
+card nor database, so nothing there tests these.
 
-`WITH_ZED_DEFAULTS` holds 22 tests that load the shipped `assets/settings/default.json` and expect
-it as Zed has it. The script runs them with Zed's values, so they have to pass:
-
-| Tests | The fork's setting |
-| --- | --- |
-| 10 tests in `workspace` and `zed`, `project_panel tests::undo::undo_create_dirty_file`, `agent_ui` `test_accepted_assist_releases_buffer` | `autosave`: notes save themselves, so the prompt these tests wait for never comes, and what was changed is held until it is saved. |
-| `project_panel project_panel_tests::test_focus_follows_mouse_into_blank_area`, `zed tests::test_open_paths_action` (one of the 10, it needs both), 2 tests of `agent_settings`, 1 of `sidebar`, 2 of `git_ui` | `dock`: the fork has the panels of files, outline, git and collaboration at the left and the agent at the right (#146), Zed the other way round. |
-| 3 tests in `client telemetry`, `remote_server` `test_remote_telemetry_event_forwarding` | `telemetry.metrics` is off, so no event is ever queued. |
-
-`NEEDS` holds the tests that need what not every computer has. Where it is missing the script leaves
-them out and says so: a graphics card (`gpui_wgpu`), a Postgres database on localhost (`collab`,
-`*_postgres`), and for one test of `sandbox` a system other than Linux, where Bubblewrap would have
-to start the test program inside the sandbox. GitHub's computers have neither card nor database, so
-nothing there tests these.
-
-Anything *else* that fails is worth investigating. Before blaming the merge, check whether
-the fork has any delta on the files involved: `git diff $(git merge-base upstream/main HEAD) HEAD -- <path>`.
-A failure in a file with no fork delta is upstream's, and `undo_create_dirty_file` is the
-cautionary tale — it was recorded here as "fails on clean upstream too", which was wrong
-and sent a later session looking in the wrong place.
+Before blaming the merge for a failure, check whether the fork has any delta on the files involved:
+`git diff $(git merge-base upstream/main HEAD) HEAD -- <path>`. A failure in a file with no fork
+delta is upstream's.
 
 Conflicts recur in the same handful of registration points (`Cargo.toml` members and paths,
 `crates/zed/src/main.rs` init calls, `crates/zed/src/zed.rs` toolbar block,
@@ -88,9 +72,9 @@ that driver needs `git config merge.ours.driver true` once per clone.
 
 ### The two files with rules
 
-`AGENTS.md` is Zed's (it replaced `.rules` in zed#66716). The fork's one change there is the removal
-of upstream's README review-banner rule (`7b71f9e3c5e`); a merge that brings it back resolves by
-dropping it again. Upstream deleted its `CLAUDE.md`, so every merge that touches it is a
+`AGENTS.md` is Zed's (it replaced `.rules` in zed#66716). The fork changes two things there. Its
+first lines, marked `SUZURI`, send agents that read `AGENTS.md` to our `CLAUDE.md`; keep them. And upstream's README review-banner rule is gone (`7b71f9e3c5e`); a merge that brings it back
+resolves by dropping it again. Upstream deleted its `CLAUDE.md`, so every merge that touches it is a
 modify/delete conflict: keep ours.
 
 ## Keeping the vendor surface small

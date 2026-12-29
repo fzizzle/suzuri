@@ -131,7 +131,7 @@ pub(crate) fn register(
         }
         if has_selection(editor) {
             let snapshot = editor.buffer().read(cx).snapshot(cx);
-            let (text, is_mended) = copied::selected_source(editor, &snapshot, cx);
+            let (text, is_mended) = copied::selected_source(editor, &snapshot);
             if is_mended {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
             }
@@ -488,7 +488,7 @@ fn selected_text(editor: &Editor, cx: &mut App) -> Option<String> {
             }
             // A selection that ends where a drawn formula begins has nothing of the formula.
             let snapshot = body.buffer().read(cx).snapshot(cx);
-            Some(copied::selected_source(body, &snapshot, cx).0)
+            Some(copied::selected_source(body, &snapshot).0)
         })
     })
 }

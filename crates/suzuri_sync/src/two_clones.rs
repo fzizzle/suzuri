@@ -139,7 +139,8 @@ impl Clones {
     fn file(&self, clone: usize) -> String {
         let note = self.note(clone);
         // Git takes a file away for a moment before it writes it anew.
-        for _ in 0..200 {
+        let start = std::time::Instant::now();
+        while start.elapsed() < Duration::from_secs(30) {
             match std::fs::read_to_string(&note) {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     std::thread::sleep(Duration::from_millis(5))

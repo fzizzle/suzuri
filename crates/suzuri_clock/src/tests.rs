@@ -8,7 +8,7 @@ use gpui::{
 };
 use language::{Language, LanguageConfig};
 use markdown_live_preview::{
-    covered_from,
+    covered_from, folded_on_page,
     reading::{ToggleReadingMode, is_reading},
 };
 use pretty_assertions::assert_eq;
@@ -388,6 +388,7 @@ const WORDINGS: &[&str] = &[
     "Compute the force.\n\n‹> [!tip]- Hint\n> Take the sum.›\n\nTake $g = 9.81$.\n\n‹It is 3 N.›",
     "Compute the force.\n\n> [!note]-\n> Take $g = 9.81$.\n\n‹It is 3 N.›",
     "Compute the force.\n\n> [!note]- Units\n> Take metres.\n\n‹> [!answer]-\n> It is 3 N.›",
+    "Compute the force.\n\n‹> [!tip]- What holds it?\n> The bolt.\n\n> [!answer]-\n> It is 3 N.›",
     "Compute the force.\n\n> [!info] Data\n> The bar is 2 m long.\n\n‹It is 3 N.›",
     "Compute the force. Take $g = 9.81$ and neglect the weight of the rod.\n\n‹It is 3 N.›",
     "Compute the force.\n\nTake $g = 9.81$.\n\n‹It is 3 N.›",
@@ -4522,4 +4523,189 @@ async fn copy_only_the_exam_page_after_selecting_cells(cx: &mut TestAppContext) 
         .and_then(|i| i.text())
         .expect("clipboard");
     assert!(!after.contains("827"), "{after}");
+}
+
+/// What a folded box behind a question has in it stays off the page if it answers, whatever the box
+/// is called. If it does not, the box shows its title alone, as in the note.
+#[gpui::test]
+async fn a_folded_box_is_never_open_by_itself_in_an_exam(cx: &mut TestAppContext) {
+    let boxes = [
+        ("> [!note]- Result\n> It is 3 N.", false),
+        ("> [!note]- Result\n> $F = 3$ N.", false),
+        ("> [!note]- Result\n> $$F = 3$$", false),
+        ("> [!note]- Result\n> 3 N", false),
+        ("> [!note]- Result\n> ![[moment.svg]]", false),
+        ("> [!note]- Result\n> | F | 3 N |\n> | --- | --- |", false),
+        ("> [!note]- Result\n> - $F = 3$ N\n> - $M = 4$ Nm", false),
+        ("> [!note]- Result\n> - force: 3 N\n> - moment: 4 Nm", false),
+        ("> [!example]- Steps\n> 1. Balance.\n> 2. Halve it.", false),
+        ("> [!tip]- Lösung\n> Es sind 3 N.", false),
+        ("> [!note]- Units\n> Take $g = 9.81$.", true),
+        ("> [!note]-\n> Take $g = 9.81$.", true),
+        (
+            "> [!note]- Units\n> Take $g = 9.81$.\n>\n> And steel.",
+            true,
+        ),
+        ("> [!note]- Data\n> Given: the bar is 2 m long.", true),
+    ];
+    let notes = boxes.map(|(callout, _)| {
+        format!("## Question 1\n\nFind the force $F$.\n\n{callout}\n\nIt is 4 N.\n")
+    });
+    let names = (0..notes.len()).map(|at| format!("{at}.md"));
+    let names = names.collect::<Vec<_>>();
+    let files = names
+        .iter()
+        .zip(&notes)
+        .map(|(name, text)| (&**name, &**text));
+    let files = files.collect::<Vec<_>>();
+    let (desk, cx) = Desk::new(&files, cx).await;
+    for ((name, text), (callout, is_given)) in files.iter().zip(boxes) {
+        let (title, body) = callout.split_once('\n').expect("a title and a body");
+        let title = title.split_once("]- ").map_or("Note", |(_, title)| title);
+        let title = format!("mdlp-callout-title-{title}").leak();
+        let note = desk.read(name, cx).await;
+        begin(cx);
+        assert!(!page(&note, cx).contains("4 N"), "{callout}");
+        let folded = note.read_with(cx, |note, cx| folded_on_page(note, cx).expect("a page"));
+        let folded = folded.into_iter().map(|range| text[range].trim_end());
+        let folded = folded.collect::<Vec<_>>();
+        let expected = if is_given { vec![body] } else { Vec::new() };
+        assert_eq!(
+            (is_drawn(title, cx), folded),
+            (is_given, expected),
+            "{callout}"
+        );
+        for _ in 0..3 {
+            tap("escape", cx);
+        }
+        desk.close(note, cx);
+    }
+}
+
+/// The box of given values below the question, and in the callout of the question.
+const UNITS: [&str; 2] = [
+    "\
+## Question 1
+
+Find the force.
+
+> [!note]- Units
+> Take $g = 9.81$.
+
+> [!solution]- Solution 1
+> It is 4 N.
+
+## Question 2
+
+Find the moment.
+
+> [!solution]- Solution 2
+> It is 5 Nm.
+",
+    "\
+> [!question] Question 1
+> Find the force.
+>
+> > [!note]- Units
+> > Take $g = 9.81$.
+
+> [!solution]- Solution 1
+> It is 4 N.
+
+> [!question] Question 2
+> Find the moment.
+
+> [!solution]- Solution 2
+> It is 5 Nm.
+",
+];
+
+/// In an exam the title of a box opens and closes it, as in the note, and any other click goes on.
+/// A box stays as the reader left it, but one that answers is on the page only with the answers.
+#[gpui::test]
+async fn a_box_opens_at_its_title_in_an_exam(cx: &mut TestAppContext) {
+    const TITLE: &str = "mdlp-callout-title-Units";
+    const ANSWERS: [&str; 2] = [
+        "mdlp-callout-title-Solution 1",
+        "mdlp-callout-title-Solution 2",
+    ];
+    let files = [("below.md", UNITS[0]), ("inside.md", UNITS[1])];
+    let (desk, cx) = Desk::new(&files, cx).await;
+    let click = |selector, cx: &mut VisualTestContext| {
+        let bounds = cx.debug_bounds(selector).expect(selector);
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        draw(cx);
+    };
+    for (name, text) in files {
+        let note = desk.read(name, cx).await;
+        let folds = |words: &str, cx: &mut VisualTestContext| {
+            let folded = note.read_with(cx, |note, cx| folded_on_page(note, cx).expect("a page"));
+            folded.into_iter().any(|range| text[range].contains(words))
+        };
+        let has_answer = |cx: &mut VisualTestContext| ANSWERS.map(|title| is_drawn(title, cx));
+        begin(cx);
+        assert!(folds("9.81", cx), "{name}");
+        for is_folded in [false, true, false] {
+            click(TITLE, cx);
+            assert!(is_drawn(TITLE, cx), "{name}: the question stays");
+            assert_eq!(folds("9.81", cx), is_folded, "{name}");
+            assert_eq!(has_answer(cx), [false; 2], "{name}");
+        }
+        let units = cx.debug_bounds("mdlp-callout-Units").expect("the box");
+        let words = units.bottom_right() - point(px(24.), px(24.));
+        cx.simulate_click(words, gpui::Modifiers::default());
+        draw(cx);
+        assert!(!is_drawn(TITLE, cx), "{name}: the second question");
+        assert_eq!(has_answer(cx), [false; 2], "{name}");
+
+        for _ in 0..4 {
+            if !is_drawn(ANSWERS[0], cx) {
+                tap("space", cx);
+            }
+        }
+        assert!(!folds("9.81", cx), "{name}: with its answer");
+        click(ANSWERS[0], cx);
+        assert!(!folds("4 N", cx), "{name}");
+        tap("escape", cx);
+        assert!(!takes_exam(&note, cx), "{name}");
+        assert!(
+            !folds("9.81", cx) && !folds("4 N", cx),
+            "{name}: in the note"
+        );
+
+        begin(cx);
+        assert!(!folds("9.81", cx), "{name}: the second time");
+        assert_eq!(has_answer(cx), [false; 2], "{name}: the second time");
+        tap("down", cx);
+        assert_eq!(has_answer(cx), [false; 2], "{name}: the second time");
+        for _ in 0..3 {
+            tap("escape", cx);
+        }
+        desk.close(note, cx);
+    }
+}
+
+/// The foot of an exam lies over the page, and what it covers is not there to be clicked.
+#[gpui::test]
+async fn a_click_on_the_foot_opens_no_box_under_it(cx: &mut TestAppContext) {
+    let given = "The bench is long.\n\n".repeat(20);
+    let text = UNITS[0].replacen(
+        "Find the force.\n\n",
+        &format!("Find the force.\n\n{given}"),
+        1,
+    );
+    let (desk, cx) = Desk::new(&[("note.md", &text)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    let title = (300..1200).step_by(12).find_map(|height| {
+        cx.simulate_resize(size(px(900.), px(height as f32)));
+        draw(cx);
+        let foot = cx.debug_bounds(FOOT).expect("the foot");
+        let title = cx.debug_bounds("mdlp-callout-title-Units")?.center();
+        foot.contains(&title).then_some(title)
+    });
+    cx.simulate_click(title.expect("a height"), gpui::Modifiers::default());
+    draw(cx);
+    let folded = note.read_with(cx, |note, cx| folded_on_page(note, cx).expect("a page"));
+    assert_eq!(folded.len(), 1);
 }

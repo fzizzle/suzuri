@@ -62,9 +62,8 @@ impl BlockSpace<'_> {
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
-        let opening = editor.update(cx, |editor, cx| {
-            editor.resolve_opening(self.line_height, cx)
-        });
+        let map = editor.read(cx).display_map.clone();
+        let opening = map.update(cx, |map, _| map.set_line_height(self.line_height));
         let prepare = editor
             .read(cx)
             .addons
@@ -254,7 +253,7 @@ impl Editor {
         let anchor = match self.scroll_manager.autoscroll_request {
             Some((Autoscroll::Strategy(_, Some(anchor)), _)) => anchor,
             Some(_) => self.selections.newest_anchor().head(),
-            None => self.scroll_manager.hold.as_ref()?.text,
+            None => self.scroll_manager.hold.as_ref()?.destination(),
         };
         anchor
             .is_valid(map.buffer_snapshot())

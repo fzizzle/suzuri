@@ -7,7 +7,8 @@ use gpui::{
 };
 use language::{Language, LanguageConfig};
 use markdown_live_preview::{
-    MeantBy, bounds_of, choose_row, chosen_row, covered_formula, covered_from, hide_on_page,
+    Cover, CoverOf, MeantBy, bounds_of, choose_row, chosen_row, covered_formula, covered_from,
+    is_partly_off_page, lay_cover,
     reading::{ToggleReadingMode, is_reading},
     row_meant, text_font, thing_containing,
 };
@@ -598,7 +599,13 @@ fn keep_off(note: &Entity<Editor>, is_kept: bool, cx: &mut VisualTestContext) {
         let ranges = is_kept.then(|| {
             snapshot.anchor_before(MultiBufferOffset(from))..snapshot.anchor_after(snapshot.len())
         });
-        hide_on_page(note, ranges.into_iter().collect(), window, cx);
+        lay_cover(
+            note,
+            CoverOf::Exam,
+            Cover::parts(ranges.into_iter().collect(), vec![]),
+            window,
+            cx,
+        );
     });
     wait(100, cx);
 }
@@ -721,6 +728,20 @@ async fn test_a_note_kept_off_is_opened_by_its_name_alone(cx: &mut TestAppContex
     wait(1000, cx);
     assert!(desk.line(cx).is_none(), "it is opened");
     assert_eq!(before(&pipes, cx).cursor, was.cursor);
+
+    // Another note that has the name in it does not stand in its place.
+    desk.open_note(cx).await;
+    let plan = Path::new(path!("/course/Plan.md"));
+    let words = "# Plan\n\nThe pipes come after the walls.\n";
+    desk.file_system.insert_file(plan, words.into()).await;
+    wait(3000, cx);
+    assert_eq!(ask("pipes", cx), [pipes_name.as_str(), "Plan"]);
+    press("enter", cx);
+    wait(1000, cx);
+    let shown = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.active_item_as::<Editor>(cx).expect("a note")
+    });
+    assert_eq!(shown, pipes, "it opens where its cover is");
 
     desk.open_note(cx).await;
     keep_off(&pipes, false, cx);
@@ -1002,7 +1023,10 @@ async fn test_escape_gives_back_the_room_that_was_open(cx: &mut TestAppContext) 
     let note = desk.open_note(cx).await;
     let room = note.update(cx, |note, cx| {
         let text = note.buffer().read(cx).snapshot(cx);
-        let room = Some((text.anchor_before(MultiBufferOffset(text.len().0)), 60.));
+        let room = Some((
+            text.anchor_before(MultiBufferOffset(text.len().0)),
+            px(1500.),
+        ));
         note.set_opening(room, cx);
         room
     });
@@ -1628,33 +1652,6 @@ const EXCHANGER: &str = "# Heat exchanger\n\n\
     Verify the outlet temperature.\n";
 const EXCHANGER_PATH: &str = path!("/course/Exchanger.md");
 
-/// A sheet of paper on the body of a step, which leaves the text where it is.
-struct LaidPaper(Range<Anchor>);
-
-impl markdown_live_preview::PageLayer for LaidPaper {
-    fn draw(
-        &self,
-        _: &editor::TextOverlayContext,
-        _: &Entity<Editor>,
-        _: &mut Window,
-        _: &mut App,
-    ) -> markdown_live_preview::LayerElements {
-        Default::default()
-    }
-
-    fn keeps_from_view(&self, _: &Editor) -> bool {
-        true
-    }
-
-    fn covered_ranges(&self, _: &Editor) -> Vec<Range<Anchor>> {
-        vec![self.0.clone()]
-    }
-
-    fn dismiss(&self, _: &mut Window, _: &mut App) -> bool {
-        false
-    }
-}
-
 /// The range of `note` from `from` up to `to`.
 fn between(
     note: &Entity<Editor>,
@@ -1729,7 +1726,13 @@ async fn test_a_covered_note_is_searched_by_the_headings_that_show(cx: &mut Test
     // As in an exam: a part is off the page, its heading with it.
     let off = between(&note, "## Step 3", "## Step 4", cx);
     note.update_in(cx, |note, window, cx| {
-        hide_on_page(note, vec![off], window, cx)
+        lay_cover(
+            note,
+            CoverOf::Exam,
+            Cover::parts(vec![off], vec![]),
+            window,
+            cx,
+        )
     });
     wait(100, cx);
 
@@ -1786,7 +1789,13 @@ async fn test_a_letter_more_leaves_the_offer_of_a_new_note(cx: &mut TestAppConte
     wait(3000, cx);
     let off = between(&note, "## Step 3", "## Step 4", cx);
     note.update_in(cx, |note, window, cx| {
-        hide_on_page(note, vec![off], window, cx)
+        lay_cover(
+            note,
+            CoverOf::Exam,
+            Cover::parts(vec![off], vec![]),
+            window,
+            cx,
+        )
     });
     wait(100, cx);
 
@@ -1806,10 +1815,14 @@ async fn test_a_letter_more_leaves_the_offer_of_a_new_note(cx: &mut TestAppConte
 async fn test_a_covered_step_keeps_its_heading_in_the_line(cx: &mut TestAppContext) {
     let (desk, note, cx) = covered_exchanger(cx).await;
     let body = between(&note, "Balance the", "## Step 3", cx);
-    note.update(cx, |note, cx| {
-        let layer = std::rc::Rc::new(LaidPaper(body));
-        let owner = markdown_live_preview::LayerOwner::Paper;
-        markdown_live_preview::set_page_layer(note, owner, Some(layer), cx);
+    note.update_in(cx, |note, window, cx| {
+        lay_cover(
+            note,
+            CoverOf::Paper,
+            Cover::parts(vec![], vec![body]),
+            window,
+            cx,
+        );
     });
     wait(100, cx);
 
@@ -1891,7 +1904,13 @@ async fn test_a_wish_comes_before_a_note_of_its_name(cx: &mut TestAppContext) {
     wait(300, cx);
     let off = between(&note, "The flux", "The layers", cx);
     note.update_in(cx, |note, window, cx| {
-        hide_on_page(note, vec![off], window, cx)
+        lay_cover(
+            note,
+            CoverOf::Exam,
+            Cover::parts(vec![off], vec![]),
+            window,
+            cx,
+        )
     });
     wait(100, cx);
     ask(&desk, "exam", cx);
@@ -2276,7 +2295,7 @@ async fn first_save_with_the_same_name_in_two_panes(cx: &mut TestAppContext) {
 
 /// The boxes of a formula book, a word in each, and whether the line may find it before anybody has
 /// opened or closed one.
-const BOXES: [(&str, &str, bool); 21] = [
+const BOXES: [(&str, &str, bool); 26] = [
     (
         "> [!hint]- Check the units\n> Zirconium has $q = 4207$.",
         "zirconium",
@@ -2323,6 +2342,19 @@ const BOXES: [(&str, &str, bool); 21] = [
     ("> [!note]- Solution\n> Astatine.", "astatine", false),
     ("> [!tip]- Hint\n> Polonium.", "polonium", false),
     ("> [!hint|wide]- Look\n> Rhenium.", "rhenium", false),
+    ("> [!tip]- What floats?\n> Krypton.", "krypton", false),
+    ("> [!info]- **Why** *so*?\n> Xenon.", "xenon", false),
+    ("> [!info]- Given values\n> Yttrium.", "yttrium", true),
+    (
+        "> [!question]- What does it weigh?\n> Take lanthanum.",
+        "lanthanum",
+        true,
+    ),
+    (
+        "> [!info] How is it held?\n> > [!note]- Units\n> > Strontium.",
+        "strontium",
+        true,
+    ),
     // More of them than the line has rows.
     ("SCANDIUM", "scandium", true),
     ("Radium stands in no box.", "radium", true),
@@ -2396,17 +2428,21 @@ async fn test_a_step_is_arrived_at_with_its_heading(cx: &mut TestAppContext) {
     let (small, tall) = (picture(420), picture(900));
     // A part of the step, with a heading that says what was typed as well.
     let part = format!("{small}### Step 9 a\n\n");
-    // What the step begins with, what is typed, and whether the note is read or written.
+    // What the step begins with, what is typed, whether the note is read or written, and whether
+    // it is opened beside.
     let rows = [
-        ("Ash", small.as_str(), "step 1", true),
-        ("Beech", small.as_str(), "step 2", false),
-        ("Cedar", tall.as_str(), "step 3", true),
-        ("Elm", tall.as_str(), "step 4", false),
-        ("Fir", "", "step 5", true),
-        ("Holly", "", "hollywort", true),
-        ("Larch", "", "step 7", false),
-        ("Maple", "", "maplewort", false),
-        ("Nettle", part.as_str(), "step 9", true),
+        ("Ash", small.as_str(), "step 1", true, false),
+        ("Beech", small.as_str(), "step 2", false, false),
+        ("Cedar", tall.as_str(), "step 3", true, false),
+        ("Elm", tall.as_str(), "step 4", false, false),
+        ("Fir", "", "step 5", true, false),
+        ("Holly", "", "hollywort", true, false),
+        ("Larch", "", "step 7", false, false),
+        ("Maple", "", "maplewort", false, false),
+        ("Nettle", part.as_str(), "step 9", true, false),
+        ("Oak", small.as_str(), "step 10", false, true),
+        ("Pine", "", "step 11", false, true),
+        ("Rowan", "", "rowanwort", false, true),
     ];
     let lines = "A line.\n\n".repeat(60);
     for (number, (name, begins, ..)) in rows.iter().enumerate() {
@@ -2418,7 +2454,7 @@ async fn test_a_step_is_arrived_at_with_its_heading(cx: &mut TestAppContext) {
     }
     wait(3000, cx);
     let (mut landed, mut wrong) = (Vec::new(), Vec::new());
-    for (name, begins, typed, is_read) in rows {
+    for (name, begins, typed, is_read, is_beside) in rows {
         let path = Path::new(path!("/course")).join(format!("{name}.md"));
         let note = open_at(&desk, path.to_str().expect("a way"), cx).await;
         if is_read {
@@ -2426,8 +2462,24 @@ async fn test_a_step_is_arrived_at_with_its_heading(cx: &mut TestAppContext) {
             wait(300, cx);
         }
         ask(&desk, typed, cx);
-        press("enter", cx);
+        press(
+            if is_beside {
+                "secondary-enter"
+            } else {
+                "enter"
+            },
+            cx,
+        );
         wait(3000, cx);
+        let note = if is_beside {
+            desk.workspace.read_with(cx, |workspace, cx| {
+                let beside = workspace.active_item_as::<Editor>(cx).expect("a page");
+                assert_ne!(beside, note, "{name}");
+                beside
+            })
+        } else {
+            note
+        };
         let water = format!("{name}wort water.");
         let words = between(&note, &water, &water, cx).start;
         let heading = between(&note, "## Step", "## Step", cx).start;
@@ -2463,14 +2515,39 @@ async fn test_a_step_is_arrived_at_with_its_heading(cx: &mut TestAppContext) {
                 landed.push(words_at);
             }
         });
+        if is_beside {
+            // The next one has the whole width again.
+            desk.workspace
+                .update_in(cx, |workspace, window, cx| {
+                    workspace.active_pane().update(cx, |pane, cx| {
+                        pane.close_items(window, cx, workspace::SaveIntent::Skip, &|_| true)
+                    })
+                })
+                .await
+                .expect("it closes");
+            wait(300, cx);
+        }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     // A step that begins with words lands where its words do when they were asked for. The rows
     // of the two lists are not of one height, hence the few pixels.
-    let [step, own, written_step, written_own] = landed[..] else {
-        panic!("four jumps to words: {landed:?}");
+    let [
+        step,
+        own,
+        written_step,
+        written_own,
+        beside_step,
+        beside_own,
+    ] = landed[..]
+    else {
+        panic!("six jumps to words: {landed:?}");
     };
-    for (step, own) in [(step, own), (written_step, written_own)] {
+    let pairs = [
+        (step, own),
+        (written_step, written_own),
+        (beside_step, beside_own),
+    ];
+    for (step, own) in pairs {
         let (step, own) = (step.expect("in sight"), own.expect("in sight"));
         assert!((step - own).abs() < px(10.), "{step:?} {own:?}");
     }

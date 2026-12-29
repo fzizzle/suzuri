@@ -1981,6 +1981,7 @@ mod a_link_to_a_note {
         let root = folder.path();
         symlink(N, root.join("middle")).unwrap();
         symlink("middle", root.join(LINK)).unwrap();
+        let _kept = keep_elsewhere(cx);
         let fs = RealFs::new(None, cx.executor());
         let (workspace, editor, mut cx) = open_window(fs, root, LINK, cx).await;
         let project = workspace.read_with(&cx, |w, _| w.project().clone());
