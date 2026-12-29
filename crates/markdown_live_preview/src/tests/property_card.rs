@@ -173,3 +173,58 @@ async fn test_property_card_fits_narrow_panes(cx: &mut TestAppContext) {
         }
     }
 }
+
+#[gpui::test]
+async fn opening_and_closing_a_wrapped_property_keeps_the_first_draw_still(
+    cx: &mut TestAppContext,
+) {
+    let source = format!(
+        "---\ntitle: {}\n---\n\nBody text.\n",
+        "long value ".repeat(80)
+    );
+    let mut vault = open(cx, &source).await;
+    resize(&mut vault, 400.);
+    let field = bounds(&mut vault, "mdlp-property-field-0");
+    let click = point(field.left() + px(18.), field.top() + px(10.));
+    let note = vault.editor.clone();
+    editor::page_counts::take();
+    vault
+        .cx
+        .simulate_mouse_down(click, MouseButton::Left, Modifiers::none());
+    vault
+        .cx
+        .simulate_mouse_up(click, MouseButton::Left, Modifiers::none());
+    vault.cx.update(|window, cx| {
+        assert!(
+            note.read(cx)
+                .addon::<LivePreviewAddon>()
+                .unwrap()
+                .open_property()
+                .is_some()
+        );
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let counts = editor::page_counts::take()
+            .remove(&note.entity_id())
+            .expect("note drawn");
+        assert_eq!(counts.new_heights, 0, "opening: {counts:?}");
+    });
+    editor::page_counts::take();
+    vault.cx.simulate_keystroke("escape");
+    vault.cx.update(|window, cx| {
+        assert!(
+            note.read(cx)
+                .addon::<LivePreviewAddon>()
+                .unwrap()
+                .open_property()
+                .is_none()
+        );
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let counts = editor::page_counts::take()
+            .remove(&note.entity_id())
+            .expect("note drawn");
+        assert_eq!(counts.new_heights, 0, "closing: {counts:?}");
+    });
+    assert_eq!(note_text(&mut vault), source);
+}

@@ -179,15 +179,18 @@ pub(super) fn leave(editor: &mut Editor, how: Exit, cx: &mut Context<Editor>) ->
         }
     }
     let addon = editor.addon_mut::<LivePreviewAddon>()?;
-    let (mut source, key) = match addon.open.take()? {
-        OpenField::Cell(cell) => (cell.source, None),
+    let (mut source, key, property_closed) = match addon.open.take()? {
+        OpenField::Cell(cell) => (cell.source, None, false),
         OpenField::Property(property) => {
             let key = (property.target == PropertyEditTarget::NewKey && !cancel)
                 .then(|| name(&property.editor.read(cx).text(cx)))
                 .filter(|key| !key.is_empty());
-            (property.source, key)
+            (property.source, key, true)
         }
     };
+    if property_closed {
+        crate::property_card::invalidate_height(editor);
+    }
     if matches!(how, Exit::Command | Exit::Removed) || matches!(keys::at(editor), KeysAt::Field) {
         keys::set(editor, KeysAt::Nowhere, cx);
     }
