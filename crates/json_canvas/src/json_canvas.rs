@@ -864,13 +864,10 @@ impl CanvasView {
                         MarkdownElement::new(markdown.clone(), markdown_style.clone())
                             .into_any_element()
                     }
-                    // Sized by the card's text, which the card's rem size scales with the zoom.
-                    // Paragraphs keep their space below, but a formula does not: it gets the
-                    // same space on both sides, so it does not stand against the text.
+                    // Sized by the card's text.
                     CardBlock::Formula(latex) => h_flex()
                         .w_full()
                         .justify_center()
-                        .py(markdown_style.paragraph_spacing)
                         .text_size(markdown_style.base_text_style.font_size)
                         .child(display_formula(latex, card_column(width), colors.text))
                         .into_any_element(),
@@ -882,6 +879,8 @@ impl CanvasView {
                         v_flex()
                             .w_full()
                             .debug_selector(|| format!("canvas-content-{}", node.id))
+                            // Between two blocks one paragraph space, and none at the edges.
+                            .gap(markdown_style.paragraph_spacing)
                             .children(blocks),
                     )
                     .into_any_element()
@@ -1647,6 +1646,27 @@ mod tests {
         })
     }
 
+    /// The box of the first word in `card` that contains `text`.
+    fn word_in(
+        words: &[(Bounds<Pixels>, String)],
+        card: Bounds<Pixels>,
+        text: &str,
+    ) -> Bounds<Pixels> {
+        words
+            .iter()
+            .find(|(bounds, painted)| painted.contains(text) && card.contains(&bounds.center()))
+            .unwrap_or_else(|| panic!("{text} is drawn in its card"))
+            .0
+    }
+
+    /// The box of a card's content, which is the column of its blocks.
+    fn content_bounds(id: &str, cx: &mut VisualTestContext) -> Bounds<Pixels> {
+        // `debug_bounds` takes a `'static` selector.
+        let selector: &'static str = format!("canvas-content-{id}").leak();
+        cx.debug_bounds(selector)
+            .unwrap_or_else(|| panic!("card {id} is laid out"))
+    }
+
     #[gpui::test]
     async fn a_formula_stands_apart_from_the_text_around_it(cx: &mut TestAppContext) {
         let canvas = json!({
@@ -1675,17 +1695,10 @@ mod tests {
             .debug_bounds("mdlp-layer-formula")
             .expect("the formula is typeset");
         let words = painted_words(cx);
-        let word = |card: Bounds<Pixels>, text: &str| -> Bounds<Pixels> {
-            words
-                .iter()
-                .find(|(bounds, painted)| painted.contains(text) && card.contains(&bounds.center()))
-                .unwrap_or_else(|| panic!("{text} is drawn in its card"))
-                .0
-        };
-        let before = word(formula_card, "Before.");
-        let after = word(formula_card, "After.");
-        let plain_before = word(plain_card, "Before.");
-        let middle = word(plain_card, "Middle.");
+        let before = word_in(&words, formula_card, "Before.");
+        let after = word_in(&words, formula_card, "After.");
+        let plain_before = word_in(&words, plain_card, "Before.");
+        let middle = word_in(&words, plain_card, "Middle.");
         let plain_gap = f32::from(middle.top()) - f32::from(plain_before.bottom());
         let above = f32::from(formula.top()) - f32::from(before.bottom());
         let below = f32::from(after.top()) - f32::from(formula.bottom());
@@ -1693,6 +1706,73 @@ mod tests {
             (above, below),
             (plain_gap, plain_gap),
             "the formula is set off from the text above and below by the plain gap"
+        );
+    }
+
+    #[gpui::test]
+    async fn two_formulas_one_after_the_other_stand_a_plain_gap_apart(cx: &mut TestAppContext) {
+        let canvas = json!({
+            "nodes": [
+                {"id":"pair","type":"text","x":0,"y":0,"width":600,"height":400,
+                 "text":"$$a$$\n\n$$b$$"},
+                {"id":"a","type":"text","x":650,"y":0,"width":600,"height":400,"text":"$$a$$"},
+                {"id":"b","type":"text","x":1300,"y":0,"width":600,"height":400,"text":"$$b$$"},
+                {"id":"plain","type":"text","x":0,"y":500,"width":600,"height":400,
+                 "text":"Before.\n\nMiddle."}
+            ]
+        })
+        .to_string();
+        let Fixture { view, cx, .. } = open_canvas_in(json!({"map.canvas": canvas}), cx).await;
+        view.update(cx, |view, cx| {
+            view.zoom = 1.0;
+            view.fitted = true;
+            cx.notify();
+        });
+        redraw(cx);
+        // Each card holds one block, so its content is that block's height; the pair is both
+        // blocks and the gap between them.
+        let pair = content_bounds("pair", cx);
+        let a = content_bounds("a", cx);
+        let b = content_bounds("b", cx);
+        let plain = content_bounds("plain", cx);
+        let words = painted_words(cx);
+        let plain_gap = f32::from(word_in(&words, plain, "Middle.").top())
+            - f32::from(word_in(&words, plain, "Before.").bottom());
+        let between =
+            f32::from(pair.size.height) - f32::from(a.size.height) - f32::from(b.size.height);
+        assert_eq!(
+            between, plain_gap,
+            "two formulas are set apart by the plain gap"
+        );
+    }
+
+    #[gpui::test]
+    async fn a_formula_at_the_edge_of_a_card_takes_no_space_outside_it(cx: &mut TestAppContext) {
+        let canvas = json!({
+            "nodes": [{"id":"edge","type":"text","x":0,"y":0,"width":600,"height":400,
+                "text":"$$v = \\sqrt{2 g h}$$"}]
+        })
+        .to_string();
+        let Fixture { view, cx, .. } = open_canvas_in(json!({"map.canvas": canvas}), cx).await;
+        view.update(cx, |view, cx| {
+            view.zoom = 1.0;
+            view.fitted = true;
+            cx.notify();
+        });
+        redraw(cx);
+        let content = content_bounds("edge", cx);
+        let formula = cx
+            .debug_bounds("mdlp-layer-formula")
+            .expect("the formula is typeset");
+        assert_eq!(
+            formula.top(),
+            content.top(),
+            "no space above it at the top of a card"
+        );
+        assert_eq!(
+            formula.bottom(),
+            content.bottom(),
+            "no space below it at the foot of a card"
         );
     }
 
