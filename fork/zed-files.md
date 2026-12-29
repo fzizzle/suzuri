@@ -233,7 +233,7 @@ Files: `crates/editor/src/editor.rs` (`RowMotion`, `Addon::blocks_to_reveal_befo
 
 Markdown attachments: drag-and-drop and clipboard paste
 
-Files: `crates/editor/src/items.rs`
+Files: `crates/editor/src/items.rs`, `crates/editor/src/clipboard.rs`
 
 ### Unsaved text is never taken out of the database while it is nowhere else
 

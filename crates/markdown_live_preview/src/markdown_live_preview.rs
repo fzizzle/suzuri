@@ -353,21 +353,31 @@ fn attach_live_preview(
         },
         |weak, _, window, cx| {
             weak.update(cx, |editor, cx| {
-                if let Some(room) = beside::room_at_cursor(editor, cx)
-                    && let Some(copied) = cx.read_from_clipboard()
+                // Saving a picture is part of pasting it, so it too must wait for the gate. It comes
+                // before the room beside a drawing: a paste that fails leaves the note alone.
+                let saved = editor::items::save_clipboard_image(editor, cx);
+                if matches!(saved, editor::items::ImagePaste::NothingSaved) {
+                    return true;
+                }
+                if let Some(copied) = cx.read_from_clipboard()
+                    && (copied.text().is_some_and(|text| !text.is_empty())
+                        || copied.entries().iter().any(|entry| {
+                            matches!(entry, gpui::ClipboardEntry::Image(image) if !image.bytes.is_empty())
+                        }))
+                    && let Some(room) = beside::room_at_cursor(editor, cx)
                     && !(room.is_below && copied.text().is_some_and(|text| beside::goes_on(&text)))
                 {
                     room.make(editor, window, cx);
                 }
-                // Saving a picture is part of pasting it, so it too must wait for the gate.
-                let pasted = editor::items::paste_clipboard_image(editor, cx);
-                if pasted {
-                    // The picture gets its height after the paste: show_pasted_caret keeps the caret
-                    // in sight as it comes, where a plain request is used up before that.
-                    let caret = editor.selections.newest_anchor().head();
-                    crate::reading::show_pasted_caret(editor, caret, cx);
-                }
-                pasted
+                let editor::items::ImagePaste::Saved(link) = saved else {
+                    return false;
+                };
+                editor::items::paste_markdown(editor, link, window, cx);
+                // The picture gets its height after the paste: show_pasted_caret keeps the caret
+                // in sight as it comes, where a plain request is used up before that.
+                let caret = editor.selections.newest_anchor().head();
+                crate::reading::show_pasted_caret(editor, caret, cx);
+                true
             })
             .unwrap_or(false)
         },

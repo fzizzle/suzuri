@@ -333,7 +333,12 @@ impl Editor {
                 window,
                 cx,
             ),
-            _ => self.do_paste(&item.text().unwrap_or_default(), None, true, window, cx),
+            // SUZURI: A clipboard with no text (a picture that could not be saved) changes nothing.
+            _ => {
+                if let Some(text) = item.text() {
+                    self.do_paste(&text, None, true, window, cx);
+                }
+            }
         }
     }
 
