@@ -1111,6 +1111,14 @@ After. %%secret%%";
     fn spaced_path_boundaries() {
         let cases = [
             (
+                "Read ./Folder/my notes/a.pdf?page=2, then go.",
+                "Read , then go.",
+            ),
+            (
+                "Read ./Folder/my. mass/length notes/a.pdf, then go.",
+                "Read . mass/length , then go.",
+            ),
+            (
                 "Read ./Folder/my notes/old things/barrel.pdf, then go.",
                 "Read , then go.",
             ),
