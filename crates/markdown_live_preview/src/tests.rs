@@ -4621,6 +4621,7 @@ async fn preview_and_saving_recognize_the_same_notes(cx: &mut TestAppContext) {
         ("a.md", true),
         ("a.MD", true),
         ("a.Md", true),
+        ("a.mD", true),
         ("a.markdown", true),
         ("a.Markdown", true),
         ("a.qmd", true),
