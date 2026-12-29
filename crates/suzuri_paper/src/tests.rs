@@ -222,6 +222,22 @@ fn test_the_numbers_of_rows_have_room_on_the_sheet() {
     assert!(numbered > plain + 2., "{numbered} for {plain}");
 }
 
+#[test]
+fn test_a_single_number_stands_at_the_edge_and_not_in_the_drawing() {
+    let (tagged, tagged_files) = page::typeset("Text\n\n$$a = b \\tag{1}$$\n");
+    let (plain, plain_files) = page::typeset("Text\n\n$$a = b$$\n");
+    assert_eq!(tagged_files.len(), 1, "{tagged}");
+    let drawing = tagged_files.first().expect("a drawing");
+    assert!(!drawing.content.is_empty(), "{tagged}");
+    assert!(
+        tagged.contains(&format!("#shown(\"{}\", ", drawing.name)),
+        "{tagged}"
+    );
+    assert!(tagged.contains(r#", "1")"#), "{tagged}");
+    assert_eq!(tagged.replacen(r#", "1")"#, ")", 1), plain);
+    assert_eq!(tagged_files, plain_files);
+}
+
 #[gpui::test]
 async fn test_nothing_of_a_covered_step_is_in_the_pdf(cx: &mut TestAppContext) {
     let (Some(_), Some(_), Some(pdftotext)) = (tool("pandoc"), tool("typst"), tool("pdftotext"))
@@ -246,7 +262,9 @@ async fn test_nothing_of_a_covered_step_is_in_the_pdf(cx: &mut TestAppContext) {
     let mut is_covered = vec![true; 19];
     is_covered[3] = false;
     let mut sheet = sheet_of(&long, "How warm", &is_covered, "{}");
-    sheet.markdown.push_str("\nThe end.\n");
+    sheet
+        .markdown
+        .push_str("\nThe end.\n\n$$a = b \\tag{1}$$\n");
     let mut text = cx.update(|cx| PageText::new(&sheet.markdown, folder.path(), &project, cx));
     let (markdown, files) = page::typeset(&text.markdown);
     text.markdown = markdown;
@@ -261,7 +279,7 @@ async fn test_nothing_of_a_covered_step_is_in_the_pdf(cx: &mut TestAppContext) {
     };
     typeset_page(page, http).await.expect("a sheet");
 
-    let read = new_command(pdftotext)
+    let read = new_command(&pdftotext)
         .arg("-layout")
         .arg(&output)
         .arg("-")
@@ -282,6 +300,26 @@ async fn test_nothing_of_a_covered_step_is_in_the_pdf(cx: &mut TestAppContext) {
         assert!(page.contains(&format!("{} / {}", index + 1, pages.len())));
         assert!(page.contains("A \"copper\" rod"));
     }
+
+    let boxes = new_command(pdftotext)
+        .arg("-bbox")
+        .arg(&output)
+        .arg("-")
+        .output()
+        .await
+        .expect("the positions of the words");
+    let boxes = String::from_utf8_lossy(&boxes.stdout);
+    let mut numbers = boxes.lines().filter(|line| line.contains(">(1)</word>"));
+    let number = numbers.next().expect("the printed equation number");
+    assert_eq!(numbers.next(), None);
+    let right = number
+        .split_once("xMax=\"")
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .and_then(|(value, _)| value.parse::<f32>().ok())
+        .expect("the right edge in points");
+    // A4 is 210 mm wide, with a 20 mm right margin on the sheet.
+    let right_mm = right * 25.4 / 72.;
+    assert!((188.0..=192.0).contains(&right_mm), "{number}");
 }
 
 // --- The page on the screen ---

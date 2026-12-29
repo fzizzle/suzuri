@@ -369,6 +369,7 @@ fn claude_does_not_answer_itself() {
         script.hear(text).iter().any(|line| line.starts_with("ask"))
     };
     for echo in [
+        "slope is zero",
         "slope is zero in the",
         "Slope is ZERO, in the?",
         "the top, the slope is",
@@ -379,6 +380,7 @@ fn claude_does_not_answer_itself() {
     for question in [
         "zero",
         "is zero",
+        "slope is",
         "why is the slope zero",
         "zero in the lid",
     ] {

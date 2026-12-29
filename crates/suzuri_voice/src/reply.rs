@@ -1432,6 +1432,16 @@ mod tests {
             let heard = sentence.heard(end).spoken();
             assert!(spoken.starts_with(&heard) && heard.len() <= end, "{end}");
         }
+        let sentence_with_write = read_one("@write $a = bc$\nThe slope falls slowly.");
+        let heard_end = sentence_with_write.spoken().find("fa").expect("falls") + "fa".len();
+        assert_eq!(
+            sentence_with_write.heard(heard_end),
+            Sentence {
+                at: None,
+                write: Some("a = bc".to_string()),
+                pieces: vec![words("The slope")],
+            }
+        );
     }
 
     #[test]

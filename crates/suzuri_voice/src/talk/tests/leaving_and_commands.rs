@@ -249,6 +249,35 @@ fn leaving_keeps_only_the_new_words_of_a_longer_clip() {
 }
 
 #[test]
+fn late_words_belong_to_their_own_pause_and_are_kept_once() {
+    let mut script = asked_why();
+    script.sound(5);
+    for (before, longer, kept) in [
+        ("Why?", "Why? And the plate?", "Why? And the plate?"),
+        (
+            "What about the nut?",
+            "What about the nut? And the bolt?",
+            "Why? And the plate? What about the nut? And the bolt?",
+        ),
+    ] {
+        script.on(Input::SpeechStarted);
+        script.on(Input::SpeechStarted);
+        script.on(heard(before));
+        script.on(Input::NoteLeft);
+        script.on(Input::NoteBack);
+        assert_eq!(
+            script.on(Input::InterruptedWords {
+                text: longer.into(),
+                goes_on: true,
+            }),
+            NOTHING
+        );
+        assert_eq!(script.on(Input::HearingFinished), NOTHING);
+        assert_eq!(script.talk.not_sent.join(" "), kept);
+    }
+}
+
+#[test]
 fn ten_minutes_away_end_it() {
     let mut script = asked_why();
     script.done();
