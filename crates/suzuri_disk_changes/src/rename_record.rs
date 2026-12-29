@@ -4,6 +4,7 @@
 
 use anyhow::Result;
 use fs::Fs;
+use language::LineEnding;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
@@ -35,6 +36,14 @@ fn linkable(searched: &Path) -> impl Iterator<Item = PathBuf> {
         .flatten()
         // A study list moves beside its note, and no link names one.
         .filter(|path| path.extension().is_none_or(|ending| ending != "study"))
+}
+
+/// The words as a page holds them: without the mark that can start a file, and with one kind of
+/// line ending.
+pub(crate) fn on_page(text: &str) -> String {
+    let mut text = text.strip_prefix('\u{feff}').unwrap_or(text).to_string();
+    LineEnding::normalize(&mut text);
+    text
 }
 
 fn stem(path: &Path) -> String {
@@ -122,13 +131,6 @@ impl Record {
 
     /// Finishes what was cut short. What the reader is to be told, if anything.
     pub(crate) async fn finish(self, fs: &dyn Fs) -> Option<String> {
-        let mut pending = Vec::new();
-        for (path, before, after) in &self.writes {
-            let now = fs.load(path).await.ok();
-            if now.as_ref() != Some(after) {
-                pending.push((path, before, after, now));
-            }
-        }
         let inode = async |path: &Path| {
             let metadata = fs.metadata(path).await.ok().flatten();
             metadata.map(|metadata| metadata.inode)
@@ -140,20 +142,17 @@ impl Record {
         if !is_moved && is_listed(&self.from) && inode(&self.from).await == Some(self.inode) {
             return None;
         }
-        let is_list_behind = self
-            .list
-            .as_ref()
-            .is_some_and(|(from, to)| is_listed(from) && !is_listed(to));
-        if pending.is_empty() && !is_list_behind {
-            return None;
-        }
-
         let names: BTreeSet<_> = self.namesakes.iter().map(|path| stem(path)).collect();
         let namesakes = linkable(&self.searched)
             .filter(|path| names.contains(&stem(path)))
             .collect::<BTreeSet<_>>();
         let is_as_left = is_moved && namesakes == self.namesakes;
+        let is_list_behind = self
+            .list
+            .as_ref()
+            .is_some_and(|(from, to)| is_listed(from) && !is_listed(to));
         let mut left = Vec::new();
+        // The list first, as it may have words to change where it now stands.
         if is_as_left
             && is_list_behind
             && let Some((from, to)) = &self.list
@@ -161,6 +160,17 @@ impl Record {
         {
             left.push(format!("“{}”", known_as(from)));
         }
+        let mut pending = Vec::new();
+        for (path, before, after) in &self.writes {
+            let now = fs.load(path).await.ok();
+            if now.as_deref().map(on_page) != Some(on_page(after)) {
+                pending.push((path, before, after, now));
+            }
+        }
+        if pending.is_empty() && !is_list_behind {
+            return None;
+        }
+
         for (path, before, after, now) in pending {
             let is_written = is_as_left
                 && now.as_ref() == Some(before)
