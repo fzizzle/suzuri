@@ -44,6 +44,7 @@ const NOT_SEARCHED: &[&str] = &["a picture", "a formula", "an embedded note"];
 const ENDS: &[&str] = &[
     "an exam ended",
     "the stand put away",
+    "the stand, the cursor moved",
     "a click, an exam ended",
 ];
 
@@ -59,6 +60,7 @@ const WAYS: &[&str] = &[
     "an undo",
     "an exam ended",
     "the stand put away",
+    "the stand, the cursor moved",
 ];
 
 const LETTER: &str = "ž";
@@ -184,7 +186,7 @@ async fn arrive(
             desk.settle(300);
             arrival.before = text_and_selections(&desk.editor.clone(), &mut desk.cx).1;
         }
-        "an exam ended" | "the stand put away" => {
+        "an exam ended" | "the stand put away" | "the stand, the cursor moved" => {
             desk.select(&[place..place]);
             desk.settle(300);
             arrival.before = text_and_selections(&desk.editor.clone(), &mut desk.cx).1;
@@ -242,7 +244,10 @@ async fn arrive(
         }
         "going back" => desk.cx.dispatch_action(GoBack),
         "an undo" => desk.one_key("ctrl-z"),
-        "a click, an exam ended" | "an exam ended" | "the stand put away" => {
+        "a click, an exam ended"
+        | "an exam ended"
+        | "the stand put away"
+        | "the stand, the cursor moved" => {
             if !way.starts_with("a click") {
                 desk.does(ToggleReadingMode);
             }
@@ -265,8 +270,18 @@ async fn arrive(
             if way.ends_with("an exam ended") && !is_under_way(desk) {
                 arrival.missed.push("the exam did not begin");
             }
-            if way == "the stand put away" && !is_stand_open(desk) {
+            if way.starts_with("the stand") && !is_stand_open(desk) {
                 arrival.missed.push("the stand did not open");
+            }
+            if way == "the stand, the cursor moved" {
+                // alt-left takes the cursor from where it was, under the stand, to the top.
+                let (_, kept) = text_and_selections(&desk.editor.clone(), &mut desk.cx);
+                desk.one_key("alt-left");
+                desk.pause(300);
+                let (_, moved) = text_and_selections(&desk.editor.clone(), &mut desk.cx);
+                if moved == kept {
+                    arrival.missed.push("the cursor did not move");
+                }
             }
             let is_going = |desk: &mut Desk| {
                 if way.ends_with("an exam ended") {
@@ -377,6 +392,15 @@ async fn one_letter_after_an_arrival_takes_nothing_away(cx: &mut TestAppContext)
             }
             desk.settle(500);
             let (written, _) = text_and_selections(&desk.editor.clone(), &mut desk.cx);
+            if *way == "the stand, the cursor moved" && key.is_empty() {
+                let at = note.find(WORD).unwrap();
+                if marked != vec![at..at] {
+                    wrong.push(format!("{kind}, {way}: the cursor is not back: {marked:?}"));
+                }
+                if !written.contains(&format!("{LETTER}{WORD}")) {
+                    wrong.push(format!("{kind}, {way}: the letter is not before the word"));
+                }
+            }
             // A letter beside a table gets a line of its own.
             let words = |text: &str| {
                 text.replace(LETTER, "")
