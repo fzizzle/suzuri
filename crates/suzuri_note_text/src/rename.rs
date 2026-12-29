@@ -952,6 +952,24 @@ pub(crate) mod tests {
                 "![[a.png|300]] ![x](pics/a.png)",
                 "![[b.png|300]] ![x](pics/b.png)",
             ),
+            // The Line follows no link of a note to itself, so a book may lose its name.
+            (
+                &["Formulas of heat.md"],
+                "Formulas of heat.md",
+                "Heat.md",
+                "Formulas of heat.md",
+                "[[Formulas of heat#Heat]]",
+                "[[Heat#Heat]]",
+            ),
+            // A file near the note takes the name, and only the way from the note is left.
+            (
+                &["Ex.pdf", "a/b/Other.pdf", "a/b/R.md"],
+                "a/b/Other.pdf",
+                "a/b/Ex.pdf",
+                "a/b/R.md",
+                "[[Ex.pdf]] ![[Ex.pdf]]",
+                "[[../../Ex.pdf]] ![[../../Ex.pdf]]",
+            ),
         ] {
             let renaming = renaming(files, &["/v"], from, to);
             assert_eq!(
