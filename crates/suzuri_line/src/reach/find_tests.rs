@@ -460,6 +460,59 @@ fn test_each_subject_has_its_book() {
             &["Thermo/Formula Book", "Heat Formula Book"],
             Some("Thermo/Formula Book"),
         ),
+        // A code before a space, a year or other words of the name changes nothing.
+        ("FLM Week 1", &["ML Formula Book"], None),
+        (
+            "FLM Week 1",
+            &["FLM Formula Book", "ML Formula Book"],
+            Some("FLM Formula Book"),
+        ),
+        ("FLM_2027_Week1", &["ML_FormulaBook"], None),
+        (
+            "Labs/FLM_Heat loss",
+            &["FLM_FormulaBook", "Labs/Heat formulas"],
+            Some("FLM_FormulaBook"),
+        ),
+        (
+            "FLM_Heat loss",
+            &["FLM_FormulaBook", "Heat formulas"],
+            Some("FLM_FormulaBook"),
+        ),
+        // A number on a code is part of it, and a version only after the words of the book.
+        (
+            "S08_Week1",
+            &["S08_FormulaBook", "S09_FormulaBook"],
+            Some("S08_FormulaBook"),
+        ),
+        ("S08_Week1", &["S09_FormulaBook"], None),
+        (
+            "M1_Week1",
+            &["FormulaBook_M1", "FormulaBook_M2"],
+            Some("FormulaBook_M1"),
+        ),
+        (
+            "FLM_Week1",
+            &["FLM_FormulaBook_S1", "ML_FormulaBook"],
+            Some("FLM_FormulaBook_S1"),
+        ),
+        // What may name a kind of work keeps its book, and so does a word before a space where no
+        // book goes by a code.
+        (
+            "TD Correction",
+            &["ML Formula Book"],
+            Some("ML Formula Book"),
+        ),
+        (
+            "TP1_Correction",
+            &["ML_FormulaBook"],
+            Some("ML_FormulaBook"),
+        ),
+        ("TD_Heat", &["Heat Formula Book"], Some("Heat Formula Book")),
+        (
+            "DC circuits",
+            &["Physics Formula Book"],
+            Some("Physics Formula Book"),
+        ),
         // One book serves a note without a subject, and a folder of that name is no book.
         ("Week 1", &["FLM_formulabook"], Some("FLM_formulabook")),
         ("FormulaBook/Week 1", &["FormulaBook/Notes"], None),
