@@ -2,6 +2,7 @@
 //! `suzuri_note_text` decides is read from the disk and the open pages here, before anything moves.
 //! The reader is asked, and the links are written once the move is made.
 
+use crate::rename_record::{Record, is_listed};
 use anyhow::{Context as _, Result, anyhow};
 use collections::{HashMap, HashSet};
 use fs::Fs;
@@ -18,18 +19,44 @@ use suzuri_note_text::{
     known_as, list_fate, study_file_for,
 };
 use util::ResultExt as _;
+use workspace::Workspace;
 
 #[derive(Default)]
 struct Renames {
     projects: Vec<WeakEntity<Project>>,
     /// Alive while a rename is under way.
     running: Weak<()>,
+    /// Where the record of the rename under way is.
+    record: PathBuf,
 }
 
 impl Global for Renames {}
 
-pub(crate) fn init(cx: &mut App) {
-    cx.set_global(Renames::default());
+/// `record` is the file in which a rename under way is written down.
+pub(crate) fn init(record: PathBuf, cx: &mut App) {
+    cx.set_global(Renames {
+        record: record.clone(),
+        ..Renames::default()
+    });
+    // A rename that was cut short is seen to when the first window opens.
+    let mut cut_short = Record::read(&record);
+    cx.observe_new(move |workspace: &mut Workspace, _, cx| {
+        let Some(cut_short) = cut_short.take() else {
+            return;
+        };
+        let project = workspace.project().clone();
+        let fs = project.read(cx).fs().clone();
+        let record = record.clone();
+        cx.spawn(async move |_, cx| {
+            let said = cut_short.finish(fs.as_ref()).await;
+            fs.remove_file(&record, Default::default()).await.log_err();
+            if let Some(message) = said {
+                project.update(cx, |_, cx| say(message, cx));
+            }
+        })
+        .detach();
+    })
+    .detach();
     cx.observe_new(|_: &mut Project, _, cx| {
         let project = cx.weak_entity();
         cx.global_mut::<Renames>().projects.push(project);
@@ -50,12 +77,19 @@ fn rename(
     }
     let running = Rc::new(());
     renames.running = Rc::downgrade(&running);
+    let record = renames.record.clone();
     cx.spawn(async move |cx| {
         let moved = Move { from, to };
-        let writes = agreed(&project, &moved, cx).await?;
+        let (writes, searched) = agreed(&project, &moved, cx).await?;
+        let fs = project.read_with(cx, |project, _| project.fs().clone());
+        Record::new(fs.as_ref(), &moved, searched, &writes)
+            .await
+            .and_then(|kept| kept.keep(&record))
+            .context("Nothing was renamed, as that could not be written down.")?;
         let after: AfterRename = Box::new(move |cx: &mut App| {
             cx.spawn(async move |cx| {
                 write_links(&project, &moved, writes, cx).await;
+                fs.remove_file(&record, Default::default()).await.log_err();
                 drop(running);
             })
         });
@@ -63,9 +97,14 @@ fn rename(
     })
 }
 
-/// What is to be written, once the reader has agreed to all that needs it.
-async fn agreed(project: &Entity<Project>, moved: &Move, cx: &mut AsyncApp) -> Result<Vec<Write>> {
-    let mut decision = look(project, moved, cx).await?;
+/// What is to be written, once the reader has agreed to all that needs it, and the folder under
+/// which names are looked up.
+async fn agreed(
+    project: &Entity<Project>,
+    moved: &Move,
+    cx: &mut AsyncApp,
+) -> Result<(Vec<Write>, PathBuf)> {
+    let (mut decision, searched) = look(project, moved, cx).await?;
     if !decision.unsaved.is_empty() {
         let names = decision
             .unsaved
@@ -92,7 +131,7 @@ async fn agreed(project: &Entity<Project>, moved: &Move, cx: &mut AsyncApp) -> R
                     .await?;
             }
         }
-        decision = look(project, moved, cx).await?;
+        decision = look(project, moved, cx).await?.0;
         if let Some(path) = decision.unsaved.first() {
             anyhow::bail!("“{}” could not be saved.", known_as(path));
         }
@@ -100,7 +139,7 @@ async fn agreed(project: &Entity<Project>, moved: &Move, cx: &mut AsyncApp) -> R
     if !decision.warnings.is_empty() {
         ask(decision.warnings.join(" "), "Rename anyway", cx).await?;
     }
-    Ok(decision.writes)
+    Ok((decision.writes, searched))
 }
 
 async fn ask(question: String, yes: &'static str, cx: &mut AsyncApp) -> Result<()> {
@@ -143,7 +182,11 @@ fn page_path(buffer: &Entity<language::Buffer>, cx: &App) -> Option<PathBuf> {
 /// The unsaved words of a page, and whether its file was changed somewhere else too.
 type Unsaved = HashMap<PathBuf, (String, bool)>;
 
-async fn look(project: &Entity<Project>, moved: &Move, cx: &mut AsyncApp) -> Result<Decision> {
+async fn look(
+    project: &Entity<Project>,
+    moved: &Move,
+    cx: &mut AsyncApp,
+) -> Result<(Decision, PathBuf)> {
     let mut unsaved = Unsaved::default();
     for (_, buffer) in open_pages(cx) {
         cx.update(|cx| {
@@ -169,22 +212,14 @@ async fn look(project: &Entity<Project>, moved: &Move, cx: &mut AsyncApp) -> Res
     let searched = searched.context("The links cannot be looked for here.")?;
     let files = files.await;
     let moved = moved.clone();
-    cx.background_spawn(
-        async move { read_and_decide(files, moved, roots, searched, unsaved, fs).await },
-    )
-    .await
-    .map_err(|refusal| anyhow!(refusal))
-}
-
-/// Whether there is a file of exactly this spelling, also on a disk that takes `old` for `Old`.
-fn is_spelled_file(path: &Path) -> bool {
-    let entries = path.parent().and_then(|folder| folder.read_dir().ok());
-    let is_listed = entries.is_some_and(|entries| {
-        entries
-            .flatten()
-            .any(|entry| Some(entry.file_name().as_os_str()) == path.file_name())
-    });
-    is_listed && path.is_file()
+    let looked_under = searched.clone();
+    let decision = cx
+        .background_spawn(async move {
+            read_and_decide(files, moved, roots, looked_under, unsaved, fs).await
+        })
+        .await
+        .map_err(|refusal| anyhow!(refusal))?;
+    Ok((decision, searched))
 }
 
 async fn read_and_decide(
@@ -274,7 +309,9 @@ async fn read_and_decide(
     let fate = if fs.is_dir(&moved.from).await {
         ListFate::Nothing
     } else {
-        list_fate(&moved.from, &moved.to, &is_spelled_file)
+        list_fate(&moved.from, &moved.to, &|path| {
+            path.is_file() && is_listed(path)
+        })
     };
     let outside = |path: &Path| path.is_file();
     let renaming = Renaming::new(
@@ -366,11 +403,13 @@ async fn write_links(
     if !left.is_empty() {
         message += &format!(" Still to change by hand: {}.", left.join(", "));
     }
-    project.update(cx, |_, cx| {
-        cx.emit(project::Event::Toast {
-            notification_id: "rename-links".into(),
-            message: message.trim().to_string(),
-            link: None,
-        })
-    });
+    project.update(cx, |_, cx| say(message.trim().to_string(), cx));
+}
+
+fn say(message: String, cx: &mut gpui::Context<Project>) {
+    cx.emit(project::Event::Toast {
+        notification_id: "rename-links".into(),
+        message,
+        link: None,
+    })
 }

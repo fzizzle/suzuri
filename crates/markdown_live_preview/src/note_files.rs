@@ -694,6 +694,11 @@ pub fn link_files(
     })
 }
 
+/// Every file under `root` by the key of its name, as a search by name sees them.
+pub fn files_by_name(root: PathBuf) -> std::collections::HashMap<String, Vec<PathBuf>> {
+    files_on_disk(root).into_iter().collect()
+}
+
 /// The folder under which a name is looked up for the notes in `note_directory`: the opened folder,
 /// or the vault around it if that is wider.
 pub fn searched_folder(

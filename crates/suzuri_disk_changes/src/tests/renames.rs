@@ -41,22 +41,22 @@ async fn open_reader(
     VisualTestContext,
 ) {
     init_test(cx);
-    cx.update(crate::rename_links::init);
     cx.executor().allow_parking();
     let folder = TempTree::new(json!({
         "Old.md": "old\n",
         "Old.study": "{}",
         "Reader.md": "see [[Old]]\n\nmore\n",
     }));
-    let _kept = keep_elsewhere(cx);
+    let kept = keep_elsewhere(cx);
+    cx.update(|cx| crate::rename_links::init(kept.path().join("unfinished.json"), cx));
     let fs = RealFs::new(None, cx.executor());
     let (workspace, editor, cx) = open_window(fs, folder.path(), "Reader.md", cx).await;
-    (folder, workspace, editor, cx)
+    (folder, kept, workspace, editor, cx)
 }
 
 #[gpui::test]
 async fn test_links_follow_a_rename(cx: &mut TestAppContext) {
-    let (folder, workspace, editor, mut cx) = open_reader(cx).await;
+    let (folder, _kept, workspace, editor, mut cx) = open_reader(cx).await;
     let cx = &mut cx;
     let read = |file: &str| fs::read_to_string(folder.path().join(file)).ok();
 
@@ -70,7 +70,7 @@ async fn test_links_follow_a_rename(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn test_unsaved_words_are_asked_about_before_a_rename(cx: &mut TestAppContext) {
-    let (folder, workspace, editor, mut cx) = open_reader(cx).await;
+    let (folder, _kept, workspace, editor, mut cx) = open_reader(cx).await;
     let cx = &mut cx;
     let read = |file: &str| fs::read_to_string(folder.path().join(file)).ok();
     write(&editor, "more", "mine", cx);
@@ -83,4 +83,90 @@ async fn test_unsaved_words_are_asked_about_before_a_rename(cx: &mut TestAppCont
     assert_eq!(rename(&workspace, &["Save and rename"], cx).await, None);
     assert_eq!(read("Reader.md").as_deref(), Some("see [[New]]\n\nmine\n"));
     assert_eq!(read("New.md").as_deref(), Some("old\n"));
+}
+
+/// A rename of `Old.md` that was cut short: what had happened by then, and what the next start finds
+/// and says.
+#[gpui::test]
+async fn test_a_rename_that_was_cut_short_is_finished_or_told(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let real_fs = RealFs::new(None, cx.executor());
+    let finished = "The rename of “Old” was finished.";
+    let not_finished = "The rename of “Old” was not finished. Still to change by hand: “Reader”.";
+    type Words = &'static [(&'static str, &'static str)];
+    for (moves, writes, said, reader, list) in [
+        // Cut short right after the move.
+        (
+            &[("Old.md", "New.md")][..],
+            &[] as Words,
+            Some(finished),
+            "[[New]]\n",
+            "New.study",
+        ),
+        // Before the move.
+        (&[], &[], None, "[[Old]]\n", "Old.study"),
+        // After the last write.
+        (
+            &[("Old.md", "New.md"), ("Old.study", "New.study")],
+            &[("Reader.md", "[[New]]\n")],
+            None,
+            "[[New]]\n",
+            "New.study",
+        ),
+        // The page was changed since.
+        (
+            &[("Old.md", "New.md")],
+            &[("Reader.md", "mine\n")],
+            Some(not_finished),
+            "mine\n",
+            "New.study",
+        ),
+        // A new file under the old name, and one that would draw the new links to itself.
+        (
+            &[("Old.md", "New.md")],
+            &[("Old.md", "another\n")],
+            Some(not_finished),
+            "[[Old]]\n",
+            "Old.study",
+        ),
+        (
+            &[("Old.md", "New.md")],
+            &[("sub/New.md", "another\n")],
+            Some(not_finished),
+            "[[Old]]\n",
+            "Old.study",
+        ),
+    ] {
+        let folder = TempTree::new(json!({
+            "Old.md": "old\n",
+            "Old.study": "{}",
+            "Reader.md": "[[Old]]\n",
+            "sub": {},
+        }));
+        let root = folder.path().to_path_buf();
+        let moved = suzuri_note_text::Move {
+            from: root.join("Old.md"),
+            to: root.join("New.md"),
+        };
+        let write = suzuri_note_text::Write {
+            path: root.join("Reader.md"),
+            before: "[[Old]]\n".into(),
+            after: "[[New]]\n".into(),
+        };
+        let record =
+            crate::rename_record::Record::new(real_fs.as_ref(), &moved, root.clone(), &[write])
+                .await
+                .unwrap();
+        for (from, to) in moves {
+            fs::rename(root.join(from), root.join(to)).unwrap();
+        }
+        for (file, words) in writes {
+            fs::write(root.join(file), words).unwrap();
+        }
+        let told = record.finish(real_fs.as_ref()).await;
+        assert_eq!(told.as_deref(), said, "{moves:?} {writes:?}");
+        let read = fs::read_to_string(root.join("Reader.md")).unwrap();
+        assert_eq!(read, reader, "{moves:?} {writes:?}");
+        assert!(root.join(list).is_file(), "{moves:?} {writes:?}: {list}");
+    }
 }
