@@ -2966,17 +2966,22 @@ impl settings::Settings for MarkdownAttachmentSettings {
     }
 }
 
-/// Inserts block-level markdown at the cursor, padded with blank lines so it
+/// Writes block-level markdown over `range`, padded with blank lines so it
 /// cannot fuse with its neighbors: a following `---` would otherwise turn an
 /// inserted link line into a setext heading underline, and a preceding text
-/// line would absorb an inserted image into its paragraph.
-fn insert_dropped_markdown(editor: &Editor, mut markdown: String, cx: &mut App) {
-    use multi_buffer::{MultiBufferRow, ToOffset as _, ToPoint as _};
+/// line would absorb an inserted image into its paragraph. Returns the offset
+/// just behind what was written.
+fn insert_dropped_markdown(
+    editor: &Editor,
+    range: std::ops::Range<MultiBufferOffset>,
+    mut markdown: String,
+    cx: &mut App,
+) -> MultiBufferOffset {
+    // SUZURI: A drop writes at its caret; a paste writes over the marked words, which it takes out.
+    use multi_buffer::MultiBufferRow;
 
     let snapshot = editor.buffer().read(cx).snapshot(cx);
-    let cursor = editor.selections.newest_anchor().head();
-    let offset = cursor.to_offset(&snapshot);
-    let point = cursor.to_point(&snapshot);
+    let point = snapshot.offset_to_point(range.start);
 
     if point.column > 0 {
         markdown.insert_str(0, "\n\n");
@@ -2984,16 +2989,31 @@ fn insert_dropped_markdown(editor: &Editor, mut markdown: String, cx: &mut App) 
         markdown.insert(0, '\n');
     }
     let followed_by_text = snapshot
-        .chars_at(offset)
+        .chars_at(range.end)
         .next()
         .is_some_and(|character| character != '\n');
     if followed_by_text {
         markdown.push('\n');
     }
+    let end = MultiBufferOffset(range.start.0 + markdown.len());
 
     editor.buffer().update(cx, |multibuffer, cx| {
-        multibuffer.edit([(offset..offset, markdown)], None, cx);
+        multibuffer.edit([(range, markdown)], None, cx);
     });
+    end
+}
+
+/// The caret of the newest selection as an empty range: where a drop is written.
+fn newest_caret(editor: &Editor, cx: &App) -> std::ops::Range<MultiBufferOffset> {
+    use multi_buffer::ToOffset as _;
+
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let offset = editor
+        .selections
+        .newest_anchor()
+        .head()
+        .to_offset(&snapshot);
+    offset..offset
 }
 
 /// The note's folder for a saved, local, singleton markdown buffer; the
@@ -3061,20 +3081,35 @@ fn handle_project_entry_drop_on_markdown(
         return false;
     }
 
-    insert_dropped_markdown(editor, markdown_links, cx);
+    insert_dropped_markdown(editor, newest_caret(editor, cx), markdown_links, cx);
     true
 }
 
-/// Saves an image on the clipboard into the note's attachments folder and
-/// inserts an embed link at the cursor, Obsidian-style. Returns false when
-/// the buffer is not a saved local markdown note or the clipboard holds no
-/// image, so the caller can fall through to the regular paste.
-pub fn paste_clipboard_image(editor: &Editor, cx: &mut App) -> bool {
+/// What became of a picture, or of files copied from Finder, pasted into a note.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImagePaste {
+    /// Not for this path: the regular paste goes on, and a picture that cannot
+    /// be saved beside the note is pasted by it.
+    NotMine,
+    /// Files were tried and none could be copied: the note is unchanged.
+    NothingSaved,
+    /// The link is written over the newest selection's words.
+    Pasted,
+}
+
+/// Saves a picture on the clipboard into the note's attachments folder and
+/// writes an embed link over the newest selection, Obsidian-style. The file is
+/// saved before the note changes.
+pub fn paste_clipboard_image(
+    editor: &mut Editor,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> ImagePaste {
     let Some(note_directory) = markdown_note_directory(editor, cx) else {
-        return false;
+        return ImagePaste::NotMine;
     };
     let Some(item) = cx.read_from_clipboard() else {
-        return false;
+        return ImagePaste::NotMine;
     };
 
     // Files copied in Finder (e.g. ⌘C on a saved screenshot) arrive as
@@ -3084,14 +3119,21 @@ pub fn paste_clipboard_image(editor: &Editor, cx: &mut App) -> bool {
         gpui::ClipboardEntry::ExternalPaths(paths) => Some(paths.paths()),
         _ => None,
     }) {
-        return handle_image_drop_on_markdown(editor, paths, cx);
+        return match attachment_links(editor, paths, cx) {
+            None => ImagePaste::NotMine,
+            Some(links) if links.is_empty() => ImagePaste::NothingSaved,
+            Some(links) => {
+                paste_markdown(editor, links, window, cx);
+                ImagePaste::Pasted
+            }
+        };
     }
 
     let Some(image) = item.entries().iter().find_map(|entry| match entry {
-        gpui::ClipboardEntry::Image(image) => Some(image),
+        gpui::ClipboardEntry::Image(image) if !image.bytes.is_empty() => Some(image),
         _ => None,
     }) else {
-        return false;
+        return ImagePaste::NotMine;
     };
 
     let attachments_folder = <MarkdownAttachmentSettings as settings::Settings>::get_global(cx)
@@ -3104,11 +3146,13 @@ pub fn paste_clipboard_image(editor: &Editor, cx: &mut App) -> bool {
     } else {
         note_directory.join(&attachments_folder)
     };
+    // A folder that cannot be made is not ours: the regular paste saves the
+    // picture beside the note instead.
     if std::fs::create_dir_all(&attachments_directory)
         .log_err()
         .is_none()
     {
-        return false;
+        return ImagePaste::NotMine;
     }
 
     let stem = pasted_image_stem();
@@ -3120,7 +3164,7 @@ pub fn paste_clipboard_image(editor: &Editor, cx: &mut App) -> bool {
         suffix += 1;
     }
     if std::fs::write(&candidate, &image.bytes).log_err().is_none() {
-        return false;
+        return ImagePaste::NotMine;
     }
 
     let file_name = candidate
@@ -3132,9 +3176,37 @@ pub fn paste_clipboard_image(editor: &Editor, cx: &mut App) -> bool {
     } else {
         std::path::Path::new(&attachments_folder).join(file_name)
     };
+    // SUZURI: A picture that cannot be saved here is `NotMine`, so the regular paste saves it beside the note.
     let link_target = markdown_link_target(&relative);
-    insert_dropped_markdown(editor, format!("![]({link_target})\n"), cx);
-    true
+    paste_markdown(editor, format!("![]({link_target})\n"), window, cx);
+    ImagePaste::Pasted
+}
+
+/// Writes `markdown` over the words of the newest selection as one change that
+/// one Undo takes back. With a caret there, the text goes in at the caret and
+/// the caret stands behind it.
+fn paste_markdown(
+    editor: &mut Editor,
+    markdown: String,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    // SUZURI: The file is saved before this; the words and the link are one change.
+    let display_map = editor.display_snapshot(cx);
+    let range = editor
+        .selections
+        .newest::<MultiBufferOffset>(&display_map)
+        .range();
+    let marked = range.start != range.end;
+    editor.finalize_last_transaction(cx);
+    editor.transact(window, cx, |this, window, cx| {
+        let end = insert_dropped_markdown(this, range, markdown, cx);
+        if marked {
+            this.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
+                selections.select_ranges([end..end]);
+            });
+        }
+    });
 }
 
 /// `pasted-image-YYYYMMDD-HHMMSS`, local time when determinable.
@@ -3185,32 +3257,12 @@ fn relative_path(from_directory: &std::path::Path, to: &std::path::Path) -> std:
     result
 }
 
-/// Obsidian-style attachment drop: accepted files dropped onto a markdown
-/// buffer are copied beside the note (into the configured attachments folder)
-/// and referenced at the cursor, instead of being opened as workspace items.
-fn handle_image_drop_on_markdown(
-    editor: &Editor,
-    paths: &[std::path::PathBuf],
-    cx: &mut App,
-) -> bool {
-    let Some(buffer) = editor.buffer().read(cx).as_singleton() else {
-        return false;
-    };
-    if buffer
-        .read(cx)
-        .language()
-        .is_none_or(|language| language.name().as_ref() != "Markdown")
-    {
-        return false;
-    }
-    let Some(note_directory) = buffer.read(cx).file().and_then(|file| {
-        let mut path = file.as_local()?.abs_path(cx);
-        path.pop();
-        Some(path)
-    }) else {
-        return false;
-    };
-
+/// The links for files dropped or pasted onto a note. Each attachment is copied beside the
+/// note, into the attachments folder, unless it is in the note's folder already. None when
+/// the note is not a saved markdown note or not every file is an attachment; empty when
+/// none could be copied.
+fn attachment_links(editor: &Editor, paths: &[std::path::PathBuf], cx: &App) -> Option<String> {
+    let note_directory = markdown_note_directory(editor, cx)?;
     let extension_of = |path: &std::path::Path| {
         path.extension()
             .and_then(|extension| extension.to_str())
@@ -3224,7 +3276,7 @@ fn handle_image_drop_on_markdown(
             })
         });
     if !all_attachments {
-        return false;
+        return None;
     }
 
     let attachments_folder = <MarkdownAttachmentSettings as settings::Settings>::get_global(cx)
@@ -3292,11 +3344,21 @@ fn handle_image_drop_on_markdown(
             markdown_links.push_str(&format!("[{link_name}]({link_target})\n"));
         }
     }
-    if markdown_links.is_empty() {
-        return false;
-    }
+    Some(markdown_links)
+}
 
-    insert_dropped_markdown(editor, markdown_links, cx);
+/// Obsidian-style attachment drop: accepted files dropped onto a markdown
+/// buffer are copied beside the note (into the configured attachments folder)
+/// and referenced at the cursor, instead of being opened as workspace items.
+fn handle_image_drop_on_markdown(
+    editor: &Editor,
+    paths: &[std::path::PathBuf],
+    cx: &mut App,
+) -> bool {
+    let Some(links) = attachment_links(editor, paths, cx).filter(|links| !links.is_empty()) else {
+        return false;
+    };
+    insert_dropped_markdown(editor, newest_caret(editor, cx), links, cx);
     true
 }
 
