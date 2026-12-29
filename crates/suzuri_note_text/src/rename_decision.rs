@@ -270,6 +270,37 @@ mod tests {
     }
 
     #[test]
+    fn a_direct_picture_path_requires_permission_to_change_the_reader() {
+        let paths = &["R.md", "in/old/Flow/pic.png"];
+        let reader = held(
+            "R.md",
+            "![[Flow/pic.png]]",
+            Some("Draft\n![[Flow/pic.png]]"),
+        );
+        let plan = |root: &str, to: &str| {
+            let moved = renaming(paths, &[root], "in/old", to);
+            decide(
+                &moved,
+                std::slice::from_ref(&reader),
+                &[],
+                &[],
+                &ListFate::Nothing,
+                &|_, _| Vec::new(),
+            )
+        };
+        let asked = plan("/v", "in/new").unwrap();
+        assert_eq!(asked.unsaved, [reader.path.clone()]);
+        assert_eq!(asked.writes[0].after, "![[in/new/Flow/pic.png]]");
+        assert_eq!(
+            plan("/v/in", "in/new"),
+            Err("“R”, outside the opened folder, links to it.".into())
+        );
+        for root in ["/v", "/v/in"] {
+            assert_eq!(plan(root, "in/C#"), Ok(Decision::default()));
+        }
+    }
+
+    #[test]
     fn the_moved_note_is_written_last() {
         let notes = [
             held("Old.md", "I am [[Old]].", None),

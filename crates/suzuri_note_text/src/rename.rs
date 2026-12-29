@@ -14,7 +14,7 @@ use util::paths::normalize_path;
 
 use crate::{
     Destination, Files, NoteNames, Written, destinations, is_hidden_folder, is_looked_up_as_a_file,
-    is_note_ending, name_key, named_by_line, study_file_for,
+    is_note_ending, is_picture_ending, name_key, named_by_line, study_file_for,
 };
 
 /// A file or folder that gets another path.
@@ -521,13 +521,38 @@ impl<'a> Renaming<'a> {
                 after.is_some_and(|after| after <= before)
             })
         };
-        let goes_astray =
-            found.is_some_and(|file| !is_as_sure(target, &after_moves(&self.moves, file)));
-        if keeps(target) && !goes_astray {
+        let after = found.map(|file| self.after(file));
+        let goes_astray = after.as_ref().is_some_and(|file| !is_as_sure(target, file));
+        // A path from an opened folder can still be a suffix search for the reader.
+        // Moving the file or crossing roots can let a closer copy take that suffix.
+        let prefer_direct = target.contains('/')
+            && !Path::new(target).is_absolute()
+            && !followed
+            && match destination.written {
+                Written::Address => true,
+                Written::Embed => Path::new(target)
+                    .extension()
+                    .and_then(|ending| ending.to_str())
+                    .is_some_and(is_picture_ending),
+                _ => false,
+            }
+            && found.zip(after.as_ref()).is_some_and(|(file, moved)| {
+                let crossed_root = path != path_after
+                    && self
+                        .roots
+                        .iter()
+                        .any(|root| path.starts_with(root) != path_after.starts_with(root));
+                (file != moved || crossed_root)
+                    && self.way(target, destination.written, path_after, moved)
+                        != Some(Way::FromNote)
+            });
+        let is_led = keeps(target);
+        let can_stay = is_led && !goes_astray;
+        if can_stay && !prefer_direct {
             return Ok(None);
         }
         let no_way = || Refusal::Link(target.to_string());
-        let found = after_moves(&self.moves, found.ok_or_else(no_way)?);
+        let found = after.ok_or_else(no_way)?;
         let angled = text[..destination.range.start].ends_with('<');
         let as_written = |spelling: &str| match destination.written {
             Written::Address if !angled => encoded(spelling),
@@ -541,10 +566,21 @@ impl<'a> Renaming<'a> {
                 link.range.start == destination.range.start && link.target(&new) == spelling
             })
         };
-        let spellings = self.spellings(target, destination.written, &found, path_after);
+        let mut spellings = self.spellings(target, destination.written, &found, path_after);
+        if prefer_direct {
+            let direct = |spelling: &str| {
+                self.way(spelling, destination.written, path_after, &found) == Some(Way::FromNote)
+            };
+            // A working suffix like Flow/pic.png is safer than a bare fallback
+            // when the embed cannot carry the full path through a folder like C#.
+            if can_stay {
+                spellings.retain(|spelling| direct(spelling));
+            } else {
+                spellings.sort_by_key(|spelling| !direct(spelling));
+            }
+        }
         // Where the old words still lead there, only a spelling that says the new place is worth
         // writing, and without one they are left rather than the rename refused.
-        let is_led = keeps(target);
         let spelling = if explicit_book {
             // Now that the old words no longer lead there, write the spelling with the most
             // folder parts so a later file of the same name cannot take it.
@@ -1261,6 +1297,76 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn a_moved_reader_or_file_keeps_the_target_beside_it() {
+        let paths = &[
+            "two/sub/R.md",
+            "two/sub/Flow/Notes.md",
+            "two/sub/Formula.md",
+            "one/sub/Direct.md",
+        ];
+        for roots in [["/v/one", "/v/two"], ["/v/two", "/v/one"]] {
+            let mut move_reader = renaming(paths, &roots, "two/sub/R.md", "one/sub/R.md");
+            move_reader.searched = VAULT;
+            let untouched = "[t](Notes.md) [[Flow/Notes]] [b](sub/Formula.md#Heat)";
+            let direct = "[t](../../two/sub/Flow/Notes.md)";
+            for (note, text, wanted) in [
+                ("two/sub/R.md", "[t](sub/Flow/Notes.md)", direct),
+                ("one/sub/Direct.md", direct, direct),
+                ("two/sub/R.md", untouched, untouched),
+            ] {
+                assert_eq!(
+                    after(&move_reader, note, text),
+                    Ok(wanted.into()),
+                    "{roots:?} {text}"
+                );
+            }
+        }
+
+        let paths = &[
+            "sub/notes/R.md",
+            "sub/R.md",
+            "sub/Flow/pic.png",
+            "sub/Flow/Notes.md",
+        ];
+        for roots in [&["/v"][..], &["/v/sub", "/v"], &["/v", "/v/sub"]] {
+            let mut move_folder = renaming(paths, roots, "sub/Flow", "Flow");
+            move_folder.searched = VAULT;
+            for (note, text, wanted) in [
+                (
+                    "sub/notes/R.md",
+                    "![[Flow/pic.png|300]]",
+                    "![[../../Flow/pic.png|300]]",
+                ),
+                (
+                    "sub/notes/R.md",
+                    "![[sub/Flow/pic.png]]",
+                    "![[../../Flow/pic.png]]",
+                ),
+                ("sub/R.md", "![[Flow/pic.png]]", "![[../Flow/pic.png]]"),
+                (
+                    "sub/notes/R.md",
+                    "[t](Flow/Notes.md)",
+                    "[t](../../Flow/Notes.md)",
+                ),
+            ] {
+                assert_eq!(
+                    after(&move_folder, note, text),
+                    Ok(wanted.into()),
+                    "{roots:?} {text}"
+                );
+            }
+        }
+        let move_reader = renaming(
+            &["deep/R.md", "Flow/pic.png"],
+            &["/v"],
+            "deep/R.md",
+            "deep/er/R.md",
+        );
+        let text = "![[Flow/pic.png]]";
+        assert_eq!(after(&move_reader, "deep/R.md", text), Ok(text.into()));
+    }
+
     /// A wikilink cannot hold `#`. Where no spelling says the new place, what still leads right is
     /// left as it is: nothing is refused, and no folder is dropped for nothing.
     #[test]
@@ -1269,6 +1375,51 @@ pub(crate) mod tests {
         assert_eq!(
             after(&renaming, "R.md", "[[Flow/Notes]] [t](Flow/Notes.md)"),
             Ok("[[Flow/Notes]] [t](C%23/Flow/Notes.md)".to_string())
+        );
+    }
+
+    #[test]
+    fn a_working_suffix_survives_an_unspellable_folder() {
+        let paths = &["R.md", "old/Flow/pic.png", "old/Flow/Notes.md"];
+        let moved = renaming(paths, &["/v"], "old", "C#");
+        let text = "![[Flow/pic.png|300]] [t](<Flow/Notes.md#Part>) [t](Flow/Notes.md)";
+        assert_eq!(
+            after(&moved, "R.md", text),
+            Ok("![[Flow/pic.png|300]] [t](<Flow/Notes.md#Part>) [t](C%23/Flow/Notes.md)".into())
+        );
+        let bar = renaming(paths, &["/v"], "old", "A|B");
+        let embed = "![[Flow/pic.png]]";
+        assert_eq!(after(&bar, "R.md", embed), Ok(embed.into()));
+    }
+
+    #[test]
+    fn a_broken_picture_path_can_still_use_its_name() {
+        let moved = renaming(&["R.md", "old/Flow/pic.png"], &["/v"], "old", "C#");
+        assert_eq!(
+            after(&moved, "R.md", "![[old/Flow/pic.png]]"),
+            Ok("![[pic.png]]".into())
+        );
+    }
+
+    #[test]
+    fn a_picture_moved_back_can_keep_its_direct_spelling() {
+        let there = renaming(
+            &["sub/notes/R.md", "sub/Flow/pic.png"],
+            &["/v"],
+            "sub/Flow",
+            "Flow",
+        );
+        let back = renaming(
+            &["sub/notes/R.md", "Flow/pic.png"],
+            &["/v"],
+            "Flow",
+            "sub/Flow",
+        );
+        let link = after(&there, "sub/notes/R.md", "![[Flow/pic.png]]").unwrap();
+        assert_eq!(link, "![[../../Flow/pic.png]]");
+        assert_eq!(
+            after(&back, "sub/notes/R.md", &link),
+            Ok("![[../Flow/pic.png]]".into())
         );
     }
 
