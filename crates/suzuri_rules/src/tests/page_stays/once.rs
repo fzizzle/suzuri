@@ -420,6 +420,18 @@ pub(super) const FOUND: &[Once] = &[
         note: "$$\n\\end{aligned}\n$$ {#eq-a}\n![[deep.svg]]\n",
         steps: &[Step::Letter('u')],
     },
+    Once {
+        what: "a box with a table keeps its height when reading is switched on again",
+        seed: 0,
+        note: "> [!question] With a table\n> | a | b |\n> | --- | --- |\n> | 1 | 2 |\n\nBelow.\n",
+        steps: &[Step::Reading, Step::Reading, Step::Reading],
+    },
+    Once {
+        what: "a box with a formula keeps its height when reading is switched on again",
+        seed: 0,
+        note: "> [!question] With a formula\n> $$\n> \\frac{a}{b}\n> $$\n\nBelow.\n",
+        steps: &[Step::Reading, Step::Reading, Step::Reading],
+    },
 ];
 
 pub(super) const SEED_18826: &str = "opening search from a new property";

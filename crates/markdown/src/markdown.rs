@@ -1109,6 +1109,19 @@ impl Markdown {
         cx.notify();
     }
 
+    // SUZURI: begin. A new text of a kept cell waits for its parse as a new cell does.
+    pub fn reset_within(
+        &mut self,
+        source: SharedString,
+        timeout: Duration,
+        cx: &mut Context<Self>,
+    ) {
+        self.options.first_parse_timeout = Some(timeout);
+        self.reset(source, cx);
+        self.options.first_parse_timeout = None;
+    }
+    // SUZURI: end
+
     pub fn reset(&mut self, source: SharedString, cx: &mut Context<Self>) {
         if &source == self.source() {
             if self.pending_parse.is_none() && !self.options.defer_parsing {
