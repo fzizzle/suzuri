@@ -1,6 +1,7 @@
 //! The links of a note: where their addresses stand, and which file each of them leads to.
 
 use std::{
+    borrow::Cow,
     collections::HashMap,
     ops::Range,
     path::{Component, Path, PathBuf},
@@ -21,8 +22,10 @@ pub struct Destination {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Written {
-    /// `[[name]]` or `![[name]]`.
+    /// `[[name]]`.
     Wiki,
+    /// `![[name]]`.
+    Embed,
     /// `[words](path)` or `[label]: path`, where `%20` stands for a space.
     Address,
     /// `sheet:` or `book:` among the properties, which the Line follows.
@@ -102,6 +105,65 @@ fn followed_properties(note: &str, block: &PropertyBlock, found: &mut Vec<Destin
     }
 }
 
+/// The Markdown with every `$` blanked that opens no formula, by [`loose_dollars`], so that a link
+/// between two prices is not taken for math. The closing sign may then open the next formula.
+fn without_prices(text: &str, options: Options) -> Cow<'_, str> {
+    let mut plain = Cow::Borrowed(text);
+    loop {
+        let prices = Parser::new_ext(&plain, options)
+            .into_offset_iter()
+            .filter_map(|(event, range)| match event {
+                Event::InlineMath(source) if loose_dollars(&plain, &source, range.end) => {
+                    Some(range.start)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        if prices.is_empty() {
+            return plain;
+        }
+        for price in prices {
+            // A sign that means nothing in Markdown.
+            plain.to_mut().replace_range(price..price + 1, "%");
+        }
+    }
+}
+
+/// Pandoc's rule for single-`$` math: a closing `$` followed by a digit is a price, not a
+/// delimiter, so "$0.20 / $0.80 ≈ **$1.00**" stays prose even though `$0.80 ≈ **$` has no space
+/// inside either delimiter.
+pub fn loose_dollars(text: &str, source: &str, end: usize) -> bool {
+    source.starts_with(char::is_whitespace)
+        || source.ends_with(char::is_whitespace)
+        || text
+            .get(end..)
+            .and_then(|rest| rest.chars().next())
+            .is_some_and(|character| character.is_ascii_digit())
+}
+
+/// Whether an address starts with something like `https:`, and so names no file.
+pub fn has_scheme(address: &str) -> bool {
+    address.split_once(':').is_some_and(|(scheme, _)| {
+        !scheme.is_empty()
+            && scheme
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || "+-.".contains(character))
+    })
+}
+
+/// Whether `![[name]]` shows a file of this ending as a picture.
+pub fn is_picture_ending(ending: &str) -> bool {
+    matches!(
+        ending.to_ascii_lowercase().as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp"
+    )
+}
+
+/// Whether `![[name]]` shows a file of this ending as a page with sliders.
+pub fn is_page_ending(ending: &str) -> bool {
+    ending.eq_ignore_ascii_case("html") || ending.eq_ignore_ascii_case("htm")
+}
+
 /// The links of Markdown that stands at the byte `at` of its note.
 fn in_markdown(text: &str, at: usize, found: &mut Vec<Destination>) {
     let options = Options::ENABLE_WIKILINKS
@@ -110,7 +172,8 @@ fn in_markdown(text: &str, at: usize, found: &mut Vec<Destination>) {
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS;
-    let events = Parser::new_ext(text, options).into_offset_iter();
+    let plain = without_prices(text, options);
+    let events = Parser::new_ext(&plain, options).into_offset_iter();
     for (_, definition) in events.reference_definitions().iter() {
         let span = definition.span.clone();
         if let Some(label_end) = text[span.clone()].find("]:") {
@@ -171,14 +234,20 @@ fn in_comments(text: &str, html: Range<usize>, at: usize, found: &mut Vec<Destin
 }
 
 fn wiki(text: &str, link: Range<usize>, at: usize, found: &mut Vec<Destination>) {
-    let brackets = if text[link.clone()].starts_with('!') {
-        3
-    } else {
-        2
-    };
-    let inner = link.start + brackets;
+    let embedded = text[link.clone()].starts_with('!');
+    let inner = link.start + if embedded { 3 } else { 2 };
     let rest = &text[inner..link.end];
-    let end = rest.find(['|', '#', ']']).unwrap_or(rest.len());
+    let rest = rest.strip_suffix("]]").unwrap_or(rest);
+    let mut end = rest.find(['|', '#']).unwrap_or(rest.len());
+    // What follows a `?` is what the note asks of a page with sliders.
+    if let Some((path, _)) = rest[..end].split_once('?')
+        && Path::new(path.trim_end())
+            .extension()
+            .and_then(|ending| ending.to_str())
+            .is_some_and(is_page_ending)
+    {
+        end = path.len();
+    }
     // In a table the bar is written `\|`.
     let name = rest[..end].trim_end_matches('\\');
     let start = inner + name.len() - name.trim_start().len();
@@ -186,7 +255,11 @@ fn wiki(text: &str, link: Range<usize>, at: usize, found: &mut Vec<Destination>)
     if !name.is_empty() {
         found.push(Destination {
             range: at + start..at + start + name.len(),
-            written: Written::Wiki,
+            written: if embedded {
+                Written::Embed
+            } else {
+                Written::Wiki
+            },
         });
     }
 }
@@ -229,13 +302,7 @@ fn address(text: &str, within: Range<usize>, at: usize, found: &mut Vec<Destinat
         end = start + fragment;
     }
     let written = &text[start..end];
-    let has_scheme = written.split_once(':').is_some_and(|(scheme, _)| {
-        !scheme.is_empty()
-            && scheme
-                .chars()
-                .all(|character| character.is_ascii_alphanumeric() || "+-.".contains(character))
-    });
-    if !written.is_empty() && !has_scheme {
+    if !written.is_empty() && !has_scheme(written) {
         found.push(Destination {
             range: at + start..at + end,
             written: Written::Address,
@@ -331,6 +398,32 @@ pub struct Files {
 }
 
 impl Files {
+    /// The file that a link means to the page: the note that a click opens, or the file that a
+    /// click opens or an embed shows.
+    pub fn follow(
+        &self,
+        target: &str,
+        written: Written,
+        folder: Option<&Path>,
+        there: &dyn Fn(&Path) -> Option<PathBuf>,
+    ) -> Option<PathBuf> {
+        let ending = Path::new(target.trim())
+            .extension()
+            .and_then(|ending| ending.to_str())
+            .unwrap_or_default();
+        let is_pdf = ending.eq_ignore_ascii_case("pdf");
+        let is_file = match written {
+            Written::Wiki => is_pdf,
+            Written::Embed => is_pdf || is_picture_ending(ending) || is_page_ending(ending),
+            Written::Address | Written::Property => true,
+        };
+        if is_file {
+            self.file(target.trim(), folder, there)
+        } else {
+            self.note(target, folder, there)
+        }
+    }
+
     /// Where a click on `[[name]]` leads from a note in `folder`. `there` says which file, if any,
     /// is at a path.
     pub fn note(
@@ -513,6 +606,10 @@ mod tests {
                 "[[X]] ![[X|300]] [[ X #Part|as *Old*]] [[#Part]] [[X#^b1]]",
             ),
             (
+                "[[a [b] c]] [[a [b] c|d]] ![[sliders.html?n=2]]",
+                "[[X]] [[X|d]] ![[X?n=2]]",
+            ),
+            (
                 "[a [b] `](c)` d](Old.md) [![pic](pic.png)](Old.md) [](Old.md)",
                 "[a [b] `](c)` d](X) [![pic](X)](X) [](X)",
             ),
@@ -546,6 +643,26 @@ mod tests {
                 changed.replace_range(destination.range, "X");
             }
             assert_eq!(changed, addresses_changed, "{note:?}");
+        }
+    }
+
+    #[test]
+    fn a_price_hides_no_link() {
+        for (note, links) in [
+            (
+                "The room ($5 in [[Old]]) and ($10 in [[New]]).",
+                &["Old", "New"][..],
+            ),
+            ("From $5 for [[Old]] to **$10**.", &["Old"]),
+            ("| a |\n|---|\n| $5 ([[Old]])/$6 |\n", &["Old"]),
+            ("cost $5 then $[[Old]]$", &[]),
+            ("$[[Old]]$", &[]),
+        ] {
+            let found = destinations(note)
+                .iter()
+                .map(|destination| destination.target(note))
+                .collect::<Vec<_>>();
+            assert_eq!(found, links, "{note:?}");
         }
     }
 

@@ -5,6 +5,7 @@ use crate::note_files::{
 };
 use gpui::VisualTestContext;
 use project::Fs as _;
+use suzuri_note_text::destinations;
 use workspace::{MultiWorkspace, Workspace};
 
 /// A vault on disk with one of its notes open. Lookups read the disk itself,
@@ -168,6 +169,9 @@ async fn test_the_list_of_files_answers_as_a_click_does(cx: &mut TestAppContext)
             ("Outside.md", ""),
             ("other/Elsewhere.qmd", ""),
             ("attachments/my plot.png", "png"),
+            ("courses/week/Exercise 3.md", ""),
+            ("courses/week/Exercise 3.pdf", "pdf"),
+            ("courses/week/Exercise 3.png", "png"),
         ],
         "courses/week/Note.md",
         "courses",
@@ -206,6 +210,19 @@ async fn test_the_list_of_files_answers_as_a_click_does(cx: &mut TestAppContext)
         assert_eq!(vault.linked(link.clone()).await, expected, "{link:?}");
         assert_eq!(listed, expected, "{link:?}");
     }
+
+    // A note, its PDF and its picture often share a name.
+    let links = "[[Exercise 3.pdf#page=2]] ![[Exercise 3.png]] [[Exercise 3]]";
+    let followed = destinations(links)
+        .iter()
+        .map(|link| {
+            let target = link.target(links);
+            files.follow(&target, link.written, Some(&folder), &existing_file)
+        })
+        .collect::<Vec<_>>();
+    let expected =
+        ["pdf", "png", "md"].map(|ending| Some(folder.join("Exercise 3").with_extension(ending)));
+    assert_eq!(followed, expected);
 }
 
 #[gpui::test]

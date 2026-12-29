@@ -16,8 +16,8 @@ use crate::{
     sections::{self, OwnSection},
     still_page::LastDrawing,
     tables::{
-        TableStructure, cell_math_ranges, continues_table, loose_dollars, parse_table_at,
-        parse_table_rows, split_table_row_text, table_alignments,
+        TableStructure, cell_math_ranges, continues_table, parse_table_at, parse_table_rows,
+        split_table_row_text, table_alignments,
     },
 };
 use editor::Editor;
@@ -29,6 +29,7 @@ use multi_buffer::{
 };
 use std::{borrow::Cow, ops::Range, path::Path};
 pub(super) use suzuri_note_text::is_quarto as is_quarto_path;
+use suzuri_note_text::loose_dollars;
 use text::Point;
 
 pub(super) fn is_quarto_editor(editor: &Editor, cx: &App) -> bool {

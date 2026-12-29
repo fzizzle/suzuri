@@ -16,7 +16,7 @@ use gpui::{App, Context, Entity, WeakEntity, Window};
 use multi_buffer::MultiBufferOffset;
 use project::{Entry, Project, ProjectPath, Worktree};
 use std::{borrow::Cow, path::Path, path::PathBuf};
-use suzuri_note_text::WikilinkTarget;
+use suzuri_note_text::{WikilinkTarget, has_scheme};
 use ui::prelude::*;
 use util::ResultExt as _;
 
@@ -264,15 +264,6 @@ pub(super) fn open_markdown_link(
     cx: &mut App,
 ) {
     open_markdown_link_from(OpenIn::Place, editor, destination, None, window, cx);
-}
-
-pub(super) fn has_scheme(destination: &str) -> bool {
-    destination.split_once(':').is_some_and(|(scheme, _)| {
-        !scheme.is_empty()
-            && scheme
-                .chars()
-                .all(|character| character.is_ascii_alphanumeric() || "+-.".contains(character))
-    })
 }
 
 /// `open_markdown_link`, resolving a relative path against `base_directory`

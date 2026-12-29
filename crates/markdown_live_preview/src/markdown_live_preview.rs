@@ -42,13 +42,13 @@ use markers::{BlockRenderKind, MarkerSet};
 use missing_links::MissingLinks;
 use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot};
 use note_style::apply_note_font;
-use pictures::is_image_extension;
 use project::PathChange;
 use quiet_letter::QuietLetters;
 use references::attach_citation_rendering;
 use settings::{Settings, SettingsStore};
 use sheet::{LastPiece, Sheet};
 use still_page::RevealSignature;
+use suzuri_note_text::is_picture_ending;
 use table_block::TableCells;
 use tables::{TableBoundary, TableCellPosition};
 use text::Point;
@@ -597,7 +597,7 @@ fn attach_live_preview(
                             continue;
                         };
                         let absolute = worktree.absolutize(path);
-                        if is_image_extension(extension) {
+                        if is_picture_ending(extension) {
                             // Matches how `resolve_image_source` keys the
                             // cache. A just-deleted file cannot be
                             // canonicalized; fall back to the literal path so

@@ -7,6 +7,7 @@ use multi_buffer::{
     Anchor, MultiBufferOffset, MultiBufferRow, MultiBufferSnapshot, ToOffset as _, ToPoint as _,
 };
 use std::ops::Range;
+use suzuri_note_text::loose_dollars;
 use text::Point;
 
 #[derive(Clone, PartialEq)]
@@ -615,19 +616,4 @@ fn inline_bracket_math(text: &str) -> Vec<(Range<usize>, Range<usize>)> {
         search_from = close + 2;
     }
     formulas
-}
-
-/// Pandoc's rule for single-`$` math: a closing `$` followed by a digit is a
-/// price, not a delimiter, so "$0.20 / $0.80 ≈ **$1.00**" stays prose even
-/// though `$0.80 ≈ **$` has no space inside either delimiter.
-pub(super) fn loose_dollars(text: &str, source: &str, end: usize) -> bool {
-    source.starts_with(char::is_whitespace)
-        || source.ends_with(char::is_whitespace)
-        || closes_before_digit(text, end)
-}
-
-fn closes_before_digit(text: &str, close_end: usize) -> bool {
-    text.get(close_end..)
-        .and_then(|rest| rest.chars().next())
-        .is_some_and(|character| character.is_ascii_digit())
 }

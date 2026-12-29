@@ -204,6 +204,7 @@ code; `SUZURI` marks our changes in Zed's files. When you have understood it, ad
 **`crates/suzuri_note_text/FORK.md`**
 
 - Properties at the head of a note
+- The links of a note
 
 **`crates/suzuri_notes/FORK.md`**
 
