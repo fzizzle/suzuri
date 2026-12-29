@@ -458,6 +458,12 @@ pub(super) const FOUND: &[Once] = &[
         steps: &[Step::Scroll(-8), Step::Column(1)],
     },
     Once {
+        what: "a box with short code comes to rest at once when reading begins",
+        seed: 0,
+        note: "> [!question] With code\n> ```python\n> x = 1\n> ```\n\nBelow.\n",
+        steps: &[Step::Reading],
+    },
+    Once {
         what: SEED_9058,
         seed: 9058,
         note: PROPERTIES,
@@ -474,6 +480,24 @@ pub(super) const FOUND: &[Once] = &[
         seed: 9096,
         note: "$$\n\\end{aligned}\n$$ {#eq-a}\n![[deep.svg]]\n",
         steps: &[Step::Letter('u')],
+    },
+    Once {
+        what: "a box with a table keeps its height when reading is switched on again",
+        seed: 0,
+        note: "> [!question] With a table\n> | a | b |\n> | --- | --- |\n> | 1 | 2 |\n\nBelow.\n",
+        steps: &[Step::Reading, Step::Reading, Step::Reading],
+    },
+    Once {
+        what: "a box with a formula keeps its height when reading is switched on again",
+        seed: 0,
+        note: "> [!question] With a formula\n> $$\n> \\frac{a}{b}\n> $$\n\nBelow.\n",
+        steps: &[Step::Reading, Step::Reading, Step::Reading],
+    },
+    Once {
+        what: "a box with code keeps its height when reading is switched on again",
+        seed: 0,
+        note: "> [!question] With code\n> ```python\n> x = 1\n> ```\n\nBelow.\n",
+        steps: &[Step::Reading, Step::Reading, Step::Reading],
     },
 ];
 

@@ -98,6 +98,7 @@ code; `SUZURI` marks our changes in Zed's files. When you have understood it, ad
 - settings_content: Settings of the voice mode
 - settings_content: Settings plumbing, including Zed's telemetry turned off by default
 - ui: Application menu tests can read a rebuilt item's state
+- ui: A bar with nothing to scroll asks for one more frame, and then rests
 - vim: A visual block in Vim goes on past a replaced block, whose lines are all on one row
 - workspace: A discard covers only the words in the question
 - workspace: A window closes without a question only if its unsaved words come back

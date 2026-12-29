@@ -312,6 +312,8 @@ pub(super) fn changed(editor: &mut Editor, reading: bool, cx: &mut Context<Edito
     editor.set_exact_block_heights(reading, cx);
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
         addon.reading.page.above_title = 0.;
+        // The exact heights were just emptied, so the boxes tell theirs again in the next layout.
+        addon.heights.forget();
     }
     if reading {
         return;

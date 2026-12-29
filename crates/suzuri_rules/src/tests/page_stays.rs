@@ -47,11 +47,6 @@ const STILL_MOVES: &[StillMoves] = &[
               either side",
     },
     StillMoves {
-        row: "windows.md: a cell given up",
-        steps: &[4],
-        why: "P4: the cell shows its previous parse for one frame after Escape",
-    },
-    StillMoves {
         row: once::LATE_PARSE,
         steps: &[1],
         why: "the widgets of a text are made only once it is parsed",

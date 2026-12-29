@@ -1109,6 +1109,19 @@ impl Markdown {
         cx.notify();
     }
 
+    // SUZURI: begin. A new text of a kept cell waits for its parse as a new cell does.
+    pub fn reset_within(
+        &mut self,
+        source: SharedString,
+        timeout: Duration,
+        cx: &mut Context<Self>,
+    ) {
+        self.options.first_parse_timeout = Some(timeout);
+        self.reset(source, cx);
+        self.options.first_parse_timeout = None;
+    }
+    // SUZURI: end
+
     pub fn reset(&mut self, source: SharedString, cx: &mut Context<Self>) {
         if &source == self.source() {
             if self.pending_parse.is_none() && !self.options.defer_parsing {
@@ -8563,6 +8576,131 @@ mod tests {
         assert_eq!(
             right_cell_after_scroll.top(),
             right_cell_before_scroll.top()
+        );
+    }
+
+    /// A page in a window of this width, with its code blocks scrolling sideways.
+    fn code_block_page<'a>(
+        cx: &'a mut TestAppContext,
+        source: &str,
+        width: Pixels,
+    ) -> &'a mut VisualTestContext {
+        ensure_theme_initialized(cx);
+        let markdown = cx.new(|cx| Markdown::new(source.into(), None, None, cx));
+        cx.run_until_parked();
+        let (_, cx) = cx.add_window_view(move |_, _| MarkdownTestView {
+            markdown,
+            style: MarkdownStyle {
+                code_block_overflow_x_scroll: true,
+                ..MarkdownStyle::default()
+            },
+            code_span_link: None,
+            rendered_text: Rc::new(RefCell::new(None)),
+        });
+        cx.simulate_resize(size(width, px(200.)));
+        cx.run_until_parked();
+        cx
+    }
+
+    /// Draws the window once, as the app does, and returns how many frames the page asked for.
+    fn draw_frame(cx: &mut VisualTestContext) -> usize {
+        cx.update(|window, cx| {
+            let asked = window.simulate_next_frame(cx);
+            window.refresh();
+            window.draw(cx).clear(cx);
+            asked
+        })
+    }
+
+    /// Draws the window until the page asks for no frame, as the app does while a bar fades. The
+    /// fade runs by the real clock, so this waits for it. Returns how many frames were asked for.
+    fn settle(cx: &mut VisualTestContext) -> usize {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut frames = 0;
+        while draw_frame(cx) > 0 {
+            frames += 1;
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the page still asks for frames after {frames} frames"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        frames
+    }
+
+    /// The bars of the first code block that are drawn: thin quads inside it, at its foot.
+    fn code_block_bars(cx: &mut VisualTestContext) -> Vec<Bounds<Pixels>> {
+        let block = cx
+            .debug_bounds("markdown_code_block_0")
+            .expect("the code block is drawn");
+        cx.update(|window, _| {
+            let scale_factor = window.scale_factor();
+            window
+                .painted_quads()
+                .into_iter()
+                .map(|quad| {
+                    let bounds = quad.bounds;
+                    Bounds::new(
+                        point(
+                            px(bounds.origin.x.as_f32() / scale_factor),
+                            px(bounds.origin.y.as_f32() / scale_factor),
+                        ),
+                        size(
+                            px(bounds.size.width.as_f32() / scale_factor),
+                            px(bounds.size.height.as_f32() / scale_factor),
+                        ),
+                    )
+                })
+                .filter(|bounds| block.contains(&bounds.origin) && bounds.size.height <= px(12.))
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    fn test_code_block_bar_is_shown_and_fades_out_when_its_line_overflows(cx: &mut TestAppContext) {
+        let source = indoc::indoc! {r#"
+            ```txt
+            one_extremely_long_code_line_that_overflows_the_viewport_and_keeps_going_and_going
+            ```
+        "#};
+        let cx = code_block_page(cx, source, px(300.));
+        settle(cx);
+        assert!(
+            !code_block_bars(cx).is_empty(),
+            "the bar is there once the code has been laid out and has faded in"
+        );
+
+        // The bar hides itself a second later, and fades out over frames while it does.
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(2));
+        draw_frame(cx);
+        let frames = settle(cx);
+        assert!(
+            frames > 0,
+            "the bar fades out over frames, it is not dropped at once"
+        );
+        assert!(
+            code_block_bars(cx).is_empty(),
+            "the bar is gone once it has faded out"
+        );
+    }
+
+    #[gpui::test]
+    fn test_code_block_bar_comes_when_a_window_narrows_its_line(cx: &mut TestAppContext) {
+        let source = indoc::indoc! {r#"
+            ```txt
+            let total = first_value + second_value + third_value;
+            ```
+        "#};
+        let cx = code_block_page(cx, source, px(1000.));
+        draw_frame(cx);
+
+        cx.simulate_resize(size(px(300.), px(200.)));
+        cx.run_until_parked();
+        settle(cx);
+        assert!(
+            !code_block_bars(cx).is_empty(),
+            "a code block whose line no longer fits shows its bar"
         );
     }
 

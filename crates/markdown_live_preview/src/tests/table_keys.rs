@@ -599,8 +599,8 @@ struct DrawnTable {
     /// How tall it was guessed to be, before it was on the page.
     estimate: u32,
     /// The Markdown of each cell: what it is, whether it is being parsed, and
-    /// whether what it shows is empty.
-    cells: Vec<(gpui::EntityId, bool, bool)>,
+    /// what it shows.
+    cells: Vec<(gpui::EntityId, bool, String)>,
 }
 
 fn drawn_table(vault: &mut Vault) -> DrawnTable {
@@ -623,7 +623,7 @@ fn drawn_table(vault: &mut Vault) -> DrawnTable {
                 let id = markdown.entity_id();
                 let markdown = markdown.read(cx);
                 let shown = markdown.parsed_markdown_snapshot();
-                (id, markdown.is_parsing(), shown.source().is_empty())
+                (id, markdown.is_parsing(), shown.source().to_string())
             })
             .collect();
         let height = editor
@@ -641,8 +641,9 @@ fn drawn_table(vault: &mut Vault) -> DrawnTable {
     })
 }
 
-/// Writes into the note and has the addon draw it, with no time for the
-/// parsing of the new text in between: a frame drawn now sees what is there.
+/// Writes into the note and has the addon draw it. The time the frame has for
+/// the parsing of the new text is what the caller set with the background
+/// executor's ticks.
 fn rewrite(vault: &mut Vault, from: &str, to: &str) {
     vault.editor.update(vault.cx, |editor, cx| {
         let at = editor.text(cx).find(from).expect("it is in the note");
@@ -699,7 +700,7 @@ fn assert_drawn_again(
         "{what}: every cell keeps its Markdown"
     );
     assert!(
-        kept.iter().all(|(_, _, is_empty)| !is_empty),
+        kept.iter().all(|(_, _, text)| !text.is_empty()),
         "{what}: no cell is shown empty"
     );
     assert_eq!(
@@ -719,12 +720,44 @@ async fn test_a_table_drawn_again_keeps_its_cells_and_its_height(cx: &mut TestAp
         drawn
             .cells
             .iter()
-            .all(|(_, parsing, empty)| !parsing && !empty)
+            .all(|(_, parsing, text)| !parsing && !text.is_empty())
     );
 
-    // One letter in a cell.
+    // One letter in a cell, with no time in the frame for its parsing: the cell
+    // is still being parsed, and the old words stay in view.
+    vault.cx.background_executor.set_block_on_ticks(0..=0);
     rewrite(&mut vault, "| 3 |", "| 33 |");
-    assert_drawn_again(&mut vault, &drawn, 0, 1, "a letter");
+    assert_drawn_again(&mut vault, &drawn, 0, 1, "a letter with no time");
+    vault
+        .cx
+        .background_executor
+        .set_block_on_ticks(usize::MAX..=usize::MAX);
+    draw(&mut vault);
+
+    // One letter more, with time in the frame: the cell is parsed within the
+    // frame and shows its new words in it, and no other cell changes.
+    let drawn = drawn_table(&mut vault);
+    rewrite(&mut vault, "| 33 |", "| 333 |");
+    assert_drawn_again(&mut vault, &drawn, 0, 0, "a letter with time");
+    let after = drawn_table(&mut vault);
+    let before_text = |id: gpui::EntityId| {
+        drawn
+            .cells
+            .iter()
+            .find(|(old, ..)| *old == id)
+            .map(|(_, _, text)| text.clone())
+    };
+    let changed = after
+        .cells
+        .iter()
+        .filter(|(id, _, text)| before_text(*id).as_deref() != Some(text.as_str()))
+        .map(|(_, _, text)| text.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        changed,
+        ["333"],
+        "a letter with time: the changed cell shows its new words"
+    );
     draw(&mut vault);
 
     // The field writes each letter. By Enter the cell has already been parsed.

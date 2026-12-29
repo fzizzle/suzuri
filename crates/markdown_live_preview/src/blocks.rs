@@ -1112,17 +1112,21 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 let table_start = marker.range.start.to_offset(&snapshot);
                 let mut kept_cells = table_cells.remove(&table_start).unwrap_or_default();
                 let mut used_cells = TableCells::default();
-                // A cell keeps its Markdown through an edit: a new one is empty
-                // until it is parsed, which would show the cell blank for a
-                // frame. Reset to other text, the old parse stays in view
-                // until the new one is ready.
+                // A cell keeps its Markdown through an edit, so it is never blank. A kept cell
+                // whose text changed waits for its parse within the frame, as a new one does;
+                // if that time is not enough, the old words stay until the new ones are ready.
                 let mut cell_markdown =
                     |text: &str, key: (Option<usize>, usize, usize), cx: &mut Context<Editor>| {
                         let markdown = match kept_cells.remove(&key) {
                             Some(markdown) => {
-                                markdown.update(cx, |markdown, cx| {
-                                    markdown.reset(SharedString::from(text.to_string()), cx)
-                                });
+                                let text = SharedString::from(text.to_string());
+                                if markdown.read(cx).source() != &text {
+                                    frame_wait::wait(cx, |time, cx| {
+                                        markdown.update(cx, |markdown, cx| {
+                                            markdown.reset_within(text, time, cx)
+                                        })
+                                    });
+                                }
                                 markdown
                             }
                             None => frame_wait::wait(cx, |time, cx| {

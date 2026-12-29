@@ -353,7 +353,7 @@ Files: `crates/markdown/src/markdown.rs` (style overrides preserve shared render
 
 A text that is new on a page is parsed before that page is shown, if it is done within the milliseconds that `crates/markdown_live_preview/src/frame_wait.rs` has for a frame. Zed parses in the background, so a table is first drawn with empty cells and grows. A diagram that was drawn already, with the same source and theme, is taken over by whatever text has it next: the last eight, and all that are shown. A block of a note is made anew when the text above it changes, and its diagram would go back to its source for a moment
 
-Files: `crates/markdown/src/markdown.rs` (`first_parse_timeout`, `take_parsed`), `crates/markdown/src/drawn_diagrams.rs`, `crates/markdown/src/mermaid.rs` (`MermaidState::update`, `CachedMermaidDiagram::new`, `drop_images`), `crates/mermaid_render/src/mermaid_render.rs` (`PartialEq`)
+Files: `crates/markdown/src/markdown.rs` (`first_parse_timeout`, `take_parsed`, `reset_within`), `crates/markdown/src/drawn_diagrams.rs`, `crates/markdown/src/mermaid.rs` (`MermaidState::update`, `CachedMermaidDiagram::new`, `drop_images`), `crates/mermaid_render/src/mermaid_render.rs` (`PartialEq`)
 
 ### A Mermaid diagram keeps its picture until the one for the new theme is ready
 
@@ -468,6 +468,12 @@ Files: `crates/settings_content/`, `assets/settings/default.json`
 `ContextMenu::action_state`, compiled only for tests, lets the application menu test check the tick and disabled state shown after a stored menu is rebuilt. The `ui/test-support` feature exposes it to `title_bar` tests.
 
 Files: `crates/ui/src/components/context_menu.rs` (`action_state`), `crates/ui/Cargo.toml` (`test-support`), `crates/title_bar/Cargo.toml` (test dependency), `crates/title_bar/src/application_menu.rs` (test)
+
+### A bar with nothing to scroll asks for one more frame, and then rests
+
+A bar laid out before its list has no thumb in its first frame, because the list has not yet told it how far it can scroll. The bar asks for one more frame, and in it the bar appears; only then, with no thumb, does it rest without fading. Without that frame the bar would wait for its hiding timer, a second later. `test_bar_laid_out_before_its_list_is_drawn_once_it_is_known` (ui) fails if a merge drops the frame, and `where_a_random_run_moved_it` (suzuri_rules) fails with "switching views needed" if a merge drops the rest
+
+Files: `crates/ui/src/components/scrollbar.rs` (`prepaint`, `has_nothing_to_fade`)
 
 ## vim
 
