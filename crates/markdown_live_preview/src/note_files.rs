@@ -50,6 +50,8 @@ struct FileIndexes {
     roots: HashMap<Root, IndexedRoot>,
     #[cfg(test)]
     scans: usize,
+    #[cfg(test)]
+    held_scan: Option<futures::channel::oneshot::Receiver<()>>,
 }
 
 impl gpui::Global for FileIndexes {}
@@ -269,11 +271,17 @@ fn start_scan(root: Root, cx: &mut App) {
             })
         }
     };
+    #[cfg(test)]
+    let held = cx.update_global::<FileIndexes, _>(|indexes, _| indexes.held_scan.take());
     let scan = cx
         .spawn({
             let root = root.clone();
             async move |cx| {
                 let files = files.await;
+                #[cfg(test)]
+                if let Some(held) = held {
+                    let _ = held.await;
+                }
                 cx.update(|cx| finish_scan(&root, files, cx));
             }
         })
@@ -623,8 +631,12 @@ pub(crate) fn find_file_for_click(
     editor: WeakEntity<Editor>,
     cx: &mut App,
 ) -> Task<Option<PathBuf>> {
+    enum Next {
+        Done(Option<PathBuf>),
+        Scan(Shared<Task<()>>),
+    }
     let root = Root::of_note(note_directory.as_deref(), Some(&project), cx);
-    let find = move |cx: &mut App| {
+    let next = move |cx: &mut App| {
         let lookup = find_first(
             &targets,
             note_directory.as_deref(),
@@ -633,23 +645,32 @@ pub(crate) fn find_file_for_click(
             cx,
         );
         match lookup {
-            Lookup::Found(path) => Some(path),
-            Lookup::Missing | Lookup::Searching => None,
+            Lookup::Found(path) => Next::Done(Some(path)),
+            Lookup::Missing => Next::Done(None),
+            Lookup::Searching => {
+                let scan = root.as_ref().and_then(|root| {
+                    let indexed = cx.try_global::<FileIndexes>()?.roots.get(root)?;
+                    indexed.scan.clone()
+                });
+                match scan {
+                    Some(scan) => Next::Scan(scan),
+                    None => Next::Done(None),
+                }
+            }
         }
     };
-    if let Some(path) = find(cx) {
-        return Task::ready(Some(path));
-    }
-    let scan = root.and_then(|root| {
-        let indexed = cx.try_global::<FileIndexes>()?.roots.get(&root)?;
-        indexed.scan.clone()
-    });
-    let Some(scan) = scan else {
-        return Task::ready(None);
+    let mut scan = match next(cx) {
+        Next::Done(path) => return Task::ready(path),
+        Next::Scan(scan) => scan,
     };
     cx.spawn(async move |cx| {
-        scan.await;
-        cx.update(|cx| find(cx))
+        loop {
+            scan.await;
+            match cx.update(|cx| next(cx)) {
+                Next::Done(path) => return path,
+                Next::Scan(waiting) => scan = waiting,
+            }
+        }
     })
 }
 
@@ -844,6 +865,13 @@ pub(crate) fn open_note_by_name(
             anyhow::Ok(())
         })
         .detach_and_log_err(cx);
+}
+
+#[cfg(test)]
+pub(crate) fn hold_next_scan(cx: &mut App) -> futures::channel::oneshot::Sender<()> {
+    let (sender, receiver) = futures::channel::oneshot::channel();
+    cx.default_global::<FileIndexes>().held_scan = Some(receiver);
+    sender
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 use super::*;
 use crate::note_files::{
-    LinkedFile, Lookup, RESCAN_INTERVAL, decoded, existing_file, find_linked_file, index_count,
-    link_files, scan_count,
+    LinkedFile, Lookup, RESCAN_INTERVAL, decoded, existing_file, find_linked_file, hold_next_scan,
+    index_count, link_files, scan_count,
 };
 use gpui::VisualTestContext;
 use project::Fs as _;
@@ -344,6 +344,95 @@ async fn test_a_picture_is_found_by_name_right_after_its_folder_moves_back(
         vault.linked(file("img/pic.png")).await,
         Some(folder.join("one/img/pic.png"))
     );
+}
+
+/// An earlier scan is still pending when Undo puts the folder back. The first click waits for
+/// that scan and then for the scan its change asks for, and opens the right picture.
+#[gpui::test]
+async fn test_a_click_waits_past_an_earlier_scan_for_the_moved_picture(cx: &mut TestAppContext) {
+    let mut vault = Vault::open(
+        cx,
+        &[
+            ("one/Week/Reader.md", "Reader\n"),
+            ("one/Flow/Notes.md", "of one\n"),
+            ("one/img/pic.png", "of one"),
+            ("two/Flow/Notes.md", "of two\n"),
+            ("two/img/pic.png", "of two"),
+            ("two/sub/keep.txt", "x"),
+        ],
+        "one/Week/Reader.md",
+        "",
+    )
+    .await;
+    let folder = vault.folder.clone();
+    assert_eq!(
+        vault.linked(file("img/pic.png")).await,
+        Some(folder.join("one/img/pic.png"))
+    );
+    move_vault_folder(&mut vault, "one/img", "two/sub/img").await;
+    assert_eq!(
+        vault.linked(file("sub/img/pic.png")).await,
+        Some(folder.join("two/sub/img/pic.png"))
+    );
+
+    let release = vault.cx.update(|_, cx| hold_next_scan(cx));
+    vault.write("two/sub/other.png", "other").await;
+    vault.cx.run_until_parked();
+    let editor = vault.editor.clone();
+    let earlier = vault
+        .cx
+        .update(|_, cx| find_linked_file(&editor, file("other.png"), cx));
+    vault.cx.run_until_parked();
+
+    move_vault_folder(&mut vault, "two/sub/img", "one/img").await;
+    let click = vault
+        .cx
+        .update(|_, cx| find_linked_file(&editor, file("img/pic.png"), cx));
+    release.send(()).unwrap();
+    assert_eq!(click.await, Some(folder.join("one/img/pic.png")));
+    drop(earlier);
+}
+
+/// A picture that is gone stays gone after waiting through an earlier scan and the scan of its
+/// removal.
+#[gpui::test]
+async fn test_a_click_for_a_missing_picture_ends_after_an_earlier_scan(cx: &mut TestAppContext) {
+    let mut vault = Vault::open(
+        cx,
+        &[
+            ("one/Week/Reader.md", "Reader\n"),
+            ("one/img/pic.png", "of one"),
+            ("two/img/pic.png", "of two"),
+            ("two/sub/keep.txt", "x"),
+        ],
+        "one/Week/Reader.md",
+        "",
+    )
+    .await;
+    let folder = vault.folder.clone();
+    let release = vault.cx.update(|_, cx| hold_next_scan(cx));
+    vault.write("two/sub/gone.png", "gone").await;
+    vault.cx.run_until_parked();
+    let editor = vault.editor.clone();
+    let earlier = vault
+        .cx
+        .update(|_, cx| find_linked_file(&editor, file("gone.png"), cx));
+    vault.cx.run_until_parked();
+
+    let path = folder.join("two/sub/gone.png");
+    std::fs::remove_file(&path).expect("the picture is removed from disk");
+    vault
+        .fs
+        .remove_file(&path, Default::default())
+        .await
+        .expect("the picture is removed from the project");
+    vault.cx.run_until_parked();
+    let click = vault
+        .cx
+        .update(|_, cx| find_linked_file(&editor, file("gone.png"), cx));
+    release.send(()).unwrap();
+    assert_eq!(click.await, None);
+    drop(earlier);
 }
 
 async fn move_vault_folder(vault: &mut Vault<'_>, from: &str, to: &str) {
