@@ -72,7 +72,7 @@ pub(crate) fn init(record: PathBuf, cx: &mut App) {
     project::on_rename(rename, cx);
 }
 
-fn rename(
+pub(crate) fn rename(
     project: Entity<Project>,
     from: PathBuf,
     to: PathBuf,
@@ -87,6 +87,8 @@ fn rename(
         let moved = Move { from, to };
         let (writes, searched) = agreed(&project, &moved, cx).await?;
         let fs = project.read_with(cx, |project, _| project.fs().clone());
+        // Saving a page while asking can replace its file. Take its identity after agreement.
+        let original = entry_at(fs.as_ref(), &moved.from, &moved.to).await?;
         Record::new(fs.as_ref(), &moved, searched, &writes)
             .await
             .and_then(|kept| kept.keep(&record))
@@ -95,7 +97,14 @@ fn rename(
         let after: AfterRename = Box::new(move |cx: &mut App| {
             cx.spawn(async move |cx| {
                 list_at_once(&project, &arriving, cx).await;
-                write_links(&project, &moved, writes, cx).await;
+                // The callback also runs on failure. A worktree refresh can fail after a good move.
+                if !writes.is_empty()
+                    && entry_at(fs.as_ref(), &moved.to, &moved.from)
+                        .await
+                        .is_ok_and(|arrived| arrived == original)
+                {
+                    write_links(&project, writes, cx).await;
+                }
                 fs.remove_file(&record, Default::default()).await.log_err();
                 drop(turn);
             })
@@ -347,11 +356,9 @@ async fn read_and_decide(
     unsaved: Unsaved,
     fs: Arc<dyn Fs>,
 ) -> Result<Decision, String> {
-    let same_but_for_case = moved.from.parent() == moved.to.parent()
-        && moved.from.to_string_lossy().to_lowercase() == moved.to.to_string_lossy().to_lowercase();
-    if !same_but_for_case && fs.metadata(&moved.to).await.ok().flatten().is_some() {
-        return Err(format!("“{}” already exists.", known_as(&moved.to)));
-    }
+    entry_at(fs.as_ref(), &moved.from, &moved.to)
+        .await
+        .map_err(|error| error.to_string())?;
     list_hidden(&mut files, &moved.from, &searched);
 
     let every_file = files
@@ -529,21 +536,58 @@ async fn write_one(project: &Entity<Project>, write: &Write, cx: &mut AsyncApp) 
         .await
 }
 
-/// Writes the links once the move is made. The disk says whether it was: a listing can fail after
-/// a good move.
-async fn write_links(
-    project: &Entity<Project>,
-    moved: &Move,
-    writes: Vec<Write>,
-    cx: &mut AsyncApp,
-) {
-    let fs = project.read_with(cx, |project, _| project.fs().clone());
-    let is_there = async |path: &Path| fs.metadata(path).await.ok().flatten().is_some();
-    let gone = !is_there(&moved.from).await
-        || moved.from.to_string_lossy().to_lowercase() == moved.to.to_string_lossy().to_lowercase();
-    if !gone || !is_there(&moved.to).await || writes.is_empty() {
-        return;
+/// The file must have this name and not the other one, both before and after the move.
+async fn entry_at(fs: &dyn Fs, here: &Path, other: &Path) -> Result<(u64, bool)> {
+    let entry = fs
+        .metadata(here)
+        .await?
+        .with_context(|| format!("“{}” is gone.", known_as(here)))?;
+    if let Some(taken) = fs.metadata(other).await? {
+        // On a case-insensitive disk both names find the same file. Two hard links also
+        // share an inode, but the directory lists both spellings.
+        let occupied = || anyhow!("“{}” already exists.", known_as(other));
+        let folder = here.parent().ok_or_else(occupied)?;
+        if other.parent() != Some(folder)
+            || entry.inode != taken.inode
+            || entry.is_symlink != taken.is_symlink
+            || here.to_string_lossy().to_lowercase() != other.to_string_lossy().to_lowercase()
+        {
+            return Err(occupied());
+        }
+        use futures::TryStreamExt as _;
+        let mut entries = fs.read_dir(folder).await?;
+        let mut listed = false;
+        while let Some(path) = entries.try_next().await? {
+            if path == other {
+                return Err(occupied());
+            }
+            listed |= path == here;
+        }
+        if !listed {
+            return Err(occupied());
+        }
     }
+    Ok((entry.inode, entry.is_symlink))
+}
+
+#[cfg(test)]
+#[gpui::test]
+async fn case_insensitive_lookups_still_need_the_new_spelling(cx: &mut gpui::TestAppContext) {
+    let fs = fs::FakeFs::new(cx.executor());
+    fs.set_case_sensitive(false);
+    let root = Path::new(util::path!("/vault"));
+    fs.insert_tree(root, serde_json::json!({ "A.md": "first" }))
+        .await;
+    let from = root.join("A.md");
+    let to = root.join("a.md");
+    let original = entry_at(fs.as_ref(), &from, &to).await.unwrap();
+    assert!(entry_at(fs.as_ref(), &to, &from).await.is_err());
+    fs.rename(&from, &to, Default::default()).await.unwrap();
+    assert_eq!(entry_at(fs.as_ref(), &to, &from).await.unwrap(), original);
+    assert!(entry_at(fs.as_ref(), &from, &to).await.is_err());
+}
+
+async fn write_links(project: &Entity<Project>, writes: Vec<Write>, cx: &mut AsyncApp) {
     let mut notes = HashSet::default();
     let mut left = Vec::new();
     for write in &writes {

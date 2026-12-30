@@ -543,6 +543,127 @@ async fn test_a_folder_moved_and_moved_back_leaves_no_loose_link(cx: &mut TestAp
     assert_eq!(found, ["Flow/Notes.md"]);
 }
 
+const BOARD: &str = r#"{"nodes":[{"type":"file","file":"A.md"}]}"#;
+
+#[gpui::test]
+async fn test_f2_refused_move_leaves_the_card_alone(cx: &mut TestAppContext) {
+    init_test(cx);
+    cx.executor().allow_parking();
+    cx.update(markdown_live_preview::init);
+    let folder = TempTree::new(json!({ "A.md": "first note\n", "Map.canvas": BOARD }));
+    let root = folder.path();
+    if root.join("a.md").exists() {
+        return; // This disk cannot hold both spellings.
+    }
+    fs::write(root.join("a.md"), "second note\n").unwrap();
+    let kept = keep_elsewhere(cx);
+    cx.update(|cx| crate::rename_links::init(kept.path().join("unfinished.json"), cx));
+    let fs = RealFs::new(None, cx.executor());
+    let (_workspace, editor, mut cx) = open_window(fs, root, "A.md", cx).await;
+    let pressed = editor.update_in(&mut cx, |editor, window, cx| {
+        editor.rename(&editor::actions::Rename, window, cx)
+    });
+    pressed.unwrap().await.unwrap();
+    cx.run_until_parked();
+    let entered = editor.update_in(&mut cx, |editor, window, cx| {
+        let field = editor.pending_rename().unwrap().editor.clone();
+        field.update(cx, |field, cx| field.set_text("a", window, cx));
+        editor.confirm_rename(&editor::actions::ConfirmRename, window, cx)
+    });
+    let refusal = entered.unwrap().await.unwrap_err();
+    cx.run_until_parked();
+    assert_eq!(
+        fs::read_to_string(root.join("A.md")).unwrap(),
+        "first note\n"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("a.md")).unwrap(),
+        "second note\n"
+    );
+    assert_eq!(fs::read_to_string(root.join("Map.canvas")).unwrap(), BOARD);
+    assert_eq!(refusal.to_string(), "“a” already exists.");
+}
+
+#[gpui::test]
+async fn test_a_card_follows_a_move_even_when_only_case_changes(cx: &mut TestAppContext) {
+    let files = json!({ "A.md": "first\n", "Reader.md": "", "Map.canvas": BOARD });
+    let (folder, _kept, workspace, mut cx) = open_vault(files, cx).await;
+    let mut from = "A.md";
+    for to in ["a.md", "New.md"] {
+        assert_eq!(
+            rename_file(&workspace, (from, to), &[], &mut cx).await,
+            None
+        );
+        let root = folder.path();
+        assert!(crate::rename_record::is_listed(&root.join(to)));
+        assert!(!crate::rename_record::is_listed(&root.join(from)));
+        assert_eq!(fs::read_to_string(root.join(to)).unwrap(), "first\n");
+        assert_eq!(
+            fs::read_to_string(root.join("Map.canvas")).unwrap(),
+            BOARD.replace("A.md", to)
+        );
+        from = to;
+    }
+}
+
+#[gpui::test]
+async fn test_a_card_stays_when_a_hard_link_takes_the_name(cx: &mut TestAppContext) {
+    let files = json!({ "A.md": "first\n", "Reader.md": "", "Map.canvas": BOARD });
+    let (folder, _kept, workspace, mut cx) = open_vault(files, cx).await;
+    let root = folder.path();
+    if root.join("a.md").exists() {
+        return;
+    }
+    let project = workspace.read_with(&cx, |workspace, _| workspace.project().clone());
+    let from = root.join("A.md");
+    let to = root.join("a.md");
+    let after = cx
+        .update(|_, cx| crate::rename_links::rename(project, from.clone(), to.clone(), cx))
+        .await
+        .unwrap();
+    // The destination appears between agreement and the move. Both names now have the same inode.
+    fs::hard_link(&from, &to).unwrap();
+    cx.update(|_, cx| after(cx)).await;
+    assert_eq!(fs::read_to_string(root.join("Map.canvas")).unwrap(), BOARD);
+    let refused = rename_file(&workspace, ("A.md", "a.md"), &[], &mut cx).await;
+    assert_eq!(refused.as_deref(), Some("“a” already exists."));
+    assert_eq!(fs::read_to_string(root.join("Map.canvas")).unwrap(), BOARD);
+}
+
+/// The project also runs the callback if refreshing the worktree failed after the disk operation.
+#[gpui::test]
+async fn test_a_card_follows_only_the_original_file_without_a_refresh(cx: &mut TestAppContext) {
+    let files = json!({ "A.md": "first\n", "Reader.md": "", "Map.canvas": BOARD });
+    let (folder, _kept, workspace, mut cx) = open_vault(files, cx).await;
+    let root = folder.path();
+    let project = workspace.read_with(&cx, |workspace, _| workspace.project().clone());
+    let from = root.join("A.md");
+    let to = root.join("New.md");
+    for moved in [false, true] {
+        let after = cx
+            .update(|_, cx| {
+                crate::rename_links::rename(project.clone(), from.clone(), to.clone(), cx)
+            })
+            .await
+            .unwrap();
+        if moved {
+            fs::rename(&from, &to).unwrap();
+        } else {
+            fs::rename(&from, root.join("Aside.md")).unwrap();
+            fs::write(&to, "another note\n").unwrap();
+        }
+        cx.update(|_, cx| after(cx)).await;
+        let board = fs::read_to_string(root.join("Map.canvas")).unwrap();
+        if moved {
+            assert_eq!(board, BOARD.replace("A.md", "New.md"));
+        } else {
+            assert_eq!(board, BOARD);
+            fs::remove_file(&to).unwrap();
+            fs::rename(root.join("Aside.md"), &from).unwrap();
+        }
+    }
+}
+
 /// The app writes the links of a note. The notes server, which would write them too, is not asked.
 #[gpui::test]
 async fn test_f2_on_a_link_leaves_the_writing_to_the_app(cx: &mut TestAppContext) {
