@@ -22,6 +22,6 @@ Files: `crates/suzuri_disk_changes/src/arrivals.rs` (what came in), `crates/suzu
 
 ## A rename keeps the links of notes
 
-A note or folder that is renamed or moved takes its links along: every link that led somewhere leads to the same file afterwards. `project::on_rename` is the one way in, so the file list, a drag and undo all pass it. `suzuri_note_text` decides what is refused, asked and written; `suzuri_disk_changes` reads the files, asks, and writes each note once the move is made, after checking it again. The Markdown language server is not asked to edit links itself: there is one writer.
+A note or folder that is renamed or moved takes its links along: every link that led somewhere leads to the same file afterwards. `project::on_rename` is the one way in, so the file list, a drag and undo all pass it. `suzuri_note_text` decides what is refused, asked and written; `suzuri_disk_changes` reads the files, asks, and writes each note once the move is made, after checking it again. After agreement, the move and link edits finish even if the caller goes away. The project reports whether it refreshed the entry so a save during the move can change the file number. The disk still has to confirm the new name. The Markdown language server is not asked to edit links itself: there is one writer.
 
-Files: `crates/suzuri_disk_changes/src/rename_links.rs`, `crates/suzuri_note_text/src/rename.rs`, `rename_decision.rs`, `crates/project/src/project.rs` (`rename_entry`), `lsp_store.rs` (`will_rename_entry`)
+Files: `crates/suzuri_disk_changes/src/rename_links.rs`, `crates/suzuri_note_text/src/rename.rs`, `rename_decision.rs`, `crates/project/src/project.rs` (`rename_entry`), `suzuri_note.rs` (`AfterRename`, `to_the_end`), `lsp_store.rs` (`will_rename_entry`)

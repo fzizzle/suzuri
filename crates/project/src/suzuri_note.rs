@@ -20,7 +20,11 @@ pub use suzuri_kept::study_file_for;
 /// An error calls the rename off. What it returns runs once the move is made or has failed.
 pub type RenameHook =
     fn(Entity<crate::Project>, PathBuf, PathBuf, &mut App) -> Task<Result<AfterRename>>;
-pub type AfterRename = Box<dyn FnOnce(&mut App) -> Task<()>>;
+/// The flag reports success of the whole operation, including the worktree refresh.
+/// A failed refresh can still leave the file under its new name.
+/// Drop the sender after checking the new name and before saving any link edits.
+pub type AfterRename =
+    Box<dyn FnOnce(bool, Option<async_channel::Sender<()>>, &mut App) -> Task<()>>;
 
 struct Renames(RenameHook);
 
@@ -465,8 +469,7 @@ pub(crate) fn saved_as(page: &Entity<Buffer>, old: Option<&dyn language::File>, 
     }
 }
 
-/// Whoever waits for a note to be saved may stop doing so, as when its file changes under the page.
-/// It is saved to the end all the same, as another version can have come out of the file.
+/// Once a save or an agreed move starts, dropping the caller must not interrupt its disk changes.
 pub(crate) fn to_the_end<T: 'static>(work: Task<Result<T>>, cx: &App) -> Task<Result<T>> {
     let (sender, receiver) = oneshot::channel();
     cx.spawn(async move |_| {

@@ -2759,17 +2759,24 @@ impl Project {
                 let from = self.absolute_path(&from, cx)?;
                 Some((hook, from, self.absolute_path(&new_path, cx)?))
             });
+        let (resume, wait) = async_channel::bounded(1);
         let Some((hook, from, to)) = asked else {
-            return self.move_entry(entry_id, new_path, cx);
+            return self.move_entry(entry_id, new_path, (resume, wait), cx);
         };
         cx.spawn(async move |project, cx| {
             let this = project.upgrade().context("the folder was closed")?;
             let after = cx.update(|cx| hook(this, from, to, cx)).await?;
-            let moved = project
-                .update(cx, |project, cx| project.move_entry(entry_id, new_path, cx))?
-                .await;
-            cx.update(after).await;
-            moved
+            // SUZURI: Only the question can be cancelled. The move and its link edits
+            // must finish together even if the caller goes away.
+            let moving = project.update(cx, |project, cx| {
+                project.move_entry(entry_id, new_path, (resume.clone(), wait), cx)
+            })?;
+            let finish = cx.spawn(async move |cx| {
+                let moved = moving.await;
+                cx.update(|cx| after(moved.is_ok(), Some(resume), cx)).await;
+                moved
+            });
+            cx.update(|cx| suzuri_note::to_the_end(finish, cx)).await
         })
     }
 
@@ -2777,6 +2784,7 @@ impl Project {
         &mut self,
         entry_id: ProjectEntryId,
         new_path: ProjectPath,
+        (renamed, wait): (async_channel::Sender<()>, async_channel::Receiver<()>),
         cx: &mut Context<Self>,
     ) -> Task<Result<CreatedEntry>> {
         let worktree_store = self.worktree_store.clone();
@@ -2810,7 +2818,6 @@ impl Project {
         let Some(new_abs_path) = destination else {
             return Task::ready(Err(anyhow!("Cannot find the destination folder.")));
         };
-        let (renamed, wait) = async_channel::bounded(1);
         let mut open_files = Vec::new();
         let mut writing = Vec::new();
         if self.is_local() && worktree_id == new_path.worktree_id {

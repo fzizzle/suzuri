@@ -2,10 +2,12 @@
 //! `suzuri_note_text` decides is read from the disk and the open pages here, before anything moves.
 //! The reader is asked, and the links are written once the move is made.
 
-use crate::rename_record::{Record, is_listed, on_page};
+use crate::rename_record::{Record, Recovered, Recovery, is_listed, on_page};
 use anyhow::{Context as _, Result, anyhow};
 use collections::{HashMap, HashSet};
 use fs::Fs;
+#[cfg(test)]
+use futures::channel::oneshot;
 use gpui::{App, AppContext as _, AsyncApp, Entity, Global, PromptLevel, Task, WeakEntity};
 use project::{AfterRename, Project};
 use std::{
@@ -28,30 +30,66 @@ struct Renames {
     turns: Arc<futures::lock::Mutex<()>>,
     /// Where the record of the rename under way is.
     record: PathBuf,
+    #[cfg(test)]
+    before_check: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
 }
 
 impl Global for Renames {}
 
+#[cfg(test)]
+pub(super) fn turns(cx: &App) -> Arc<futures::lock::Mutex<()>> {
+    cx.global::<Renames>().turns.clone()
+}
+
+#[cfg(test)]
+pub(crate) fn before_check(cx: &mut App) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+    let (ready, checking) = oneshot::channel();
+    let (resume, wait) = oneshot::channel();
+    cx.global_mut::<Renames>().before_check = Some((ready, wait));
+    (checking, resume)
+}
+
 /// `record` is the file in which a rename under way is written down.
 pub(crate) fn init(record: PathBuf, cx: &mut App) {
-    cx.set_global(Renames {
+    let renames = Renames {
         record: record.clone(),
         ..Renames::default()
+    };
+    // Reserve the first turn before looking. With nothing to finish, release it even if no
+    // workspace opens.
+    let turn = renames.turns.try_lock_owned();
+    let startup = cx.background_spawn(async move {
+        let pending = Recovery::read(&record);
+        let turn = turn.filter(|_| matches!(pending, Ok(Recovery::Pending(..))));
+        (pending, turn)
     });
-    // A rename that was cut short is seen to when the first window opens.
-    let cut_short = RefCell::new(Record::read(&record));
+    let startup = RefCell::new(Some(startup));
+    cx.set_global(renames);
     cx.observe_new(move |workspace: &mut Workspace, _, cx| {
-        let Some(cut_short) = cut_short.take() else {
+        let Some(startup) = startup.take() else {
             return;
         };
         let project = workspace.project().clone();
         let fs = project.read(cx).fs().clone();
-        let record = record.clone();
         cx.spawn(async move |_, cx| {
-            let said = cut_short.finish(fs.as_ref()).await;
-            fs.remove_file(&record, Default::default()).await.log_err();
-            if let Some(message) = said {
-                project.update(cx, |_, cx| say(message, cx));
+            let (pending, _turn) = startup.await;
+            let finished = cx
+                .background_spawn(async move {
+                    match pending? {
+                        Recovery::Busy => Ok(Recovered::default()),
+                        recovery => recovery.finish(fs.as_ref()).await,
+                    }
+                })
+                .await;
+            match finished {
+                Ok(recovered) => follow_recovery(&project, recovered, cx).await,
+                Err(error) => project.update(cx, |_, cx| {
+                    say(
+                        "rename-recovery",
+                        format!("Could not finish an earlier rename: {error}"),
+                        cx,
+                    )
+                }),
             }
         })
         .detach();
@@ -65,7 +103,7 @@ pub(crate) fn init(record: PathBuf, cx: &mut App) {
     project::on_rename(rename, cx);
 }
 
-fn rename(
+pub(crate) fn rename(
     project: Entity<Project>,
     from: PathBuf,
     to: PathBuf,
@@ -77,24 +115,138 @@ fn rename(
     cx.spawn(async move |cx| {
         // Files that are dragged together are all started at once, and wait here.
         let turn = turns.lock_owned().await;
-        let moved = Move { from, to };
-        let (writes, searched) = agreed(&project, &moved, cx).await?;
         let fs = project.read_with(cx, |project, _| project.fs().clone());
-        Record::new(fs.as_ref(), &moved, searched, &writes)
+        // A previous callback or another instance may have stopped since startup.
+        let recovered = cx
+            .background_spawn({
+                let record = record.clone();
+                let fs = fs.clone();
+                async move { Recovery::read(&record)?.finish(fs.as_ref()).await }
+            })
+            .await?;
+        follow_recovery(&project, recovered, cx).await;
+        let moved = Move { from, to };
+        let plan = agreed(&project, &moved, cx).await?;
+        // Saving a page while asking can replace its file. Take its identity after agreement.
+        let original = entry_at(fs.as_ref(), &moved.from, &moved.to).await?;
+        let (journal, mut plan) = cx
+            .background_spawn({
+                let moved = moved.clone();
+                let fs = fs.clone();
+                async move {
+                    let pending = Record::new(
+                        fs.as_ref(),
+                        &moved,
+                        plan.searched.clone(),
+                        &plan.decision.writes,
+                    )
+                    .await?;
+                    let journal = pending.keep(&record)?;
+                    anyhow::Ok((journal, plan))
+                }
+            })
             .await
-            .and_then(|kept| kept.keep(&record))
             .context("Nothing was renamed, as that could not be written down.")?;
         let arriving = project.read_with(cx, |project, cx| arriving_notes(project, &moved, cx));
-        let after: AfterRename = Box::new(move |cx: &mut App| {
+        let after: AfterRename = Box::new(move |succeeded, resume_saves, cx| {
+            // A save already in flight can replace the source while the move waits. Only a
+            // successful move can vouch for a new inode, before we request another listing.
+            let indexed = if succeeded {
+                let project = project.read(cx);
+                project
+                    .find_project_path(&moved.to, cx)
+                    .and_then(|path| project.entry_for_path(&path, cx))
+                    .map(|entry| entry.inode)
+            } else {
+                None
+            };
             cx.spawn(async move |cx| {
                 list_at_once(&project, &arriving, cx).await;
-                write_links(&project, &moved, writes, cx).await;
-                fs.remove_file(&record, Default::default()).await.log_err();
+                #[cfg(test)]
+                if let Some((ready, wait)) =
+                    cx.update(|cx| cx.global_mut::<Renames>().before_check.take())
+                {
+                    ready.send(()).unwrap();
+                    wait.await.unwrap();
+                }
+                if !succeeded {
+                    plan.decision.writes = after_error(
+                        &project,
+                        moved.clone(),
+                        original.is_dir,
+                        plan.decision.writes,
+                        cx,
+                    )
+                    .await;
+                }
+                let writes = &plan.decision.writes;
+                if !writes.is_empty() {
+                    let arrived = entry_at(fs.as_ref(), &moved.to, &moved.from)
+                        .await
+                        .is_ok_and(|entry| {
+                            entry.is_symlink == original.is_symlink
+                                && entry.is_dir == original.is_dir
+                                && (entry.inode == original.inode || indexed == Some(entry.inode))
+                        });
+                    // A queued save can replace the file we just verified. Release it here,
+                    // since the moved note may need to save a link to itself.
+                    drop(resume_saves);
+                    if arrived {
+                        write_links(&project, &plan, cx).await;
+                    } else {
+                        let files = writes
+                            .iter()
+                            .filter_map(|write| write.path.file_name())
+                            .map(|name| format!("“{}”", name.to_string_lossy()))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let message =
+                            format!("Could not confirm the rename. Check links in {files}.");
+                        project.update(cx, |_, cx| say("rename-links", message, cx));
+                    }
+                }
+                cx.background_spawn(async move { journal.retire() })
+                    .await
+                    .log_err();
                 drop(turn);
             })
         });
         Ok(after)
     })
+}
+
+/// The next rename reads both the listing and the open pages. Neither may have
+/// heard about the move or the links just repaired on disk.
+async fn follow_recovery(project: &Entity<Project>, recovered: Recovered, cx: &mut AsyncApp) {
+    if let Some(message) = recovered.message {
+        project.update(cx, |_, cx| say("rename-recovery", message, cx));
+    }
+    if !recovered.paths.is_empty() {
+        list_at_once(project, &recovered.paths, cx).await;
+    }
+    if recovered.changed.is_empty() {
+        return;
+    }
+    for (_, buffer) in open_pages(cx) {
+        let reload = cx.update(|cx| {
+            let path = page_path(&buffer, cx)?;
+            let before = recovered.changed.get(&path)?;
+            let page = buffer.read(cx);
+            if page.is_dirty()
+                || page.has_conflict()
+                || page.is_being_saved()
+                || page.file_read(cx).as_ref() != Some(&path)
+                || page.text() != *before
+            {
+                return None;
+            }
+            Some(buffer.update(cx, |page, cx| page.reload(cx)))
+        });
+        if let Some(reload) = reload {
+            // Typing or a save during the reload wins over it.
+            let _ = reload.await;
+        }
+    }
 }
 
 /// Where the notes that are listed under what moves will be.
@@ -129,28 +281,26 @@ async fn list_at_once(project: &Entity<Project>, notes: &[PathBuf], cx: &mut Asy
             .into_iter()
             .filter_map(|(folder, mut paths)| {
                 let worktree = project.worktree_for_id(folder, cx)?;
-                let first = paths.pop()?;
-                worktree.update(cx, |worktree, cx| {
-                    Some(worktree.as_local()?.refresh_entry(first, paths, cx))
-                })
+                let local = worktree.read(cx).as_local()?;
+                let settings = local.settings();
+                paths.retain(|path| !settings.is_path_excluded(path));
+                (!paths.is_empty()).then(|| local.refresh_entries_for_paths(paths))
             })
             .collect::<Vec<_>>()
     });
-    for listed in listed {
-        listed.await.log_err();
+    for mut listed in listed {
+        futures::StreamExt::next(&mut listed).await;
     }
 }
 
 /// What is to be written, once the reader has agreed to all that needs it, and the folder under
 /// which names are looked up.
-async fn agreed(
-    project: &Entity<Project>,
-    moved: &Move,
-    cx: &mut AsyncApp,
-) -> Result<(Vec<Write>, PathBuf)> {
-    let (mut decision, searched) = look(project, moved, cx).await?;
-    if !decision.unsaved.is_empty() {
-        let names = decision
+async fn agreed(project: &Entity<Project>, moved: &Move, cx: &mut AsyncApp) -> Result<Plan> {
+    let mut drafts = open_drafts(cx);
+    let mut proposed = plan(project, moved, &drafts, cx).await?;
+    if !proposed.decision.unsaved.is_empty() {
+        let names = proposed
+            .decision
             .unsaved
             .iter()
             .map(|path| format!("“{}”", known_as(path)))
@@ -165,25 +315,34 @@ async fn agreed(
             format!("{names} have unsaved words, and links in them have to change.")
         };
         ask(question, "Save and rename", cx).await?;
-        for (project, buffer) in open_pages(cx) {
-            let is_asked = cx.update(|cx| {
-                page_path(&buffer, cx).is_some_and(|path| decision.unsaved.contains(&path))
-            });
-            if is_asked {
-                project
-                    .update(cx, |project, cx| project.save_buffer(buffer, cx))
-                    .await?;
-            }
-        }
-        decision = look(project, moved, cx).await?.0;
-        if let Some(path) = decision.unsaved.first() {
+        let fs = project.read_with(cx, |project, _| project.fs().clone());
+        save_drafts(&drafts, &proposed, moved, fs.as_ref(), cx).await?;
+        drafts = open_drafts(cx);
+        proposed = plan(project, moved, &drafts, cx).await?;
+        if let Some(path) = proposed.decision.unsaved.first() {
             anyhow::bail!("“{}” could not be saved.", known_as(path));
         }
     }
-    if !decision.warnings.is_empty() {
-        ask(decision.warnings.join(" "), "Rename anyway", cx).await?;
+    if !proposed.decision.warnings.is_empty() {
+        ask(proposed.decision.warnings.join(" "), "Rename anyway", cx).await?;
+        let after = open_drafts(cx);
+        let again = plan(project, moved, &after, cx).await?;
+        let current = open_drafts(cx);
+        anyhow::ensure!(
+            again == proposed
+                && current.iter().all(|(path, copies)| {
+                    let affected = path.starts_with(&moved.from)
+                        || proposed
+                            .decision
+                            .writes
+                            .iter()
+                            .any(|write| write.path == *path);
+                    !affected || Some(copies) == drafts.get(path)
+                }),
+            "The notes changed. Please rename again."
+        );
     }
-    Ok((decision.writes, searched))
+    Ok(proposed)
 }
 
 async fn ask(question: String, yes: &'static str, cx: &mut AsyncApp) -> Result<()> {
@@ -196,6 +355,136 @@ async fn ask(question: String, yes: &'static str, cx: &mut AsyncApp) -> Result<(
     })?;
     anyhow::ensure!(answer.await? == 0, "Nothing was renamed.");
     Ok(())
+}
+
+#[derive(PartialEq)]
+struct Draft {
+    buffer: gpui::EntityId,
+    version: clock::Global,
+    text: String,
+    blocked: bool,
+}
+
+type Drafts = HashMap<PathBuf, Vec<Draft>>;
+
+fn open_drafts(cx: &mut AsyncApp) -> Drafts {
+    let mut drafts = Drafts::default();
+    for (_, buffer) in open_pages(cx) {
+        cx.update(|cx| {
+            let page = buffer.read(cx);
+            if (page.is_dirty() || page.is_being_saved())
+                && let Some(path) = page_path(&buffer, cx)
+            {
+                drafts.entry(path).or_default().push(Draft {
+                    buffer: buffer.entity_id(),
+                    version: page.version(),
+                    text: page.text(),
+                    blocked: page.has_conflict() || page.is_being_saved(),
+                });
+            }
+        });
+    }
+    drafts
+}
+
+async fn save_drafts(
+    drafts: &Drafts,
+    plan: &Plan,
+    moved: &Move,
+    fs: &dyn Fs,
+    cx: &mut AsyncApp,
+) -> Result<()> {
+    let paths = &plan.decision.unsaved;
+    let mut pending: HashMap<gpui::EntityId, (&PathBuf, &Draft)> = HashMap::default();
+    for path in paths {
+        let copies = drafts.get(path).context("The draft is no longer open.")?;
+        pending.extend(copies.iter().map(|copy| (copy.buffer, (path, copy))));
+    }
+    // Two windows replacing the same file at once can each see the other's write as a conflict.
+    while !pending.is_empty() {
+        plan.check_scope(fs, moved).await?;
+        let pages = open_pages(cx);
+        let saves = cx.update(|cx| {
+            let mut selected = HashSet::default();
+            let mut to_save = Vec::new();
+            let mut later = HashMap::default();
+            for (project, buffer) in pages {
+                let page = buffer.read(cx);
+                let Some((path, draft)) = pending.remove(&buffer.entity_id()) else {
+                    if (page.is_dirty() || page.is_being_saved())
+                        && let Some(path) = page_path(&buffer, cx)
+                        && paths.contains(&path)
+                    {
+                        anyhow::bail!("“{}” changed. Please rename again.", known_as(&path));
+                    }
+                    continue;
+                };
+                anyhow::ensure!(
+                    page_path(&buffer, cx).as_ref() == Some(path)
+                        && page.version() == draft.version
+                        && page.text() == draft.text
+                        && !page.has_conflict()
+                        && !page.is_being_saved()
+                        && (page.is_dirty() || page.saved_version() == &draft.version),
+                    "“{}” changed. Please rename again.",
+                    known_as(path)
+                );
+                if page.is_dirty() {
+                    if selected.insert(path) {
+                        to_save.push((project, buffer));
+                    } else {
+                        later.insert(draft.buffer, (path, draft));
+                    }
+                }
+            }
+            anyhow::ensure!(
+                pending.is_empty(),
+                "A draft was closed. Please rename again."
+            );
+            pending = later;
+            Ok(to_save
+                .into_iter()
+                .map(|(project, buffer)| {
+                    project.update(cx, |project, cx| project.save_buffer(buffer, cx))
+                })
+                .collect::<Vec<_>>())
+        })?;
+        for saved in futures::future::join_all(saves).await {
+            saved?;
+        }
+    }
+    Ok(())
+}
+
+async fn plan(
+    project: &Entity<Project>,
+    moved: &Move,
+    drafts: &Drafts,
+    cx: &mut AsyncApp,
+) -> Result<Plan> {
+    let mut unsaved = Unsaved::default();
+    let mut alternatives = Vec::new();
+    for (path, copies) in drafts {
+        let Some((first, rest)) = copies.split_first() else {
+            continue;
+        };
+        let mut blocked = first.blocked;
+        for copy in rest {
+            blocked |= copy.blocked;
+            if copy.text != first.text {
+                blocked = true;
+                alternatives.push((path, &copy.text));
+            }
+        }
+        unsaved.insert(path.clone(), (first.text.clone(), blocked));
+    }
+    // Only one draft may have the link. Let the usual planner decide whether it matters.
+    for (path, text) in alternatives {
+        let mut variant = unsaved.clone();
+        variant.insert(path.clone(), (text.clone(), true));
+        look(project, moved, variant, cx).await?;
+    }
+    look(project, moved, unsaved, cx).await
 }
 
 /// Every page of a file on this machine that is open in any window.
@@ -226,22 +515,69 @@ fn page_path(buffer: &Entity<language::Buffer>, cx: &App) -> Option<PathBuf> {
 /// The unsaved words of a page, and whether its file was changed somewhere else too.
 type Unsaved = HashMap<PathBuf, (String, bool)>;
 
+#[derive(PartialEq)]
+struct Plan {
+    decision: Decision,
+    searched: PathBuf,
+    fate: ListFate,
+    real_roots: Vec<PathBuf>,
+}
+
+impl Plan {
+    async fn check(&self, fs: &dyn Fs, path: &Path) -> Result<()> {
+        let real = fs.canonicalize(path).await?;
+        anyhow::ensure!(
+            self.real_roots.iter().any(|root| real.starts_with(root)),
+            "“{}” is outside the opened folder.",
+            known_as(path)
+        );
+        Ok(())
+    }
+
+    async fn check_parents(&self, fs: &dyn Fs, from: &Path, to: &Path) -> Result<()> {
+        self.check(fs, from.parent().context("Cannot find the source folder.")?)
+            .await?;
+        // A move may make new folders. Resolve links in the part that exists already.
+        for folder in to.ancestors().skip(1) {
+            if fs.metadata(folder).await?.is_some() {
+                return self.check(fs, folder).await;
+            }
+        }
+        anyhow::bail!("Cannot find the destination folder.")
+    }
+
+    async fn check_scope(&self, fs: &dyn Fs, moved: &Move) -> Result<()> {
+        // The reader can rename a link itself. Only a write through it changes its target.
+        self.check_parents(fs, &moved.from, &moved.to).await?;
+        if let ListFate::Moves { from, to } = &self.fate {
+            self.check_parents(fs, from, to).await?;
+            self.check(fs, from).await?;
+        }
+        for path in &self.decision.unsaved {
+            self.check(fs, path).await?;
+        }
+        // Writes name their destinations. Check the files under their current names.
+        for write in &self.decision.writes {
+            if matches!(&self.fate, ListFate::Moves { to, .. } if to == &write.path) {
+                continue;
+            }
+            if let Ok(rest) = write.path.strip_prefix(&moved.to) {
+                let before: PathBuf = moved.from.components().chain(rest.components()).collect();
+                self.check(fs, &before).await?;
+            } else {
+                self.check(fs, &write.path).await?;
+            }
+        }
+        Ok(())
+    }
+}
+
 async fn look(
     project: &Entity<Project>,
     moved: &Move,
+    unsaved: Unsaved,
     cx: &mut AsyncApp,
-) -> Result<(Decision, PathBuf)> {
-    let mut unsaved = Unsaved::default();
-    for (_, buffer) in open_pages(cx) {
-        cx.update(|cx| {
-            let page = buffer.read(cx);
-            if page.is_dirty()
-                && let Some(path) = page_path(&buffer, cx)
-            {
-                unsaved.insert(path, (page.text(), page.has_conflict()));
-            }
-        });
-    }
+) -> Result<Plan> {
     let folder = moved.from.parent().map(Path::to_path_buf);
     let (files, searched, roots, opened, fs) = cx.update(|cx| {
         let files = markdown_live_preview::link_files(project, folder.as_deref(), cx);
@@ -259,16 +595,30 @@ async fn look(
         (files, searched, roots, opened, project.fs().clone())
     });
     let searched = searched.context("The links cannot be looked for here.")?;
+    let mut real_roots = Vec::new();
+    for root in &roots {
+        if let Some(real) = fs.canonicalize(root).await.log_err() {
+            real_roots.push(real);
+        }
+    }
     let files = files.await;
-    let moved = moved.clone();
+    let moving = moved.clone();
+    let disk = fs.clone();
     let looked_under = searched.clone();
-    let decision = cx
+    let (decision, fate) = cx
         .background_spawn(async move {
-            read_and_decide(files, moved, roots, opened, looked_under, unsaved, fs).await
+            read_and_decide(files, moving, roots, opened, looked_under, unsaved, disk).await
         })
         .await
         .map_err(|refusal| anyhow!(refusal))?;
-    Ok((decision, searched))
+    let plan = Plan {
+        decision,
+        searched,
+        fate,
+        real_roots,
+    };
+    plan.check_scope(fs.as_ref(), moved).await?;
+    Ok(plan)
 }
 
 /// A search by name passes over hidden folders. What a move brings out of one is listed here, as it
@@ -339,12 +689,10 @@ async fn read_and_decide(
     searched: PathBuf,
     unsaved: Unsaved,
     fs: Arc<dyn Fs>,
-) -> Result<Decision, String> {
-    let same_but_for_case = moved.from.parent() == moved.to.parent()
-        && moved.from.to_string_lossy().to_lowercase() == moved.to.to_string_lossy().to_lowercase();
-    if !same_but_for_case && fs.metadata(&moved.to).await.ok().flatten().is_some() {
-        return Err(format!("“{}” already exists.", known_as(&moved.to)));
-    }
+) -> Result<(Decision, ListFate), String> {
+    entry_at(fs.as_ref(), &moved.from, &moved.to)
+        .await
+        .map_err(|error| error.to_string())?;
     list_hidden(&mut files, &moved.from, &searched);
 
     let every_file = files
@@ -482,65 +830,235 @@ async fn read_and_decide(
         &outside,
         rules,
     );
-    decide(
+    let decision = decide(
         &renaming,
         &notes,
         &lists,
         &boards,
         &fate,
         &suzuri_line::study_places,
-    )
+    )?;
+    Ok((decision, fate))
 }
 
+#[cfg(test)]
+mod typing;
+
 /// Writes one file, unless it is no longer what the decision was made from.
-async fn write_one(project: &Entity<Project>, write: &Write, cx: &mut AsyncApp) -> Result<()> {
+async fn write_one(
+    project: &Entity<Project>,
+    write: &Write,
+    plan: &Plan,
+    cx: &mut AsyncApp,
+) -> Result<()> {
     let fs = project.read_with(cx, |project, _| project.fs().clone());
-    anyhow::ensure!(fs.load(&write.path).await? == write.before, "changed");
+    plan.check(fs.as_ref(), &write.path).await?;
     let buffer = project
         .update(cx, |project, cx| project.open_local_buffer(&write.path, cx))
         .await?;
-    let diff = buffer.update(cx, |page, cx| {
-        let before = on_page(&write.before);
-        anyhow::ensure!(
-            !page.is_dirty() && !page.has_conflict() && page.text() == before,
-            "changed on its page"
-        );
+    let before = on_page(&write.before);
+    let available = |page: &language::Buffer| {
+        !page.is_dirty() && !page.has_conflict() && !page.is_being_saved()
+    };
+    let (target, current) = buffer.read_with(cx, |page, cx| {
+        anyhow::ensure!(available(page), "changed on its page");
+        Ok((
+            page.file_read(cx).context("no file")?,
+            page.text() == before,
+        ))
+    })?;
+    // The window that started the rename may not have reloaded the draft another window saved.
+    let (project, buffer) = if current {
+        (project.clone(), buffer)
+    } else {
+        let pages = open_pages(cx);
+        cx.update(|cx| {
+            pages.into_iter().find(|(_, other)| {
+                let page = other.read(cx);
+                page_path(other, cx).as_ref() == Some(&write.path)
+                    && page.file_read(cx).as_ref() == Some(&target)
+                    && available(page)
+                    && page.text() == before
+            })
+        })
+        .context("changed on its page")?
+    };
+    let (file, diff) = buffer.read_with(cx, |page, cx| -> Result<_> {
+        let file = project::File::from_dyn(page.file()).context("no file")?;
         // The page takes its line endings from these words, so only the mark is taken off them.
         let after = write.after.strip_prefix('\u{feff}').unwrap_or(&write.after);
-        Ok(page.diff(after.to_string(), cx))
+        Ok((file.clone(), page.diff(after.to_string(), cx)))
     })?;
     let diff = diff.await;
-    buffer.update(cx, |page, cx| {
-        page.finalize_last_transaction();
-        page.apply_diff(diff, cx);
-        page.finalize_last_transaction();
-        // What lay under the reader's sheet stays there.
-        markdown_live_preview::came_from_elsewhere(cx.entity_id(), page.version(), cx);
-    });
-    project
-        .update(cx, |project, cx| project.save_buffer(buffer, cx))
-        .await
+    #[cfg(test)]
+    typing::after_diff(cx).await;
+    plan.check(fs.as_ref(), &write.path).await?;
+    let siblings = |cx: &mut AsyncApp| {
+        let pages = open_pages(cx);
+        cx.update(|cx| {
+            pages
+                .into_iter()
+                .filter_map(|(_, other)| {
+                    (other != buffer
+                        && (page_path(&other, cx).as_ref() == Some(&write.path)
+                            || other.read(cx).file_read(cx).as_ref() == Some(&target)))
+                    .then_some(other)
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    // A page may have opened, saved and closed during the diff. Check the file now,
+    // keeping the other pages alive until we can account for saves during the read.
+    let mut saved = siblings(cx)
+        .into_iter()
+        .map(|other| {
+            let state = other.read_with(cx, |page, _| {
+                (page.saved_version().clone(), page.saved_mtime())
+            });
+            (other, Some(state))
+        })
+        .collect::<HashMap<_, _>>();
+    anyhow::ensure!(fs.load(&write.path).await? == write.before, "changed");
+    for other in siblings(cx) {
+        saved.entry(other).or_insert(None);
+    }
+    // Start the save in this update. A queued save would read the page again after later typing.
+    let saving = cx.update(|cx| {
+        let page = buffer.read(cx);
+        anyhow::ensure!(
+            page.version() == diff.base_version
+                && project::File::from_dyn(page.file()) == Some(&file)
+                && page_path(&buffer, cx).as_ref() == Some(&write.path)
+                && page.file_read(cx).as_ref() == Some(&target)
+                && available(page),
+            "changed on its page"
+        );
+        for (other, prior) in saved {
+            let page = other.read(cx);
+            let unchanged = prior.as_ref().is_some_and(|(version, mtime)| {
+                page.saved_version() == version && page.saved_mtime() == *mtime
+            });
+            anyhow::ensure!(
+                available(page) && (unchanged || page.text() == before),
+                "changed in another window"
+            );
+        }
+        buffer.update(cx, |page, cx| {
+            page.finalize_last_transaction();
+            page.apply_diff(diff, cx);
+            page.finalize_last_transaction();
+            // What lay under the reader's sheet stays there.
+            markdown_live_preview::came_from_elsewhere(cx.entity_id(), page.version(), cx);
+        });
+        Ok(project.update(cx, |project, cx| project.save_buffer(buffer, cx)))
+    })?;
+    saving.await
 }
 
-/// Writes the links once the move is made. The disk says whether it was: a listing can fail after
-/// a good move.
-async fn write_links(
+/// A failed refresh returns before the project moves the study list. Never edit a
+/// different list that may already be at the destination.
+async fn after_error(
     project: &Entity<Project>,
-    moved: &Move,
-    writes: Vec<Write>,
+    moved: Move,
+    is_dir: bool,
+    mut writes: Vec<Write>,
     cx: &mut AsyncApp,
-) {
-    let fs = project.read_with(cx, |project, _| project.fs().clone());
-    let is_there = async |path: &Path| fs.metadata(path).await.ok().flatten().is_some();
-    let gone = !is_there(&moved.from).await
-        || moved.from.to_string_lossy().to_lowercase() == moved.to.to_string_lossy().to_lowercase();
-    if !gone || !is_there(&moved.to).await || writes.is_empty() {
-        return;
+) -> Vec<Write> {
+    let (stayed, left) = cx
+        .background_spawn(async move {
+            if is_listed(&moved.from) {
+                return (true, None);
+            }
+            let left = if is_dir {
+                None
+            } else {
+                match list_fate(&moved.from, &moved.to, &|path| {
+                    path.is_file() && is_listed(path)
+                }) {
+                    ListFate::Moves { from, to } => Some((from, to)),
+                    ListFate::Taken(to) => study_file_for(&moved.from).map(|from| (from, to)),
+                    _ => None,
+                }
+            };
+            (false, left)
+        })
+        .await;
+    if stayed {
+        return Vec::new();
     }
+    if let Some((from, to)) = left {
+        writes.retain(|write| write.path != to);
+        project.update(cx, |_, cx| {
+            cx.emit(project::Event::Toast {
+                notification_id: "study-file-left".into(),
+                message: format!("The study list is still at “{}”.", from.display()),
+                link: None,
+            });
+        });
+    }
+    writes
+}
+
+/// The file must have this name and not the other one, both before and after the move.
+async fn entry_at(fs: &dyn Fs, here: &Path, other: &Path) -> Result<fs::Metadata> {
+    let entry = fs
+        .metadata(here)
+        .await?
+        .with_context(|| format!("“{}” is gone.", known_as(here)))?;
+    if let Some(taken) = fs.metadata(other).await? {
+        // On a case-insensitive disk both names find the same file. Two hard links also
+        // share an inode, but the directory lists both spellings.
+        let occupied = || anyhow!("“{}” already exists.", known_as(other));
+        let folder = here.parent().ok_or_else(occupied)?;
+        if other.parent() != Some(folder)
+            || entry.inode != taken.inode
+            || entry.is_symlink != taken.is_symlink
+            || here.to_string_lossy().to_lowercase() != other.to_string_lossy().to_lowercase()
+        {
+            return Err(occupied());
+        }
+        use futures::TryStreamExt as _;
+        let mut entries = fs.read_dir(folder).await?;
+        let mut listed = false;
+        while let Some(path) = entries.try_next().await? {
+            if path == other {
+                return Err(occupied());
+            }
+            listed |= path == here;
+        }
+        if !listed {
+            return Err(occupied());
+        }
+    }
+    Ok(entry)
+}
+
+#[cfg(test)]
+#[gpui::test]
+async fn case_insensitive_lookups_still_need_the_new_spelling(cx: &mut gpui::TestAppContext) {
+    let fs = fs::FakeFs::new(cx.executor());
+    fs.set_case_sensitive(false);
+    let root = Path::new(util::path!("/vault"));
+    fs.insert_tree(root, serde_json::json!({ "A.md": "first" }))
+        .await;
+    let from = root.join("A.md");
+    let to = root.join("a.md");
+    let original = entry_at(fs.as_ref(), &from, &to).await.unwrap();
+    assert!(entry_at(fs.as_ref(), &to, &from).await.is_err());
+    fs.rename(&from, &to, Default::default()).await.unwrap();
+    assert_eq!(
+        entry_at(fs.as_ref(), &to, &from).await.unwrap().inode,
+        original.inode
+    );
+    assert!(entry_at(fs.as_ref(), &from, &to).await.is_err());
+}
+
+async fn write_links(project: &Entity<Project>, plan: &Plan, cx: &mut AsyncApp) {
+    let writes = &plan.decision.writes;
     let mut notes = HashSet::default();
     let mut left = Vec::new();
-    for write in &writes {
-        match write_one(project, write, cx).await {
+    for write in writes {
+        match write_one(project, write, plan, cx).await {
             Ok(()) => {
                 if is_markdown(&write.path) {
                     notes.insert(&write.path);
@@ -565,12 +1083,14 @@ async fn write_links(
     if !left.is_empty() {
         message += &format!(" Still to change by hand: {}.", left.join(", "));
     }
-    project.update(cx, |_, cx| say(message.trim().to_string(), cx));
+    project.update(cx, |_, cx| {
+        say("rename-links", message.trim().to_string(), cx)
+    });
 }
 
-fn say(message: String, cx: &mut gpui::Context<Project>) {
+fn say(id: &'static str, message: String, cx: &mut gpui::Context<Project>) {
     cx.emit(project::Event::Toast {
-        notification_id: "rename-links".into(),
+        notification_id: id.into(),
         message,
         link: None,
     })

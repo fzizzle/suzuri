@@ -2,16 +2,38 @@
 //! written, so that a rename that was cut short is finished at the next start. Where there is any
 //! doubt that things are as they were left, nothing is written and the reader is told what is left.
 
+mod journal;
+mod target;
+
+pub(crate) use journal::{Recovered, Recovery};
+
 use anyhow::Result;
 use fs::Fs;
 use language::LineEnding;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeSet,
-    io::Write as _,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 use suzuri_note_text::{ListFate, Move, Write, known_as, list_fate, name_key};
+use target::{Replay, Target};
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CHECK_IO: std::cell::RefCell<Option<gpui::BackgroundExecutor>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn check_background(operation: &str) {
+    CHECK_IO.with_borrow(|executor| {
+        if let Some(executor) = executor {
+            assert!(
+                !executor.is_main_thread(),
+                "{operation} blocked the foreground"
+            );
+        }
+    });
+}
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Record {
@@ -27,10 +49,17 @@ pub(crate) struct Record {
     namesakes: BTreeSet<PathBuf>,
     /// The path, the words before and the words after.
     writes: Vec<(PathBuf, String, String)>,
+    // Earlier records can still say what is left, but cannot authorize a write.
+    #[serde(default)]
+    targets: BTreeMap<PathBuf, Target>,
+    #[serde(default)]
+    list_digest: Option<String>,
 }
 
 /// The files under `searched` that a link can name.
 fn linkable(searched: &Path) -> impl Iterator<Item = PathBuf> {
+    #[cfg(test)]
+    check_background("walking the vault");
     markdown_live_preview::files_by_name(searched.to_path_buf())
         .into_values()
         .flatten()
@@ -80,6 +109,27 @@ impl Record {
                 _ => None,
             }
         };
+        let mut targets = BTreeMap::new();
+        if let Some(target) = Target::new(&moved.to, moved) {
+            targets.insert(moved.to.clone(), target);
+        }
+        let mut list_digest = None;
+        if let Some((from, to)) = &list
+            && let Some(source) = Target::new(from, moved)
+            && let Some(destination) = source.beside(to)
+            && let Ok(text) = fs.load(from).await
+        {
+            list_digest = Some(suzuri_kept::base_digest(&text));
+            targets.insert(from.clone(), source);
+            targets.insert(to.clone(), destination);
+        }
+        for write in writes {
+            if !targets.contains_key(&write.path)
+                && let Some(target) = Target::new(&write.path, moved)
+            {
+                targets.insert(write.path.clone(), target);
+            }
+        }
         let after = |path: PathBuf| match path.strip_prefix(&moved.from) {
             Ok(rest) => moved.to.components().chain(rest.components()).collect(),
             Err(_) => path,
@@ -100,6 +150,8 @@ impl Record {
             from: moved.from.clone(),
             to: moved.to.clone(),
             inode: metadata.inode,
+            targets,
+            list_digest,
             list,
             searched,
             namesakes,
@@ -116,68 +168,145 @@ impl Record {
         })
     }
 
-    /// Written through to the disk, as the move that follows can be the last thing that happens.
-    pub(crate) fn keep(&self, at: &Path) -> Result<()> {
-        if let Some(folder) = at.parent() {
-            std::fs::create_dir_all(folder)?;
+    async fn move_list(&self, fs: &dyn Fs, from: &Path, to: &Path) -> bool {
+        let (Some(source), Some(destination), Some(digest)) = (
+            self.targets.get(from),
+            self.targets.get(to),
+            &self.list_digest,
+        ) else {
+            return false;
+        };
+        let unchanged = async |path: &Path| {
+            fs.load(path)
+                .await
+                .is_ok_and(|text| suzuri_kept::base_digest(&text) == *digest)
+        };
+        if !source.matches(from)
+            || !unchanged(from).await
+            || !destination.in_place(to)
+            || fs.rename(from, to, Default::default()).await.is_err()
+        {
+            return false;
         }
-        let new = at.with_extension("new");
-        let mut file = std::fs::File::create(&new)?;
-        file.write_all(&serde_json::to_vec(self)?)?;
-        file.sync_all()?;
-        std::fs::rename(new, at)?;
-        Ok(())
+        if destination.matches(to) && unchanged(to).await {
+            return true;
+        }
+        // A replacement may have arrived just as the list moved. Restore it without
+        // ever overwriting another list at the old name.
+        if source.in_place(from)
+            && destination.in_place(to)
+            && let Err(error) = fs.rename(to, from, Default::default()).await
+        {
+            log::warn!("Could not restore the study list: {error:#}");
+        }
+        false
     }
 
-    /// Finishes what was cut short. What the reader is to be told, if anything.
+    #[cfg(test)]
     pub(crate) async fn finish(self, fs: &dyn Fs) -> Option<String> {
-        let inode = async |path: &Path| {
-            let metadata = fs.metadata(path).await.ok().flatten();
-            metadata.map(|metadata| metadata.inode)
-        };
+        self.finish_with(fs, |_, _| {}).await
+    }
+
+    #[cfg(test)]
+    async fn finish_with(
+        self,
+        fs: &dyn Fs,
+        before_exchange: impl Fn(&Path, &Path),
+    ) -> Option<String> {
+        self.finish_reporting(fs, before_exchange, |_, _| {}).await
+    }
+
+    /// Report only the files actually changed, so their open pages can follow.
+    async fn finish_reporting(
+        self,
+        fs: &dyn Fs,
+        before_exchange: impl Fn(&Path, &Path),
+        mut changed: impl FnMut(&Path, &str),
+    ) -> Option<String> {
+        let moved = self.targets.get(&self.to);
         let is_moved = is_listed(&self.to)
             && !is_listed(&self.from)
-            && inode(&self.to).await == Some(self.inode);
-        // Either nothing moved, or everything is written.
-        if !is_moved && is_listed(&self.from) && inode(&self.from).await == Some(self.inode) {
-            return None;
+            && moved.is_some_and(|target| target.matches(&self.to));
+        if !is_moved && is_listed(&self.from) {
+            let still_there = match moved {
+                Some(target) => target.same_entry(&self.from),
+                None => fs
+                    .metadata(&self.from)
+                    .await
+                    .ok()
+                    .flatten()
+                    .is_some_and(|file| !file.is_symlink && file.inode == self.inode),
+            };
+            if still_there {
+                return None;
+            }
         }
         let names: BTreeSet<_> = self.namesakes.iter().map(|path| stem(path)).collect();
         let namesakes = linkable(&self.searched)
             .filter(|path| names.contains(&stem(path)))
             .collect::<BTreeSet<_>>();
         let is_as_left = is_moved && namesakes == self.namesakes;
-        let is_list_behind = self
-            .list
-            .as_ref()
-            .is_some_and(|(from, to)| is_listed(from) && !is_listed(to));
         let mut left = Vec::new();
         // The list first, as it may have words to change where it now stands.
-        if is_as_left
-            && is_list_behind
-            && let Some((from, to)) = &self.list
-            && fs.rename(from, to, Default::default()).await.is_err()
+        let list = self
+            .list
+            .as_ref()
+            .filter(|(from, to)| is_listed(from) || !is_listed(to));
+        let mut pending = list.is_some();
+        let mut list_left = None;
+        if let Some((from, to)) = list
+            && (!is_as_left || !self.move_list(fs, from, to).await)
         {
-            left.push(format!("“{}”", known_as(from)));
+            list_left = Some(from);
         }
-        let mut pending = Vec::new();
         for (path, before, after) in &self.writes {
-            let now = fs.load(path).await.ok();
-            if now.as_deref().map(on_page) != Some(on_page(after)) {
-                pending.push((path, before, after, now));
+            let target = self.targets.get(path);
+            let can_read = match target {
+                Some(target) => target.in_place(path),
+                // Without a recorded identity we can only recognize already-finished
+                // links in a regular file under the original, unredirected folder.
+                None => {
+                    path.starts_with(&self.searched)
+                        && path.parent().is_some_and(|folder| {
+                            folder.canonicalize().is_ok_and(|real| real == folder)
+                        })
+                }
+            };
+            let result = if can_read {
+                Target::replay(
+                    target,
+                    fs,
+                    path,
+                    before,
+                    after,
+                    is_as_left,
+                    &before_exchange,
+                )
+                .await
+            } else {
+                Replay::ByHand
+            };
+            let name = known_as(path);
+            match result {
+                Replay::AlreadyDone => continue,
+                Replay::Finished => changed(path, before),
+                Replay::ByHand => left.push(format!("“{name}”")),
+                Replay::Kept(aside) => {
+                    log::warn!("A rename left a second file at {}", aside.display());
+                    let other = aside.file_name().unwrap_or_default().to_string_lossy();
+                    left.push(format!("“{name}” (also check “{other}”)"));
+                }
             }
+            pending = true;
         }
-        if pending.is_empty() && !is_list_behind {
+        if let Some(from) = list_left {
+            left.push(format!(
+                "“{}”",
+                from.file_name().unwrap_or_default().to_string_lossy()
+            ));
+        }
+        if !pending {
             return None;
-        }
-
-        for (path, before, after, now) in pending {
-            let is_written = is_as_left
-                && now.as_ref() == Some(before)
-                && fs.atomic_write(path.clone(), after.clone()).await.is_ok();
-            if !is_written {
-                left.push(format!("“{}”", known_as(path)));
-            }
         }
         let name = known_as(&self.from);
         Some(if left.is_empty() {
@@ -187,8 +316,7 @@ impl Record {
             format!("The rename of “{name}” was not finished. Still to change by hand: {left}.")
         })
     }
-
-    pub(crate) fn read(at: &Path) -> Option<Self> {
-        serde_json::from_slice(&std::fs::read(at).ok()?).ok()
-    }
 }
+
+#[cfg(test)]
+mod recovery;
