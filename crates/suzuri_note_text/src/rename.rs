@@ -1794,12 +1794,14 @@ pub(crate) mod tests {
         );
         let board =
             r#"{"nodes":[{"type":"file","file":"a/Old.md"},{"type":"text","text":"[[Old]]"}]}"#;
-        let (edits, breaks_words) = renaming.board(board, Path::new("/v/B.canvas")).unwrap();
-        assert_eq!(
-            edited(board, &edits),
-            board.replace("\"a/Old.md\"", "\"a/New.md\"")
-        );
-        assert!(breaks_words);
+        for board in [board, &format!("\u{feff}{board}")] {
+            let (edits, breaks_words) = renaming.board(board, Path::new("/v/B.canvas")).unwrap();
+            assert_eq!(
+                edited(board, &edits),
+                board.replace("\"a/Old.md\"", "\"a/New.md\"")
+            );
+            assert!(breaks_words);
+        }
 
         // A card finds its file however the accents of the two are written.
         let accented = renaming_of_accented();
