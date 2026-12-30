@@ -1582,11 +1582,11 @@ pub(crate) mod tests {
         let twice = &["Formula book.md", "Formula book.md", "sub/R.md"];
         let gone = renaming(twice, &["/v"], "Formula book.md", "Heat.md");
         assert_eq!(gone.near_book("$a = b$", note), Ok(()));
-        assert_eq!(asked(&gone), [in_use.clone()]);
+        assert_eq!(asked(&gone), std::slice::from_ref(&in_use));
         // No other book answers for the one that is one no longer.
         let gone = renaming(files, &["/v"], "Formula book.md", "Heat.md");
         assert_eq!(gone.near_book("$a = b$", note), Ok(()));
-        assert_eq!(asked(&gone), [in_use.clone()]);
+        assert_eq!(asked(&gone), std::slice::from_ref(&in_use));
         // A nearer book would take over the formulas of a note without a word.
         let nearer = renaming(files, &["/v"], "sub/Notes.md", "sub/Formulas.md");
         let other = Refusal::OtherBook(in_use.clone(), "/v/sub/Formulas.md".into());
