@@ -822,18 +822,7 @@ async fn write_one(
     cx: &mut AsyncApp,
 ) -> Result<()> {
     let fs = project.read_with(cx, |project, _| project.fs().clone());
-    // A clean window may still show an older draft, or have finished saving a newer one.
-    let saved = open_pages(cx)
-        .into_iter()
-        .map(|(_, buffer)| {
-            let state = buffer.read_with(cx, |page, _| {
-                (page.saved_version().clone(), page.saved_mtime())
-            });
-            (buffer.entity_id(), state)
-        })
-        .collect::<HashMap<_, _>>();
     plan.check(fs.as_ref(), &write.path).await?;
-    anyhow::ensure!(fs.load(&write.path).await? == write.before, "changed");
     let buffer = project
         .update(cx, |project, cx| project.open_local_buffer(&write.path, cx))
         .await?;
@@ -874,7 +863,35 @@ async fn write_one(
     #[cfg(test)]
     typing::after_diff(cx).await;
     plan.check(fs.as_ref(), &write.path).await?;
-    let pages = open_pages(cx);
+    let siblings = |cx: &mut AsyncApp| {
+        let pages = open_pages(cx);
+        cx.update(|cx| {
+            pages
+                .into_iter()
+                .filter_map(|(_, other)| {
+                    (other != buffer
+                        && (page_path(&other, cx).as_ref() == Some(&write.path)
+                            || other.read(cx).file_read(cx).as_ref() == Some(&target)))
+                    .then_some(other)
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    // A page may have opened, saved and closed during the diff. Check the file now,
+    // keeping the other pages alive until we can account for saves during the read.
+    let mut saved = siblings(cx)
+        .into_iter()
+        .map(|other| {
+            let state = other.read_with(cx, |page, _| {
+                (page.saved_version().clone(), page.saved_mtime())
+            });
+            (other, Some(state))
+        })
+        .collect::<HashMap<_, _>>();
+    anyhow::ensure!(fs.load(&write.path).await? == write.before, "changed");
+    for other in siblings(cx) {
+        saved.entry(other).or_insert(None);
+    }
     // Start the save in this update. A queued save would read the page again after later typing.
     let saving = cx.update(|cx| {
         let page = buffer.read(cx);
@@ -886,21 +903,11 @@ async fn write_one(
                 && available(page),
             "changed on its page"
         );
-        for (_, other) in &pages {
-            if other == &buffer {
-                continue;
-            }
+        for (other, prior) in saved {
             let page = other.read(cx);
-            if page_path(other, cx).as_ref() != Some(&write.path)
-                && page.file_read(cx).as_ref() != Some(&target)
-            {
-                continue;
-            }
-            let unchanged = saved
-                .get(&other.entity_id())
-                .is_some_and(|(version, mtime)| {
-                    page.saved_version() == version && page.saved_mtime() == *mtime
-                });
+            let unchanged = prior.as_ref().is_some_and(|(version, mtime)| {
+                page.saved_version() == version && page.saved_mtime() == *mtime
+            });
             anyhow::ensure!(
                 available(page) && (unchanged || page.text() == before),
                 "changed in another window"
