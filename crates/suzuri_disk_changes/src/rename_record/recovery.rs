@@ -168,3 +168,204 @@ async fn an_edit_during_rollback_is_kept_and_named(cx: &mut TestAppContext) {
         "{told}"
     );
 }
+
+async fn restart(
+    root: &Path,
+    fs: &dyn Fs,
+    moved: &suzuri_note_text::Move,
+    path: Option<&Path>,
+) -> Record {
+    let writes = path.map(|path| suzuri_note_text::Write {
+        path: path.into(),
+        before: BEFORE.into(),
+        after: AFTER.into(),
+    });
+    let record = Record::new(fs, moved, root.into(), writes.as_slice())
+        .await
+        .unwrap();
+    let journal = tempfile::tempdir().unwrap();
+    let kept = journal.path().join("rename.json");
+    record.keep(&kept).unwrap();
+    disk::create_dir_all(moved.to.parent().unwrap()).unwrap();
+    disk::rename(&moved.from, &moved.to).unwrap();
+    Record::read(&kept).unwrap()
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn restart_keeps_an_unrelated_reader_or_a_redirected_folder(cx: &mut TestAppContext) {
+    use std::os::unix::fs::symlink;
+    cx.executor().allow_parking();
+    let fs = RealFs::new(None, cx.executor());
+    for redirect in [true, false] {
+        let folder = TempTree::new(json!({"Old.md": "note", "inside": {"Reader.md": BEFORE}}));
+        let root = folder.path();
+        let outside = tempfile::tempdir().unwrap();
+        let moved = suzuri_note_text::Move {
+            from: root.join("Old.md"),
+            to: root.join("New.md"),
+        };
+        let reader = root.join("inside/Reader.md");
+        let record = restart(root, fs.as_ref(), &moved, Some(&reader)).await;
+        if redirect {
+            let other = outside.path().join("other");
+            disk::rename(root.join("inside"), &other).unwrap();
+            symlink(other, root.join("inside")).unwrap();
+        } else {
+            disk::rename(&reader, root.join("saved")).unwrap();
+            disk::write(&reader, BEFORE).unwrap();
+        }
+        let told = record.finish(fs.as_ref()).await;
+        assert_eq!(disk::read_to_string(reader).unwrap(), BEFORE);
+        assert_eq!(told.as_deref(), Some(NOT_FINISHED));
+    }
+}
+
+#[gpui::test]
+async fn restart_only_moves_the_original_study_list(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fs = RealFs::new(None, cx.executor());
+    for replace in [true, false] {
+        let folder = TempTree::new(json!({"Old.md": "note", "Old.study": "{}"}));
+        let root = folder.path();
+        let moved = suzuri_note_text::Move {
+            from: root.join("Old.md"),
+            to: root.join("New.md"),
+        };
+        let record = restart(root, fs.as_ref(), &moved, None).await;
+        let old = root.join("Old.study");
+        let text = if replace {
+            disk::rename(&old, root.join("saved")).unwrap();
+            "{}"
+        } else {
+            "an edit"
+        };
+        disk::write(&old, text).unwrap();
+        let told = record.finish(fs.as_ref()).await.unwrap();
+        assert_eq!(disk::read_to_string(old).unwrap(), text);
+        assert!(!root.join("New.study").exists());
+        assert!(
+            told.contains("not finished") && told.contains("Old.study"),
+            "{told}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn restart_follows_a_reader_inside_a_moved_folder(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fs = RealFs::new(None, cx.executor());
+    let folder = TempTree::new(json!({"Old": {"Reader.md": BEFORE}}));
+    let root = folder.path();
+    let moved = suzuri_note_text::Move {
+        from: root.join("Old"),
+        to: root.join("new folder/New"),
+    };
+    let reader = moved.to.join("Reader.md");
+    let record = restart(root, fs.as_ref(), &moved, Some(&reader)).await;
+    let told = record.finish(fs.as_ref()).await;
+    assert_eq!(disk::read_to_string(reader).unwrap(), AFTER);
+    assert_eq!(told.as_deref(), Some("The rename of “Old” was finished."));
+}
+
+#[gpui::test]
+async fn restart_after_exchange_names_the_edit_left_beside_the_reader(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fs = RealFs::new(None, cx.executor());
+    let folder = TempTree::new(json!({"Old.md": "note", "Reader.md": BEFORE}));
+    let root = folder.path();
+    let moved = suzuri_note_text::Move {
+        from: root.join("Old.md"),
+        to: root.join("New.md"),
+    };
+    let reader = root.join("Reader.md");
+    let record = restart(root, fs.as_ref(), &moved, Some(&reader)).await;
+    let beside = reader.with_added_extension("rename.saved");
+    disk::write(&beside, AFTER).unwrap();
+    disk::write(&reader, "late edit").unwrap();
+    fs.change_places(&reader, &beside).await.unwrap();
+    let told = record.finish(fs.as_ref()).await;
+    assert_eq!(disk::read_to_string(reader).unwrap(), AFTER);
+    assert_eq!(disk::read_to_string(beside).unwrap(), "late edit");
+    assert!(
+        told.as_ref().is_some_and(
+            |text| text.contains("Reader.md.rename.saved") && text.contains("not finished")
+        ),
+        "{told:?}"
+    );
+}
+
+#[gpui::test]
+async fn restart_names_a_list_that_cannot_follow_the_note(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fs = RealFs::new(None, cx.executor());
+    let folder = TempTree::new(json!({"Old.md": "note", "Old.study": "{}", "sub": {}}));
+    let root = folder.path();
+    let moved = suzuri_note_text::Move {
+        from: root.join("Old.md"),
+        to: root.join("New.md"),
+    };
+    let record = restart(root, fs.as_ref(), &moved, None).await;
+    disk::write(root.join("sub/New.md"), "namesake").unwrap();
+    let told = record.finish(fs.as_ref()).await.unwrap();
+    assert_eq!(disk::read_to_string(root.join("Old.study")).unwrap(), "{}");
+    assert!(
+        told.contains("not finished") && told.contains("Old.study"),
+        "{told}"
+    );
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn restart_leaves_a_list_in_a_redirected_folder(cx: &mut TestAppContext) {
+    use std::os::unix::fs::symlink;
+    cx.executor().allow_parking();
+    let fs = RealFs::new(None, cx.executor());
+    for redirect in ["source", "destination"] {
+        let folder = TempTree::new(
+            json!({"source": {"Old.md": "note", "Old.study": "{}"}, "destination": {}}),
+        );
+        let root = folder.path();
+        let outside = tempfile::tempdir().unwrap();
+        let moved = suzuri_note_text::Move {
+            from: root.join("source/Old.md"),
+            to: root.join("destination/New.md"),
+        };
+        let record = restart(root, fs.as_ref(), &moved, None).await;
+        let other = outside.path().join(redirect);
+        disk::rename(root.join(redirect), &other).unwrap();
+        symlink(other, root.join(redirect)).unwrap();
+        let told = record.finish(fs.as_ref()).await.unwrap();
+        assert_eq!(
+            disk::read_to_string(root.join("source/Old.study")).unwrap(),
+            "{}"
+        );
+        assert!(!root.join("destination/New.study").exists());
+        assert!(
+            told.contains("not finished") && told.contains("Old.study"),
+            "{told}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn restart_refuses_a_record_without_file_identities(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fs = RealFs::new(None, cx.executor());
+    let folder = vault();
+    let root = folder.path();
+    let record = cut_short(root, fs.as_ref()).await;
+    let mut old = serde_json::to_value(record).unwrap();
+    let fields = old.as_object_mut().unwrap();
+    fields.remove("targets");
+    fields.remove("list_digest");
+    let record: Record = serde_json::from_value(old).unwrap();
+    let told = record.finish(fs.as_ref()).await.unwrap();
+    for name in ["Reader", "Second"] {
+        assert_eq!(
+            disk::read_to_string(root.join(format!("{name}.md"))).unwrap(),
+            BEFORE
+        );
+        assert!(told.contains(name), "{told}");
+    }
+}
