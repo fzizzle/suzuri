@@ -121,14 +121,29 @@ async fn test_a_clean_window_does_not_overwrite_the_draft_a_rename_saves(cx: &mu
     let renamed = start_rename(&workspace, ("Old.md", "New.md"), &mut first);
     first.run_until_parked();
     first.simulate_prompt_answer("Save and rename");
-    first.run_until_parked();
-    // A stale save waits for the file to settle after replacing it.
-    assert!(
-        read().contains("mine"),
-        "the second window wrote {:?}",
-        read()
-    );
-    renamed.await.unwrap();
+    // Real disk work can still be outstanding when GPUI parks. Start checking for
+    // an overwrite only once the draft has actually reached the file.
+    let mut renamed = std::pin::pin!(renamed);
+    let mut saw_draft = false;
+    let start = std::time::Instant::now();
+    loop {
+        let text = read();
+        if saw_draft {
+            assert!(text.contains("mine"), "the second window wrote {text:?}");
+        }
+        saw_draft |= text.contains("mine");
+        if let Some(result) = futures::FutureExt::now_or_never(renamed.as_mut()) {
+            result.unwrap();
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the rename stalled"
+        );
+        if !first.dispatcher.tick(false) {
+            std::thread::yield_now();
+        }
+    }
     first.run_until_parked();
     assert_eq!(read(), "see [[New]]\n\nmine\n");
     assert_eq!(page(&editor, &first), read());
@@ -143,9 +158,12 @@ async fn test_autosave_finishes_while_a_rename_is_asked_about(cx: &mut TestAppCo
     let renamed = start_rename(&workspace, ("Old.md", "New.md"), &mut cx);
     cx.run_until_parked();
     assert!(cx.has_pending_prompt());
-    wait(AUTOSAVE_DELAY * 2, &cx);
+    assert!(
+        until(&cx, "autosave", || !editor
+            .read_with(&cx, |editor, cx| editor.is_dirty(cx)))
+        .await
+    );
     assert_eq!(read(), "see [[Old]]\n\nmine\n");
-    assert!(!editor.read_with(&cx, |editor, cx| editor.is_dirty(cx)));
     cx.simulate_prompt_answer("Save and rename");
     renamed.await.unwrap();
     assert_eq!(read(), "see [[New]]\n\nmine\n");
