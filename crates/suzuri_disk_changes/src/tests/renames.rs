@@ -192,6 +192,49 @@ async fn test_typing_while_a_rename_prompt_stands_is_not_saved_silently(cx: &mut
 }
 
 #[gpui::test]
+async fn test_a_rename_does_not_queue_a_save_of_later_words(cx: &mut TestAppContext) {
+    let (folder, _kept, workspace, editor, mut cx) = open_reader(cx).await;
+    write(&editor, "more", "mine", &mut cx);
+    let renamed = start_rename(&workspace, ("Old.md", "New.md"), &mut cx);
+    cx.run_until_parked();
+    let buffer = cx.read(|cx| note_buffer(&editor, cx).unwrap());
+    let (save, _) = buffer.update(&mut cx, |page, _| page.begin_save(false).unwrap());
+    cx.simulate_prompt_answer("Save and rename");
+    cx.run_until_parked();
+    write(&editor, "mine", "later", &mut cx);
+    buffer.update(&mut cx, |page, cx| page.save_failed(save, None, cx));
+    assert!(renamed.await.is_err());
+    assert_eq!(page(&editor, &cx), "see [[Old]]\n\nlater\n");
+    assert_eq!(
+        fs::read_to_string(folder.path().join("Reader.md")).unwrap(),
+        "see [[Old]]\n\nmore\n"
+    );
+    assert!(folder.path().join("Old.md").is_file());
+}
+
+#[gpui::test]
+async fn test_a_draft_started_during_the_rename_warning_stops_the_move(cx: &mut TestAppContext) {
+    let (folder, _kept, workspace, editor, mut cx) = open_reader(cx).await;
+    fs::rename(
+        folder.path().join("Old.study"),
+        folder.path().join("New.study"),
+    )
+    .unwrap();
+    let renamed = start_rename(&workspace, ("Old.md", "New.md"), &mut cx);
+    cx.run_until_parked();
+    write(&editor, "more", "later", &mut cx);
+    cx.simulate_prompt_answer("Rename anyway");
+    assert!(renamed.await.is_err());
+    assert!(folder.path().join("Old.md").is_file());
+    assert!(!folder.path().join("New.md").exists());
+    assert_eq!(page(&editor, &cx), "see [[Old]]\n\nlater\n");
+    assert_eq!(
+        fs::read_to_string(folder.path().join("Reader.md")).unwrap(),
+        "see [[Old]]\n\nmore\n"
+    );
+}
+
+#[gpui::test]
 async fn test_unrelated_divergent_drafts_do_not_hold_up_a_rename(cx: &mut TestAppContext) {
     let (folder, _kept, workspace, _reader, mut first) = open_reader(cx).await;
     let fs = RealFs::new(None, cx.executor());
