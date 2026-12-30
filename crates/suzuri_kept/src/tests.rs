@@ -1684,6 +1684,48 @@ mod on_disk {
         assert_eq!(read(note), OURS);
     }
 
+    #[gpui::test]
+    async fn backup_beside_a_note_waits_for_its_old_marker(cx: &mut TestAppContext) {
+        for backup in [false, true] {
+            let disk = Disk::new(cx);
+            let note = disk.note();
+            let folder = note.parent().unwrap();
+            let fs = disk.fs.as_ref();
+            disk.store.note_folder(fs, folder).await.unwrap();
+            let run = disk.store.run();
+            let marker = disk.store.folder_of_seen().join(format!("{run}.run"));
+            let name = hash(b"note.md");
+            let label = if backup {
+                format!("aside-{name}-{}-{run}", hash(THEIRS.as_bytes()))
+            } else {
+                format!("{name}-{}-{run}", hash(OLD.as_bytes()))
+            };
+            let copy = fs::path_beside(&note, &label);
+            std::fs::write(&copy, THEIRS).unwrap();
+            let restart = Store::new(disk.store.folder.clone());
+            drop(disk.store);
+            std::fs::set_permissions(&marker, std::fs::Permissions::from_mode(0o400)).unwrap();
+            if std::fs::OpenOptions::new()
+                .write(true)
+                .open(&marker)
+                .is_ok()
+            {
+                return;
+            }
+            clean_up(fs, &restart).await.unwrap();
+            assert_eq!(read(&copy), THEIRS);
+            assert_eq!(restart.folders(fs).await.unwrap(), [folder]);
+            std::fs::set_permissions(&marker, std::fs::Permissions::from_mode(0o600)).unwrap();
+            let again = Store::new(restart.folder.clone());
+            clean_up(fs, &again).await.unwrap();
+            let found = again.all_untold(fs).await.unwrap();
+            assert_eq!(found.len(), 1);
+            assert_eq!(read(&found[0].path), THEIRS);
+            assert!(!copy.exists());
+            assert!(again.folders(fs).await.unwrap().is_empty());
+        }
+    }
+
     /// The second name of a file would go on having the old text.
     #[gpui::test]
     async fn a_file_with_two_names_keeps_both(cx: &mut TestAppContext) {
