@@ -247,18 +247,105 @@ async fn test_a_clean_window_does_not_overwrite_the_draft_a_rename_saves(cx: &mu
     let renamed = start_rename(&workspace, ("Old.md", "New.md"), &mut first);
     first.run_until_parked();
     first.simulate_prompt_answer("Save and rename");
-    first.run_until_parked();
-    // A stale save waits for the file to settle after replacing it.
-    assert!(
-        read().contains("mine"),
-        "the second window wrote {:?}",
-        read()
-    );
-    renamed.await.unwrap();
+    // Real disk work can still be outstanding when GPUI parks. Start checking for
+    // an overwrite only once the draft has actually reached the file.
+    let mut renamed = std::pin::pin!(renamed);
+    let mut saw_draft = false;
+    let start = std::time::Instant::now();
+    loop {
+        let text = read();
+        if saw_draft {
+            assert!(text.contains("mine"), "the second window wrote {text:?}");
+        }
+        saw_draft |= text.contains("mine");
+        if let Some(result) = futures::FutureExt::now_or_never(renamed.as_mut()) {
+            result.unwrap();
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the rename stalled"
+        );
+        if !first.dispatcher.tick(false) {
+            std::thread::yield_now();
+        }
+    }
     first.run_until_parked();
     assert_eq!(read(), "see [[New]]\n\nmine\n");
     assert_eq!(page(&editor, &first), read());
     assert!(folder.path().join("New.md").is_file());
+}
+
+#[gpui::test]
+async fn test_autosave_finishes_while_a_rename_is_asked_about(cx: &mut TestAppContext) {
+    let (folder, _kept, workspace, editor, mut cx) = open_reader(cx).await;
+    let read = || fs::read_to_string(folder.path().join("Reader.md")).unwrap();
+    write(&editor, "more", "mine", &mut cx);
+    let renamed = start_rename(&workspace, ("Old.md", "New.md"), &mut cx);
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    assert!(
+        until(&cx, "autosave", || !editor
+            .read_with(&cx, |editor, cx| editor.is_dirty(cx)))
+        .await
+    );
+    assert_eq!(read(), "see [[Old]]\n\nmine\n");
+    cx.simulate_prompt_answer("Save and rename");
+    renamed.await.unwrap();
+    assert_eq!(read(), "see [[New]]\n\nmine\n");
+    assert_eq!(page(&editor, &cx), read());
+}
+
+#[gpui::test]
+async fn test_identical_drafts_can_share_a_rename(cx: &mut TestAppContext) {
+    let (folder, _kept, workspace, editor, mut first) = open_reader(cx).await;
+    let fs = RealFs::new(None, cx.executor());
+    let (_workspace, other, mut second) = open_window(fs, folder.path(), "Reader.md", cx).await;
+    write(&editor, "more", "mine", &mut first);
+    write(&other, "more", "mine", &mut second);
+    let renamed = start_rename(&workspace, ("Old.md", "New.md"), &mut first);
+    first.run_until_parked();
+    first.simulate_prompt_answer("Save and rename");
+    let left = first.read(|cx| note_buffer(&editor, cx).unwrap());
+    let right = second.read(|cx| note_buffer(&other, cx).unwrap());
+    while first.dispatcher.tick(false) {
+        assert!(
+            !first.read(|cx| left.read(cx).is_being_saved() && right.read(cx).is_being_saved()),
+            "both windows are replacing the same file"
+        );
+    }
+    renamed.await.unwrap();
+    assert_eq!(
+        fs::read_to_string(folder.path().join("Reader.md")).unwrap(),
+        "see [[New]]\n\nmine\n"
+    );
+    assert_eq!(page(&editor, &first), "see [[New]]\n\nmine\n");
+    assert!(!other.read_with(&second, |editor, cx| editor.is_dirty(cx)));
+}
+
+#[gpui::test]
+async fn test_typing_in_an_identical_draft_during_the_first_save(cx: &mut TestAppContext) {
+    let (folder, _kept, workspace, editor, mut first) = open_reader(cx).await;
+    let fs = RealFs::new(None, cx.executor());
+    let (_workspace, other, mut second) = open_window(fs, folder.path(), "Reader.md", cx).await;
+    write(&editor, "more", "mine", &mut first);
+    write(&other, "more", "mine", &mut second);
+    let renamed = start_rename(&workspace, ("Old.md", "New.md"), &mut first);
+    first.run_until_parked();
+    first.simulate_prompt_answer("Save and rename");
+    let buffer = first.read(|cx| note_buffer(&editor, cx).unwrap());
+    while !buffer.read_with(&first, |page, _| page.is_being_saved()) {
+        assert!(first.dispatcher.tick(false), "the first save never started");
+    }
+    write(&other, "mine", "later", &mut second);
+    assert!(renamed.await.is_err());
+    assert_eq!(page(&other, &second), "see [[Old]]\n\nlater\n");
+    assert!(other.read_with(&second, |editor, cx| editor.is_dirty(cx)));
+    assert_eq!(
+        fs::read_to_string(folder.path().join("Reader.md")).unwrap(),
+        "see [[Old]]\n\nmine\n"
+    );
+    assert!(folder.path().join("Old.md").is_file());
 }
 
 #[gpui::test]
