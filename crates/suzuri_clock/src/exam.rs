@@ -1683,6 +1683,7 @@ impl ExamLayer {
         let message = match (exam.stage, exam.line) {
             (Stage::Over, _) => Some("Time is up."),
             (_, Some(Line::WasLast)) => Some("Last question."),
+            (_, Some(Line::NoAnswer)) if short => Some("No answer in note."),
             (_, Some(Line::NoAnswer)) => Some("No answer in the note."),
             (_, Some(Line::OnPaper)) => Some("Answer on paper."),
             (_, Some(Line::ComesTomorrow)) if short => Some("Tomorrow."),
@@ -1726,6 +1727,8 @@ impl ExamLayer {
                     && exam.question().is_some_and(|it| !it.answer.is_empty())
                 {
                     format!("{space} for the answer.")
+                } else if short && exam.line == Some(Line::NoAnswer) {
+                    format!("{space}: next.")
                 } else if exam.shows_answer() {
                     format!("{space} for the next answer.")
                 } else if exam.line.is_some() {
@@ -1902,9 +1905,10 @@ impl PageLayer for ExamLayer {
         };
 
         let has_statement = !exam.has_answer_on_page() && exam.own_part().is_some();
-        // The page keys, the reminder to answer on paper and the way out take about 740 px.
+        // The paper reminder with the page keys takes about 740 px. On reopening, the
+        // missing answer and the way back to the statement together take about 780 px.
         let width = page.text_bounds.size.width - column.left - foot_right(column);
-        let short = width < px(750.);
+        let short = width < px(750.) || (exam.line == Some(Line::NoAnswer) && width < px(790.));
         let foot_height = exams.foot_height.clone();
         let top_of_line = page.text_bounds.bottom() - foot_height.get();
         let room = line_cut_at(editor, top_of_line, cx);
