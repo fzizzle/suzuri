@@ -734,7 +734,7 @@ impl<'a> Renaming<'a> {
         };
         let mut edits = Edits::new();
         let mut breaks_words = false;
-        for value in json_strings(json) {
+        for value in board_strings(json) {
             if value.key == "file" {
                 // As a board finds it: however the accents of the two are written.
                 let card = normalize_path(&folder.join(&value.says));
@@ -854,6 +854,38 @@ struct JsonString {
 
 fn json_string(says: &str) -> String {
     serde_json::Value::from(says).to_string()
+}
+
+/// Borrow the original JSON so identical strings in other fields keep their own spelling.
+fn board_strings(json: &str) -> Vec<JsonString> {
+    use serde_json::value::RawValue;
+    type Object<'a> = BTreeMap<String, &'a RawValue>;
+
+    let Ok(root) = serde_json::from_str::<Object>(json) else {
+        return Vec::new();
+    };
+    let Some(nodes) = root.get("nodes") else {
+        return Vec::new();
+    };
+    let Ok(nodes) = serde_json::from_str::<Vec<&RawValue>>(nodes.get()) else {
+        return Vec::new();
+    };
+    nodes
+        .into_iter()
+        .filter_map(|node| {
+            let node = serde_json::from_str::<Object>(node.get()).ok()?;
+            let key = serde_json::from_str::<String>(node.get("type")?.get()).ok()?;
+            if !matches!(key.as_str(), "file" | "text") {
+                return None;
+            }
+            let value = node.get(&key)?.get();
+            Some(JsonString {
+                key,
+                range: json.substr_range(value)?.into(),
+                says: serde_json::from_str(value).ok()?,
+            })
+        })
+        .collect()
 }
 
 /// The strings that stand behind a key, in a text of JSON. Only they are written over, so that the
