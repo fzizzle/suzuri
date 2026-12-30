@@ -861,19 +861,21 @@ impl Store {
         self.folder_of_seen().join(format!("{run}.run"))
     }
 
-    pub(crate) async fn run_status(&self, fs: &dyn Fs, run: &str) -> Run {
+    pub(crate) async fn run_status(&self, fs: &dyn Fs, run: &str) -> Result<Run> {
         let path = self.run_path(run);
-        if run.is_empty() || !fs.is_file(&path).await {
-            return Run::Unknown;
+        if run.is_empty()
+            || fs
+                .metadata(&path)
+                .await?
+                .is_none_or(|file| file.is_dir || file.is_fifo || file.is_symlink)
+        {
+            return Ok(Run::Unknown);
         }
-        match fs.try_lock_file(&path, FileLockKind::Exclusive).await {
-            Ok(Some(lock)) => Run::Ended(lock),
-            Ok(None) => Run::Live,
-            Err(error) => {
-                log::error!("could not check the run at {path:?}: {error:#}");
-                Run::Unknown
-            }
-        }
+        let lock = fs.try_lock_file(&path, FileLockKind::Exclusive).await?;
+        Ok(match lock {
+            Some(lock) => Run::Ended(lock),
+            None => Run::Live,
+        })
     }
 
     /// The folders in which notes were saved.

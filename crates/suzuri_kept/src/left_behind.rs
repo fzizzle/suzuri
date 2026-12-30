@@ -103,33 +103,35 @@ async fn look_at(
         Some((run, identity)) if backup => (run, Some(identity)),
         _ => (run, None),
     };
-    let ended = match store.run_status(fs, run).await {
+    let (ended, unclaimed) = match store.run_status(fs, run).await {
         // A second start must leave the folder on the list for the next one.
-        Run::Live => return Ok(!backup),
-        Run::Ended(lock) => Some(lock),
-        Run::Unknown => {
-            let Some((file, location)) = identity.and_then(|id| id.split_once('~')) else {
-                return Ok(true);
-            };
-            if name.is_none() {
-                return Ok(true);
-            }
-            let (by_file, by_path) = store.local_backup_ids(fs, &note).await?;
-            if file != by_file && location != by_path {
-                return Ok(true);
-            }
-            None
-        }
+        Ok(Run::Live) => return Ok(!backup),
+        Ok(Run::Ended(lock)) => (Some(lock), Ok(true)),
+        Ok(Run::Unknown) => (None, Ok(true)),
+        // A marker may become readable again. Retry unless the copy identifies itself.
+        Err(error) => (None, Err(error)),
     };
+    if ended.is_none() {
+        let Some((file, location)) = identity.and_then(|id| id.split_once('~')) else {
+            return unclaimed;
+        };
+        if name.is_none() {
+            return unclaimed;
+        }
+        let (by_file, by_path) = store.local_backup_ids(fs, &note).await?;
+        if file != by_file && location != by_path {
+            return unclaimed;
+        }
+    }
     let text = if backup {
         if !fs.is_file(&path).await || fs.is_symlink(&path).await? {
-            return Ok(true);
+            return unclaimed;
         }
         let Some(text) = fs.read_backup(&path).await? else {
             return Ok(false);
         };
         if hash(&text) != expected {
-            return Ok(true);
+            return unclaimed;
         }
         text
     } else {
