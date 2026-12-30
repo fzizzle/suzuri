@@ -13,6 +13,23 @@ use std::{
 };
 use suzuri_note_text::{ListFate, Move, Write, known_as, list_fate, name_key};
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CHECK_IO: std::cell::RefCell<Option<gpui::BackgroundExecutor>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn check_background(operation: &str) {
+    CHECK_IO.with_borrow(|executor| {
+        if let Some(executor) = executor {
+            assert!(
+                !executor.is_main_thread(),
+                "{operation} blocked the foreground"
+            );
+        }
+    });
+}
+
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Record {
     from: PathBuf,
@@ -31,6 +48,8 @@ pub(crate) struct Record {
 
 /// The files under `searched` that a link can name.
 fn linkable(searched: &Path) -> impl Iterator<Item = PathBuf> {
+    #[cfg(test)]
+    check_background("walking the vault");
     markdown_live_preview::files_by_name(searched.to_path_buf())
         .into_values()
         .flatten()
@@ -124,6 +143,8 @@ impl Record {
         let new = at.with_extension("new");
         let mut file = std::fs::File::create(&new)?;
         file.write_all(&serde_json::to_vec(self)?)?;
+        #[cfg(test)]
+        check_background("flushing the record");
         file.sync_all()?;
         std::fs::rename(new, at)?;
         Ok(())
@@ -205,6 +226,8 @@ impl Record {
     }
 
     pub(crate) fn read(at: &Path) -> Option<Self> {
+        #[cfg(test)]
+        check_background("reading the record");
         serde_json::from_slice(&std::fs::read(at).ok()?).ok()
     }
 }
