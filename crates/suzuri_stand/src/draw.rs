@@ -717,24 +717,26 @@ impl Stand {
         };
         let key = |name| ui::text_for_keystroke(&Default::default(), name, cx);
         let finished = self.next_place().is_none();
-        let (name, words) = if finished {
-            (
-                "stand-finish",
-                format!("Click or press {} to return to the note.", key("space")),
-            )
-        } else {
-            (
-                "stand-on",
-                format!("Click or press {} to go on.", key("space")),
-            )
-        };
         let back = self.at.step > 0 || self.at.shows != Shows::Task || self.at.leaf > 0;
+        // In a narrow window there is no room for both.
+        let held = self.held().filter(|_| fit.is_wide || !back);
+        // With Back and Hold, the full return line takes just over 43 editor rem.
+        let short = !fit.is_wide
+            || (finished && back && held.is_some() && room.width < window.rem_size() * 44.);
+        let space = key("space");
+        let (name, words) = match (finished, short) {
+            (true, true) => ("stand-finish", format!("Click or {space} to return.")),
+            (true, false) => (
+                "stand-finish",
+                format!("Click or press {space} to return to the note."),
+            ),
+            (false, true) => ("stand-on", format!("Click or {space} to go on.")),
+            (false, false) => ("stand-on", format!("Click or press {space} to go on.")),
+        };
         let stand = cx.weak_entity();
         let go_back = move |_: &mut Window, cx: &mut App| {
             stand.update(cx, |stand, cx| stand.go_back(cx)).ok();
         };
-        // In a narrow window there is no room for both.
-        let held = self.held().filter(|_| fit.is_wide || !back);
         let hint = h_flex()
             .when(is_closing, |this| this.opacity(page_shows))
             .w_full()
@@ -763,7 +765,7 @@ impl Stand {
                             stand.point_at_look(window, cx);
                         }),
                     )
-                    .child(format!("Hold {} for {held}.", key("space")))
+                    .child(format!("Hold {space} for {held}."))
             }))
             .child(hint_words(
                 "stand-close",

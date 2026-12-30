@@ -346,7 +346,12 @@ async fn the_foot_says_that_it_is_the_whole_solution(cx: &mut TestAppContext) {
     let unsure = format!("{PENDULUM}### The forces\n\nThe pull.\n\n### The swing\n\nThe turn.\n");
     let sure = "## Problem statement\n\n1. Find the pull.\n2. Find the turn.\n\n## Solution\n\n\
                 ### 1. Forces\n\nThe pull.\n\n### 2. Swing\n\nThe turn.\n";
-    let files = [("unsure.md", unsure.as_str()), ("sure.md", sure)];
+    let long = format!("{unsure}{}", "One more line of working.\n\n".repeat(36));
+    let files = [
+        ("unsure.md", unsure.as_str()),
+        ("sure.md", sure),
+        ("long.md", long.as_str()),
+    ];
     let (desk, cx) = Desk::new(&files, cx).await;
     for (name, questions, is_whole) in [("unsure.md", 4, true), ("sure.md", 2, false)] {
         let note = desk.read(name, cx).await;
@@ -369,6 +374,23 @@ async fn the_foot_says_that_it_is_the_whole_solution(cx: &mut TestAppContext) {
         }
         assert!(!takes_exam(&note, cx));
     }
+
+    desk.read("long.md", cx).await;
+    begin(cx);
+    for _ in 0..=4 {
+        tap("space", cx);
+    }
+    cx.simulate_resize(size(px(700.), px(600.)));
+    wait(Duration::from_secs(1), cx);
+    let more = cx.debug_bounds(MORE).expect("more of the solution");
+    let notice = cx.debug_bounds(WHOLE).expect("the whole solution");
+    let close = cx.debug_bounds("exam-close").expect("Escape closes");
+    assert!(
+        more.right() <= notice.left()
+            && notice.right() <= px(700. - 24.)
+            && notice.size.height > close.size.height,
+        "{more:?}, {notice:?}, {close:?}"
+    );
 }
 
 #[test]
