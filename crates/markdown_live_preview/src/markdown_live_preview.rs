@@ -6,8 +6,8 @@
 //! with rendered widgets. Raw markdown is revealed for editing per token: an
 //! inline construct reveals when the selection touches it, and a block
 //! reveals when the selection reaches its lines, mirroring Obsidian's Live
-//! Preview mode. Tables, images, and frontmatter are the exception: they are
-//! edited through their widgets and only reveal source via their `</>` button.
+//! Preview mode. Tables, images, and frontmatter keep their widgets at the
+//! edges. A cursor inside a picture link or property reveals its source.
 
 use std::{cell::Cell, collections::BTreeMap, ops::Range, path::PathBuf, rc::Rc, sync::Arc};
 

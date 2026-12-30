@@ -400,7 +400,6 @@ async fn test_editing_the_last_line_leaves_the_widget_above_it(cx: &mut TestAppC
     assert_same_as_in_the_source(&notes, commands, None, &mut cx);
 }
 
-/// These stay drawn with the cursor on them.
 #[gpui::test]
 async fn test_editing_on_a_widget_edits_its_source(cx: &mut TestAppContext) {
     let mut cx = context_with_formatting(cx).await;
@@ -417,8 +416,7 @@ async fn test_editing_on_a_widget_edits_its_source(cx: &mut TestAppContext) {
         };
         let (start, end) = widget.split_at(widget.len() / 2);
         let inside = format!("{above}{start}ˇ{end}\n\nbb\n");
-        if widget.starts_with("![") {
-            // A cursor inside a picture link reveals the source for editing.
+        if widget.starts_with("![") || widget.starts_with("---") {
             set_note(&inside, true, &mut cx);
             cx.update_editor(|editor, _, _| {
                 assert!(

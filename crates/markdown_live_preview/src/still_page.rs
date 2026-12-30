@@ -135,13 +135,15 @@ pub(crate) fn reveal_signature(
                 BlockRenderKind::Heading { .. } => {
                     !editor.selection_is_from_search() && touched(&block.range)
                 }
-                BlockRenderKind::Image { .. } => {
-                    // A picture can be complete before the name has been typed out.
-                    // At either edge the picture can stay on the page.
+                BlockRenderKind::Image { .. } | BlockRenderKind::Frontmatter => {
+                    // A picture link may still be taking its name. Find can also select
+                    // a property value behind the card. Leave both drawings at their edges.
                     let start = block.range.start.to_offset(snapshot).0;
                     let end = block.range.end.to_offset(snapshot).0;
-                    offsets.iter().any(|cursor| {
-                        cursor.is_empty() && start < cursor.start && cursor.start < end
+                    offsets.iter().any(|selection| {
+                        (selection.is_empty() || matches!(block.kind, BlockRenderKind::Frontmatter))
+                            && start < selection.start
+                            && selection.end < end
                     }) || editor
                         .addon::<LivePreviewAddon>()
                         .and_then(|addon| addon.source_revealed.as_ref())

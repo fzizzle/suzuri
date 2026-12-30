@@ -724,34 +724,21 @@ async fn test_block_widgets(cx: &mut TestAppContext) {
 async fn test_frontmatter_renders_as_block(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;
 
-    cx.set_state(indoc::indoc! {"
-        ---
-        title: Some Note
-        parent: lectures
-        ---
-
-        body ˇtext
-    "});
+    cx.set_state("ˇ---\ntitle: One\ntags: [a]\n---\n\nbody\n");
     cx.executor().run_until_parked();
     assert_eq!(applied_block_count(&mut cx), 1);
 
-    // Cursor inside the frontmatter does NOT reveal the raw YAML: the
-    // Properties card is edited through its widget (like tables and images),
-    // so the cursor landing at the top of a freshly opened file keeps the
-    // card rendered.
-    cx.set_state(indoc::indoc! {"
-        ---
-        title: Some Noteˇ
-        parent: lectures
-        ---
+    for (target, cards) in [
+        ("---\ntitle: Oneˇ\ntags: [a]\n---\n\nbody\n", 0),
+        ("---\ntitle: One\ntags: [a]\n---\n\nbodyˇ\n", 1),
+        ("---\ntitle: One\ntags: [a]\n---ˇ\n\nbody\n", 1),
+    ] {
+        cx.set_selections_state(target);
+        cx.executor().run_until_parked();
+        assert_eq!(applied_block_count(&mut cx), cards, "{target:?}");
+    }
 
-        body text
-    "});
-    cx.executor().run_until_parked();
-    assert_eq!(applied_block_count(&mut cx), 1);
-
-    // Marking the block explicitly revealed (what the card's `</>` button
-    // does) removes the widget while the cursor stays inside.
+    // The card's `</>` button also opens the source at the edge.
     cx.update_editor(|editor, _, cx| {
         let range = extract_markers(editor, cx)
             .unwrap()

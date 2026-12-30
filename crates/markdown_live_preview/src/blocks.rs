@@ -659,7 +659,6 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             continue;
         }
         if is_revealed && !is_open {
-            // Those that stay drawn reveal source only through their explicit controls.
             let explicitly_revealed = source_revealed.as_ref().is_some_and(|revealed| {
                 let revealed_start = revealed.start.to_point(&snapshot).row;
                 let revealed_end = revealed.end.to_point(&snapshot).row;
@@ -679,7 +678,10 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 below = true;
             } else if !marker.kind.stays_drawn_when_selected()
                 || explicitly_revealed
-                || matches!(marker.kind, BlockRenderKind::Image { .. })
+                || matches!(
+                    marker.kind,
+                    BlockRenderKind::Image { .. } | BlockRenderKind::Frontmatter
+                )
             {
                 continue;
             }
