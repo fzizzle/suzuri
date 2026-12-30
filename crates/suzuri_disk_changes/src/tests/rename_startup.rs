@@ -282,7 +282,7 @@ async fn a_damaged_record_is_kept_and_the_next_rename_can_proceed(cx: &mut TestA
             notification_id,
             message,
             ..
-        } if notification_id == "rename-links" => Some(message),
+        } if notification_id == "rename-recovery" => Some(message),
         _ => None,
     });
 

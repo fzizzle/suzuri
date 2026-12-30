@@ -71,7 +71,7 @@ pub(crate) fn init(record: PathBuf, cx: &mut App) {
                 Some(format!("Could not finish an earlier rename: {error}"))
             });
             if let Some(message) = said {
-                project.update(cx, |_, cx| say(message, cx));
+                project.update(cx, |_, cx| say("rename-recovery", message, cx));
             }
         })
         .detach();
@@ -107,7 +107,7 @@ pub(crate) fn rename(
             })
             .await?;
         if let Some(message) = said {
-            project.update(cx, |_, cx| say(message, cx));
+            project.update(cx, |_, cx| say("rename-recovery", message, cx));
         }
         let moved = Move { from, to };
         let plan = agreed(&project, &moved, cx).await?;
@@ -910,12 +910,14 @@ async fn write_links(project: &Entity<Project>, plan: &Plan, cx: &mut AsyncApp) 
     if !left.is_empty() {
         message += &format!(" Still to change by hand: {}.", left.join(", "));
     }
-    project.update(cx, |_, cx| say(message.trim().to_string(), cx));
+    project.update(cx, |_, cx| {
+        say("rename-links", message.trim().to_string(), cx)
+    });
 }
 
-fn say(message: String, cx: &mut gpui::Context<Project>) {
+fn say(id: &'static str, message: String, cx: &mut gpui::Context<Project>) {
     cx.emit(project::Event::Toast {
-        notification_id: "rename-links".into(),
+        notification_id: id.into(),
         message,
         link: None,
     })
