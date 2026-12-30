@@ -3,6 +3,7 @@
 //! doubt that things are as they were left, nothing is written and the reader is told what is left.
 
 mod journal;
+pub(crate) use journal::Recovery;
 
 use anyhow::Result;
 use fs::Fs;

@@ -1,8 +1,9 @@
 use super::Record;
-use anyhow::{Result, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
+use fs::Fs;
 use same_file::Handle;
 use std::{
-    fs::{self, File, TryLockError},
+    fs::{self as disk, File, TryLockError},
     io::{self, Read as _, Write as _},
     path::{Path, PathBuf},
 };
@@ -15,7 +16,7 @@ pub(crate) struct Journal {
 
 impl Journal {
     fn open(at: &Path) -> io::Result<Handle> {
-        if !fs::symlink_metadata(at)?.is_file() {
+        if !disk::symlink_metadata(at)?.is_file() {
             return Err(io::Error::other("Expected a regular rename record"));
         }
         Handle::from_file(File::open(at)?)
@@ -31,15 +32,23 @@ impl Journal {
 
     pub(crate) fn retire(self) -> Result<()> {
         self.check_owner()?;
-        fs::remove_file(self.at)?;
-        Ok(())
+        disk::remove_file(&self.at)?;
+        sync_folder(&self.at)
     }
+}
+
+fn sync_folder(at: &Path) -> Result<()> {
+    #[cfg(unix)]
+    File::open(at.parent().unwrap_or_else(|| Path::new(".")))?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = at;
+    Ok(())
 }
 
 impl Record {
     pub(crate) fn keep(&self, at: &Path) -> Result<Journal> {
         let folder = at.parent().unwrap_or_else(|| Path::new("."));
-        fs::create_dir_all(folder)?;
+        disk::create_dir_all(folder)?;
         // A private file from the first byte. Publish it only once it is locked and complete.
         let mut temp = tempfile::NamedTempFile::new_in(folder)?;
         temp.as_file().try_lock()?;
@@ -48,23 +57,33 @@ impl Record {
         super::check_background("flushing the record");
         temp.as_file().sync_all()?;
         let file = temp.persist_noclobber(at).map_err(|error| error.error)?;
+        sync_folder(at)?;
         Ok(Journal {
             at: at.to_owned(),
             file: Handle::from_file(file)?,
         })
     }
+}
 
-    pub(crate) fn read(at: &Path) -> Result<Option<(Self, Journal)>> {
+pub(crate) enum Recovery {
+    Empty,
+    Busy,
+    Saved(PathBuf),
+    Pending(Box<Record>, Journal),
+}
+
+impl Recovery {
+    pub(crate) fn read(at: &Path) -> Result<Self> {
         #[cfg(test)]
         super::check_background("reading the record");
         let file = match Journal::open(at) {
             Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::Empty),
             Err(error) => return Err(error.into()),
         };
         match file.as_file().try_lock() {
             Ok(()) => {}
-            Err(TryLockError::WouldBlock) => return Ok(None),
+            Err(TryLockError::WouldBlock) => return Ok(Self::Busy),
             Err(TryLockError::Error(error)) => return Err(error.into()),
         }
         let journal = Journal {
@@ -75,6 +94,35 @@ impl Record {
         journal.check_owner()?;
         let mut words = Vec::new();
         journal.file.as_file().read_to_end(&mut words)?;
-        Ok(Some((serde_json::from_slice(&words)?, journal)))
+        if let Ok(plan) = serde_json::from_slice(&words) {
+            return Ok(Self::Pending(plan, journal));
+        }
+        // Keep even an unreadable record, without leaving it in the way of the next rename.
+        let mut copy = tempfile::Builder::new()
+            .prefix("unfinished-rename-")
+            .suffix(".json")
+            .tempfile_in(at.parent().context("No folder for the rename record")?)?;
+        copy.write_all(&words)?;
+        copy.as_file().sync_all()?;
+        let (_, saved) = copy.keep()?;
+        sync_folder(&saved)?;
+        journal.retire()?;
+        Ok(Self::Saved(saved))
+    }
+
+    pub(crate) async fn finish(self, fs: &dyn Fs) -> Result<Option<String>> {
+        match self {
+            Self::Empty => Ok(None),
+            Self::Busy => bail!("Please wait for another rename to finish, then try again."),
+            Self::Saved(saved) => Ok(Some(format!(
+                "An unfinished rename could not be read. Check the links by hand. The record was kept at “{}”.",
+                saved.display()
+            ))),
+            Self::Pending(plan, journal) => {
+                let said = plan.finish(fs).await;
+                journal.retire()?;
+                Ok(said)
+            }
+        }
     }
 }
