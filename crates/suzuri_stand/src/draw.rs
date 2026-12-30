@@ -717,16 +717,18 @@ impl Stand {
         };
         let key = |name| ui::text_for_keystroke(&Default::default(), name, cx);
         let finished = self.next_place().is_none();
+        let click = if fit.is_wide {
+            "Click or press"
+        } else {
+            "Click or"
+        };
         let (name, words) = if finished {
             (
                 "stand-finish",
-                format!("Click or press {} to return to the note.", key("space")),
+                format!("{click} {} to return to the note.", key("space")),
             )
         } else {
-            (
-                "stand-on",
-                format!("Click or press {} to go on.", key("space")),
-            )
+            ("stand-on", format!("{click} {} to go on.", key("space")))
         };
         let back = self.at.step > 0 || self.at.shows != Shows::Task || self.at.leaf > 0;
         let stand = cx.weak_entity();

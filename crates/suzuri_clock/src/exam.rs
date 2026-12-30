@@ -1716,7 +1716,11 @@ impl ExamLayer {
         } else {
             if !more && !exam.is_lost {
                 let on = if exam.stage == Stage::Over || exam.line == Some(Line::WasLast) {
-                    format!("{space} for answers.")
+                    if short {
+                        format!("{space}: answers.")
+                    } else {
+                        format!("{space} for answers.")
+                    }
                 } else if exam.is_held_back
                     && exam.question().is_some_and(|it| !it.answer.is_empty())
                 {
@@ -1741,7 +1745,7 @@ impl ExamLayer {
                     format!("{escape} again ends the exam.")
                 }
             } else if short {
-                format!("{escape} ends it.")
+                format!("{escape}: end.")
             } else {
                 format!("{escape} ends the exam.")
             };
@@ -1937,6 +1941,8 @@ impl PageLayer for ExamLayer {
                 }
             } else if is_more {
                 format!("{key} shows the rest.")
+            } else if short {
+                format!("{key}: statement.")
             } else {
                 format!("{key} for statement.")
             };
