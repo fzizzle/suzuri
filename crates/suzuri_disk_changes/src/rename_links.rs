@@ -2,7 +2,7 @@
 //! `suzuri_note_text` decides is read from the disk and the open pages here, before anything moves.
 //! The reader is asked, and the links are written once the move is made.
 
-use crate::rename_record::{Record, is_listed, on_page};
+use crate::rename_record::{Record, Recovery, is_listed, on_page};
 use anyhow::{Context as _, Result, anyhow};
 use collections::{HashMap, HashSet};
 use fs::Fs;
@@ -47,8 +47,9 @@ pub(crate) fn init(record: PathBuf, cx: &mut App) {
     // workspace opens.
     let turn = renames.turns.try_lock_owned();
     let startup = cx.background_spawn(async move {
-        let (plan, journal) = Record::read(&record).log_err()??;
-        Some((plan, journal, turn))
+        let pending = Recovery::read(&record);
+        let turn = turn.filter(|_| matches!(pending, Ok(Recovery::Pending(..))));
+        (pending, turn)
     });
     let startup = RefCell::new(Some(startup));
     cx.set_global(renames);
@@ -59,13 +60,16 @@ pub(crate) fn init(record: PathBuf, cx: &mut App) {
         let project = workspace.project().clone();
         let fs = project.read(cx).fs().clone();
         let finished = cx.background_spawn(async move {
-            let (plan, journal, _turn) = startup.await?;
-            let said = plan.finish(fs.as_ref()).await;
-            journal.retire().log_err();
-            said
+            let (pending, _turn) = startup.await;
+            match pending? {
+                Recovery::Busy => Ok(None),
+                recovery => recovery.finish(fs.as_ref()).await,
+            }
         });
         cx.spawn(async move |_, cx| {
-            let said = finished.await;
+            let said = finished.await.unwrap_or_else(|error| {
+                Some(format!("Could not finish an earlier rename: {error}"))
+            });
             if let Some(message) = said {
                 project.update(cx, |_, cx| say(message, cx));
             }
@@ -93,9 +97,20 @@ pub(crate) fn rename(
     cx.spawn(async move |cx| {
         // Files that are dragged together are all started at once, and wait here.
         let turn = turns.lock_owned().await;
+        let fs = project.read_with(cx, |project, _| project.fs().clone());
+        // A previous callback or another instance may have stopped since startup.
+        let said = cx
+            .background_spawn({
+                let record = record.clone();
+                let fs = fs.clone();
+                async move { Recovery::read(&record)?.finish(fs.as_ref()).await }
+            })
+            .await?;
+        if let Some(message) = said {
+            project.update(cx, |_, cx| say(message, cx));
+        }
         let moved = Move { from, to };
         let plan = agreed(&project, &moved, cx).await?;
-        let fs = project.read_with(cx, |project, _| project.fs().clone());
         // Saving a page while asking can replace its file. Take its identity after agreement.
         let original = entry_at(fs.as_ref(), &moved.from, &moved.to).await?;
         let (journal, plan) = cx

@@ -107,20 +107,34 @@ async fn before_move(
 }
 
 #[gpui::test]
-async fn a_second_record_does_not_replace_an_unfinished_one(cx: &mut TestAppContext) {
-    let (folder, kept, workspace, mut cx) =
-        open_vault(json!({"Old.md": "first", "Reader.md": "[[Old]]"}), cx).await;
-    let after = before_move(&workspace, folder.path(), &mut cx).await;
+async fn another_rename_can_follow_an_interruption(cx: &mut TestAppContext) {
+    let (folder, kept, workspace, mut cx) = open_vault(
+        json!({"Old.md": "first", "Reader.md": "", "Links.md": "[[Old]]", "Next.md": "next"}),
+        cx,
+    )
+    .await;
+    let root = folder.path();
     let at = kept.path().join("unfinished.json");
-    let pending = fs::read(&at).unwrap();
-    drop(after);
-    let refused = rename_file(&workspace, ("Old.md", "Other.md"), &[], &mut cx).await;
-    assert!(refused.is_some());
-    assert_eq!(fs::read(&at).unwrap(), pending);
-    assert_eq!(
-        fs::read_to_string(folder.path().join("Old.md")).unwrap(),
-        "first"
-    );
+    for moved in [false, true] {
+        let after = before_move(&workspace, root, &mut cx).await;
+        if moved {
+            fs::rename(root.join("Old.md"), root.join("New.md")).unwrap();
+        }
+        drop(after);
+        assert!(at.is_file());
+        let next = if moved {
+            ("Later.md", "Last.md")
+        } else {
+            ("Next.md", "Later.md")
+        };
+        assert_eq!(rename_file(&workspace, next, &[], &mut cx).await, None);
+        assert_eq!(fs::read_to_string(root.join(next.1)).unwrap(), "next");
+        assert_eq!(
+            fs::read_to_string(root.join("Links.md")).unwrap(),
+            if moved { "[[New]]" } else { "[[Old]]" }
+        );
+        assert!(!at.exists());
+    }
 }
 
 #[gpui::test]
@@ -181,6 +195,9 @@ async fn a_competing_start_leaves_a_live_rename_until_it_finishes(cx: &mut TestA
     assert_eq!(fs::read_to_string(&reader).unwrap(), "[[Old]]");
     assert_eq!(fs::read(&at).unwrap(), pending);
     drop(turn);
+    let refused = rename_file(&workspace, ("Reader.md", "Aside.md"), &[], &mut cx).await;
+    assert!(refused.unwrap().contains("another rename"));
+    assert_eq!(fs::read(&at).unwrap(), pending);
 
     cx.update(|_, cx| after(cx)).await;
     assert_eq!(fs::read_to_string(reader).unwrap(), "[[New]]");

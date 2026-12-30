@@ -259,3 +259,50 @@ async fn restart_leaves_a_copy_outside_the_opened_folder_alone(
         "[[A]]\n"
     );
 }
+
+#[gpui::test]
+async fn a_damaged_record_is_kept_and_the_next_rename_can_proceed(cx: &mut TestAppContext) {
+    use std::fs;
+
+    init_test(cx);
+    cx.executor().allow_parking();
+    let folder = TempTree::new(json!({"Old.md": "first", "Reader.md": "[[Old]]"}));
+    let root = folder.path();
+    let kept = keep_elsewhere(cx);
+    let at = kept.path().join("unfinished.json");
+    let damaged = br#"{"from":"Old.md","writes":["#;
+    fs::write(&at, damaged).unwrap();
+    cx.update(|cx| rename_links::init(at.clone(), cx));
+    let project = Project::test(RealFs::new(None, cx.executor()), [root], cx).await;
+    let mut events = cx.events(&project);
+    cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    cx.run_until_parked();
+    let notice = std::iter::from_fn(|| events.try_recv().ok()).find_map(|event| match event {
+        project::Event::Toast {
+            notification_id,
+            message,
+            ..
+        } if notification_id == "rename-links" => Some(message),
+        _ => None,
+    });
+
+    project
+        .update(cx, |project, cx| {
+            let path = project.find_project_path(&root.join("Old.md"), cx).unwrap();
+            let entry = project.entry_for_path(&path, cx).unwrap().id;
+            project.rename_entry(entry, (path.worktree_id, rel_path("New.md")).into(), cx)
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(root.join("Reader.md")).unwrap(),
+        "[[New]]"
+    );
+    assert!(!at.exists());
+    let saved = fs::read_dir(kept.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| fs::read(path).is_ok_and(|bytes| bytes == damaged))
+        .expect("the original record");
+    assert!(notice.unwrap().contains(&saved.display().to_string()));
+}

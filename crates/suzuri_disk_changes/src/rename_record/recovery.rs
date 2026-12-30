@@ -1,6 +1,6 @@
 //! What the next start does when a file changes while a cut-short rename is being finished.
 
-use super::Record;
+use super::{Record, Recovery};
 use fs::Fs;
 use gpui::TestAppContext;
 use project::RealFs;
@@ -189,8 +189,10 @@ async fn restart(
     disk::create_dir_all(moved.to.parent().unwrap()).unwrap();
     disk::rename(&moved.from, &moved.to).unwrap();
     drop(live);
-    let (record, _journal) = Record::read(&kept).unwrap().unwrap();
-    record
+    let Recovery::Pending(record, _journal) = Recovery::read(&kept).unwrap() else {
+        panic!("expected the interrupted rename");
+    };
+    *record
 }
 
 #[cfg(unix)]

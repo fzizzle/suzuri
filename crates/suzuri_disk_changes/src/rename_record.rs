@@ -5,6 +5,8 @@
 mod journal;
 mod target;
 
+pub(crate) use journal::Recovery;
+
 use anyhow::Result;
 use fs::Fs;
 use language::LineEnding;
