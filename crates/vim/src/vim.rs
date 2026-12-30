@@ -22,7 +22,7 @@ mod visual;
 use crate::normal::paste::Paste as VimPaste;
 use collections::HashMap;
 use editor::{
-    Anchor, Bias, Editor, EditorEvent, EditorSettings, MultiBufferOffset, NavigationOverlayKey,
+    Anchor, AnchorRangeExt, Bias, Editor, EditorEvent, EditorSettings, NavigationOverlayKey,
     NavigationTargetOverlay, SelectionEffects,
     actions::Paste,
     display_map::ToDisplayPoint,
@@ -1582,13 +1582,15 @@ impl Vim {
         let Some(editor) = self.editor() else {
             return;
         };
-        let newest_selection_empty = editor.update(cx, |editor, cx| {
-            editor
-                .selections
-                .newest::<MultiBufferOffset>(&editor.display_snapshot(cx))
-                .is_empty()
-        });
         let editor = editor.read(cx);
+        // SUZURI: The display expands a caret on a drawn card to the whole block.
+        // Only a selection in the note should put Vim in Visual mode on focus.
+        let newest_selection_empty = editor
+            .selections
+            .newest_anchor()
+            .range()
+            .to_offset(&editor.buffer().read(cx).snapshot(cx))
+            .is_empty();
         let editor_mode = editor.mode();
 
         if editor_mode.is_full()

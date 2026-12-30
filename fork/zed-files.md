@@ -77,9 +77,9 @@ Files: `crates/editor/src/display_map/wrap_faces.rs`, `crates/editor/src/display
 
 ### Native heading search reveal and Vim integration regressions
 
-Vim selects matches directly. `vim_matches_in_a_property_delimiter_show_before_the_edit` and `vim_search_selection_at_opening_properties` check that single and multiple matches are visible before a change or deletion. `vim_search_selection_on_a_drawn_card` waits for the page to draw between search and Enter, then checks what Vim copies, deletes, changes and undoes.
+Vim checks the selection in the note when focus returns. The display can expand an empty caret to the whole properties card. `vim_matches_in_a_property_delimiter_show_before_the_edit` and `vim_search_selection_at_opening_properties` check that single and multiple matches are visible before a change or deletion. `vim_search_selection_on_a_drawn_card` waits for the page to draw between search and Enter, then checks what Vim copies, deletes, changes and undoes.
 
-Files: `crates/editor/src/editor.rs` (`selection_is_from_search`), `crates/vim/src/test.rs`, `crates/vim/src/test/native_markdown.rs`, `crates/vim/Cargo.toml` (test-only live-preview dependency)
+Files: `crates/editor/src/editor.rs` (`selection_is_from_search`), `crates/vim/src/vim.rs` (`focused`), `crates/vim/src/test.rs`, `crates/vim/src/test/native_markdown.rs`, `crates/vim/Cargo.toml` (test-only live-preview dependency)
 
 ### Rows of any height
 
