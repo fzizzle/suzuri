@@ -865,3 +865,54 @@ async fn test_the_end_of_a_line_is_before_a_comment_on_the_last_one(cx: &mut gpu
     )
     .await;
 }
+
+// SUZURI: Vim selects matches directly, without dispatching the editor's selection actions.
+#[gpui::test]
+async fn vim_matches_in_a_property_delimiter_show_before_the_edit(cx: &mut gpui::TestAppContext) {
+    use editor::display_map::DisplayRow;
+
+    let mut cx = markdown_context(cx, "ˇ").await;
+    for (body, keys) in [
+        ("ˇ---", "g l"),
+        ("ˇ---", "v l l g l"),
+        ("--ˇ-", "v g l"),
+        ("ˇ---", "g shift-l"),
+        ("ˇ---", "v l l 2 g shift-l"),
+    ] {
+        let state = format!("---\ntitle: One\ncourse: Statics\n---\nBody {body} text.\n");
+        for edit in ["d", "c X escape"] {
+            let [plain, drawn] = [false, true].map(|preview| {
+                set_drawn(preview, &mut cx);
+                cx.set_state(&state, Mode::Normal);
+                cx.executor().run_until_parked();
+                let card = cx.update_editor(|editor, _, cx| {
+                    editor.display_snapshot(cx).is_block_line(DisplayRow(0))
+                });
+                assert_eq!(card, preview);
+                cx.simulate_keystrokes(keys);
+                cx.executor().run_until_parked();
+                let ranges = cx.update_editor(|editor, _, cx| {
+                    assert!(
+                        !editor.display_snapshot(cx).is_block_line(DisplayRow(0)),
+                        "{body} {keys}"
+                    );
+                    let snapshot = editor.buffer().read(cx).snapshot(cx);
+                    editor
+                        .selections
+                        .disjoint_anchors()
+                        .iter()
+                        .map(|selection| {
+                            selection.start.to_point(&snapshot)..selection.end.to_point(&snapshot)
+                        })
+                        .collect::<Vec<_>>()
+                });
+                assert!(cx.display_text().contains("title: One"), "{body} {keys}");
+                assert!(ranges.len() >= 2, "{body} {keys}");
+                cx.simulate_keystrokes(edit);
+                cx.executor().run_until_parked();
+                (ranges, cx.buffer_text())
+            });
+            assert_eq!(drawn, plain, "{body} {keys} {edit}");
+        }
+    }
+}
