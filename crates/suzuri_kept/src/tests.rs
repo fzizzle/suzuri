@@ -1693,6 +1693,48 @@ mod on_disk {
         assert_eq!(disk.names(), ["note.md"]);
     }
 
+    #[gpui::test]
+    async fn writing_over_waits_for_both_names_of_the_file(cx: &mut TestAppContext) {
+        use std::io::Write as _;
+
+        for busy in [false, true] {
+            let disk = Disk::new(cx);
+            let note = disk.note();
+            let other = disk.folder.path().join("other.md");
+            let missing = disk.fs.overwrite_if(&other, b"", b"new").await;
+            assert_eq!(missing.unwrap_err().kind(), std::io::ErrorKind::NotFound);
+            assert!(!other.exists());
+            std::fs::hard_link(&note, &other).unwrap();
+            let aside = if busy {
+                Some(
+                    disk.store
+                        .put_aside(disk.fs.as_ref(), &note, OLD.as_bytes())
+                        .await
+                        .unwrap(),
+                )
+            } else {
+                None
+            };
+
+            // The first writer has not yet shortened the file.
+            let mut first = std::fs::File::options().write(true).open(&other).unwrap();
+            first.try_lock().unwrap();
+            first.write_all(b"New").unwrap();
+            let between = read(&note);
+            assert!(disk.save(&note, OURS, &between).await.is_err());
+            assert_eq!(read(&other), between);
+            first.set_len(3).unwrap();
+            first.sync_all().unwrap();
+            drop(first);
+
+            disk.save(&note, OURS, "New").await.unwrap();
+            assert_eq!(read(&other), OURS);
+            if let Some((copy, _)) = aside {
+                assert_eq!(read(copy), OLD);
+            }
+        }
+    }
+
     /// Shorter and longer texts, in the place of the old one.
     #[gpui::test]
     async fn writing_over(cx: &mut TestAppContext) {
