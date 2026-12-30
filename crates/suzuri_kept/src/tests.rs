@@ -1634,6 +1634,16 @@ mod on_disk {
         assert_eq!(mode(&other), 0o600);
         assert_eq!(read(&backup), OLD);
         assert_eq!(mode(&backup), 0o600);
+        std::fs::remove_file(&disk.store.folder).unwrap();
+        std::fs::set_permissions(&backup, std::fs::Permissions::from_mode(0o400)).unwrap();
+        let restart = Store::new(disk.store.folder.clone());
+        let found = restart
+            .opened(disk.fs.as_ref(), &note, OURS, OURS)
+            .await
+            .unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(read(&found[0].path), OLD);
+        assert_eq!(mode(&backup), 0o400);
     }
 
     /// The second name of a file would go on having the old text.
@@ -1962,20 +1972,39 @@ async fn backup_beside_the_note_when_the_store_cannot_be_written(cx: &mut TestAp
 
 #[gpui::test]
 async fn backup_beside_a_note_survives_an_interrupted_save(cx: &mut TestAppContext) {
-    interrupted_save(cx, true, false).await;
+    interrupted_save(cx, BackupCase::Busy).await;
 }
 
 #[gpui::test]
 async fn backup_beside_a_note_survives_another_start(cx: &mut TestAppContext) {
-    interrupted_save(cx, true, true).await;
+    interrupted_save(cx, BackupCase::AnotherStart).await;
 }
 
 #[gpui::test]
 async fn backup_beside_a_note_without_a_run_marker(cx: &mut TestAppContext) {
-    interrupted_save(cx, false, true).await;
+    interrupted_save(cx, BackupCase::NoStore).await;
 }
 
-async fn interrupted_save(cx: &mut TestAppContext, has_marker: bool, another_start: bool) {
+#[gpui::test]
+async fn backup_beside_a_note_replaced_before_opening(cx: &mut TestAppContext) {
+    interrupted_save(cx, BackupCase::Replaced).await;
+}
+
+#[gpui::test]
+async fn backup_beside_a_note_after_the_store_disappears(cx: &mut TestAppContext) {
+    interrupted_save(cx, BackupCase::LostStore).await;
+}
+
+enum BackupCase {
+    Busy,
+    AnotherStart,
+    NoStore,
+    Replaced,
+    LostStore,
+}
+
+async fn interrupted_save(cx: &mut TestAppContext, case: BackupCase) {
+    let has_marker = matches!(case, BackupCase::Busy | BackupCase::AnotherStart);
     let old = "A\n\nB\n\nMore.\n";
     let mixed = "B\n\nA\n\nMore.\n";
     let note = Path::new(NOTE);
@@ -1993,6 +2022,17 @@ async fn interrupted_save(cx: &mut TestAppContext, has_marker: bool, another_sta
                 .unwrap(),
         )
     } else {
+        if matches!(case, BackupCase::LostStore) {
+            store
+                .note_folder(fs.as_ref(), note.parent().unwrap())
+                .await
+                .unwrap();
+            let remove = fs::RemoveOptions {
+                recursive: true,
+                ..Default::default()
+            };
+            fs.remove_dir(STORE.as_ref(), remove).await.unwrap();
+        }
         // Even the folder for the run marker cannot be made.
         fs.insert_file(STORE, Vec::new()).await;
         None
@@ -2019,13 +2059,16 @@ async fn interrupted_save(cx: &mut TestAppContext, has_marker: bool, another_sta
     }
 
     // Another start and another window opening the note both leave a live save alone.
-    if another_start {
+    if !matches!(case, BackupCase::Busy) {
         assert!(started_again(&fs, note).await.is_empty());
         assert_eq!(text_of(&fs, copy), old);
     }
     drop(saving);
     drop(store);
     drop(busy);
+    if matches!(case, BackupCase::Replaced) {
+        fs.atomic_write(note.into(), mixed.into()).await.unwrap();
+    }
 
     let other = Store::new("/another store".into());
     assert!(
