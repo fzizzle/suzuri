@@ -1197,7 +1197,7 @@ impl Item for Editor {
             if is_thrown_away {
                 buffer.update(cx, |buffer, _| buffer.give_up_unsaved());
             }
-            let workspace_id = self.workspace.as_ref().and_then(|(_, id)| *id);
+            let workspace_id = crate::unsaved::owned_row(self, cx);
             crate::unsaved::give_up(cx.entity_id(), &buffer, workspace_id, cx);
         }
     }
@@ -1647,7 +1647,7 @@ impl SerializableItem for Editor {
         cx: &mut Context<Self>,
     ) -> Option<Task<Result<()>>> {
         // SUZURI: An earlier pane must not overwrite a later pane's draft.
-        let previous = workspace.retire_unlisted_draft(item_id, cx);
+        let previous = workspace.retire_previous_editor(item_id, cx);
         if previous.is_some() && workspace.is_restoring() {
             return None;
         }

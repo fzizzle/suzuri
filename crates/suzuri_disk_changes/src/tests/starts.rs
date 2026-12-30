@@ -205,7 +205,7 @@ async fn a_start_with_nothing_loses_nothing(cx: &mut TestAppContext) {
 fn the_next_editor_number_can_belong_to_a_different_draft() {
     // Repeat the same start to put the other window's version at the exact ID about to be reused.
     let mut next = None;
-    for reject_transfer in [false, false, true] {
+    for (offset, reject_transfer) in [(0, false), (1000, false), (0, false), (0, true)] {
         let mut cx = TestAppContext::build(gpui::TestDispatcher::new(1), None);
         cx.foreground_executor.clone().block_test(async {
             let program = Program::new(&mut cx).await;
@@ -214,6 +214,7 @@ fn the_next_editor_number_can_belong_to_a_different_draft() {
             write(&note, "First.", MINE, &mut window);
             let saved = quit(&workspace, &mut window).await;
             if let Some(id) = next {
+                let id = id + offset;
                 let db = cx.read(|cx| workspace::WorkspaceDb::global(cx));
                 db.write(move |conn| {
                     if reject_transfer {
@@ -258,6 +259,15 @@ fn the_next_editor_number_can_belong_to_a_different_draft() {
                     };
                     flush(&mut window).await;
                     assert_eq!(copies(), (1, 0));
+                    workspace
+                        .update_in(&mut window, |workspace, window, cx| {
+                            workspace.save_active_item(SaveIntent::Save, window, cx)
+                        })
+                        .await
+                        .unwrap();
+                    wait(SETTLED, &window);
+                    assert!(file(&program.fs).await.contains(MINE));
+                    assert_eq!(copies(), (1, 0), "saving one version erased the other");
                     db.write(|conn| conn.exec("DROP TRIGGER reject_transfer")?())
                         .await
                         .unwrap();
@@ -275,9 +285,120 @@ fn the_next_editor_number_can_belong_to_a_different_draft() {
                 program.start(Start::Folder, &saved, &mut cx).await;
                 assert!(is_on_a_page(MINE, &mut cx));
                 assert!(program.is_in_a_kept_version(OTHER, &mut cx).await);
-                assert_eq!(file(&program.fs).await, NOTE);
+                if reject_transfer {
+                    assert!(file(&program.fs).await.contains(MINE));
+                } else {
+                    assert_eq!(file(&program.fs).await, NOTE);
+                }
             }
             next = Some(id);
+        });
+    }
+}
+
+#[test]
+fn the_first_pane_must_not_overwrite_a_draft_in_the_third() {
+    three_panes(true);
+}
+
+#[test]
+fn the_first_pane_must_not_replace_a_clean_tab_in_the_third() {
+    three_panes(false);
+}
+
+fn three_panes(dirty: bool) {
+    let mut next = None;
+    for _ in 0..2 {
+        let mut cx = TestAppContext::build(gpui::TestDispatcher::new(1), None);
+        cx.foreground_executor.clone().block_test(async {
+            let program = Program::new(&mut cx).await;
+            program
+                .fs
+                .insert_tree(
+                    path!("/notes"),
+                    json!({"A.md": "A", "B.md": "B", "C.md": "C"}),
+                )
+                .await;
+            let (workspace, mut window) = program
+                .open(&[path!("/notes"), path!("/notes/C.md")], &mut cx)
+                .await;
+            quit(&workspace, &mut window).await;
+
+            let (workspace, mut window) = program.open(&[path!("/notes")], &mut cx).await;
+            let third = editors(&mut cx).pop().unwrap();
+            let old = third.entity_id().as_u64();
+            if dirty {
+                write(&third, "C", MINE, &mut window);
+            }
+            open_file(&workspace, path!("/notes/A.md"), &mut window).await;
+            let second = open_file(&workspace, path!("/notes/B.md"), &mut window).await;
+            let first = workspace.read_with(&cx, |workspace, _| workspace.active_pane().clone());
+            for tab in [third, second] {
+                workspace.update_in(&mut window, |workspace, window, cx| {
+                    workspace.activate_item(&tab, true, true, window, cx);
+                    workspace.split_and_move(
+                        first.clone(),
+                        workspace::SplitDirection::Right,
+                        window,
+                        cx,
+                    );
+                });
+                window.run_until_parked();
+            }
+            let saved = quit(&workspace, &mut window).await;
+            // The desktop gives A the number C got at the previous start. The test
+            // process keeps allocating numbers, so repeat its first start to force that reuse.
+            if let Some(id) = next {
+                let db = cx.read(|cx| workspace::WorkspaceDb::global(cx));
+                db.write(move |conn| {
+                    conn.exec_bound(
+                        "INSERT INTO editors (item_id, workspace_id, path, buffer_path, contents,
+                         mtime_seconds, mtime_nanos, base_digest, file_read)
+                         SELECT ?1, workspace_id, path, buffer_path, contents,
+                         mtime_seconds, mtime_nanos, base_digest, file_read FROM editors
+                         WHERE workspace_id = ?2 AND item_id = ?3",
+                    )?((id, saved.workspace_id, old))?;
+                    conn.exec_bound(
+                        "UPDATE items SET item_id = ?1 WHERE workspace_id = ?2 AND item_id = ?3",
+                    )?((id, saved.workspace_id, old))?;
+                    conn.exec_bound("DELETE FROM editors WHERE workspace_id = ? AND item_id = ?")?(
+                        (saved.workspace_id, old),
+                    )
+                })
+                .await
+                .unwrap();
+            }
+            for start in 0..2 {
+                let (workspace, mut window) = program.open(&[path!("/notes")], &mut cx).await;
+                wait(SETTLED, &window);
+                let restored = editors(&mut cx);
+                assert_eq!(
+                    workspace.read_with(&cx, |workspace, _| workspace.panes().len()),
+                    3
+                );
+                assert_eq!(restored.len(), 3);
+                if start == 0 {
+                    let id = restored[0].entity_id().as_u64();
+                    if let Some(expected) = next {
+                        assert_eq!(id, expected);
+                    }
+                    next = Some(id);
+                }
+                let pages = restored
+                    .iter()
+                    .map(|editor| page(editor, &window))
+                    .collect::<Vec<_>>();
+                assert_eq!(pages, ["A", "B", if dirty { MINE } else { "C" }]);
+                assert_eq!(
+                    program
+                        .fs
+                        .load(path!("/notes/C.md").as_ref())
+                        .await
+                        .unwrap(),
+                    "C"
+                );
+                quit(&workspace, &mut window).await;
+            }
         });
     }
 }

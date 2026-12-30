@@ -130,6 +130,18 @@ pub(crate) fn watch(cx: &mut Context<Editor>) {
     .detach();
 }
 
+pub(crate) fn owned_row(editor: &Editor, cx: &Context<Editor>) -> Option<WorkspaceId> {
+    let (workspace, id) = editor.workspace.as_ref()?;
+    if workspace.upgrade().is_some_and(|workspace| {
+        workspace
+            .read(cx)
+            .awaiting_previous_editor(cx.entity_id().as_u64())
+    }) {
+        return None;
+    }
+    *id
+}
+
 fn forget_if_clean(editor: &Editor, cx: &mut Context<Editor>) {
     let Some(buffer) = editor.buffer().read(cx).as_singleton() else {
         return;
@@ -140,7 +152,7 @@ fn forget_if_clean(editor: &Editor, cx: &mut Context<Editor>) {
     }
     let item_id = cx.entity_id();
     saves_of(item_id, cx).fetch_add(1, Ordering::SeqCst);
-    let Some(workspace_id) = editor.workspace.as_ref().and_then(|(_, id)| *id) else {
+    let Some(workspace_id) = owned_row(editor, cx) else {
         return;
     };
     // `write` puts it in line for the database at once, before anything that is typed from now

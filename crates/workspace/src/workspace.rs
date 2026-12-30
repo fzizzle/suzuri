@@ -1769,8 +1769,8 @@ pub struct Workspace {
     terminal_provider: Option<Box<dyn TerminalProvider>>,
     debugger_provider: Option<Arc<dyn DebuggerProvider>>,
     serializable_items_tx: UnboundedSender<Box<dyn SerializableItemHandle>>,
-    // SUZURI: Old editor numbers still awaiting transfer to the recovery table.
-    unlisted_drafts: HashMap<ItemId, Arc<AtomicBool>>,
+    // SUZURI: Old editor numbers that must be read before they can be reused.
+    previous_editors: HashMap<ItemId, Arc<AtomicBool>>,
     _items_serializer: Task<Result<()>>,
     session_id: Option<String>,
     scheduled_tasks: Vec<Task<()>>,
@@ -2301,7 +2301,7 @@ impl Workspace {
             terminal_provider: None,
             debugger_provider: None,
             serializable_items_tx,
-            unlisted_drafts: Default::default(), // SUZURI
+            previous_editors: Default::default(), // SUZURI
             _items_serializer,
             session_id: Some(session_id),
 
@@ -8570,25 +8570,31 @@ impl Workspace {
         Ok(())
     }
 
+    // SUZURI: Saving or discarding a new page must not clear a previous page's row.
+    pub fn awaiting_previous_editor(&self, id: ItemId) -> bool {
+        self.previous_editors
+            .get(&id)
+            .is_some_and(|pending| pending.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
     // SUZURI: An upsert bypasses the recovery trigger. Retire a reused row once
     // on the database writer. A failed transfer must also stop the next write.
-    pub fn retire_unlisted_draft(
+    pub fn retire_previous_editor(
         &self,
         id: ItemId,
         cx: &App,
     ) -> Option<impl Future<Output = Result<()>> + use<>> {
         use std::sync::atomic::Ordering::SeqCst;
-        let pending = self.unlisted_drafts.get(&id)?;
-        if !pending.load(SeqCst) {
+        if !self.awaiting_previous_editor(id) {
             return None;
         }
-        let pending = pending.clone();
+        let pending = self.previous_editors.get(&id)?.clone();
         let db = WorkspaceDb::global(cx);
         let workspace_id = self.database_id()?;
         Some(async move {
             db.write(move |conn| {
                 if pending.load(SeqCst) {
-                    conn.exec_bound("DELETE FROM editors WHERE item_id = ? AND workspace_id = ?")?(
+                    conn.exec_bound("DELETE FROM editors WHERE item_id = ? AND workspace_id = ? AND contents IS NOT NULL")?(
                         (id, workspace_id),
                     )?;
                     pending.store(false, SeqCst);
@@ -8632,7 +8638,7 @@ impl Workspace {
         cx: &mut Context<Workspace>,
     ) -> Task<Result<Vec<Option<Box<dyn ItemHandle>>>>> {
         // SUZURI: Include the other window's drafts before any new tab is written down.
-        let unlisted = if Self::other_windows_on(serialized_workspace.id, window, cx)
+        let previous = if Self::other_windows_on(serialized_workspace.id, window, cx)
             .next()
             .is_none()
             && ProjectSettings::get_global(cx)
@@ -8652,7 +8658,7 @@ impl Workspace {
                 workspace.persisted_recent_navigation_history = recent_navigation_history;
                 workspace.restoring_workspace.set(true);
                 // SUZURI
-                workspace.unlisted_drafts = unlisted
+                workspace.previous_editors = previous
                     .into_iter()
                     .map(|id| (id, Arc::new(AtomicBool::new(true))))
                     .collect();
@@ -8809,7 +8815,7 @@ impl Workspace {
                 let mut writes = Vec::new();
                 for item in &all_deserialized_items {
                     if workspace
-                        .unlisted_drafts
+                        .previous_editors
                         .contains_key(&item.item_id().as_u64())
                         && workspace.pane_for_item_id(item.item_id()).is_some()
                         && let Some(item) = item.to_serializable_item_handle(cx)

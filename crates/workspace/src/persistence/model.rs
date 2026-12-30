@@ -151,10 +151,7 @@ impl SerializedWorkspace {
         &mut self,
         db: &super::WorkspaceDb,
     ) -> anyhow::Result<HashSet<ItemId>> {
-        if !matches!(self.location, SerializedWorkspaceLocation::Local)
-            || self.paths.is_empty()
-            || !db.has_unsaved_text(self.id)
-        {
+        if !matches!(self.location, SerializedWorkspaceLocation::Local) || self.paths.is_empty() {
             return Ok(HashSet::default());
         }
 
@@ -168,13 +165,17 @@ impl SerializedWorkspace {
             );
         });
 
-        let mut unlisted = HashSet::default();
+        // Even a clean tab in a later pane still needs its row to find the right file.
+        if !db.has_unsaved_text(self.id) {
+            return Ok(listed);
+        }
+        let mut previous = listed.clone();
         let mut clean_tabs = BTreeMap::new();
         let mut draft_by_path = BTreeMap::new();
         let mut untitled = BTreeMap::new();
         for (id, path, draft) in db.editor_tabs(self.id)? {
-            if draft.is_some() && !listed.contains(&id) {
-                unlisted.insert(id);
+            if draft.is_some() {
+                previous.insert(id);
             }
             if let Some(path) = path {
                 if listed.contains(&id) {
@@ -226,7 +227,7 @@ impl SerializedWorkspace {
                 );
             }
         });
-        Ok(unlisted)
+        Ok(previous)
     }
 }
 // SUZURI: end
