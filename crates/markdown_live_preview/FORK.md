@@ -43,9 +43,10 @@ blocks give way to their source when the selection reaches their lines. Formulas
 slider diagrams stay drawn, with the source beside them or in the open row. Tables, images, SVG
 drawings and properties keep their widgets at either edge (`stays_drawn_when_selected`).
 The `</>` button opens the source (`source_revealed`). So does a cursor inside a picture link.
-The properties show their source while either end of a selection is inside them. A selection of
-the whole card or a press beside a field keeps the card drawn. A manual selection from the start
-of the opening delimiter keeps its deletion guard until it reaches the next line.
+The properties show their source while either end of a selection is inside them. Selecting the
+opening delimiter in visible source keeps it visible. A drawn card still guards that delimiter
+against deletion. A press beside a field keeps the card drawn. Selecting the entire card marks
+its background with the editor's selection colour.
 A selection made across a drawn block with the mouse or with shift and the arrows takes the whole
 drawing. Vim selects in the source, and what it chose there stays exactly that when the drawing
 returns, also in a macro, after `g v` or a search, and for `.` (`SourceForCommand::is_choice`). Only

@@ -133,7 +133,7 @@ pub(crate) fn reveal_signature(
             .blocks
             .iter()
             .enumerate()
-            .filter(|(_, block)| match block.kind {
+            .filter(|(index, block)| match block.kind {
                 BlockRenderKind::Heading { .. } => {
                     !editor.selection_is_from_search() && touched(&block.range)
                 }
@@ -149,14 +149,24 @@ pub(crate) fn reveal_signature(
                         if editor.has_pending_selection() && editor.aimed_press().is_some() {
                             return false;
                         }
-                        // Drawing the card over either end can widen the selection to the whole
-                        // block. Keep the guard on a manual selection of the opening delimiter.
                         if inside(selection.start) {
                             return true;
                         }
+                        // A drag can start at column zero. Keep the source in place until
+                        // release, or the editor will select the card instead of the delimiter.
+                        let was_open = editor
+                            .addon::<LivePreviewAddon>()
+                            .and_then(|addon| addon.last_reveal.as_ref())
+                            .is_some_and(|last| last.reveals_block(*index));
+                        if selection.is_empty() {
+                            return was_open
+                                && editor.has_pending_selection()
+                                && (selection.start == start || selection.start == end);
+                        }
                         let opening = block.range.start.to_point(snapshot).row;
                         inside(selection.end)
-                            && (editor.selection_is_from_search()
+                            && (was_open
+                                || editor.selection_is_from_search()
                                 || MultiBufferOffset(selection.end).to_point(snapshot).row
                                     > opening)
                     }) || editor

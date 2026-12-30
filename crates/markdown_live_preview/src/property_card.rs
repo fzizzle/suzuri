@@ -627,13 +627,13 @@ pub(super) fn render_frontmatter_block(
         let is_read = reading::is_read(&editor, block_cx.app);
 
         // The single-line editor mounted in the row being edited, if any.
-        let active = editor.upgrade().and_then(|entity| {
+        let (active, selected) = if let Some(entity) = editor.upgrade() {
             let editor_ref = entity.read(block_cx.app);
             let snapshot = editor_ref
                 .buffer()
                 .read(block_cx.app)
                 .snapshot(block_cx.app);
-            editor_ref
+            let active = editor_ref
                 .addon::<LivePreviewAddon>()
                 .and_then(LivePreviewAddon::open_property)
                 .filter(|active| {
@@ -650,8 +650,31 @@ pub(super) fn render_frontmatter_block(
                         active.source.text.clone(),
                         active.start(&snapshot),
                     )
-                })
-        });
+                });
+            // The editor paints its selection behind this opaque card. A partial selection
+            // of the opening delimiter does not include the card.
+            let selected = !is_read
+                && active.is_none()
+                && editor_ref
+                    .selections
+                    .disjoint_anchors()
+                    .iter()
+                    .chain(editor_ref.selections.pending_anchor())
+                    .any(|selection| {
+                        selection.start.to_offset(&snapshot) <= range.start.to_offset(&snapshot)
+                            && selection.end.to_offset(&snapshot) >= range.end.to_offset(&snapshot)
+                    });
+            (active, selected)
+        } else {
+            (None, false)
+        };
+        let background = if selected {
+            colors
+                .editor_background
+                .blend(block_cx.app.theme().players().local().selection)
+        } else {
+            colors.editor_background
+        };
 
         let reveal_source = |address: Option<PropertyAddress>| {
             let weak = editor.clone();
@@ -846,7 +869,9 @@ pub(super) fn render_frontmatter_block(
                             .border_b_1()
                             .when(index == 0, |this| this.border_t_1())
                             .border_color(colors.border_variant)
-                            .bg(colors.elevated_surface_background)
+                            .when(!selected, |this| {
+                                this.bg(colors.elevated_surface_background)
+                            })
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(SharedString::from(property.key.clone())),
                     )
@@ -919,9 +944,7 @@ pub(super) fn render_frontmatter_block(
                 v_flex()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     // Hide the cursor that the editor paints under the card.
-                    .when(!is_read, |this| {
-                        this.pt(gpui::px(14.)).bg(colors.editor_background)
-                    })
+                    .when(!is_read, |this| this.pt(gpui::px(14.)).bg(background))
                     .gap_1()
                     .text_size(TEXT_SIZE)
                     .child(
