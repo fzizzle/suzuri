@@ -306,7 +306,7 @@ mod tests {
             )
         };
         let asked = plan("/v", "in/new").unwrap();
-        assert_eq!(asked.unsaved, [reader.path.clone()]);
+        assert_eq!(asked.unsaved, std::slice::from_ref(&reader.path));
         assert_eq!(asked.writes[0].after, "![[in/new/Flow/pic.png]]");
         assert_eq!(
             plan("/v/in", "in/new"),
