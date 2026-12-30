@@ -306,6 +306,7 @@ fn write(editor: &mut Editor, cx: &mut Context<Editor>) -> Result<Written, Refus
                 say(editor, None, true, cx);
             }
             if let Ok(Written::Step(step)) = result {
+                editor.leave_selections_on_undo(step);
                 crate::sheet::wrote_here(editor);
                 forget_written(&field, cx);
                 crate::cell_steps::remember(editor, step, Some(field.entity_id()), cx);

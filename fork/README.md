@@ -69,6 +69,7 @@ code; `SUZURI` marks our changes in Zed's files. When you have understood it, ad
 - editor: Unsaved text is never taken out of the database while it is nowhere else
 - editor: The line that is written, or the one in the middle of a page that is read
 - editor: The place in a note
+- editor: Undo of a change that an addon made
 - feature_flags: Jupyter notebooks enabled by default
 - fs: Saving through either name of a note
 - gpui: The height of a new picture in the first frame
@@ -83,6 +84,7 @@ code; `SUZURI` marks our changes in Zed's files. When you have understood it, ad
 - language: The test of bracket colors waits for its parser
 - language: A table row with nothing in it does not end the tree of a note
 - language: What is taken back while a note is being saved stays taken back
+- language: Undo of what another program wrote
 - languages: Built-in markdown-oxide language server
 - markdown: Optional plain block quote geometry
 - markdown: The first frame of a text has its words, and the diagrams that were drawn before

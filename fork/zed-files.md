@@ -245,7 +245,7 @@ Files: `crates/editor/src/unsaved.rs`, `crates/editor/src/editor.rs`, `crates/ed
 
 ### The line that is written, or the one in the middle of a page that is read
 
-The line that is written, or the one in the middle of a page that is read, stays where it is on the screen when text comes into the note from elsewhere, also while the formulas in it get their height. While a line is held, a page set like a book does not put its top back (`holds_line`, asked by `held_in` and `keep` in `reading/place.rs`). `test_a_held_line_stays_when_text_comes_in_above_it` and `the_line_in_the_middle_of_a_page_stays` fail if a merge drops it. After a paste of a picture, the caret is held the same way, with the room below it that typing keeps (`show_pasted_caret`, which asks `fit_autoscroll_margins`); `test_a_pasted_picture_and_the_caret_are_seen` and `test_a_reader_who_leaves_before_the_height_stays` fail if a merge drops it
+The line that is written, or the one in the middle of a page that is read, stays where it is on the screen when text comes into the note from elsewhere, also while the formulas in it get their height. While a line is held, a page set like a book does not put its top back (`holds_line`, asked by `held_in` and `keep` in `reading/place.rs`). `test_a_held_line_stays_when_text_comes_in_above_it` and `the_line_in_the_middle_of_a_page_stays` fail if a merge drops it. After a paste of a picture, the caret is held the same way, with the room below it that typing keeps (`show_pasted_caret`, which asks `fit_autoscroll_margins`); `test_a_pasted_picture_and_the_caret_are_seen` and `test_a_reader_who_leaves_before_the_height_stays` fail if a merge drops it. When the search bar opens or closes, the reader keeps a visible match at the same height in the window (`MeasuredPage::bar_moved`); `the_page_under_search_and_the_line` fails if a merge drops it
 
 Files: `crates/editor/src/held_line.rs`, `crates/editor/src/scroll.rs` (`hold`), `crates/editor/src/scroll/autoscroll.rs` (`apply_hold`, `fit_autoscroll_margins`)
 
@@ -254,6 +254,12 @@ Files: `crates/editor/src/held_line.rs`, `crates/editor/src/scroll.rs` (`hold`),
 The place in a note: a note opens at the line that was last at the top of the screen, with its cursor, after any number of restarts and also when it was closed. Zed keeps that under the number of the tab, which changes with every start, and writes it only when something moves. The line is found by its text when the note has changed, and what leads to a place of its own (a link to a heading, a search) scrolls there afterwards. It is kept in the app's database under the path of the file that supplied the text (the target of a link; the 1000 notes used last) and under the tab, never in the note. An older place under the path a note was opened by stays readable for the first file that path led to, not for another one after the link changes. In the middle of a callout the place goes by the position of its text in the measured body. `Editor::hold_opening` keeps it until somebody scrolls. New code that moves a page without scrolling it itself calls `leave_opened_place`. `test_a_note_stays_where_it_was_through_every_restart` and `test_a_note_opens_in_the_middle_of_a_callout` fail if a merge drops it A program that empties the file to write it anew does not lose the place: it is held as text until there is text again, and is what is stored meanwhile (`hold_place_while_emptied`; `test_a_note_emptied_for_a_moment_stays_at_its_place`).
 
 Files: `crates/editor/src/note_place.rs`, `crates/editor/src/note_place/` (the database, tests), `crates/editor/src/editor.rs` (two methods of `Addon`, `read_metadata_from_db`, the subscriptions), `items.rs` (`for_project_item`, `serialize`, `cleanup`, `deactivated`), `selection.rs`, `held_line.rs` (`hold_opening`, `text_span`), `crates/markdown_live_preview/src/reading/place.rs` (`measured_text`)
+
+### Undo of a change that an addon made
+
+Checkboxes, table cells, property fields and picture controls write directly to the buffer. The preview calls `leave_selections_on_undo`, so undo leaves the cursor and does not log a fault. `test_undo_of_a_ticked_box_leaves_the_cursor` fails if a merge drops it
+
+Files: `crates/editor/src/editor.rs` (`leave_selections_on_undo`, `is_undo_accounted_for`, `undo`)
 
 ## feature_flags
 
@@ -356,6 +362,12 @@ Files: `crates/language/src/syntax_map.rs` (`parse_text`, `reparse_with_ranges`)
 The rows in `crates/suzuri_rules/src/tests/every_key/taken_back.rs` use `FakeFs` to delay or refuse writes and to stop them halfway. Remote saves (`save_remote_buffer`) do not report when they start. Two windows have separate buffers. Only notes share a lock across windows, in `suzuri_kept`.
 
 Files: `crates/language/src/buffer.rs` (`SaveState`, `reload_impl`, `local_save_replaced`, `join_base_version`, `SaveReplaced`), `crates/project/src/buffer_store.rs` (`save_after`, `save_local_buffer`, `reload_buffers`), `crates/editor/src/items.rs` (`wait_for_saves`, `look_at_files`, `save`), `crates/workspace/src/pane.rs` (`save_item`, `reload_on_discard`), `crates/workspace/src/item.rs` (`look_at_files`), `crates/fs/src/fs.rs` (`Fs::write_into`, `HalfWritten`), `crates/worktree/src/worktree.rs` (`write_file_timed`), `crates/multi_buffer/src/multi_buffer.rs` (`on_buffer_event`: `SaveReplaced` ignored)
+
+### Undo of what another program wrote
+
+A reload is a transaction that no editor made, so it has no selections to give back. `Buffer::is_from_reload` tells the editor, which then does not log a fault; the editor still reports unexplained gaps in selection history. `test_undo_takes_back_what_another_program_wrote` fails if a merge drops it
+
+Files: `crates/language/src/buffer.rs` (`reload_impl`, `is_from_reload`), `crates/editor/src/editor.rs` (`undo`)
 
 ## languages
 
