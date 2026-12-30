@@ -295,13 +295,75 @@ async fn the_whole_property_card_shows_its_selection(cx: &mut TestAppContext) {
     }
 }
 
+fn drag_over_delimiter(vault: &mut Vault, backwards: bool) {
+    let mut start = place_of("---", &vault.editor, vault.cx);
+    start.x -= gpui::px(4.);
+    let end = start + gpui::point(gpui::px(60.), gpui::px(0.));
+    if backwards {
+        drag(vault, end, start);
+    } else {
+        drag(vault, start, end);
+    }
+}
+
+#[gpui::test]
+async fn saved_property_delimiter_stays_visible_during_selection(cx: &mut TestAppContext) {
+    let source = "---\ntitle: One\ncourse: Statics\n---\nBody text.\n";
+    for gesture in ["shift-home", "drag"] {
+        let mut vault = open(cx, source).await;
+        super::reading_behaviour::put_cursor(&mut vault, 1);
+        key(&mut vault, "end");
+        key(&mut vault, "x");
+        if gesture == "shift-home" {
+            vault.cx.dispatch_action(zed_actions::editor::MoveUp);
+            draw(&mut vault);
+            assert_eq!(cursors(&mut vault), [3..3]);
+        }
+        let changed = std::rc::Rc::new(std::cell::Cell::new(false));
+        let _events = vault.cx.update(|_, cx| {
+            let changed = changed.clone();
+            cx.subscribe(&vault.editor, move |_, event: &EditorEvent, _| {
+                if matches!(event, EditorEvent::FileHandleChanged) {
+                    changed.set(true);
+                }
+            })
+        });
+        let saved = source.replace("One", "Onex");
+        assert_eq!(save_and_read(&mut vault).await, saved);
+        draw(&mut vault);
+        assert!(changed.get(), "save must report FileHandleChanged");
+        assert!(vault.cx.debug_bounds("mdlp-add-property").is_none());
+        if gesture == "shift-home" {
+            vault
+                .cx
+                .dispatch_action(editor::actions::SelectToBeginningOfLine::default());
+        } else {
+            drag_over_delimiter(&mut vault, false);
+        }
+        draw(&mut vault);
+        assert_eq!(cursors(&mut vault), [0..3], "{gesture}");
+        assert!(
+            vault.cx.debug_bounds("mdlp-add-property").is_none(),
+            "{gesture}"
+        );
+        key(&mut vault, "X");
+        assert_eq!(text(&mut vault), saved.replacen("---", "X", 1), "{gesture}");
+    }
+}
+
 #[gpui::test]
 async fn selecting_the_opening_property_delimiter_keeps_it_visible(cx: &mut TestAppContext) {
-    let source = "---\ntitle: One\ncourse: Statics\n---\nBody text.\n";
     let mut vault = open(cx, "").await;
-    for gesture in ["shift-home", "drag", "reverse drag", "find"] {
+    for (gesture, last) in [
+        ("shift-home", "course: Statics"),
+        ("shift-home", "tags:\n  - one\n  - two"),
+        ("drag", "course: Statics"),
+        ("reverse drag", "course: Statics"),
+        ("find", "course: Statics"),
+    ] {
+        let source = format!("---\ntitle: One\n{last}\n---\nBody text.\n");
         for (action, replacement) in [("X", "X"), ("paste", "π"), ("cut", "")] {
-            set_note(&mut vault, source);
+            set_note(&mut vault, &source);
             if gesture != "find" {
                 select(&mut vault, &[4..4]);
             }
@@ -315,16 +377,7 @@ async fn selecting_the_opening_property_delimiter_keeps_it_visible(cx: &mut Test
                         .dispatch_action(editor::actions::SelectToBeginningOfLine::default());
                 }
                 "find" => super::reading_hits::go_to(&mut vault, "---"),
-                _ => {
-                    let mut start = place_of("---", &vault.editor, vault.cx);
-                    start.x -= gpui::px(4.);
-                    let end = start + gpui::point(gpui::px(60.), gpui::px(0.));
-                    if gesture == "drag" {
-                        drag(&mut vault, start, end);
-                    } else {
-                        drag(&mut vault, end, start);
-                    }
-                }
+                _ => drag_over_delimiter(&mut vault, gesture == "reverse drag"),
             }
             draw(&mut vault);
             assert_eq!(cursors(&mut vault), [0..3], "{gesture}");
@@ -340,6 +393,17 @@ async fn selecting_the_opening_property_delimiter_keeps_it_visible(cx: &mut Test
             );
             key(&mut vault, "undo");
             assert_eq!(text(&mut vault), source, "undo {gesture} {action}");
+            assert_eq!(cursors(&mut vault), [0..3], "undo {gesture} {action}");
+            assert!(
+                vault.cx.debug_bounds("mdlp-add-property").is_none(),
+                "undo {gesture} {action}"
+            );
+            key(&mut vault, "Y");
+            assert_eq!(
+                text(&mut vault),
+                source.replacen("---", "Y", 1),
+                "after undo {gesture} {action}"
+            );
         }
     }
 }
