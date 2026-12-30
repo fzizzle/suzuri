@@ -407,6 +407,33 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_a_list_that_needs_new_words_can_hold_up_a_rename() {
+        let paths = ["in/Old.md", "R.md", "R.study"];
+        let reader = held("R.md", "Read this.", None);
+        let plan = |root: &str, text: &str| {
+            let moved = renaming(&paths, &[root], "in/Old.md", "in/New.md");
+            let list = HeldList {
+                path: "/v/R.study".into(),
+                note: reader.path.clone(),
+                text: text.into(),
+            };
+            decide(
+                &moved,
+                std::slice::from_ref(&reader),
+                &[list],
+                &[],
+                &ListFate::Nothing,
+                &|_, _| Vec::new(),
+            )
+        };
+        let text = r#"{"book":"[[Old]]"}"#;
+        let inside = plan("/v", text).unwrap();
+        assert_eq!(inside.writes[0].after, r#"{"book":"[[New]]"}"#);
+        assert!(plan("/v/in", text).is_err());
+        assert_eq!(plan("/v/in", "{}"), Ok(Decision::default()));
+    }
+
     /// `at` finds the first line that holds its words.
     #[test]
     fn a_study_entry_that_would_move_to_another_line_is_refused() {
