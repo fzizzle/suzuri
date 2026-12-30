@@ -2036,6 +2036,35 @@ async fn interrupted_save(cx: &mut TestAppContext, has_marker: bool, another_sta
             .is_empty()
     );
     assert_eq!(text_of(&fs, copy), old);
+    if !has_marker {
+        let local = Store::new(STORE.into());
+        let synced = Path::new("/synced/note.md");
+        fs.insert_tree("/synced", json!({"note.md": mixed})).await;
+        let foreign = synced.with_file_name(copy.file_name().unwrap());
+        fs.insert_file(&foreign, old.as_bytes().to_vec()).await;
+        assert!(
+            local
+                .opened(fs.as_ref(), synced, mixed, mixed)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(text_of(&fs, &foreign), old);
+
+        fs.set_read_only_path(STORE.as_ref());
+        let pending = local.opened(fs.as_ref(), note, mixed, mixed).await.unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(&pending[0].path, copy);
+        assert_eq!(pending[0].why(), Some(Why::LeftBehind));
+        assert!(
+            pending[0]
+                .while_reading(fs.as_ref())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        fs.set_read_only_path("/elsewhere".as_ref());
+    }
     let restart = Store::new(STORE.into());
     let mut told = clean_up(fs.as_ref(), &restart).await.unwrap();
     told.extend(restart.all_untold(fs.as_ref()).await.unwrap());
@@ -2050,6 +2079,7 @@ async fn interrupted_save(cx: &mut TestAppContext, has_marker: bool, another_sta
     assert_eq!(told.len(), 1, "{:?}", fs.files());
     assert_eq!(told[0].note, note);
     assert_eq!(fs.read_file_sync(&told[0].path).unwrap(), old.as_bytes());
+    assert_eq!(fs.is_file(copy).await, !has_marker);
     assert_eq!(text_of(&fs, note), mixed);
 }
 

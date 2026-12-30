@@ -133,10 +133,12 @@ impl Kept {
         Ok(Some(fs.lock_file(&lock, fs::FileLockKind::Shared).await?))
     }
 
-    fn is_backup(&self) -> bool {
-        self.path
-            .file_name()
-            .is_some_and(|name| name.to_string_lossy().starts_with(WRITTEN_OVER))
+    pub(crate) fn is_backup(&self) -> bool {
+        self.path.file_name().is_some_and(|name| {
+            let name = name.to_string_lossy();
+            name.starts_with(WRITTEN_OVER)
+                || fs::label_beside(&name).is_some_and(|label| label.starts_with("aside-"))
+        })
     }
 
     pub fn why(&self) -> Option<Why> {
@@ -583,6 +585,31 @@ impl Store {
         file: &str,
         page: &str,
     ) -> Result<Vec<Kept>> {
+        let mut compared = self.compare_on_open(fs, note, file, page).await;
+        let mut pending = Vec::new();
+        // The folder may have moved, or the store may still be unavailable.
+        let found = compared.as_mut().unwrap_or(&mut pending);
+        if let Some(folder) = note.parent()
+            && let Err(error) = clean_folder(fs, self, folder, found).await
+        {
+            log::error!("could not clean up in {folder:?}: {error:#}");
+        }
+        match compared {
+            Err(error) if !pending.is_empty() => {
+                log::error!("could not compare a note with what it was: {error:#}");
+                Ok(pending)
+            }
+            result => result,
+        }
+    }
+
+    async fn compare_on_open(
+        &self,
+        fs: &dyn Fs,
+        note: &Path,
+        file: &str,
+        page: &str,
+    ) -> Result<Vec<Kept>> {
         let homes = if text_in(fs, note).await.as_deref() == Some(file) {
             self.on_open(fs, note).await?
         } else {
@@ -605,14 +632,7 @@ impl Store {
         store.questions_in(fs, note, file).await?;
         store.take_in(fs, note, file).await?;
         remove(fs, &self.seen_path(home, "asked")).await?;
-        let mut told = store.untold(fs, note).await?;
-        // The folder can have got another name as the program ended. No save has noted that one down.
-        if let Some(folder) = note.parent()
-            && let Err(error) = clean_folder(fs, self, folder, &mut told).await
-        {
-            log::error!("could not clean up in {folder:?}: {error:#}");
-        }
-        Ok(told)
+        store.untold(fs, note).await
     }
 
     pub(crate) fn with_homes(&self, homes: Vec<Home>) -> Self {
@@ -815,6 +835,23 @@ impl Store {
     /// By this a file that is left behind says which run of the program made it.
     pub(crate) fn run(&self) -> String {
         hash(self.run.as_bytes())
+    }
+
+    pub(crate) async fn backup_run(&self, fs: &dyn Fs, note: &Path) -> Result<String> {
+        if self.goes_on.lock().await.is_some() {
+            return Ok(self.run());
+        }
+        self.local_backup_id(fs, note).await
+    }
+
+    /// Without a run marker we can offer a copy only for this store and this file.
+    /// A sync to another computer does not preserve the file number.
+    pub(crate) async fn local_backup_id(&self, fs: &dyn Fs, note: &Path) -> Result<String> {
+        let file = fs.metadata(note).await?.context("The note is gone")?;
+        anyhow::ensure!(!file.is_symlink, "The note was replaced by a link");
+        let mut identity = self.folder.as_os_str().as_encoded_bytes().to_vec();
+        identity.extend(file.inode.to_le_bytes());
+        Ok(format!("~{}", hash(&identity)))
     }
 
     fn run_path(&self, run: &str) -> PathBuf {

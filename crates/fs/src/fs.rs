@@ -185,6 +185,9 @@ pub trait Fs: Send + Sync {
         like: Option<&Path>,
         content: &[u8],
     ) -> io::Result<Option<MTime>>;
+    /// Create a private copy and hold its lock until the note is safe. Flush the copy and,
+    /// on Unix, the directory entry before returning.
+    async fn write_backup(&self, path: &Path, content: &[u8]) -> Result<FileLock>;
     /// Not every disk can do it.
     async fn change_places(&self, one: &Path, other: &Path) -> io::Result<()>;
     /// Writes over a file that is there, and flushes it to the disk.
@@ -1268,6 +1271,12 @@ impl Fs for RealFs {
         let (path, content) = (path.to_owned(), content.to_owned());
         let like = like.map(Path::to_owned);
         smol::unblock(move || change_places::write_beside(&path, like.as_deref(), &content)).await
+    }
+
+    async fn write_backup(&self, path: &Path, content: &[u8]) -> Result<FileLock> {
+        let (path, content) = (path.to_owned(), content.to_owned());
+        let file = smol::unblock(move || change_places::write_backup(&path, &content)).await?;
+        Ok(FileLock::new(file))
     }
 
     async fn change_places(&self, one: &Path, other: &Path) -> io::Result<()> {
@@ -3875,6 +3884,28 @@ impl Fs for FakeFs {
         let flushing_takes = self.state.lock().flushing_takes;
         self.executor.timer(flushing_takes).await;
         self.mtime_of(&path).map(Some)
+    }
+
+    async fn write_backup(&self, path: &Path, content: &[u8]) -> Result<FileLock> {
+        self.simulate_random_delay().await;
+        let path = normalize_path(path);
+        if self.path_exists(&path) {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        self.write_unless_full(&path, content)?;
+        let (inode, locked) = {
+            let mut state = self.state.lock();
+            let inode = state.lock_file_inode(&path)?;
+            (inode, state.try_lock_inode(inode, FileLockKind::Exclusive))
+        };
+        if !locked {
+            self.remove_file(&path, RemoveOptions::default()).await?;
+            anyhow::bail!("could not lock the new backup at {path:?}");
+        }
+        let lock = self.held_file_lock(inode, FileLockKind::Exclusive);
+        let flushing_takes = self.state.lock().flushing_takes;
+        self.executor.timer(flushing_takes).await;
+        Ok(lock)
     }
 
     async fn change_places(&self, one: &Path, other: &Path) -> io::Result<()> {

@@ -100,6 +100,31 @@ pub(crate) fn write_beside(
     Ok(Some(MTime(mtime)))
 }
 
+pub(crate) fn write_backup(path: &Path, content: &[u8]) -> io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    let mut unfinished = Unfinished(Some(path));
+    file.try_lock()?;
+    file.write_all(content)?;
+    file.sync_all()?;
+    #[cfg(unix)]
+    {
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        rustix::fs::fsync(std::fs::File::open(parent)?)?;
+    }
+    unfinished.0 = None;
+    Ok(file)
+}
+
 fn is_full(error: &io::Error) -> bool {
     matches!(
         error.kind(),

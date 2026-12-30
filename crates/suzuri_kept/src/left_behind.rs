@@ -1,5 +1,4 @@
-//! What the program leaves on the disk when it ends in the middle of saving. It is looked at at the
-//! next start, kept if it has something new, and then removed.
+//! What an interrupted save leaves on disk. Check at startup and when a note opens.
 
 use crate::{
     join,
@@ -16,11 +15,13 @@ pub async fn clean_up(fs: &dyn Fs, store: &Store) -> Result<Vec<Kept>> {
     let folders = store.folders(fs).await?;
     let mut cleaned = Vec::new();
     for folder in folders {
-        match clean_folder(fs, store, &folder, &mut Vec::new()).await {
-            Ok(()) => cleaned.push(folder),
+        match clean_folder(fs, store, &folder, &mut pending).await {
+            Ok(true) => cleaned.push(folder),
+            Ok(false) => {}
             Err(error) => log::error!("could not clean up in {folder:?}: {error:#}"),
         }
     }
+    pending.retain(Kept::is_backup);
     for (note, aside) in store.put_aside_before(fs).await? {
         let Some(_writing) = fs
             .try_lock_file(&aside.with_file_name(WRITING), fs::FileLockKind::Exclusive)
@@ -61,18 +62,19 @@ pub async fn clean_up(fs: &dyn Fs, store: &Store) -> Result<Vec<Kept>> {
 }
 
 /// What nobody knows of yet is added to `found`. A file that cannot be read or removed does not stop
-/// the look at the others.
+/// the look at the others. False means a live backup still needs the folder on the startup list.
 pub(crate) async fn clean_folder(
     fs: &dyn Fs,
     store: &Store,
     folder: &Path,
     found: &mut Vec<Kept>,
-) -> Result<()> {
+) -> Result<bool> {
     let names = names_in(fs, folder).await?;
-    let mut done = Ok(());
+    let mut done = Ok(true);
     for name in &names {
         let looked = look_at(fs, store, folder, &names, name, found).await;
-        done = done.and(looked.with_context(|| format!("could not clean up {name:?}")));
+        let looked = looked.with_context(|| format!("could not clean up {name:?}"));
+        done = done.and_then(|done| looked.map(|finished| done && finished));
     }
     done
 }
@@ -84,43 +86,81 @@ async fn look_at(
     names: &[String],
     left: &str,
     found: &mut Vec<Kept>,
-) -> Result<()> {
-    let label = fs::label_beside(left).unwrap_or_default().split('-');
-    let [of_note, expected, run] = label.collect::<Vec<_>>()[..] else {
-        return Ok(());
+) -> Result<bool> {
+    let Some(label) = fs::label_beside(left) else {
+        return Ok(true);
     };
-    let Some(_ended) = store.ended(fs, run).await? else {
-        return Ok(());
+    let parts = label.split('-').collect::<Vec<_>>();
+    let (of_note, expected, run, backup) = match parts[..] {
+        [name, expected, run] => (name, expected, run, false),
+        ["aside", name, original, run] => (name, original, run, true),
+        _ => return Ok(true),
     };
+    let name = names.iter().find(|name| hash(name.as_bytes()) == of_note);
+    let note = folder.join(name.map_or("a note.md", |name| name));
     let path = folder.join(left);
+    let local = backup && run.starts_with('~');
+    let lock = if local {
+        if name.is_none()
+            || store.local_backup_id(fs, &note).await? != run
+            || !fs.is_file(&path).await
+            || fs.is_symlink(&path).await?
+        {
+            return Ok(true);
+        }
+        fs.try_lock_file(&path, fs::FileLockKind::Shared).await?
+    } else {
+        store.ended(fs, run).await?
+    };
+    let Some(_lock) = lock else {
+        // A second start must leave the folder on the list for the next one.
+        return Ok(!backup);
+    };
     let text = fs.load_bytes(&path).await?;
+    if backup && hash(&text) != expected {
+        return Ok(true);
+    }
     // Names the version that was made of it, or a file that cannot be removed would be told of at
     // every opening.
     let words = String::from_utf8_lossy(&text);
     let mark = hash(&[left.as_bytes(), &text].concat()) + ".left";
     let mark = store.folder_of_seen().join(mark);
-    let is_kept = match fs.load(&mark).await {
-        Ok(version) => {
-            let version = fs.load_bytes(version.as_ref()).await.unwrap_or_default();
-            let has_all = |version| join::gives_way(&words, version).is_empty();
-            version == text || std::str::from_utf8(&version).is_ok_and(has_all)
-        }
-        Err(_) => false,
+    let version = match fs.load(&mark).await {
+        Ok(version) => fs.load_bytes(version.as_ref()).await.ok(),
+        Err(_) => None,
     };
-    let note = names.iter().find(|name| hash(name.as_bytes()) == of_note);
-    // Else it is the text that a new one took the place of, as it was meant.
-    if !is_kept && (note.is_none() || hash(&text) != expected) {
-        // Of a note that is gone too, it can be all there is.
-        let note = folder.join(note.map_or("a note.md", |note| note));
-        let in_note = if fs.is_file(&note).await {
-            fs.load_bytes(&note).await?
+    let is_kept = version.is_some_and(|version| {
+        let has_all = |version| join::gives_way(&words, version).is_empty();
+        version == text || !backup && std::str::from_utf8(&version).is_ok_and(has_all)
+    });
+    if !is_kept && (backup || name.is_none() || hash(&text) != expected) {
+        let now = if fs.is_file(&note).await {
+            Some(fs.load_bytes(&note).await?)
         } else {
-            Vec::new()
+            None
         };
-        if !join::gives_way(&words, &String::from_utf8_lossy(&in_note)).is_empty() {
-            let all = join::gives_way(&words, "");
-            let keep = store.keep(fs, &note, &text, Some(&all), Why::LeftBehind);
-            let kept = keep.await?;
+        let missing = if backup {
+            now.as_ref() != Some(&text)
+        } else {
+            let now = String::from_utf8_lossy(now.as_deref().unwrap_or_default());
+            !join::gives_way(&words, &now).is_empty()
+        };
+        if missing {
+            let all = (!backup).then(|| join::gives_way(&words, ""));
+            let keep = store.keep(fs, &note, &text, all.as_deref(), Why::LeftBehind);
+            let kept = match keep.await {
+                Ok(kept) => kept,
+                Err(error) => {
+                    if backup {
+                        found.push(Kept {
+                            note,
+                            path,
+                            is_left: false,
+                        });
+                    }
+                    return Err(error);
+                }
+            };
             let version = kept.path.to_string_lossy().into_owned();
             if !found.contains(&kept) {
                 found.push(kept);
@@ -128,5 +168,9 @@ async fn look_at(
             fs.write(&mark, version.as_bytes()).await?;
         }
     }
-    remove(fs, &path).await
+    // Only a known ended run gives permission to remove a file beside a note.
+    if !local {
+        remove(fs, &path).await?;
+    }
+    Ok(true)
 }
