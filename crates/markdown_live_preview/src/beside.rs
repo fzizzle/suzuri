@@ -13,7 +13,7 @@
 use std::ops::Range;
 
 use editor::{
-    Editor,
+    Editor, SelectionEffects,
     display_map::{BlockContext, BlockId, CustomBlockId},
     scroll::Autoscroll,
 };
@@ -356,6 +356,14 @@ pub(super) fn open_field(
             active_cell_editor(editor.read(cx))
         }
         Field::Property(key) => {
+            // The field takes the cursor. Leaving the note's cursor inside would reveal
+            // the source in place of the field the press or menu just opened.
+            editor.update(cx, |editor, cx| {
+                let end = line.range.end;
+                editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
+                    selections.select_ranges([end..end]);
+                });
+            });
             start_property_edit(editor.downgrade(), line.range, Some(key), window, cx);
             let addon = editor.read(cx).addon::<LivePreviewAddon>();
             addon

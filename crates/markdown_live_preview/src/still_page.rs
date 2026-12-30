@@ -10,7 +10,9 @@ use collections::HashMap;
 use editor::{Editor, display_map::BlockId};
 use gpui::{Empty, Hsla, Size, Svg, WeakEntity};
 use math_render::NumbersPlace;
-use multi_buffer::{Anchor, MultiBufferRow, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
+use multi_buffer::{
+    Anchor, MultiBufferOffset, MultiBufferRow, MultiBufferSnapshot, ToOffset as _, ToPoint as _,
+};
 use text::Point;
 use ui::prelude::*;
 
@@ -136,14 +138,27 @@ pub(crate) fn reveal_signature(
                     !editor.selection_is_from_search() && touched(&block.range)
                 }
                 BlockRenderKind::Image { .. } | BlockRenderKind::Frontmatter => {
-                    // A picture link may still be taking its name. Find can also select
-                    // a property value behind the card. Leave both drawings at their edges.
                     let start = block.range.start.to_offset(snapshot).0;
                     let end = block.range.end.to_offset(snapshot).0;
+                    let inside = |at| start < at && at < end;
                     offsets.iter().any(|selection| {
-                        (selection.is_empty() || matches!(block.kind, BlockRenderKind::Frontmatter))
-                            && start < selection.start
-                            && selection.end < end
+                        if matches!(block.kind, BlockRenderKind::Image { .. }) {
+                            return selection.is_empty() && inside(selection.start);
+                        }
+                        // A press beside a property needs the card until mouse-up opens the field.
+                        if editor.has_pending_selection() && editor.aimed_press().is_some() {
+                            return false;
+                        }
+                        // Drawing the card over either end can widen the selection to the whole
+                        // block. Keep the guard on a manual selection of the opening delimiter.
+                        if inside(selection.start) {
+                            return true;
+                        }
+                        let opening = block.range.start.to_point(snapshot).row;
+                        inside(selection.end)
+                            && (editor.selection_is_from_search()
+                                || MultiBufferOffset(selection.end).to_point(snapshot).row
+                                    > opening)
                     }) || editor
                         .addon::<LivePreviewAddon>()
                         .and_then(|addon| addon.source_revealed.as_ref())
