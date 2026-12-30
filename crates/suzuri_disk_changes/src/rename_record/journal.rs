@@ -120,7 +120,10 @@ impl Recovery {
             ))),
             Self::Pending(plan, journal) => {
                 let said = plan.finish(fs).await;
-                journal.retire()?;
+                if let Err(error) = journal.retire() {
+                    let message = said.as_deref().unwrap_or("The earlier rename was checked.");
+                    bail!("{message} Could not clear its record: {error}");
+                }
                 Ok(said)
             }
         }
