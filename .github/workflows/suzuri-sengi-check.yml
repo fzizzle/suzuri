@@ -1,0 +1,25 @@
+name: Suzuri Sengi runner check
+on:
+  push:
+    branches: ['try/suzuri-sengi-check-1230']
+permissions: {}
+jobs:
+  runner:
+    if: github.repository == 'fzizzle/suzuri'
+    runs-on: sengi-basic-8-ubuntu-2404
+    timeout-minutes: 3
+    steps:
+      - name: Confirm Linux runner and report the toolchain
+        shell: bash
+        run: |
+          set -eu
+          source /etc/os-release
+          echo "$PRETTY_NAME on $(uname -m), $(nproc) logical CPUs"
+          free -h
+          df -h .
+          echo "Runner image version: ${ImageVersion:-unavailable}"
+          [[ "$ID" == ubuntu && "$VERSION_ID" == 24.04 && "$(uname -m)" == x86_64 ]]
+          [[ "$(nproc)" -ge 8 ]]
+          for tool in rustup cargo clang ld.lld git jq; do
+            command -v "$tool" || echo "::warning::Missing $tool"
+          done
