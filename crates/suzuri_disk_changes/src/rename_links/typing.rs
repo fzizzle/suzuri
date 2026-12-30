@@ -1,7 +1,7 @@
 //! Tests that an automatic link rewrite does not overwrite words typed while its diff is made.
 
 use super::write_one;
-use gpui::{App, AsyncApp, Entity, Global, TestAppContext};
+use gpui::{App, AsyncApp, Entity, Global, Task, TestAppContext};
 use language::{Buffer, BufferEvent};
 use project::{FakeFs, Project};
 use serde_json::json;
@@ -26,10 +26,14 @@ struct OpenPage {
 }
 
 async fn open_page(cx: &mut TestAppContext) -> OpenPage {
+    open_file("Reader.md", BEFORE, AFTER, cx).await
+}
+
+async fn open_file(name: &str, before: &str, after: &str, cx: &mut TestAppContext) -> OpenPage {
     let fs = FakeFs::new(cx.executor());
     fs.insert_tree(
         path!("/notes"),
-        json!({ "Reader.md": BEFORE, "Other.md": BEFORE }),
+        json!({ (name): before, "Other.md": BEFORE }),
     )
     .await;
     cx.update(|cx| {
@@ -42,16 +46,17 @@ async fn open_page(cx: &mut TestAppContext) -> OpenPage {
         KeptVersions::init(path!("/kept").into(), fs.clone(), cx);
     });
     let project = Project::test(fs.clone(), [path!("/notes").as_ref()], cx).await;
-    let path = PathBuf::from(path!("/notes/Reader.md"));
+    let path = Path::new(path!("/notes")).join(name);
     let buffer = open_buffer(&project, &path, cx).await;
+    assert_eq!(buffer.read_with(cx, |page, _| page.text()), before);
     OpenPage {
         fs,
         project,
         buffer,
         write: Write {
             path,
-            before: BEFORE.into(),
-            after: AFTER.into(),
+            before: before.into(),
+            after: after.into(),
         },
     }
 }
@@ -66,7 +71,6 @@ async fn open_buffer(
         .await
         .unwrap();
     cx.run_until_parked();
-    assert_eq!(buffer.read_with(cx, |page, _| page.text()), BEFORE);
     assert!(!buffer.read_with(cx, |page, _| page.is_dirty()));
     buffer
 }
@@ -82,21 +86,28 @@ fn type_in_link(buffer: &Entity<Buffer>, cx: &mut App) {
     });
 }
 
-struct AtDiff(Box<dyn FnOnce(&mut App)>);
+struct AtDiff(Box<dyn FnOnce(&mut App) -> Task<()>>);
 
 impl Global for AtDiff {}
 
 fn when_diff_is_computed(cx: &mut TestAppContext, hook: impl FnOnce(&mut App) + 'static) {
-    cx.update(|cx| cx.set_global(AtDiff(Box::new(hook))));
+    cx.update(|cx| {
+        cx.set_global(AtDiff(Box::new(move |cx| {
+            hook(cx);
+            Task::ready(())
+        })))
+    });
 }
 
-pub(super) fn after_diff(cx: &mut AsyncApp) {
+pub(super) fn after_diff(cx: &mut AsyncApp) -> Task<()> {
     cx.update(|cx| {
         if cx.has_global::<AtDiff>() {
             let AtDiff(hook) = cx.remove_global();
-            hook(cx);
+            hook(cx)
+        } else {
+            Task::ready(())
         }
-    });
+    })
 }
 
 async fn rewrite(page: &OpenPage, cx: &mut TestAppContext) -> anyhow::Result<()> {
@@ -271,4 +282,72 @@ async fn a_stale_window_uses_the_draft_saved_in_another_window(cx: &mut TestAppC
 #[gpui::test]
 async fn new_typing_in_the_stale_window_stops_the_rewrite(cx: &mut TestAppContext) {
     with_a_stale_window(true, cx).await;
+}
+
+async fn saved_during_diff(page: OpenPage, path: &Path, cx: &mut TestAppContext) {
+    let second = Project::test(page.fs.clone(), [path!("/notes").as_ref()], cx).await;
+    let sibling = open_buffer(&second, path, cx).await;
+    page.fs.pause_events();
+    let newer = sibling.read_with(cx, |page, _| page.text().replace("more", "mine"));
+    let text = newer.clone();
+    let writer = second.clone();
+    let fs = page.fs.clone();
+    let saved_path = path.to_path_buf();
+    let other = sibling.clone();
+    cx.update(|cx| {
+        cx.set_global(AtDiff(Box::new(move |cx| {
+            other.update(cx, |page, cx| page.set_text(text.clone(), cx));
+            let save = writer.update(cx, |project, cx| project.save_buffer(other.clone(), cx));
+            cx.spawn(async move |cx| {
+                save.await.unwrap();
+                assert_eq!(fs.read_file_sync(saved_path).unwrap(), text.as_bytes());
+                assert!(!other.read_with(cx, |page, _| page.is_dirty() || page.is_being_saved()));
+            })
+        })));
+    });
+
+    let result = rewrite(&page, cx).await;
+    assert_eq!(
+        String::from_utf8(page.fs.read_file_sync(path).unwrap()).unwrap(),
+        newer,
+        "rename returned {result:?}"
+    );
+    assert_eq!(sibling.read_with(cx, |page, _| page.text()), newer);
+    if path == page.write.path {
+        assert!(result.is_err());
+        assert_eq!(
+            page.buffer.read_with(cx, |page, _| page.text()),
+            page.write.before
+        );
+    } else {
+        result.unwrap();
+        assert_eq!(disk(&page), page.write.after);
+    }
+}
+
+#[gpui::test]
+async fn a_note_saved_during_diff_keeps_its_new_words(cx: &mut TestAppContext) {
+    let page = open_page(cx).await;
+    let path = page.write.path.clone();
+    saved_during_diff(page, &path, cx).await;
+}
+
+#[gpui::test]
+async fn a_board_saved_during_diff_keeps_its_new_words(cx: &mut TestAppContext) {
+    let before = r#"{"nodes":[{"type":"file","file":"Old.md"},{"type":"text","text":"more"}]}"#;
+    let page = open_file(
+        "Board.canvas",
+        before,
+        &before.replace("Old.md", "New.md"),
+        cx,
+    )
+    .await;
+    let path = page.write.path.clone();
+    saved_during_diff(page, &path, cx).await;
+}
+
+#[gpui::test]
+async fn another_note_saved_during_diff_does_not_stop_a_rename(cx: &mut TestAppContext) {
+    let page = open_page(cx).await;
+    saved_during_diff(page, Path::new(path!("/notes/Other.md")), cx).await;
 }

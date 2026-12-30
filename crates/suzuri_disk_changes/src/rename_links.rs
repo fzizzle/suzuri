@@ -537,7 +537,7 @@ async fn write_one(project: &Entity<Project>, write: &Write, cx: &mut AsyncApp) 
     })?;
     let diff = diff.await;
     #[cfg(test)]
-    typing::after_diff(cx);
+    typing::after_diff(cx).await;
     let pages = open_pages(cx);
     // Start the save in this update. A queued save would read the page again after later typing.
     let saving = cx.update(|cx| {
