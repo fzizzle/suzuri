@@ -1721,7 +1721,7 @@ impl Buffer {
                     == self.rope_for_version(&saved.version).to_string()
             })
             .map_or_else(|| self.saved_version.clone(), |(prior, _)| prior.clone());
-        let landed = saved.version.clone();
+        let landed = saved.version;
         self.saved_version = landed.clone();
         self.saved_mtime = Some(mtime);
         self.save_state.half_written = false;
