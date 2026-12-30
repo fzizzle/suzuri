@@ -734,7 +734,7 @@ impl<'a> Renaming<'a> {
         };
         let mut edits = Edits::new();
         let mut breaks_words = false;
-        for value in json_strings(json) {
+        for value in board_strings(json) {
             if value.key == "file" {
                 // As a board finds it: however the accents of the two are written.
                 let card = normalize_path(&folder.join(&value.says));
@@ -854,6 +854,39 @@ struct JsonString {
 
 fn json_string(says: &str) -> String {
     serde_json::Value::from(says).to_string()
+}
+
+/// Borrow the original JSON so identical strings in other fields keep their own spelling.
+fn board_strings(json: &str) -> Vec<JsonString> {
+    use serde_json::value::RawValue;
+    type Object<'a> = BTreeMap<String, &'a RawValue>;
+
+    let source = json.strip_prefix('\u{feff}').unwrap_or(json);
+    let Ok(root) = serde_json::from_str::<Object>(source) else {
+        return Vec::new();
+    };
+    let Some(nodes) = root.get("nodes") else {
+        return Vec::new();
+    };
+    let Ok(nodes) = serde_json::from_str::<Vec<&RawValue>>(nodes.get()) else {
+        return Vec::new();
+    };
+    nodes
+        .into_iter()
+        .filter_map(|node| {
+            let node = serde_json::from_str::<Object>(node.get()).ok()?;
+            let key = serde_json::from_str::<String>(node.get("type")?.get()).ok()?;
+            if !matches!(key.as_str(), "file" | "text") {
+                return None;
+            }
+            let value = node.get(&key)?.get();
+            Some(JsonString {
+                key,
+                range: json.substr_range(value)?.into(),
+                says: serde_json::from_str(value).ok()?,
+            })
+        })
+        .collect()
 }
 
 /// The strings that stand behind a key, in a text of JSON. Only they are written over, so that the
@@ -1762,12 +1795,14 @@ pub(crate) mod tests {
         );
         let board =
             r#"{"nodes":[{"type":"file","file":"a/Old.md"},{"type":"text","text":"[[Old]]"}]}"#;
-        let (edits, breaks_words) = renaming.board(board, Path::new("/v/B.canvas")).unwrap();
-        assert_eq!(
-            edited(board, &edits),
-            board.replace("\"a/Old.md\"", "\"a/New.md\"")
-        );
-        assert!(breaks_words);
+        for board in [board, &format!("\u{feff}{board}")] {
+            let (edits, breaks_words) = renaming.board(board, Path::new("/v/B.canvas")).unwrap();
+            assert_eq!(
+                edited(board, &edits),
+                board.replace("\"a/Old.md\"", "\"a/New.md\"")
+            );
+            assert!(breaks_words);
+        }
 
         // A card finds its file however the accents of the two are written.
         let accented = renaming_of_accented();
@@ -1787,6 +1822,40 @@ pub(crate) mod tests {
         let list = r#"{"at": "[[Older]] and [[Old]]"}"#;
         let changes = renaming.study_list(list, path, note, &edits).unwrap();
         assert_eq!(edited(list, &changes), r#"{"at": "[[Older]] and [[New]]"}"#);
+    }
+
+    #[test]
+    fn a_board_rewrites_only_direct_file_fields_of_file_nodes() {
+        let rename = renaming(&["A.md", "B.canvas"], &["/v"], "A.md", "New.md");
+        let board = r#"{
+  "file": "A.md",
+  "metadata": {"nodes":[{"type":"file","file":"A.md"}]},
+  "n\u006fdes": [
+    {"f\u0069le": "\u0041.md", "extra":{"file":"A.md"}, "type":"f\u0069le"},
+    {"type":"text", "file":"A.md", "text":"plain", "extra":{"text":"[[A]]"}},
+    {"type":"group", "file":"A.md"},
+    {"type":"file", "file":"\u0041.md", "text":"[[A]]"}
+  ],
+  "edges": [{"file":"A.md","text":"[[A]]"}]
+}"#;
+        let (edits, warned) = rename.board(board, Path::new("/v/B.canvas")).unwrap();
+        let wanted = board.replace(r#""\u0041.md""#, r#""New.md""#);
+        assert_eq!(edited(board, &edits), wanted);
+        assert!(!warned);
+    }
+
+    #[test]
+    fn a_board_with_broken_json_or_no_nodes_array_stays_untouched() {
+        let rename = renaming(&["A.md", "B.canvas"], &["/v"], "A.md", "New.md");
+        for board in [
+            r#"{"nodes":[{"type":"file","file":"A.md"}],"edges":[}"#,
+            r#"{"nodes":{"type":"file","file":"A.md"}}"#,
+            r#"[{"type":"file","file":"A.md"}]"#,
+        ] {
+            let (edits, warned) = rename.board(board, Path::new("/v/B.canvas")).unwrap();
+            assert!(edits.is_empty(), "{board}");
+            assert!(!warned, "{board}");
+        }
     }
 
     #[test]
