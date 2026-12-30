@@ -2354,11 +2354,40 @@ impl WorkspaceDb {
         }
     }
 
-    query! {
-        fn editor_tabs(workspace_id: WorkspaceId) -> Result<Vec<(ItemId, Option<PathBuf>, bool)>> {
-            SELECT item_id, path, contents IS NOT NULL FROM editors
-            WHERE workspace_id = ? ORDER BY item_id
-        }
+    // Two windows can hold the same untitled page. Let SQLite compare the text and
+    // return a common ID, without pulling every draft into memory on the UI thread.
+    fn editor_tabs(
+        &self,
+        workspace_id: WorkspaceId,
+    ) -> Result<Vec<(ItemId, Option<PathBuf>, Option<ItemId>)>> {
+        type Row = (
+            ItemId,
+            Option<PathBuf>,
+            Option<ItemId>,
+            Option<String>,
+            Option<String>,
+        );
+        let rows = self.select_bound::<_, Row>(
+            "SELECT e.item_id, e.path,
+                CASE WHEN e.contents IS NULL THEN NULL
+                     WHEN e.path IS NOT NULL THEN e.item_id
+                     ELSE (SELECT MIN(t.item_id) FROM editors t
+                           WHERE t.workspace_id = e.workspace_id
+                             AND t.path IS NULL AND t.contents = e.contents)
+                END,
+                e.base_digest,
+                CASE WHEN e.mtime_seconds IS NOT NULL AND e.base_digest LIKE 'missing/%'
+                     THEN e.contents END
+             FROM editors e WHERE e.workspace_id = ? ORDER BY e.item_id",
+        )?(workspace_id)?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, path, draft, mark, snapshot)| {
+                let saved = path.as_deref().is_some_and(suzuri_kept::is_note)
+                    && snapshot.is_some_and(|text| is_missing_page(&text, mark.as_deref()));
+                (id, path, if saved { None } else { draft })
+            })
+            .collect())
     }
     // SUZURI: end
 
@@ -3027,6 +3056,18 @@ pub fn dedupe_recent_workspaces(
 
     result
 }
+
+// SUZURI: begin. Shared with the editor when deciding which tabs to bring back.
+/// Distinguish a clean copy of a missing note from a draft. Like the base
+/// of a draft, the mark only applies to this exact text.
+pub fn is_missing_page(contents: &str, mark: Option<&str>) -> bool {
+    mark.is_some_and(|mark| mark.starts_with("missing/") && mark == missing_page(contents))
+}
+
+pub fn missing_page(contents: &str) -> String {
+    format!("missing/{}", suzuri_kept::base_digest(contents))
+}
+// SUZURI: end
 
 pub fn delete_unloaded_items(
     alive_items: Vec<ItemId>,

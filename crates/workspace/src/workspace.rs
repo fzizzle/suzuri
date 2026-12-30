@@ -99,6 +99,7 @@ pub use persistence::{
     read_serialized_multi_workspaces,
 };
 use persistence::{SerializedWindowBounds, model::SerializedWorkspace};
+pub use persistence::{is_missing_page, missing_page}; // SUZURI
 use postage::stream::Stream;
 use project::{
     DirectoryLister, PathChange, Project, ProjectEntryId, ProjectHost, ProjectPath, ResolvedPath,
@@ -1768,6 +1769,8 @@ pub struct Workspace {
     terminal_provider: Option<Box<dyn TerminalProvider>>,
     debugger_provider: Option<Arc<dyn DebuggerProvider>>,
     serializable_items_tx: UnboundedSender<Box<dyn SerializableItemHandle>>,
+    // SUZURI: Old editor numbers still awaiting transfer to the recovery table.
+    unlisted_drafts: HashMap<ItemId, Arc<AtomicBool>>,
     _items_serializer: Task<Result<()>>,
     session_id: Option<String>,
     scheduled_tasks: Vec<Task<()>>,
@@ -2298,6 +2301,7 @@ impl Workspace {
             terminal_provider: None,
             debugger_provider: None,
             serializable_items_tx,
+            unlisted_drafts: Default::default(), // SUZURI
             _items_serializer,
             session_id: Some(session_id),
 
@@ -8566,6 +8570,35 @@ impl Workspace {
         Ok(())
     }
 
+    // SUZURI: An upsert bypasses the recovery trigger. Retire a reused row once
+    // on the database writer. A failed transfer must also stop the next write.
+    pub fn retire_unlisted_draft(
+        &self,
+        id: ItemId,
+        cx: &App,
+    ) -> Option<impl Future<Output = Result<()>> + use<>> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let pending = self.unlisted_drafts.get(&id)?;
+        if !pending.load(SeqCst) {
+            return None;
+        }
+        let pending = pending.clone();
+        let db = WorkspaceDb::global(cx);
+        let workspace_id = self.database_id()?;
+        Some(async move {
+            db.write(move |conn| {
+                if pending.load(SeqCst) {
+                    conn.exec_bound("DELETE FROM editors WHERE item_id = ? AND workspace_id = ?")?(
+                        (id, workspace_id),
+                    )?;
+                    pending.store(false, SeqCst);
+                }
+                Ok(())
+            })
+            .await
+        })
+    }
+
     pub(crate) fn enqueue_item_serialization(
         &mut self,
         item: Box<dyn SerializableItemHandle>,
@@ -8599,7 +8632,7 @@ impl Workspace {
         cx: &mut Context<Workspace>,
     ) -> Task<Result<Vec<Option<Box<dyn ItemHandle>>>>> {
         // SUZURI: Include the other window's drafts before any new tab is written down.
-        if Self::other_windows_on(serialized_workspace.id, window, cx)
+        let unlisted = if Self::other_windows_on(serialized_workspace.id, window, cx)
             .next()
             .is_none()
             && ProjectSettings::get_global(cx)
@@ -8608,13 +8641,21 @@ impl Workspace {
         {
             serialized_workspace
                 .restore_unlisted_drafts(&WorkspaceDb::global(cx))
-                .log_err();
-        }
+                .log_err()
+                .unwrap_or_default()
+        } else {
+            HashSet::default()
+        };
         cx.spawn_in(window, async move |workspace, cx| {
             let recent_navigation_history = serialized_workspace.recent_navigation_history.clone();
             workspace.update(cx, |workspace, _| {
                 workspace.persisted_recent_navigation_history = recent_navigation_history;
                 workspace.restoring_workspace.set(true);
+                // SUZURI
+                workspace.unlisted_drafts = unlisted
+                    .into_iter()
+                    .map(|id| (id, Arc::new(AtomicBool::new(true))))
+                    .collect();
             })?;
             let project = workspace.read_with(cx, |workspace, _| workspace.project().clone())?;
 
@@ -8761,6 +8802,28 @@ impl Workspace {
                 workspace.restoring_workspace.set(false);
                 cx.notify();
             })?;
+
+            // SUZURI: A pane may finish before the next one has read its rows.
+            // Write the deferred tabs now, while their old numbers are still protected.
+            let writes = workspace.update(cx, |workspace, cx| {
+                let mut writes = Vec::new();
+                for item in &all_deserialized_items {
+                    if workspace
+                        .unlisted_drafts
+                        .contains_key(&item.item_id().as_u64())
+                        && workspace.pane_for_item_id(item.item_id()).is_some()
+                        && let Some(item) = item.to_serializable_item_handle(cx)
+                        && item.serialized_item_kind() == "Editor"
+                        && let Some(write) = item.serialize(workspace, false, cx)
+                    {
+                        writes.push(write);
+                    }
+                }
+                writes
+            })?;
+            for result in futures::future::join_all(writes).await {
+                result.log_err();
+            }
 
             project
                 .update(cx, |project, cx| {

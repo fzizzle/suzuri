@@ -70,6 +70,7 @@ use workspace::{
     item::{FollowEvent, ProjectItemKind},
     searchable::SearchOptions,
 };
+use workspace::{is_missing_page, missing_page}; // SUZURI: The layout and the editor must agree.
 use zed_actions::preview::{
     markdown::OpenPreview as OpenMarkdownPreview, svg::OpenPreview as OpenSvgPreview,
 };
@@ -1645,6 +1646,11 @@ impl SerializableItem for Editor {
         closing: bool,
         cx: &mut Context<Self>,
     ) -> Option<Task<Result<()>>> {
+        // SUZURI: An earlier pane must not overwrite a later pane's draft.
+        let previous = workspace.retire_unlisted_draft(item_id, cx);
+        if previous.is_some() && workspace.is_restoring() {
+            return None;
+        }
         let buffer_serialization = self.buffer_serialization?;
         let project = self.project.clone()?;
 
@@ -1745,6 +1751,9 @@ impl SerializableItem for Editor {
             };
             log::debug!("Serializing editor {item_id:?} in workspace {workspace_id:?}");
             let written = editor.contents.clone(); // SUZURI
+            if let Some(retire) = previous {
+                retire.await?;
+            }
             db.save_serialized_editor(item_id, workspace_id, editor)
                 .await
                 .context("failed to save serialized editor")?;
@@ -2655,16 +2664,6 @@ fn refresh_files(
             })
         })
         .collect()
-}
-
-/// Distinguish a clean copy of a missing note from a draft. Like the base
-/// of a draft, the mark only applies to this exact text.
-fn is_missing_page(contents: &str, mark: Option<&str>) -> bool {
-    mark.is_some_and(|mark| mark.starts_with("missing/") && mark == missing_page(contents))
-}
-
-fn missing_page(contents: &str) -> String {
-    format!("missing/{}", suzuri_kept::base_digest(contents))
 }
 
 /// The time of a file does not say enough, as a sync can preserve it. So a note is compared with

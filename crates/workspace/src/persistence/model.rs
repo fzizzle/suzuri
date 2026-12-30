@@ -150,12 +150,12 @@ impl SerializedWorkspace {
     pub(crate) fn restore_unlisted_drafts(
         &mut self,
         db: &super::WorkspaceDb,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<HashSet<ItemId>> {
         if !matches!(self.location, SerializedWorkspaceLocation::Local)
             || self.paths.is_empty()
             || !db.has_unsaved_text(self.id)
         {
-            return Ok(());
+            return Ok(HashSet::default());
         }
 
         let mut listed = HashSet::default();
@@ -168,23 +168,33 @@ impl SerializedWorkspace {
             );
         });
 
+        let mut unlisted = HashSet::default();
         let mut clean_tabs = BTreeMap::new();
         let mut draft_by_path = BTreeMap::new();
-        let mut drafts = Vec::new();
-        for (id, path, unsaved) in db.editor_tabs(self.id)? {
+        let mut untitled = BTreeMap::new();
+        for (id, path, draft) in db.editor_tabs(self.id)? {
+            if draft.is_some() && !listed.contains(&id) {
+                unlisted.insert(id);
+            }
             if let Some(path) = path {
                 if listed.contains(&id) {
-                    if unsaved {
+                    if draft.is_some() {
                         // A second version of this file goes to kept versions during cleanup.
                         draft_by_path.insert(path, None);
                     } else {
                         clean_tabs.insert(id, path);
                     }
-                } else if unsaved && self.paths.paths().iter().any(|root| path.starts_with(root)) {
+                } else if draft.is_some()
+                    && self.paths.paths().iter().any(|root| path.starts_with(root))
+                {
                     draft_by_path.entry(path).or_insert(Some(id));
                 }
-            } else if unsaved && !listed.contains(&id) {
-                drafts.push(id);
+            } else if let Some(copy) = draft {
+                if listed.contains(&id) {
+                    untitled.insert(copy, None);
+                } else {
+                    untitled.entry(copy).or_insert(Some(id));
+                }
             }
         }
 
@@ -198,8 +208,11 @@ impl SerializedWorkspace {
                 }
             }
         });
-        drafts.extend(draft_by_path.into_values().flatten());
-        // The first pane reads all its rows before any restored editor can reuse an old ID.
+        let mut drafts = untitled
+            .into_values()
+            .chain(draft_by_path.into_values())
+            .flatten()
+            .collect::<Vec<_>>();
         self.center_group.for_each_pane(&mut |pane| {
             if !drafts.is_empty() {
                 for item in &mut pane.children {
@@ -213,7 +226,7 @@ impl SerializedWorkspace {
                 );
             }
         });
-        Ok(())
+        Ok(unlisted)
     }
 }
 // SUZURI: end

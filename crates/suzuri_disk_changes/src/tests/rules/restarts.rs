@@ -337,6 +337,52 @@ const BACK_TO_FIRST: &[Step] = &[
 
 const IN_TWO_WINDOWS: &[Twice] = &[
     Twice {
+        says: "one folder, a new page opened in both windows comes back once",
+        saves: Saves::ByItself,
+        steps: &[
+            &[
+                Start(Start::Both),
+                Press(keys::NEW_PAGE),
+                Type("Delta"),
+                Wait(AT_REST),
+            ],
+            &[NewWindow(""), Wait(AT_REST), Front("Delta"), Crash],
+            &[
+                Start(Start::Folder),
+                Tabs(&["note.md", UNTITLED]),
+                Page(UNTITLED, "Delta"),
+            ],
+            &[
+                Wait(AT_REST),
+                Crash,
+                Start(Start::Folder),
+                Tabs(&["note.md", UNTITLED]),
+                Front("Delta"),
+                Press(keys::TAB),
+                GivesUp("Delta"),
+                Answer("Don't Save"),
+                Wait(AT_REST),
+                Crash,
+                Start(Start::Folder),
+                Tabs(&["note.md"]),
+                NoPageWith("Delta"),
+            ],
+        ],
+    },
+    Twice {
+        says: "two separate new pages with the same words keep both tabs",
+        saves: Saves::ByItself,
+        steps: &[
+            &[Start(Start::Both), Press(keys::NEW_PAGE), Type("Delta")],
+            &[Press(keys::NEW_PAGE), Type("Delta"), Wait(AT_REST), Crash],
+            &[
+                Start(Start::Folder),
+                Tabs(&["note.md", UNTITLED, UNTITLED]),
+                Page(UNTITLED, "Delta"),
+            ],
+        ],
+    },
+    Twice {
         says: "one folder, back to the first window before a crash, the new page comes back",
         saves: Saves::ByItself,
         steps: &[

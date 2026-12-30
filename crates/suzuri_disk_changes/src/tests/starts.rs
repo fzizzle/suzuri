@@ -201,6 +201,127 @@ async fn a_start_with_nothing_loses_nothing(cx: &mut TestAppContext) {
     loses_nothing(Start::Nothing, cx).await;
 }
 
+#[test]
+fn the_next_editor_number_can_belong_to_a_different_draft() {
+    // Repeat the same start to put the other window's version at the exact ID about to be reused.
+    let mut next = None;
+    for reject_transfer in [false, false, true] {
+        let mut cx = TestAppContext::build(gpui::TestDispatcher::new(1), None);
+        cx.foreground_executor.clone().block_test(async {
+            let program = Program::new(&mut cx).await;
+            let (workspace, mut window) = program.open(&[path!("/notes")], &mut cx).await;
+            let note = open_file(&workspace, path!("/notes/note.md"), &mut window).await;
+            write(&note, "First.", MINE, &mut window);
+            let saved = quit(&workspace, &mut window).await;
+            if let Some(id) = next {
+                let db = cx.read(|cx| workspace::WorkspaceDb::global(cx));
+                db.write(move |conn| {
+                    if reject_transfer {
+                        conn.exec(&format!(
+                            "CREATE TRIGGER reject_transfer BEFORE DELETE ON editors
+                             WHEN OLD.item_id = {id} BEGIN SELECT RAISE(FAIL, 'disk full'); END"
+                        ))?()?;
+                    }
+                    conn.exec_bound(
+                        "INSERT INTO editors (item_id, workspace_id, path, buffer_path, contents)
+                         SELECT ?1, workspace_id, path, buffer_path, ?2 FROM editors
+                         WHERE workspace_id = ?3 AND contents IS NOT NULL",
+                    )?((id, OTHER, saved.workspace_id))
+                })
+                .await
+                .unwrap();
+            }
+            let (workspace, mut window) = program.open(&[path!("/notes")], &mut cx).await;
+            wait(SETTLED, &window);
+            let restored = editors(&mut cx);
+            assert_eq!(restored.len(), 1);
+            let id = restored[0].entity_id().as_u64();
+            assert!(is_on_a_page(MINE, &mut cx));
+            if let Some(expected) = next {
+                assert_eq!(id, expected);
+                assert_eq!(file(&program.fs).await, NOTE);
+                let db = cx.read(|cx| workspace::WorkspaceDb::global(cx));
+                let copies = || {
+                    db.select_row_bound::<_, (i64, i64)>(
+                        "SELECT (SELECT COUNT(*) FROM editors WHERE contents = ?1),
+                            (SELECT COUNT(*) FROM suzuri_unsaved WHERE contents = ?1)",
+                    )
+                    .unwrap()(OTHER)
+                    .unwrap()
+                    .unwrap()
+                };
+                if reject_transfer {
+                    let flush = |window: &mut VisualTestContext| {
+                        workspace.update_in(window, |workspace, window, cx| {
+                            workspace.flush_serialization(window, cx)
+                        })
+                    };
+                    flush(&mut window).await;
+                    assert_eq!(copies(), (1, 0));
+                    db.write(|conn| conn.exec("DROP TRIGGER reject_transfer")?())
+                        .await
+                        .unwrap();
+                    flush(&mut window).await;
+                    flush(&mut window).await;
+                    wait(SETTLED, &window);
+                }
+                let rows = copies();
+                assert!(
+                    program.is_in_a_kept_version(OTHER, &mut cx).await,
+                    "no kept version, copies in editors and suzuri_unsaved: {rows:?}"
+                );
+                assert_eq!(rows, (0, 0));
+                let saved = quit(&workspace, &mut window).await;
+                program.start(Start::Folder, &saved, &mut cx).await;
+                assert!(is_on_a_page(MINE, &mut cx));
+                assert!(program.is_in_a_kept_version(OTHER, &mut cx).await);
+                assert_eq!(file(&program.fs).await, NOTE);
+            }
+            next = Some(id);
+        });
+    }
+}
+
+#[gpui::test]
+async fn the_same_unlisted_page_comes_back_once_and_a_different_one_too(cx: &mut TestAppContext) {
+    let program = Program::new(cx).await;
+    let saved = program.leave_unsaved(cx).await;
+    // A restart interrupted between writing the new editor row and retiring the old one.
+    let db = cx.read(|cx| workspace::WorkspaceDb::global(cx));
+    db.write(move |connection| {
+        connection.exec_bound(
+            "INSERT INTO editors (item_id, workspace_id, contents)
+             SELECT item_id + 1000, workspace_id, contents FROM editors
+             WHERE workspace_id = ?1 AND path IS NULL AND contents IS NOT NULL
+             UNION ALL
+             SELECT item_id + 2000, workspace_id, 'Different.' FROM editors
+             WHERE workspace_id = ?1 AND path IS NULL AND contents IS NOT NULL",
+        )?(saved.workspace_id)
+    })
+    .await
+    .unwrap();
+
+    for _ in 0..2 {
+        let (notes, mut window) = program.open(&[path!("/notes")], cx).await;
+        wait(SETTLED, &window);
+        let pages = editors(cx)
+            .into_iter()
+            .map(|editor| editor.read_with(cx, |editor, cx| editor.text(cx)))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            pages.iter().filter(|text| *text == PAGE).count(),
+            1,
+            "{pages:?}"
+        );
+        assert_eq!(
+            pages.iter().filter(|text| *text == "Different.").count(),
+            1,
+            "{pages:?}"
+        );
+        quit(&notes, &mut window).await;
+    }
+}
+
 #[gpui::test]
 async fn drafts_missing_from_the_layout_wait_for_their_folder(cx: &mut TestAppContext) {
     let program = Program::new(cx).await;
@@ -208,9 +329,14 @@ async fn drafts_missing_from_the_layout_wait_for_their_folder(cx: &mut TestAppCo
     // A previous version left a layout naming a window whose editor rows were already gone.
     let db = cx.read(|cx| workspace::WorkspaceDb::global(cx));
     db.write(move |connection| {
-        connection.exec_bound("UPDATE items SET item_id = item_id + 1000 WHERE workspace_id = ?")?(
+        connection
+            .exec_bound("UPDATE items SET item_id = item_id + 1000 WHERE workspace_id = ?")?(
             saved.workspace_id,
-        )
+        )?;
+        // An older writer can leave the mark of a missing page beside newer words.
+        connection.exec_bound(
+            "UPDATE editors SET base_digest = ? WHERE workspace_id = ? AND path IS NOT NULL",
+        )?((workspace::missing_page(NOTE), saved.workspace_id))
     })
     .await
     .unwrap();
