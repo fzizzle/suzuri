@@ -222,6 +222,37 @@ async fn test_a_formula_stands_after_a_press_beside_it(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+async fn a_property_field_stays_visible_after_a_margin_click(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    for menu in [true, false] {
+        let note = format!("{PROPERTIES}\n\nend\n");
+        set_note(&mut vault, &note);
+        let at = margin_beside(&mut vault, Left, 0.25);
+        if menu {
+            right_click(&mut vault, at);
+            vault.cx.dispatch_action(menu::Cancel);
+        } else {
+            vault
+                .cx
+                .simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+            draw(&mut vault);
+            bounds(&mut vault, "mdlp-property-field-0");
+            vault
+                .cx
+                .simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        }
+        draw(&mut vault);
+        bounds(&mut vault, "mdlp-property-field-0");
+        type_text(&mut vault, "x");
+        assert_eq!(
+            note_text(&mut vault),
+            note.replace("One", "xOne"),
+            "menu={menu}"
+        );
+    }
+}
+
+#[gpui::test]
 async fn test_a_letter_typed_after_a_click_beside_the_properties(cx: &mut TestAppContext) {
     let mut vault = open(cx, "").await;
     for (side, line, expected) in [

@@ -259,6 +259,60 @@ async fn copy_and_replacement_use_the_visible_selection(cx: &mut TestAppContext)
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+#[gpui::test]
+async fn a_selection_from_a_property_into_the_body_keeps_its_ends(cx: &mut TestAppContext) {
+    let source = "---\ntitle: One\ncourse: Statics\n---\nBody text.\n";
+    let field = source.find("course").unwrap();
+    let body = source.find("Body").unwrap();
+    let mut vault = open(cx, "").await;
+    let fence = body - 1;
+    for (step, expected) in [
+        ("extend", field..body),
+        ("reverse", field..body),
+        ("home", 0..field),
+        ("fence", field..fence),
+        ("whole", 0..fence),
+        ("up", 0..body),
+    ] {
+        set_note(&mut vault, source);
+        match step {
+            "extend" | "up" => {
+                let from = if step == "up" { body } else { field };
+                select(&mut vault, &[from..from]);
+                for _ in 0..2 {
+                    if step == "up" {
+                        vault.cx.dispatch_action(editor::actions::SelectUp);
+                    } else {
+                        vault.cx.dispatch_action(SelectDown);
+                    }
+                    draw(&mut vault);
+                }
+            }
+            "home" => {
+                select(&mut vault, &[field..field]);
+                vault.cx.dispatch_action(editor::actions::SelectToBeginning);
+                draw(&mut vault);
+            }
+            "reverse" => select(&mut vault, &[body..field]),
+            _ => select(&mut vault, std::slice::from_ref(&expected)),
+        }
+        assert_eq!(
+            cursors(&mut vault),
+            std::slice::from_ref(&expected),
+            "{step}"
+        );
+        assert_eq!(
+            vault.cx.debug_bounds("mdlp-add-property").is_some(),
+            matches!(step, "whole" | "up"),
+            "{step}"
+        );
+        let mut wanted = source.to_string();
+        wanted.replace_range(expected, "X");
+        key(&mut vault, "X");
+        assert_eq!(text(&mut vault), wanted, "{step}");
+    }
+}
+
 /// Without Vim a drawing that the mouse or shift and the arrows reach is
 /// selected whole.
 #[gpui::test]
