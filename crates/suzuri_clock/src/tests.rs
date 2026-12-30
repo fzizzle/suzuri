@@ -3981,6 +3981,7 @@ async fn the_last_answer_offers_more_before_returning_to_the_note(cx: &mut TestA
     );
     let (desk, cx) = Desk::new(&[("note.md", &text)], cx).await;
     let note = desk.read("note.md", cx).await;
+    cx.update(|window, _| window.set_rem_size(px(18.)));
     for width in [1280., 700.] {
         cx.simulate_resize(size(px(width), px(600.)));
         begin(cx);
@@ -4000,6 +4001,18 @@ async fn the_last_answer_offers_more_before_returning_to_the_note(cx: &mut TestA
             finish.right() <= px(width) - more.left(),
             "{more:?}, {finish:?}"
         );
+        tap("tab", cx);
+        assert!(is_drawn(DIFFERED, cx));
+        let more = cx.debug_bounds(MORE).expect("more working below");
+        let message = cx.debug_bounds(LINE).expect("the reminder for tomorrow");
+        let finish = cx.debug_bounds("exam-close").expect("Escape closes");
+        assert!(
+            more.right() <= message.left()
+                && more.top() == finish.top()
+                && finish.right() <= px(width) - px(24.),
+            "{more:?}, {message:?}, {finish:?}"
+        );
+        tap("tab", cx);
         let before = view(&note, cx).2.y;
         click_words(MORE, cx);
         wait(Duration::from_secs(1), cx);
