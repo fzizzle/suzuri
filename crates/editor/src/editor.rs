@@ -8531,7 +8531,7 @@ impl Editor {
             buffer.undo(cx)
         }) {
             let transaction = self.selection_history.transaction(transaction_id);
-            if transaction.is_none() {
+            if !self.is_undo_accounted_for(transaction_id, cx) {
                 log::error!("No selection history for undone transaction; selection unchanged");
             }
             let selections = transaction.map(|transaction| {
@@ -8553,6 +8553,10 @@ impl Editor {
             cx.emit(EditorEvent::Edited { transaction_id });
             cx.emit(EditorEvent::TransactionUndone { transaction_id });
         }
+    }
+
+    pub fn is_undo_accounted_for(&self, transaction_id: TransactionId, _cx: &App) -> bool {
+        self.selection_history.transaction(transaction_id).is_some()
     }
 
     pub fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
