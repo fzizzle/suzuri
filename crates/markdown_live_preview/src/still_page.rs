@@ -175,6 +175,7 @@ pub(crate) fn reveal_signature(
                         }
                         inside(selection.end)
                             && (editor.selection_is_from_search()
+                                || (offsets.len() > 1 && !editor.has_pending_selection())
                                 || MultiBufferOffset(selection.end).to_point(snapshot).row
                                     > block.range.start.to_point(snapshot).row
                                 || source_showing()
