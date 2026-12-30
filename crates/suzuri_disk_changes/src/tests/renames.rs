@@ -128,6 +128,37 @@ async fn another_rename_can_follow_an_interruption(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_fresh_rename_leaves_the_list_of_manual_changes_visible(cx: &mut TestAppContext) {
+    let (folder, _kept, workspace, mut cx) = open_vault(
+        json!({"Old.md": "first", "Changed.md": "[[Old]]", "Next.md": "next", "Reader.md": "[[Next]]"}),
+        cx,
+    ).await;
+    let root = folder.path();
+    let after = before_move(&workspace, root, &mut cx).await;
+    fs::rename(root.join("Old.md"), root.join("New.md")).unwrap();
+    fs::write(root.join("Changed.md"), "mine").unwrap();
+    drop(after);
+
+    assert_eq!(
+        rename_file(&workspace, ("Next.md", "Last.md"), &[], &mut cx).await,
+        None
+    );
+    assert_eq!(fs::read_to_string(root.join("Changed.md")).unwrap(), "mine");
+    assert_eq!(
+        fs::read_to_string(root.join("Reader.md")).unwrap(),
+        "[[Last]]"
+    );
+    workspace.read_with(&cx, |workspace, _| {
+        for id in ["rename-links", "rename-recovery"] {
+            assert!(
+                workspace.has_notification(&NotificationId::named(id)),
+                "{id}"
+            );
+        }
+    });
+}
+
+#[gpui::test]
 async fn a_failed_rename_leaves_another_record_alone(cx: &mut TestAppContext) {
     let (folder, kept, workspace, mut cx) =
         open_vault(json!({"Old.md": "first", "Reader.md": "[[Old]]"}), cx).await;
