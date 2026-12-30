@@ -1611,14 +1611,18 @@ async fn test_a_rename_that_was_cut_short_is_finished_or_told(cx: &mut TestAppCo
         (
             &[("Old.md", "New.md")],
             &[("Old.md", "another\n")],
-            Some(not_finished),
+            Some(
+                "The rename of “Old” was not finished. Still to change by hand: “Reader”, “Old.study”.",
+            ),
             "[[Old]]\n",
             "Old.study",
         ),
         (
             &[("Old.md", "New.md")],
             &[("sub/New.md", "another\n")],
-            Some(not_finished),
+            Some(
+                "The rename of “Old” was not finished. Still to change by hand: “Reader”, “Old.study”.",
+            ),
             "[[Old]]\n",
             "Old.study",
         ),

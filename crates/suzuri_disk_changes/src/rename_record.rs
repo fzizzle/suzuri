@@ -212,23 +212,23 @@ impl Record {
         fs: &dyn Fs,
         before_exchange: impl Fn(&Path, &Path),
     ) -> Option<String> {
+        let moved = self.targets.get(&self.to);
         let is_moved = is_listed(&self.to)
             && !is_listed(&self.from)
-            && self
-                .targets
-                .get(&self.to)
-                .is_some_and(|target| target.matches(&self.to));
-        // Either nothing moved, or everything is written.
-        if !is_moved
-            && is_listed(&self.from)
-            && fs
-                .metadata(&self.from)
-                .await
-                .ok()
-                .flatten()
-                .is_some_and(|file| file.inode == self.inode)
-        {
-            return None;
+            && moved.is_some_and(|target| target.matches(&self.to));
+        if !is_moved && is_listed(&self.from) {
+            let still_there = match moved {
+                Some(target) => target.same_entry(&self.from),
+                None => fs
+                    .metadata(&self.from)
+                    .await
+                    .ok()
+                    .flatten()
+                    .is_some_and(|file| !file.is_symlink && file.inode == self.inode),
+            };
+            if still_there {
+                return None;
+            }
         }
         let names: BTreeSet<_> = self.namesakes.iter().map(|path| stem(path)).collect();
         let namesakes = linkable(&self.searched)
@@ -249,12 +249,29 @@ impl Record {
             list_left = Some(from);
         }
         for (path, before, after) in &self.writes {
-            let result = if let Some(target) = self.targets.get(path)
-                && target.in_place(path)
-            {
-                target
-                    .replay(fs, path, before, after, is_as_left, &before_exchange)
-                    .await
+            let target = self.targets.get(path);
+            let can_read = match target {
+                Some(target) => target.in_place(path),
+                // Without a recorded identity we can only recognize already-finished
+                // links in a regular file under the original, unredirected folder.
+                None => {
+                    path.starts_with(&self.searched)
+                        && path.parent().is_some_and(|folder| {
+                            folder.canonicalize().is_ok_and(|real| real == folder)
+                        })
+                }
+            };
+            let result = if can_read {
+                Target::replay(
+                    target,
+                    fs,
+                    path,
+                    before,
+                    after,
+                    is_as_left,
+                    &before_exchange,
+                )
+                .await
             } else {
                 Replay::ByHand
             };
@@ -271,9 +288,7 @@ impl Record {
             }
             pending = true;
         }
-        if let Some(from) = list_left
-            && (is_as_left || left.is_empty())
-        {
+        if let Some(from) = list_left {
             left.push(format!(
                 "“{}”",
                 from.file_name().unwrap_or_default().to_string_lossy()
