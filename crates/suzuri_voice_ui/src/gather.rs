@@ -115,7 +115,12 @@ pub fn gather(editor: &Entity<Editor>, cx: &mut App) -> Task<NoteSource> {
             let Some(editor) = editor.upgrade() else {
                 break;
             };
-            linked.extend(cx.update(|cx| find_linked_file(&editor, link, cx)).await);
+            if let Some(path) = cx
+                .update(|cx| find_linked_file(&editor, link.clone(), cx))
+                .await
+            {
+                linked.push((link, path));
+            }
             // A search looks through all files of the project, and there can be many.
             smol::future::yield_now().await;
         }
@@ -184,8 +189,31 @@ pub fn gather(editor: &Entity<Editor>, cx: &mut App) -> Task<NoteSource> {
                 let edits = cx.update(|cx| unsaved_notes(cx));
                 // A link must not restore a note that a sheet hides.
                 let mut skip = cx.update(|cx| covered_names(cx));
+                let recheck = !skip.is_empty();
                 skip.extend(own_path);
-                cx.background_spawn(async move { read_notes(linked, skip, fs, edits).await })
+                let lookup = fs.clone();
+                let candidates = cx
+                    .background_spawn(
+                        async move { resolve_notes(linked, skip, lookup.as_ref()).await },
+                    )
+                    .await;
+                let mut checked = Vec::new();
+                for (link, note) in candidates {
+                    if recheck {
+                        // The file finder can already have followed an alias. Ask it
+                        // about the original link again after resolving the covers.
+                        let Some(editor) = editor.upgrade() else {
+                            break;
+                        };
+                        let now = cx.update(|cx| find_linked_file(&editor, link, cx)).await;
+                        smol::future::yield_now().await;
+                        if now.as_ref() != Some(&note.path) {
+                            continue;
+                        }
+                    }
+                    checked.push(note);
+                }
+                cx.background_spawn(async move { read_notes(checked, recheck, fs, edits).await })
                     .await
             }
             None => Vec::new(),
@@ -262,10 +290,50 @@ pub(crate) fn covered_names(cx: &App) -> HashSet<PathBuf> {
     names
 }
 
+struct LinkedNote {
+    path: PathBuf,
+    real_path: PathBuf,
+    raw_key: PathBuf,
+    key: PathBuf,
+}
+
+async fn resolve_notes(
+    paths: Vec<(LinkedFile, PathBuf)>,
+    names: HashSet<PathBuf>,
+    fs: &dyn Fs,
+) -> Vec<(LinkedFile, LinkedNote)> {
+    let case_sensitive = fs.is_case_sensitive().await;
+    let mut requested = Vec::new();
+    for (link, path) in paths {
+        if let Some(real_path) = fs.canonicalize(&path).await.log_err() {
+            let note = LinkedNote {
+                raw_key: NoteKey::path_key(path.clone(), case_sensitive),
+                key: NoteKey::path_key(real_path.clone(), case_sensitive),
+                path,
+                real_path,
+            };
+            requested.push((link, note));
+        }
+    }
+    let mut excluded = HashSet::default();
+    for name in names {
+        if let Ok(real) = fs.canonicalize(&name).await {
+            excluded.insert(NoteKey::path_key(real, case_sensitive));
+        }
+        excluded.insert(NoteKey::path_key(name, case_sensitive));
+    }
+    requested.retain(|(_, note)| {
+        !excluded.contains(&note.key)
+            && !excluded.contains(&note.raw_key)
+            && !is_drawing(&note.path)
+    });
+    requested
+}
+
 /// In the order given, each once and without the open note.
 async fn read_notes(
-    paths: Vec<PathBuf>,
-    names: HashSet<PathBuf>,
+    paths: Vec<LinkedNote>,
+    recheck: bool,
     fs: Arc<dyn Fs>,
     edits: Vec<(PathBuf, language::BufferSnapshot)>,
 ) -> Vec<OtherNote> {
@@ -277,29 +345,20 @@ async fn read_notes(
             .and_modify(|copy| *copy = None)
             .or_insert(Some(snapshot));
     }
-    let case_sensitive = fs.is_case_sensitive().await;
-    // Resolve the names that were asked for before the names of the covers.
-    let mut requested = Vec::new();
-    for path in paths {
-        let raw_key = NoteKey::path_key(path.clone(), case_sensitive);
-        let resolved = fs.canonicalize(&path).await.log_err();
-        requested.push((path, raw_key, resolved));
-    }
     let mut seen = HashSet::default();
-    for name in names {
-        let raw_key = NoteKey::path_key(name.clone(), case_sensitive);
-        seen.insert(raw_key);
-        if let Ok(real) = fs.canonicalize(&name).await {
-            seen.insert(NoteKey::path_key(real, case_sensitive));
-        }
-    }
     let mut notes = Vec::new();
-    for (path, raw_key, resolved) in requested {
-        let Some(real_path) = resolved else {
+    for note in paths {
+        let LinkedNote {
+            path,
+            real_path,
+            key,
+            raw_key,
+        } = note;
+        if seen.contains(&raw_key) || seen.contains(&key) {
             continue;
-        };
-        let key = NoteKey::path_key(real_path.clone(), case_sensitive);
-        if seen.contains(&raw_key) || seen.contains(&key) || is_drawing(&path) {
+        }
+        // A project wikilink can keep its name while the file behind it changes.
+        if recheck && fs.canonicalize(&path).await.ok().as_ref() != Some(&real_path) {
             continue;
         }
         seen.insert(key.clone());

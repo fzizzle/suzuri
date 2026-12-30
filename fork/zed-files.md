@@ -545,6 +545,8 @@ Before saving, the page checks that its name still leads to that file. Only that
 
 Files: `crates/language/src/buffer.rs` (`file_read`, `read_link_target`, `check_link`, `link_changed`, `load_bytes_with_link_target`, `reload_impl`), `crates/worktree/src/worktree.rs` (`read_link_target`, `LoadedFile`, `load_file`, root entry), `crates/project/src/buffer_store.rs` (opening, saving and following moves), `crates/project/src/suzuri_note.rs` (checking and saving), `crates/editor/src/items.rs` (`look_at_files`, `serialize`, `restore_draft`), `crates/editor/src/persistence.rs` (`file_read`), `crates/workspace/src/pane.rs` (`KeepsBoth`, `save_item`)
 
+When a file is covered, `suzuri_voice_ui/src/gather.rs` checks the original links again after finding the covered files. It leaves out any linked note whose name or destination changed or disappeared. In `crates/fs/src/fs.rs`, `FakeFs::around_lookup` lets a test change a link just before or after a name resolves. `FakeFs::take_lookups` records which files the names reached. The linked cover tests in `suzuri_voice_ui` use them to check the text of a question while a link changes.
+
 ## zed
 
 ### The words of the Mac when it asks for the microphone, which name Suzuri and not Zed
