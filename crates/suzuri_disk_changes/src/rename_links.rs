@@ -6,6 +6,8 @@ use crate::rename_record::{Record, is_listed, on_page};
 use anyhow::{Context as _, Result, anyhow};
 use collections::{HashMap, HashSet};
 use fs::Fs;
+#[cfg(test)]
+use futures::channel::oneshot;
 use gpui::{App, AppContext as _, AsyncApp, Entity, Global, PromptLevel, Task, WeakEntity};
 use project::{AfterRename, Project};
 use std::{
@@ -28,9 +30,19 @@ struct Renames {
     turns: Arc<futures::lock::Mutex<()>>,
     /// Where the record of the rename under way is.
     record: PathBuf,
+    #[cfg(test)]
+    before_check: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
 }
 
 impl Global for Renames {}
+
+#[cfg(test)]
+pub(crate) fn before_check(cx: &mut App) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+    let (ready, checking) = oneshot::channel();
+    let (resume, wait) = oneshot::channel();
+    cx.global_mut::<Renames>().before_check = Some((ready, wait));
+    (checking, resume)
+}
 
 /// `record` is the file in which a rename under way is written down.
 pub(crate) fn init(record: PathBuf, cx: &mut App) {
@@ -87,7 +99,7 @@ pub(crate) fn rename(
             .and_then(|kept| kept.keep(&record))
             .context("Nothing was renamed, as that could not be written down.")?;
         let arriving = project.read_with(cx, |project, cx| arriving_notes(project, &moved, cx));
-        let after: AfterRename = Box::new(move |succeeded, cx| {
+        let after: AfterRename = Box::new(move |succeeded, resume_saves, cx| {
             // A save already in flight can replace the source while the move waits. Only a
             // successful move can vouch for a new inode, before we request another listing.
             let indexed = if succeeded {
@@ -101,6 +113,13 @@ pub(crate) fn rename(
             };
             cx.spawn(async move |cx| {
                 list_at_once(&project, &arriving, cx).await;
+                #[cfg(test)]
+                if let Some((ready, wait)) =
+                    cx.update(|cx| cx.global_mut::<Renames>().before_check.take())
+                {
+                    ready.send(()).unwrap();
+                    wait.await.unwrap();
+                }
                 let writes = if succeeded {
                     writes
                 } else {
@@ -114,6 +133,9 @@ pub(crate) fn rename(
                                 && entry.is_dir == original.is_dir
                                 && (entry.inode == original.inode || indexed == Some(entry.inode))
                         });
+                    // A queued save can replace the file we just verified. Release it here,
+                    // since the moved note may need to save a link to itself.
+                    drop(resume_saves);
                     if arrived {
                         write_links(&project, writes, cx).await;
                     } else {
