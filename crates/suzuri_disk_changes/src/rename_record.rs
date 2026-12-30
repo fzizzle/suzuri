@@ -131,6 +131,14 @@ impl Record {
 
     /// Finishes what was cut short. What the reader is to be told, if anything.
     pub(crate) async fn finish(self, fs: &dyn Fs) -> Option<String> {
+        self.finish_with(fs, |_, _| {}).await
+    }
+
+    async fn finish_with(
+        self,
+        fs: &dyn Fs,
+        before_exchange: impl Fn(&Path, &Path),
+    ) -> Option<String> {
         let inode = async |path: &Path| {
             let metadata = fs.metadata(path).await.ok().flatten();
             metadata.map(|metadata| metadata.inode)
@@ -160,24 +168,32 @@ impl Record {
         {
             left.push(format!("“{}”", known_as(from)));
         }
-        let mut pending = Vec::new();
+        let mut pending = is_list_behind;
         for (path, before, after) in &self.writes {
+            let original = single_file(path);
             let now = fs.load(path).await.ok();
-            if now.as_deref().map(on_page) != Some(on_page(after)) {
-                pending.push((path, before, after, now));
+            if now
+                .as_deref()
+                .is_some_and(|text| on_page(text) == on_page(after))
+            {
+                continue;
             }
-        }
-        if pending.is_empty() && !is_list_behind {
-            return None;
-        }
-
-        for (path, before, after, now) in pending {
-            let is_written = is_as_left
+            pending = true;
+            let mut name = format!("“{}”", known_as(path));
+            if is_as_left
                 && now.as_ref() == Some(before)
-                && fs.atomic_write(path.clone(), after.clone()).await.is_ok();
-            if !is_written {
-                left.push(format!("“{}”", known_as(path)));
+                && let Some(original) = original
+            {
+                match replay(fs, path, original, before, after, &before_exchange).await {
+                    Replay::Finished => continue,
+                    Replay::ByHand => {}
+                    Replay::Kept(aside) => name += &format!(" (also check “{}”)", aside.display()),
+                }
             }
+            left.push(name);
+        }
+        if !pending {
+            return None;
         }
         let name = known_as(&self.from);
         Some(if left.is_empty() {
@@ -192,3 +208,71 @@ impl Record {
         serde_json::from_slice(&std::fs::read(at).ok()?).ok()
     }
 }
+
+enum Replay {
+    Finished,
+    ByHand,
+    Kept(PathBuf),
+}
+
+// An exchange must not separate the names of one file, even if the second name was added
+// while we were writing the new words beside it.
+fn single_file(path: &Path) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let file = std::fs::symlink_metadata(path).ok()?;
+        (file.is_file() && file.nlink() == 1).then(|| (file.dev(), file.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+async fn replay(
+    fs: &dyn Fs,
+    path: &Path,
+    original: (u64, u64),
+    before: &str,
+    after: &str,
+    before_exchange: &impl Fn(&Path, &Path),
+) -> Replay {
+    let beside = fs::path_beside(path, "rename");
+    let made = fs.write_beside(&beside, Some(path), after.as_bytes()).await;
+    if !matches!(made, Ok(Some(_))) {
+        return Replay::ByHand;
+    }
+    let Some(staged) = single_file(&beside) else {
+        return Replay::Kept(beside);
+    };
+    let exchange = async |from: &Path, to: &Path| {
+        before_exchange(from, to);
+        fs.change_places(from, to).await
+    };
+    let exchanged = exchange(&beside, path).await.is_ok();
+    // Only the displaced file tells us what was there at the instant we wrote.
+    let unchanged = async |file, words: &str| {
+        single_file(&beside) == Some(file) && fs.load(&beside).await.is_ok_and(|text| text == words)
+    };
+    let finished = exchanged && unchanged(original, before).await;
+    if !finished {
+        // Swapping back can itself displace another edit. Never discard it.
+        if (exchanged && exchange(path, &beside).await.is_err()) || !unchanged(staged, after).await
+        {
+            return Replay::Kept(beside);
+        }
+    }
+    if fs.remove_file(&beside, Default::default()).await.is_err() {
+        return Replay::Kept(beside);
+    }
+    if finished {
+        Replay::Finished
+    } else {
+        Replay::ByHand
+    }
+}
+
+#[cfg(test)]
+mod recovery;
