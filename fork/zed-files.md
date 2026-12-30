@@ -77,7 +77,7 @@ Files: `crates/editor/src/display_map/wrap_faces.rs`, `crates/editor/src/display
 
 ### Native heading search reveal and Vim integration regressions
 
-Native heading search reveal and Vim integration regressions
+Vim selects matches directly. `vim_matches_in_a_property_delimiter_show_before_the_edit` checks that every selected delimiter is visible before a change or deletion.
 
 Files: `crates/editor/src/editor.rs` (`selection_is_from_search`), `crates/vim/src/test.rs`, `crates/vim/src/test/native_markdown.rs`, `crates/vim/Cargo.toml` (test-only live-preview dependency)
 
