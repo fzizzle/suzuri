@@ -2274,6 +2274,36 @@ async fn test_the_answers_are_there_after_a_restart(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn resuming_without_an_answer_leaves_room_for_the_statement_key(cx: &mut TestAppContext) {
+    let given = "The throw starts at the edge of a field.\n\n".repeat(26);
+    let text = format!(
+        "## Exercise 4\n\n{given}1. Find how long it flies.\n2. Compute how far it comes.\n3. Which angle brings it furthest?\n"
+    );
+    let (desk, cx) = Desk::new(&[("note.md", &text)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    cx.simulate_resize(size(px(700.), px(600.)));
+    cx.update(|window, _| window.set_rem_size(px(18.)));
+    begin(cx);
+    set_clock(46 * MINUTE, cx);
+    wait(Duration::from_secs(30), cx);
+    tap("space", cx);
+    tap("down", cx);
+    desk.close(note, cx);
+    let note = desk.open("note.md", cx).await;
+    for _ in 0..8 {
+        draw(cx);
+    }
+    assert!(takes_exam(&note, cx) && page(&note, cx).contains("how far"));
+    assert!(is_drawn(LINE, cx) && is_drawn("exam-on", cx));
+    let start = cx.debug_bounds(ABOVE).expect("back to the statement");
+    let end = cx.debug_bounds("exam-close").expect("return to the note");
+    assert!(
+        start.top() == end.top() && end.right() <= px(700. - 24.),
+        "{start:?} {end:?}"
+    );
+}
+
+#[gpui::test]
 async fn test_what_differed_is_kept_until_it_is_compared_again(cx: &mut TestAppContext) {
     let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
     let note = desk.read("note.md", cx).await;
