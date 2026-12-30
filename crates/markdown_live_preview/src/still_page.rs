@@ -173,9 +173,14 @@ pub(crate) fn reveal_signature(
                                 && (selection.start == start || selection.start == end)
                                 && source_showing();
                         }
+                        // Vim can turn a search hit into a character selection directly.
+                        let modal_selection = editor.use_modal_editing()
+                            && !editor.input_enabled()
+                            && !editor.selections.line_mode();
                         inside(selection.end)
                             && (editor.selection_is_from_search()
-                                || (offsets.len() > 1 && !editor.has_pending_selection())
+                                || (!editor.has_pending_selection()
+                                    && (offsets.len() > 1 || modal_selection))
                                 || MultiBufferOffset(selection.end).to_point(snapshot).row
                                     > block.range.start.to_point(snapshot).row
                                 || source_showing()
