@@ -185,10 +185,10 @@ async fn list_at_once(project: &Entity<Project>, notes: &[PathBuf], cx: &mut Asy
 /// What is to be written, once the reader has agreed to all that needs it, and the folder under
 /// which names are looked up.
 async fn agreed(project: &Entity<Project>, moved: &Move, cx: &mut AsyncApp) -> Result<Plan> {
-    let mut plan = look(project, moved, cx).await?;
-    let fs = project.read_with(cx, |project, _| project.fs().clone());
-    if !plan.decision.unsaved.is_empty() {
-        let names = plan
+    let mut drafts = open_drafts(cx);
+    let mut proposed = plan(project, moved, &drafts, cx).await?;
+    if !proposed.decision.unsaved.is_empty() {
+        let names = proposed
             .decision
             .unsaved
             .iter()
@@ -204,27 +204,61 @@ async fn agreed(project: &Entity<Project>, moved: &Move, cx: &mut AsyncApp) -> R
             format!("{names} have unsaved words, and links in them have to change.")
         };
         ask(question, "Save and rename", cx).await?;
-        plan.check_scope(fs.as_ref(), moved).await?;
-        for (project, buffer) in open_pages(cx) {
-            let is_asked = cx.update(|cx| {
-                page_path(&buffer, cx).is_some_and(|path| plan.decision.unsaved.contains(&path))
-            });
-            if is_asked {
-                project
-                    .update(cx, |project, cx| project.save_buffer(buffer, cx))
-                    .await?;
+        let fs = project.read_with(cx, |project, _| project.fs().clone());
+        proposed.check_scope(fs.as_ref(), moved).await?;
+        let pages = open_pages(cx);
+        let saves = cx.update(|cx| {
+            let now = drafts_in(&pages, cx);
+            let mut approved = HashSet::default();
+            for path in &proposed.decision.unsaved {
+                let copies = now.get(path).context("The draft is no longer open.")?;
+                anyhow::ensure!(
+                    Some(copies) == drafts.get(path) && !copies.iter().any(|copy| copy.blocked),
+                    "“{}” changed. Please rename again.",
+                    known_as(path)
+                );
+                approved.extend(copies.iter().map(|copy| copy.buffer));
             }
+            // Start every approved save before yielding. A queued save could pick up later edits.
+            let mut saves = Vec::new();
+            for (project, buffer) in pages {
+                if approved.remove(&buffer.entity_id()) {
+                    saves.push(project.update(cx, |project, cx| project.save_buffer(buffer, cx)));
+                }
+            }
+            Ok(saves)
+        })?;
+        for saved in futures::future::join_all(saves).await {
+            saved?;
         }
-        plan = look(project, moved, cx).await?;
-        if let Some(path) = plan.decision.unsaved.first() {
+        drafts = open_drafts(cx);
+        proposed = plan(project, moved, &drafts, cx).await?;
+        if let Some(path) = proposed.decision.unsaved.first() {
             anyhow::bail!("“{}” could not be saved.", known_as(path));
         }
     }
-    if !plan.decision.warnings.is_empty() {
-        ask(plan.decision.warnings.join(" "), "Rename anyway", cx).await?;
-        plan.check_scope(fs.as_ref(), moved).await?;
+    if !proposed.decision.warnings.is_empty() {
+        ask(proposed.decision.warnings.join(" "), "Rename anyway", cx).await?;
+        let after = open_drafts(cx);
+        let again = plan(project, moved, &after, cx).await?;
+        let current = open_drafts(cx);
+        anyhow::ensure!(
+            again == proposed
+                && current.iter().all(|(path, copies)| {
+                    let affected = path.starts_with(&moved.from)
+                        || proposed
+                            .decision
+                            .writes
+                            .iter()
+                            .any(|write| write.path == *path);
+                    !affected
+                        || (Some(copies) == drafts.get(path)
+                            && !copies.iter().any(|copy| copy.blocked))
+                }),
+            "The notes changed. Please rename again."
+        );
     }
-    Ok(plan)
+    Ok(proposed)
 }
 
 async fn ask(question: String, yes: &'static str, cx: &mut AsyncApp) -> Result<()> {
@@ -237,6 +271,70 @@ async fn ask(question: String, yes: &'static str, cx: &mut AsyncApp) -> Result<(
     })?;
     anyhow::ensure!(answer.await? == 0, "Nothing was renamed.");
     Ok(())
+}
+
+#[derive(PartialEq)]
+struct Draft {
+    buffer: gpui::EntityId,
+    version: clock::Global,
+    text: String,
+    blocked: bool,
+}
+
+type Drafts = HashMap<PathBuf, Vec<Draft>>;
+
+fn open_drafts(cx: &mut AsyncApp) -> Drafts {
+    let pages = open_pages(cx);
+    cx.update(|cx| drafts_in(&pages, cx))
+}
+
+fn drafts_in(pages: &[(Entity<Project>, Entity<language::Buffer>)], cx: &App) -> Drafts {
+    let mut drafts = Drafts::default();
+    for (_, buffer) in pages {
+        let page = buffer.read(cx);
+        if (page.is_dirty() || page.is_being_saved())
+            && let Some(path) = page_path(buffer, cx)
+        {
+            drafts.entry(path).or_default().push(Draft {
+                buffer: buffer.entity_id(),
+                version: page.version(),
+                text: page.text(),
+                blocked: page.has_conflict() || page.is_being_saved(),
+            });
+        }
+    }
+    drafts
+}
+
+async fn plan(
+    project: &Entity<Project>,
+    moved: &Move,
+    drafts: &Drafts,
+    cx: &mut AsyncApp,
+) -> Result<Plan> {
+    let mut unsaved = Unsaved::default();
+    let mut alternatives = Vec::new();
+    for (path, copies) in drafts {
+        let Some((first, rest)) = copies.split_first() else {
+            continue;
+        };
+        let mut blocked = first.blocked;
+        for copy in rest {
+            blocked |= copy.blocked;
+            if copy.text != first.text {
+                blocked = true;
+                alternatives.push((path, &copy.text));
+            }
+        }
+        unsaved.insert(path.clone(), (first.text.clone(), blocked));
+    }
+    // Only one draft may have the link. Let the usual planner decide whether it matters.
+    for (path, text) in alternatives {
+        let mut variant = unsaved.clone();
+        variant.insert(path.clone(), (text.clone(), true));
+        look(project, moved, variant, cx).await?;
+    }
+    look(project, moved, unsaved, cx).await
 }
 
 /// Every page of a file on this machine that is open in any window.
@@ -267,6 +365,7 @@ fn page_path(buffer: &Entity<language::Buffer>, cx: &App) -> Option<PathBuf> {
 /// The unsaved words of a page, and whether its file was changed somewhere else too.
 type Unsaved = HashMap<PathBuf, (String, bool)>;
 
+#[derive(PartialEq)]
 struct Plan {
     decision: Decision,
     searched: PathBuf,
@@ -322,18 +421,12 @@ impl Plan {
     }
 }
 
-async fn look(project: &Entity<Project>, moved: &Move, cx: &mut AsyncApp) -> Result<Plan> {
-    let mut unsaved = Unsaved::default();
-    for (_, buffer) in open_pages(cx) {
-        cx.update(|cx| {
-            let page = buffer.read(cx);
-            if page.is_dirty()
-                && let Some(path) = page_path(&buffer, cx)
-            {
-                unsaved.insert(path, (page.text(), page.has_conflict()));
-            }
-        });
-    }
+async fn look(
+    project: &Entity<Project>,
+    moved: &Move,
+    unsaved: Unsaved,
+    cx: &mut AsyncApp,
+) -> Result<Plan> {
     let folder = moved.from.parent().map(Path::to_path_buf);
     let (files, searched, roots, opened, fs) = cx.update(|cx| {
         let files = markdown_live_preview::link_files(project, folder.as_deref(), cx);

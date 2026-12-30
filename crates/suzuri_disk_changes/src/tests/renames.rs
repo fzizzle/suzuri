@@ -24,6 +24,23 @@ async fn rename_file(
     answers: &[&str],
     cx: &mut VisualTestContext,
 ) -> Option<String> {
+    let renamed = start_rename(workspace, (from, to), cx);
+    for answer in answers {
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt(), "nothing asks for {answer}");
+        cx.simulate_prompt_answer(answer);
+    }
+    let refused = renamed.await.err().map(|error| error.to_string());
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    refused
+}
+
+fn start_rename(
+    workspace: &Entity<Workspace>,
+    (from, to): (&str, &str),
+    cx: &mut VisualTestContext,
+) -> impl Future<Output = Result<()>> + use<> {
     let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
     cx.update(|window, _| window.activate_window());
     let renamed = project.update(cx, |project, cx| {
@@ -34,15 +51,7 @@ async fn rename_file(
             .id;
         project.rename_entry(entry, (worktree, rel_path(to)).into(), cx)
     });
-    for answer in answers {
-        cx.run_until_parked();
-        assert!(cx.has_pending_prompt(), "nothing asks for {answer}");
-        cx.simulate_prompt_answer(answer);
-    }
-    let refused = renamed.await.err().map(|error| error.to_string());
-    cx.run_until_parked();
-    assert!(!cx.has_pending_prompt());
-    refused
+    async move { renamed.await.map(|_| ()) }
 }
 
 async fn open_reader(
@@ -59,6 +68,7 @@ async fn open_reader(
     let folder = TempTree::new(json!({
         "Old.md": "old\n",
         "Old.study": "{}",
+        "Other.md": "unrelated\n",
         "Reader.md": "see [[Old]]\n\nmore\n",
     }));
     let kept = keep_elsewhere(cx);
@@ -206,6 +216,163 @@ async fn test_unsaved_words_are_asked_about_before_a_rename(cx: &mut TestAppCont
     assert_eq!(rename(&workspace, &["Save and rename"], cx).await, None);
     assert_eq!(read("Reader.md").as_deref(), Some("see [[New]]\n\nmine\n"));
     assert_eq!(read("New.md").as_deref(), Some("old\n"));
+}
+
+#[gpui::test]
+async fn test_a_clean_window_does_not_overwrite_the_draft_a_rename_saves(cx: &mut TestAppContext) {
+    let (folder, _kept, workspace, editor, mut first) = open_reader(cx).await;
+    let fs = RealFs::new(None, cx.executor());
+    let (_workspace, other, second) = open_window(fs, folder.path(), "Reader.md", cx).await;
+    let read = || fs::read_to_string(folder.path().join("Reader.md")).unwrap();
+    write(&editor, "more", "mine", &mut first);
+    assert_eq!(page(&other, &second), "see [[Old]]\n\nmore\n");
+
+    let renamed = start_rename(&workspace, ("Old.md", "New.md"), &mut first);
+    first.run_until_parked();
+    first.simulate_prompt_answer("Save and rename");
+    first.run_until_parked();
+    // A stale save waits for the file to settle after replacing it.
+    assert!(
+        read().contains("mine"),
+        "the second window wrote {:?}",
+        read()
+    );
+    renamed.await.unwrap();
+    first.run_until_parked();
+    assert_eq!(read(), "see [[New]]\n\nmine\n");
+    assert_eq!(page(&editor, &first), read());
+    assert!(folder.path().join("New.md").is_file());
+}
+
+#[gpui::test]
+async fn test_a_rename_refuses_divergent_drafts(cx: &mut TestAppContext) {
+    let (folder, _kept, workspace, editor, mut first) = open_reader(cx).await;
+    let fs = RealFs::new(None, cx.executor());
+    let (_workspace, other, mut second) = open_window(fs, folder.path(), "Reader.md", cx).await;
+    write(&editor, "more", "mine", &mut first);
+    write(&other, "more", "yours", &mut second);
+
+    for link in ["see [[Old]]", "see"] {
+        if link == "see" {
+            write(&other, "see [[Old]]", link, &mut second);
+        }
+        let renamed = start_rename(&workspace, ("Old.md", "New.md"), &mut first);
+        first.run_until_parked();
+        assert!(!first.has_pending_prompt(), "neither draft can be chosen");
+        assert!(renamed.await.is_err());
+        assert_eq!(
+            fs::read_to_string(folder.path().join("Reader.md")).unwrap(),
+            "see [[Old]]\n\nmore\n"
+        );
+        assert!(folder.path().join("Old.md").is_file());
+        assert!(!folder.path().join("New.md").exists());
+        assert_eq!(page(&editor, &first), "see [[Old]]\n\nmine\n");
+        assert_eq!(page(&other, &second), format!("{link}\n\nyours\n"));
+    }
+}
+
+#[gpui::test]
+async fn test_typing_while_a_rename_prompt_stands_is_not_saved_silently(cx: &mut TestAppContext) {
+    let (folder, _kept, workspace, editor, mut first) = open_reader(cx).await;
+    let fs = RealFs::new(None, cx.executor());
+    let (_workspace, other, mut second) = open_window(fs, folder.path(), "Reader.md", cx).await;
+    let read = || fs::read_to_string(folder.path().join("Reader.md")).unwrap();
+    write(&editor, "more", "mine", &mut first);
+
+    for same_window in [true, false] {
+        let renamed = start_rename(&workspace, ("Old.md", "New.md"), &mut first);
+        first.run_until_parked();
+        assert!(first.has_pending_prompt());
+        if same_window {
+            write(&editor, "mine", "later", &mut first);
+        } else {
+            write(&other, "more", "yours", &mut second);
+        }
+        first.simulate_prompt_answer("Save and rename");
+        first.run_until_parked();
+        assert!(editor.read_with(&first, |editor, cx| editor.is_dirty(cx)));
+        assert_eq!(read(), "see [[Old]]\n\nmore\n");
+        assert!(renamed.await.is_err());
+        assert!(folder.path().join("Old.md").is_file());
+        assert!(!folder.path().join("New.md").exists());
+        assert_eq!(page(&editor, &first), "see [[Old]]\n\nlater\n");
+    }
+    assert_eq!(page(&other, &second), "see [[Old]]\n\nyours\n");
+}
+
+#[gpui::test]
+async fn test_a_rename_does_not_queue_a_save_of_later_words(cx: &mut TestAppContext) {
+    let (folder, _kept, workspace, editor, mut cx) = open_reader(cx).await;
+    write(&editor, "more", "mine", &mut cx);
+    let renamed = start_rename(&workspace, ("Old.md", "New.md"), &mut cx);
+    cx.run_until_parked();
+    let buffer = cx.read(|cx| note_buffer(&editor, cx).unwrap());
+    let (save, _) = buffer.update(&mut cx, |page, _| page.begin_save(false).unwrap());
+    cx.simulate_prompt_answer("Save and rename");
+    cx.run_until_parked();
+    write(&editor, "mine", "later", &mut cx);
+    buffer.update(&mut cx, |page, cx| page.save_failed(save, None, cx));
+    assert!(renamed.await.is_err());
+    assert_eq!(page(&editor, &cx), "see [[Old]]\n\nlater\n");
+    assert_eq!(
+        fs::read_to_string(folder.path().join("Reader.md")).unwrap(),
+        "see [[Old]]\n\nmore\n"
+    );
+    assert!(folder.path().join("Old.md").is_file());
+}
+
+#[gpui::test]
+async fn test_a_draft_started_during_the_rename_warning_stops_the_move(cx: &mut TestAppContext) {
+    let (folder, _kept, workspace, editor, mut cx) = open_reader(cx).await;
+    fs::rename(
+        folder.path().join("Old.study"),
+        folder.path().join("New.study"),
+    )
+    .unwrap();
+    let renamed = start_rename(&workspace, ("Old.md", "New.md"), &mut cx);
+    cx.run_until_parked();
+    write(&editor, "more", "later", &mut cx);
+    cx.simulate_prompt_answer("Rename anyway");
+    assert!(renamed.await.is_err());
+    assert!(folder.path().join("Old.md").is_file());
+    assert!(!folder.path().join("New.md").exists());
+    assert_eq!(page(&editor, &cx), "see [[Old]]\n\nlater\n");
+    assert_eq!(
+        fs::read_to_string(folder.path().join("Reader.md")).unwrap(),
+        "see [[Old]]\n\nmore\n"
+    );
+}
+
+#[gpui::test]
+async fn test_unrelated_divergent_drafts_do_not_hold_up_a_rename(cx: &mut TestAppContext) {
+    let (folder, _kept, workspace, _reader, mut first) = open_reader(cx).await;
+    let fs = RealFs::new(None, cx.executor());
+    let (_left, left, mut second) = open_window(fs.clone(), folder.path(), "Other.md", cx).await;
+    let (_right, right, mut third) = open_window(fs, folder.path(), "Other.md", cx).await;
+    write(&left, "unrelated", "mine", &mut second);
+    write(&right, "unrelated", "yours", &mut third);
+
+    write(&left, "mine", "mine [[Old]]", &mut second);
+    let renamed = start_rename(&workspace, ("Old.md", "New.md"), &mut first);
+    first.run_until_parked();
+    assert!(!first.has_pending_prompt());
+    assert!(renamed.await.is_err(), "only the first draft has the link");
+
+    write(&left, "mine [[Old]]", "mine", &mut second);
+    let renamed = start_rename(&workspace, ("Old.md", "New.md"), &mut first);
+    first.run_until_parked();
+    assert!(!first.has_pending_prompt());
+    renamed.await.unwrap();
+    assert_eq!(
+        fs::read_to_string(folder.path().join("Reader.md")).unwrap(),
+        "see [[New]]\n\nmore\n"
+    );
+    assert_eq!(
+        fs::read_to_string(folder.path().join("Other.md")).unwrap(),
+        "unrelated\n"
+    );
+    assert_eq!(page(&left, &second), "mine\n");
+    assert_eq!(page(&right, &third), "yours\n");
 }
 
 /// The formula is in the page of the book and not yet in its file. The Line reads the page.
