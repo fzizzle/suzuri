@@ -425,6 +425,35 @@ async fn a_move_checks_where_the_new_folder_leads(cx: &mut TestAppContext) {
     );
 }
 
+#[cfg(unix)]
+#[gpui::test]
+async fn a_list_that_moves_without_edits_must_also_be_in_the_opened_folder(
+    cx: &mut TestAppContext,
+) {
+    let files = json!({"Reader.md": "", "Old.md": "note", "inside": "{}"});
+    let (folder, _kept, workspace, mut cx) = open_vault(files, cx).await;
+    let other = TempTree::new(json!({"outside": "{}"}));
+    let root = folder.path();
+    let list = root.join("Old.study");
+    let outside = other.path().join("outside");
+    std::os::unix::fs::symlink(&outside, &list).unwrap();
+
+    assert!(rename(&workspace, &[], &mut cx).await.is_some());
+    assert_eq!(fs::read_link(&list).unwrap(), outside);
+    assert_eq!(fs::read_to_string(root.join("Old.md")).unwrap(), "note");
+    assert!(!root.join("New.study").exists());
+    assert!(!root.join("New.md").exists());
+
+    fs::remove_file(&list).unwrap();
+    std::os::unix::fs::symlink("inside", &list).unwrap();
+    assert_eq!(rename(&workspace, &[], &mut cx).await, None);
+    assert_eq!(
+        fs::read_link(root.join("New.study")).unwrap(),
+        Path::new("inside")
+    );
+    assert_eq!(fs::read_to_string(root.join("New.md")).unwrap(), "note");
+}
+
 /// Where a click leads from each link of a note, in the order of the links.
 async fn clicked(
     workspace: &Entity<Workspace>,
