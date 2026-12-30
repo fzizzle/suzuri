@@ -151,7 +151,7 @@ async fn a_fresh_rename_leaves_the_list_of_manual_changes_visible(cx: &mut TestA
     workspace.read_with(&cx, |workspace, _| {
         for id in ["rename-links", "rename-recovery"] {
             assert!(
-                workspace.has_notification(&NotificationId::named(id)),
+                workspace.has_notification(&NotificationId::named(id.into())),
                 "{id}"
             );
         }
