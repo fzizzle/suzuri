@@ -2,7 +2,7 @@
 //! `suzuri_note_text` decides is read from the disk and the open pages here, before anything moves.
 //! The reader is asked, and the links are written once the move is made.
 
-use crate::rename_record::{Record, Recovery, is_listed, on_page};
+use crate::rename_record::{Record, Recovered, Recovery, is_listed, on_page};
 use anyhow::{Context as _, Result, anyhow};
 use collections::{HashMap, HashSet};
 use fs::Fs;
@@ -59,19 +59,25 @@ pub(crate) fn init(record: PathBuf, cx: &mut App) {
         };
         let project = workspace.project().clone();
         let fs = project.read(cx).fs().clone();
-        let finished = cx.background_spawn(async move {
-            let (pending, _turn) = startup.await;
-            match pending? {
-                Recovery::Busy => Ok(None),
-                recovery => recovery.finish(fs.as_ref()).await,
-            }
-        });
         cx.spawn(async move |_, cx| {
-            let said = finished.await.unwrap_or_else(|error| {
-                Some(format!("Could not finish an earlier rename: {error}"))
-            });
-            if let Some(message) = said {
-                project.update(cx, |_, cx| say("rename-recovery", message, cx));
+            let (pending, _turn) = startup.await;
+            let finished = cx
+                .background_spawn(async move {
+                    match pending? {
+                        Recovery::Busy => Ok(Recovered::default()),
+                        recovery => recovery.finish(fs.as_ref()).await,
+                    }
+                })
+                .await;
+            match finished {
+                Ok(recovered) => follow_recovery(&project, recovered, cx).await,
+                Err(error) => project.update(cx, |_, cx| {
+                    say(
+                        "rename-recovery",
+                        format!("Could not finish an earlier rename: {error}"),
+                        cx,
+                    )
+                }),
             }
         })
         .detach();
@@ -99,24 +105,14 @@ pub(crate) fn rename(
         let turn = turns.lock_owned().await;
         let fs = project.read_with(cx, |project, _| project.fs().clone());
         // A previous callback or another instance may have stopped since startup.
-        let (said, paths) = cx
+        let recovered = cx
             .background_spawn({
                 let record = record.clone();
                 let fs = fs.clone();
-                async move {
-                    let recovery = Recovery::read(&record)?;
-                    let paths = recovery.paths();
-                    anyhow::Ok((recovery.finish(fs.as_ref()).await?, paths))
-                }
+                async move { Recovery::read(&record)?.finish(fs.as_ref()).await }
             })
             .await?;
-        if let Some(message) = said {
-            project.update(cx, |_, cx| say("rename-recovery", message, cx));
-        }
-        // Another instance can have moved the file before this window hears of either name.
-        if let Some(paths) = paths {
-            list_at_once(&project, &paths, cx).await;
-        }
+        follow_recovery(&project, recovered, cx).await;
         let moved = Move { from, to };
         let (writes, searched) = agreed(&project, &moved, cx).await?;
         // Saving a page while asking can replace its file. Take its identity after agreement.
@@ -153,6 +149,40 @@ pub(crate) fn rename(
         });
         Ok(after)
     })
+}
+
+/// The next rename reads both the listing and the open pages. Neither may have
+/// heard about the move or the links just repaired on disk.
+async fn follow_recovery(project: &Entity<Project>, recovered: Recovered, cx: &mut AsyncApp) {
+    if let Some(message) = recovered.message {
+        project.update(cx, |_, cx| say("rename-recovery", message, cx));
+    }
+    if !recovered.paths.is_empty() {
+        list_at_once(project, &recovered.paths, cx).await;
+    }
+    if recovered.changed.is_empty() {
+        return;
+    }
+    for (_, buffer) in open_pages(cx) {
+        let reload = cx.update(|cx| {
+            let path = page_path(&buffer, cx)?;
+            let before = recovered.changed.get(&path)?;
+            let page = buffer.read(cx);
+            if page.is_dirty()
+                || page.has_conflict()
+                || page.is_being_saved()
+                || page.file_read(cx).as_ref() != Some(&path)
+                || page.text() != *before
+            {
+                return None;
+            }
+            Some(buffer.update(cx, |page, cx| page.reload(cx)))
+        });
+        if let Some(reload) = reload {
+            // Typing or a save during the reload wins over it.
+            let _ = reload.await;
+        }
+    }
 }
 
 /// Where the notes that are listed under what moves will be.

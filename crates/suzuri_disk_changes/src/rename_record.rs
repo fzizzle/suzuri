@@ -3,7 +3,7 @@
 //! doubt that things are as they were left, nothing is written and the reader is told what is left.
 
 mod journal;
-pub(crate) use journal::Recovery;
+pub(crate) use journal::{Recovered, Recovery};
 
 use anyhow::Result;
 use fs::Fs;
@@ -137,15 +137,26 @@ impl Record {
         })
     }
 
-    /// Finishes what was cut short. What the reader is to be told, if anything.
+    #[cfg(test)]
     pub(crate) async fn finish(self, fs: &dyn Fs) -> Option<String> {
         self.finish_with(fs, |_, _| {}).await
     }
 
+    #[cfg(test)]
     async fn finish_with(
         self,
         fs: &dyn Fs,
         before_exchange: impl Fn(&Path, &Path),
+    ) -> Option<String> {
+        self.finish_reporting(fs, before_exchange, |_, _| {}).await
+    }
+
+    /// Report only the files actually changed, so their open pages can follow.
+    async fn finish_reporting(
+        self,
+        fs: &dyn Fs,
+        before_exchange: impl Fn(&Path, &Path),
+        mut changed: impl FnMut(&Path, &str),
     ) -> Option<String> {
         let inode = async |path: &Path| {
             let metadata = fs.metadata(path).await.ok().flatten();
@@ -193,7 +204,10 @@ impl Record {
                 && let Some(original) = original
             {
                 match replay(fs, path, original, before, after, &before_exchange).await {
-                    Replay::Finished => continue,
+                    Replay::Finished => {
+                        changed(path, before);
+                        continue;
+                    }
                     Replay::ByHand => {}
                     Replay::Kept(aside) => name += &format!(" (also check “{}”)", aside.display()),
                 }
