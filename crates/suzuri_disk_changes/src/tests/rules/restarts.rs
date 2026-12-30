@@ -314,7 +314,69 @@ const EVERY_VERSION: &str = concat!(
     )
 );
 
+const SAME_FOLDER: &[Step] = &[
+    Start(Start::Both),
+    Wait(AT_REST),
+    NewWindow(""),
+    Wait(AT_REST),
+    Windows(2),
+    Front(NOTE),
+];
+
+// Make the first window write its layout last even on a test desk without a mouse click.
+const BACK_TO_FIRST: &[Step] = &[
+    Wait(AT_REST),
+    Window(0),
+    Front(NOTE),
+    Open("other.md"),
+    Press(keys::TAB),
+    Front(NOTE),
+    Wait(5000),
+    Crash,
+];
+
 const IN_TWO_WINDOWS: &[Twice] = &[
+    Twice {
+        says: "one folder, back to the first window before a crash, the new page comes back",
+        saves: Saves::ByItself,
+        steps: &[
+            SAME_FOLDER,
+            &[Press(keys::NEW_PAGE), Type("Delta")],
+            BACK_TO_FIRST,
+            &[
+                Start(Start::Folder),
+                Tabs(&["note.md", UNTITLED]),
+                Front("Delta"),
+                File("note.md", NOTE),
+                Wait(AT_REST),
+                Quit,
+                Start(Start::Folder),
+                Tabs(&["note.md", UNTITLED]),
+                Page(UNTITLED, "Delta"),
+            ],
+        ],
+    },
+    Twice {
+        says: "one folder, back to the first window before a crash, the draft comes back once",
+        saves: Saves::ByHand,
+        steps: &[
+            SAME_FOLDER,
+            &[Top("Alpha:")],
+            BACK_TO_FIRST,
+            &[
+                Start(Start::Both),
+                Tabs(&["note.md"]),
+                Front(ALPHA),
+                File("note.md", NOTE),
+                Wait(AT_REST),
+                Quit,
+                Start(Start::Both),
+                Tabs(&["note.md"]),
+                Front(ALPHA),
+                File("note.md", NOTE),
+            ],
+        ],
+    },
     Twice {
         says: "written in the second window, the first has the old text and then follows",
         saves: Saves::ByItself,

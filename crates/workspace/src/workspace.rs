@@ -8575,12 +8575,41 @@ impl Workspace {
             .map_err(|err| anyhow!("failed to send serializable item over channel: {err}"))
     }
 
+    // SUZURI: A second window on this folder shares its database ID. Its live tabs are
+    // neither abandoned drafts nor rows for this window to clean up.
+    fn other_windows_on<'a>(
+        id: WorkspaceId,
+        window: &Window,
+        cx: &'a App,
+    ) -> impl Iterator<Item = &'a Workspace> {
+        let here = window.window_handle();
+        cx.windows()
+            .into_iter()
+            .filter(move |other| *other != here)
+            .filter_map(move |other| other.downcast::<MultiWorkspace>()?.read(cx).ok())
+            .flat_map(MultiWorkspace::workspaces)
+            .map(move |other| other.read(cx))
+            .filter(move |other| other.database_id() == Some(id))
+    }
+
     pub(crate) fn load_workspace(
-        serialized_workspace: SerializedWorkspace,
+        mut serialized_workspace: SerializedWorkspace,
         paths_to_open: Vec<Option<ProjectPath>>,
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) -> Task<Result<Vec<Option<Box<dyn ItemHandle>>>>> {
+        // SUZURI: Include the other window's drafts before any new tab is written down.
+        if Self::other_windows_on(serialized_workspace.id, window, cx)
+            .next()
+            .is_none()
+            && ProjectSettings::get_global(cx)
+                .session
+                .restore_unsaved_buffers
+        {
+            serialized_workspace
+                .restore_unlisted_drafts(&WorkspaceDb::global(cx))
+                .log_err();
+        }
         cx.spawn_in(window, async move |workspace, cx| {
             let recent_navigation_history = serialized_workspace.recent_navigation_history.clone();
             workspace.update(cx, |workspace, _| {
@@ -8762,6 +8791,17 @@ impl Workspace {
             //
             // The items that have been loaded, have been saved after they've been added to the workspace.
             let clean_up_tasks = workspace.update_in(cx, |_, window, cx| {
+                // SUZURI: The other window can have opened or closed tabs while we loaded.
+                for other in Self::other_windows_on(serialized_workspace.id, window, cx) {
+                    for item in other.items(cx) {
+                        if let Some(item) = item.to_serializable_item_handle(cx)
+                            && let Some(ids) =
+                                item_ids_by_kind.get_mut(&item.serialized_item_kind())
+                        {
+                            ids.push(item.item_id().as_u64());
+                        }
+                    }
+                }
                 item_ids_by_kind
                     .into_iter()
                     .map(|(item_kind, loaded_items)| {

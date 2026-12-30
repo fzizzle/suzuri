@@ -144,6 +144,80 @@ pub(crate) struct SerializedWorkspace {
     pub(crate) path_style: PathStyle,
 }
 
+// SUZURI: begin. Two windows can write the same layout. The last one to write it need
+// not be the one with the draft. Restore through the editor, including its conflict checks.
+impl SerializedWorkspace {
+    pub(crate) fn restore_unlisted_drafts(
+        &mut self,
+        db: &super::WorkspaceDb,
+    ) -> anyhow::Result<()> {
+        if !matches!(self.location, SerializedWorkspaceLocation::Local)
+            || self.paths.is_empty()
+            || !db.has_unsaved_text(self.id)
+        {
+            return Ok(());
+        }
+
+        let mut listed = HashSet::default();
+        self.center_group.for_each_pane(&mut |pane| {
+            listed.extend(
+                pane.children
+                    .iter()
+                    .filter(|item| item.kind.as_ref() == "Editor")
+                    .map(|item| item.item_id),
+            );
+        });
+
+        let mut clean_tabs = BTreeMap::new();
+        let mut draft_by_path = BTreeMap::new();
+        let mut drafts = Vec::new();
+        for (id, path, unsaved) in db.editor_tabs(self.id)? {
+            if let Some(path) = path {
+                if listed.contains(&id) {
+                    if unsaved {
+                        // A second version of this file goes to kept versions during cleanup.
+                        draft_by_path.insert(path, None);
+                    } else {
+                        clean_tabs.insert(id, path);
+                    }
+                } else if unsaved && self.paths.paths().iter().any(|root| path.starts_with(root)) {
+                    draft_by_path.entry(path).or_insert(Some(id));
+                }
+            } else if unsaved && !listed.contains(&id) {
+                drafts.push(id);
+            }
+        }
+
+        self.center_group.for_each_pane(&mut |pane| {
+            for item in &mut pane.children {
+                if let Some(path) = clean_tabs.get(&item.item_id)
+                    && let Some(Some(draft)) = draft_by_path.remove(path)
+                {
+                    item.item_id = draft;
+                    item.preview = false;
+                }
+            }
+        });
+        drafts.extend(draft_by_path.into_values().flatten());
+        // The first pane reads all its rows before any restored editor can reuse an old ID.
+        self.center_group.for_each_pane(&mut |pane| {
+            if !drafts.is_empty() {
+                for item in &mut pane.children {
+                    item.active = false;
+                }
+                pane.children.extend(
+                    drafts
+                        .drain(..)
+                        .enumerate()
+                        .map(|(index, id)| SerializedItem::new("Editor", id, index == 0, false)),
+                );
+            }
+        });
+        Ok(())
+    }
+}
+// SUZURI: end
+
 #[derive(Debug, PartialEq, Clone, Default, Serialize, Deserialize)]
 pub struct DockStructure {
     pub left: DockData,

@@ -201,6 +201,42 @@ async fn a_start_with_nothing_loses_nothing(cx: &mut TestAppContext) {
     loses_nothing(Start::Nothing, cx).await;
 }
 
+#[gpui::test]
+async fn drafts_missing_from_the_layout_wait_for_their_folder(cx: &mut TestAppContext) {
+    let program = Program::new(cx).await;
+    let saved = program.leave_unsaved(cx).await;
+    // A previous version left a layout naming a window whose editor rows were already gone.
+    let db = cx.read(|cx| workspace::WorkspaceDb::global(cx));
+    db.write(move |connection| {
+        connection.exec_bound("UPDATE items SET item_id = item_id + 1000 WHERE workspace_id = ?")?(
+            saved.workspace_id,
+        )
+    })
+    .await
+    .unwrap();
+
+    program.fs.insert_tree(path!("/elsewhere"), json!({})).await;
+    let (other, _) = program.open(&[path!("/elsewhere")], cx).await;
+    let texts = |workspace: &Entity<Workspace>, cx: &TestAppContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .items_of_type::<Editor>(cx)
+                .map(|editor| editor.read(cx).text(cx))
+                .collect::<Vec<_>>()
+        })
+    };
+    assert!(texts(&other, cx).is_empty());
+    let (notes, window) = program.open(&[path!("/notes")], cx).await;
+    wait(SETTLED, &window);
+    assert!(texts(&other, cx).is_empty());
+    let pages = texts(&notes, cx);
+    assert_eq!(pages.len(), 3);
+    for words in [MINE, OTHER, PAGE] {
+        assert!(pages.iter().any(|page| page.contains(words)), "{words}");
+    }
+    assert_eq!(file(&program.fs).await, "Theirs.\n");
+}
+
 /// Another window is written down for the same folder, and takes the place of the closed one in the
 /// database.
 #[gpui::test]

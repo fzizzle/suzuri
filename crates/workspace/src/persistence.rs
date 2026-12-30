@@ -2353,6 +2353,13 @@ impl WorkspaceDb {
             SELECT workspace_id FROM editors WHERE workspace_id = ? AND contents IS NOT NULL LIMIT 1
         }
     }
+
+    query! {
+        fn editor_tabs(workspace_id: WorkspaceId) -> Result<Vec<(ItemId, Option<PathBuf>, bool)>> {
+            SELECT item_id, path, contents IS NOT NULL FROM editors
+            WHERE workspace_id = ? ORDER BY item_id
+        }
+    }
     // SUZURI: end
 
     fn get_center_pane_group(&self, workspace_id: WorkspaceId) -> Result<SerializedPaneGroup> {
