@@ -1612,6 +1612,120 @@ mod on_disk {
         }
     }
 
+    #[gpui::test]
+    async fn a_backup_beside_a_note_has_its_own_rights(cx: &mut TestAppContext) {
+        let disk = Disk::new(cx);
+        let note = disk.note();
+        let other = disk.folder.path().join("other.md");
+        std::fs::hard_link(&note, &other).unwrap();
+        std::fs::set_permissions(&note, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::write(&disk.store.folder, b"").unwrap();
+
+        let new = note.with_file_name("new.md");
+        let text = new_text(OURS, None);
+        let saved = save(disk.fs.as_ref(), &disk.executor, &disk.store, &new, text).await;
+        saved.mtime.unwrap();
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().mode() & 0o777;
+        assert_eq!(mode(&new), mode(&disk.store.folder));
+
+        let saved = disk.save(&note, OURS, "Earlier.\n").await.unwrap();
+        let backup = saved.kept.unwrap().path;
+        assert_eq!(read(&other), OURS);
+        assert_eq!(mode(&other), 0o600);
+        assert_eq!(read(&backup), OLD);
+        assert_eq!(mode(&backup), 0o600);
+        std::fs::remove_file(&disk.store.folder).unwrap();
+        std::fs::set_permissions(&backup, std::fs::Permissions::from_mode(0o400)).unwrap();
+        let restart = Store::new(disk.store.folder.clone());
+        let found = restart
+            .opened(disk.fs.as_ref(), &note, OURS, OURS)
+            .await
+            .unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(read(&found[0].path), OLD);
+        assert_eq!(mode(&backup), 0o400);
+    }
+
+    #[gpui::test]
+    async fn backup_beside_a_note_with_a_read_only_run_marker(cx: &mut TestAppContext) {
+        let disk = Disk::new(cx);
+        let note = disk.note();
+        std::fs::hard_link(&note, disk.folder.path().join("other.md")).unwrap();
+        let fs = disk.fs.as_ref();
+        let home = disk.store.home(fs, &note).await.unwrap();
+        let folder = disk.store.folder_of(&home);
+        fs.create_private_dir(&folder).await.unwrap();
+        let reading = fs
+            .lock_file(&folder.join(".reading"), fs::FileLockKind::Exclusive)
+            .await
+            .unwrap();
+        let saved = disk.save(&note, OURS, "Earlier.\n").await.unwrap();
+        drop(reading);
+        let copy = saved.kept.unwrap().path;
+        assert_eq!(copy.parent(), note.parent());
+        let marker = disk
+            .store
+            .folder_of_seen()
+            .join(format!("{}.run", disk.store.run()));
+        let restart = Store::new(disk.store.folder.clone());
+        drop(disk.store);
+        std::fs::set_permissions(&marker, std::fs::Permissions::from_mode(0o400)).unwrap();
+        if std::fs::OpenOptions::new()
+            .write(true)
+            .open(&marker)
+            .is_ok()
+        {
+            return;
+        }
+        let found = restart.opened(fs, &note, OURS, OURS).await.unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(read(&found[0].path), OLD);
+        assert_eq!(read(copy), OLD);
+        assert_eq!(read(note), OURS);
+    }
+
+    #[gpui::test]
+    async fn backup_beside_a_note_waits_for_its_old_marker(cx: &mut TestAppContext) {
+        for backup in [false, true] {
+            let disk = Disk::new(cx);
+            let note = disk.note();
+            let folder = note.parent().unwrap();
+            let fs = disk.fs.as_ref();
+            disk.store.note_folder(fs, folder).await.unwrap();
+            let run = disk.store.run();
+            let marker = disk.store.folder_of_seen().join(format!("{run}.run"));
+            let name = hash(b"note.md");
+            let label = if backup {
+                format!("aside-{name}-{}-{run}", hash(THEIRS.as_bytes()))
+            } else {
+                format!("{name}-{}-{run}", hash(OLD.as_bytes()))
+            };
+            let copy = fs::path_beside(&note, &label);
+            std::fs::write(&copy, THEIRS).unwrap();
+            let restart = Store::new(disk.store.folder.clone());
+            drop(disk.store);
+            std::fs::set_permissions(&marker, std::fs::Permissions::from_mode(0o400)).unwrap();
+            if std::fs::OpenOptions::new()
+                .write(true)
+                .open(&marker)
+                .is_ok()
+            {
+                return;
+            }
+            clean_up(fs, &restart).await.unwrap();
+            assert_eq!(read(&copy), THEIRS);
+            assert_eq!(restart.folders(fs).await.unwrap(), [folder]);
+            std::fs::set_permissions(&marker, std::fs::Permissions::from_mode(0o600)).unwrap();
+            let again = Store::new(restart.folder.clone());
+            clean_up(fs, &again).await.unwrap();
+            let found = again.all_untold(fs).await.unwrap();
+            assert_eq!(found.len(), 1);
+            assert_eq!(read(&found[0].path), THEIRS);
+            assert!(!copy.exists());
+            assert!(again.folders(fs).await.unwrap().is_empty());
+        }
+    }
+
     /// The second name of a file would go on having the old text.
     #[gpui::test]
     async fn a_file_with_two_names_keeps_both(cx: &mut TestAppContext) {
@@ -1667,6 +1781,48 @@ mod on_disk {
         assert_eq!(read(disk.note()), OURS);
         assert_eq!(read(saved.unwrap().kept.unwrap().path), THEIRS);
         assert_eq!(disk.names(), ["note.md"]);
+    }
+
+    #[gpui::test]
+    async fn writing_over_waits_for_both_names_of_the_file(cx: &mut TestAppContext) {
+        use std::io::Write as _;
+
+        for busy in [false, true] {
+            let disk = Disk::new(cx);
+            let note = disk.note();
+            let other = disk.folder.path().join("other.md");
+            let missing = disk.fs.overwrite_if(&other, b"", b"new").await;
+            assert_eq!(missing.unwrap_err().kind(), std::io::ErrorKind::NotFound);
+            assert!(!other.exists());
+            std::fs::hard_link(&note, &other).unwrap();
+            let aside = if busy {
+                Some(
+                    disk.store
+                        .put_aside(disk.fs.as_ref(), &note, OLD.as_bytes())
+                        .await
+                        .unwrap(),
+                )
+            } else {
+                None
+            };
+
+            // The first writer has not yet shortened the file.
+            let mut first = std::fs::File::options().write(true).open(&other).unwrap();
+            first.try_lock().unwrap();
+            first.write_all(b"New").unwrap();
+            let between = read(&note);
+            assert!(disk.save(&note, OURS, &between).await.is_err());
+            assert_eq!(read(&other), between);
+            first.set_len(3).unwrap();
+            first.sync_all().unwrap();
+            drop(first);
+
+            disk.save(&note, OURS, "New").await.unwrap();
+            assert_eq!(read(&other), OURS);
+            if let Some((copy, _)) = aside {
+                assert_eq!(read(copy), OLD);
+            }
+        }
     }
 
     /// Shorter and longer texts, in the place of the old one.
@@ -1895,6 +2051,226 @@ async fn backup_beside_the_note_when_the_store_cannot_be_written(cx: &mut TestAp
 }
 
 #[gpui::test]
+async fn backup_beside_a_note_survives_an_interrupted_save(cx: &mut TestAppContext) {
+    interrupted_save(cx, BackupCase::Busy).await;
+}
+
+#[gpui::test]
+async fn backup_beside_a_note_survives_another_start(cx: &mut TestAppContext) {
+    interrupted_save(cx, BackupCase::AnotherStart).await;
+}
+
+#[gpui::test]
+async fn backup_beside_a_note_without_a_run_marker(cx: &mut TestAppContext) {
+    interrupted_save(cx, BackupCase::NoStore).await;
+}
+
+#[gpui::test]
+async fn backup_beside_a_note_replaced_before_opening(cx: &mut TestAppContext) {
+    interrupted_save(cx, BackupCase::Replaced).await;
+}
+
+#[gpui::test]
+async fn backup_beside_a_note_after_the_store_disappears(cx: &mut TestAppContext) {
+    interrupted_save(cx, BackupCase::LostStore).await;
+}
+
+#[gpui::test]
+async fn backup_beside_a_note_cannot_replace_a_writer_lock(cx: &mut TestAppContext) {
+    for available in [true, false] {
+        let fs = disk(cx, OLD).await;
+        fs.set_cannot_change_places(true);
+        fs.set_cannot_lock_existing(true);
+        if !available {
+            fs.insert_file(STORE, Vec::new()).await;
+        }
+        let error = save_page(&fs, &cx.executor(), Some(OLD))
+            .await
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("Save As"), "{error:#}");
+        assert_eq!(text_of(&fs, NOTE.as_ref()), OLD);
+        assert!(beside(&fs, "/notes").is_empty());
+        fs.set_cannot_lock_existing(false);
+        save_page(&fs, &cx.executor(), Some(OLD)).await.unwrap();
+        assert_eq!(text_of(&fs, NOTE.as_ref()), OURS);
+    }
+}
+
+#[gpui::test]
+async fn backup_beside_a_busy_note_keeps_one_copy(cx: &mut TestAppContext) {
+    let fs = disk(cx, THEIRS).await;
+    fs.set_cannot_change_places(true);
+    fs.insert_file(STORE, Vec::new()).await;
+    let _writer = fs
+        .lock_file(NOTE.as_ref(), fs::FileLockKind::Exclusive)
+        .await
+        .unwrap();
+    let saved = save_page(&fs, &cx.executor(), Some(OLD)).await;
+    assert!(saved.is_err());
+    assert_eq!(text_of(&fs, NOTE.as_ref()), THEIRS);
+    assert_eq!(files_beside(&fs), 1);
+}
+
+#[gpui::test]
+async fn backup_beside_a_note_loses_its_marker_during_the_write(cx: &mut TestAppContext) {
+    interrupted_save(cx, BackupCase::LostMarker).await;
+}
+
+enum BackupCase {
+    Busy,
+    AnotherStart,
+    NoStore,
+    Replaced,
+    LostStore,
+    LostMarker,
+}
+
+async fn interrupted_save(cx: &mut TestAppContext, case: BackupCase) {
+    let has_marker = matches!(
+        case,
+        BackupCase::Busy | BackupCase::AnotherStart | BackupCase::LostMarker
+    );
+    let old = "A\n\nB\n\nMore.\n";
+    let mixed = "B\n\nA\n\nMore.\n";
+    let note = Path::new(NOTE);
+    let fs = disk(cx, old).await;
+    fs.set_cannot_change_places(true);
+    let store = Store::new(STORE.into());
+    let busy = if has_marker {
+        let home = store.home(fs.as_ref(), note).await.unwrap();
+        let folder = store.folder_of(&home);
+        fs.create_private_dir(&folder).await.unwrap();
+        let writing = folder.join(crate::store::WRITING);
+        Some(
+            fs.lock_file(&writing, fs::FileLockKind::Exclusive)
+                .await
+                .unwrap(),
+        )
+    } else {
+        if matches!(case, BackupCase::LostStore) {
+            store
+                .note_folder(fs.as_ref(), note.parent().unwrap())
+                .await
+                .unwrap();
+            let remove = fs::RemoveOptions {
+                recursive: true,
+                ..Default::default()
+            };
+            fs.remove_dir(STORE.as_ref(), remove).await.unwrap();
+        }
+        // Even the folder for the run marker cannot be made.
+        fs.insert_file(STORE, Vec::new()).await;
+        None
+    };
+    fs.set_stops_halfway();
+    let executor = cx.executor();
+    let new = new_text("B\n\nA\n\nxx", Some(old));
+    let mut saving = save(fs.as_ref(), &executor, &store, note, new).boxed_local();
+    while text_of(&fs, note) == old {
+        assert!(futures::poll!(saving.as_mut()).is_pending());
+    }
+    assert_eq!(text_of(&fs, note), mixed);
+    assert!(join::gives_way(old, mixed).is_empty());
+    let copies = beside(&fs, "/notes");
+    assert_eq!(copies.len(), 1);
+    let copy = &copies[0];
+    assert_eq!(text_of(&fs, copy), old);
+    let marker = store.folder_of_seen().join(format!("{}.run", store.run()));
+    assert_eq!(fs.is_file(&marker).await, has_marker);
+    if matches!(case, BackupCase::LostMarker) {
+        fs.remove_file(&marker, Default::default()).await.unwrap();
+    }
+    if !has_marker {
+        fs.remove_file(STORE.as_ref(), Default::default())
+            .await
+            .unwrap();
+    }
+
+    // Another start and another window opening the note both leave a live save alone.
+    if !matches!(case, BackupCase::Busy) {
+        assert!(started_again(&fs, note).await.is_empty());
+        assert_eq!(text_of(&fs, copy), old);
+    }
+    drop(saving);
+    drop(store);
+    drop(busy);
+    if matches!(case, BackupCase::Replaced) {
+        fs.atomic_write(note.into(), mixed.into()).await.unwrap();
+    }
+
+    let other = Store::new("/another store".into());
+    assert!(
+        other
+            .opened(fs.as_ref(), note, mixed, mixed)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(text_of(&fs, copy), old);
+    if !has_marker {
+        let local = Store::new(STORE.into());
+        let synced = Path::new("/synced/note.md");
+        fs.insert_tree("/synced", json!({"note.md": mixed})).await;
+        let foreign = synced.with_file_name(copy.file_name().unwrap());
+        fs.insert_file(&foreign, old.as_bytes().to_vec()).await;
+        assert!(
+            local
+                .opened(fs.as_ref(), synced, mixed, mixed)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(text_of(&fs, &foreign), old);
+
+        fs.set_cannot_lock_existing(true);
+        fs.write(copy, b"part").await.unwrap();
+        assert!(
+            local
+                .opened(fs.as_ref(), note, mixed, mixed)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(text_of(&fs, copy), "part");
+        fs.write(copy, old.as_bytes()).await.unwrap();
+        fs.set_read_only_path(STORE.as_ref());
+        let pending = local.opened(fs.as_ref(), note, mixed, mixed).await.unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(&pending[0].path, copy);
+        assert_eq!(pending[0].why(), Some(Why::LeftBehind));
+        assert!(
+            pending[0]
+                .while_reading(fs.as_ref())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        fs.set_cannot_lock_existing(false);
+        fs.set_read_only_path("/elsewhere".as_ref());
+    }
+    let restart = Store::new(STORE.into());
+    let mut told = clean_up(fs.as_ref(), &restart).await.unwrap();
+    told.extend(restart.all_untold(fs.as_ref()).await.unwrap());
+    if !has_marker {
+        told.extend(
+            restart
+                .opened(fs.as_ref(), note, mixed, mixed)
+                .await
+                .unwrap(),
+        );
+    }
+    assert_eq!(told.len(), 1, "{:?}", fs.files());
+    assert_eq!(told[0].note, note);
+    assert_eq!(fs.read_file_sync(&told[0].path).unwrap(), old.as_bytes());
+    assert_eq!(
+        fs.is_file(copy).await,
+        !has_marker || matches!(case, BackupCase::LostMarker)
+    );
+    assert_eq!(text_of(&fs, note), mixed);
+}
+
+#[gpui::test]
 async fn last_look_recovery_keeps_the_exact_bytes(cx: &mut TestAppContext) {
     let fs = disk(cx, "").await;
     let store = Store::new(STORE.into());
@@ -2094,6 +2470,12 @@ async fn write_over_reports_half_written_when_restore_fails(cx: &mut TestAppCont
     while text_of(&fs, NOTE.as_ref()) == OLD {
         assert!(futures::poll!(saving.as_mut()).is_pending());
     }
+    let mixed = fs.read_file_sync(NOTE).unwrap();
+    let second = fs
+        .overwrite_if(NOTE.as_ref(), &mixed, THEIRS.as_bytes())
+        .await;
+    assert_eq!(second.unwrap(), None);
+    assert_eq!(fs.read_file_sync(NOTE).unwrap(), mixed);
     fs.set_full(true);
     let error = saving.await.err().expect("save should fail");
     let half = error

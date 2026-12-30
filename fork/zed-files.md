@@ -261,6 +261,14 @@ Jupyter notebooks enabled by default (temporary; see "Jupyter notebooks" in `for
 
 Files: `crates/feature_flags/src/flags.rs`, `crates/repl/src/notebook/notebook_ui.rs`, `crates/repl/src/repl_editor.rs`
 
+## fs
+
+### Saving through either name of a note
+
+A note with two names keeps the same file. Before writing in place, `Fs::write_backup` can put a private copy beside the note and hold its lock. On Unix it flushes both the file and its directory. `Fs::read_backup` opens an existing copy for reading and passes over a live writer. `Fs::overwrite_if` locks the opened file until the write finishes, so two writers using different names take turns. See `crates/suzuri_kept/FORK.md` for recovery.
+
+Files: `crates/fs/src/fs.rs`, `crates/fs/src/change_places.rs`
+
 ## gpui
 
 ### Inline code in its own font (`markdown_preview.code_font_family`) within a line of prose

@@ -133,10 +133,12 @@ impl Kept {
         Ok(Some(fs.lock_file(&lock, fs::FileLockKind::Shared).await?))
     }
 
-    fn is_backup(&self) -> bool {
-        self.path
-            .file_name()
-            .is_some_and(|name| name.to_string_lossy().starts_with(WRITTEN_OVER))
+    pub(crate) fn is_backup(&self) -> bool {
+        self.path.file_name().is_some_and(|name| {
+            let name = name.to_string_lossy();
+            name.starts_with(WRITTEN_OVER)
+                || fs::label_beside(&name).is_some_and(|label| label.starts_with("aside-"))
+        })
     }
 
     pub fn why(&self) -> Option<Why> {
@@ -161,6 +163,12 @@ fn time_in(name: &str) -> Option<NaiveDateTime> {
         let time = name.get(start..start + LENGTH)?;
         NaiveDateTime::parse_from_str(time, WHEN).ok()
     })
+}
+
+pub(crate) enum Run {
+    Live,
+    Ended(fs::FileLock),
+    Unknown,
 }
 
 /// Whoever needs several of its locks at once takes them in this order, so that no two wait for
@@ -583,6 +591,31 @@ impl Store {
         file: &str,
         page: &str,
     ) -> Result<Vec<Kept>> {
+        let mut compared = self.compare_on_open(fs, note, file, page).await;
+        let mut pending = Vec::new();
+        // The folder may have moved, or the store may still be unavailable.
+        let found = compared.as_mut().unwrap_or(&mut pending);
+        if let Some(folder) = note.parent()
+            && let Err(error) = clean_folder(fs, self, folder, found).await
+        {
+            log::error!("could not clean up in {folder:?}: {error:#}");
+        }
+        match compared {
+            Err(error) if !pending.is_empty() => {
+                log::error!("could not compare a note with what it was: {error:#}");
+                Ok(pending)
+            }
+            result => result,
+        }
+    }
+
+    async fn compare_on_open(
+        &self,
+        fs: &dyn Fs,
+        note: &Path,
+        file: &str,
+        page: &str,
+    ) -> Result<Vec<Kept>> {
         let homes = if text_in(fs, note).await.as_deref() == Some(file) {
             self.on_open(fs, note).await?
         } else {
@@ -605,14 +638,7 @@ impl Store {
         store.questions_in(fs, note, file).await?;
         store.take_in(fs, note, file).await?;
         remove(fs, &self.seen_path(home, "asked")).await?;
-        let mut told = store.untold(fs, note).await?;
-        // The folder can have got another name as the program ended. No save has noted that one down.
-        if let Some(folder) = note.parent()
-            && let Err(error) = clean_folder(fs, self, folder, &mut told).await
-        {
-            log::error!("could not clean up in {folder:?}: {error:#}");
-        }
-        Ok(told)
+        store.untold(fs, note).await
     }
 
     pub(crate) fn with_homes(&self, homes: Vec<Home>) -> Self {
@@ -817,18 +843,39 @@ impl Store {
         hash(self.run.as_bytes())
     }
 
+    /// The file number follows a moved folder. The path survives a replacement or remount.
+    pub(crate) async fn local_backup_ids(
+        &self,
+        fs: &dyn Fs,
+        note: &Path,
+    ) -> Result<(String, String)> {
+        let file = fs.metadata(note).await?.context("The note is gone")?;
+        anyhow::ensure!(!file.is_symlink, "The note was replaced by a link");
+        let store = self.folder.as_os_str().as_encoded_bytes();
+        let by_file = hash(&[store, &file.inode.to_le_bytes()].concat());
+        let by_path = hash(&[store, b"\0", note.as_os_str().as_encoded_bytes()].concat());
+        Ok((by_file, by_path))
+    }
+
     fn run_path(&self, run: &str) -> PathBuf {
         self.folder_of_seen().join(format!("{run}.run"))
     }
 
-    /// None if that run goes on, or was not on this computer. The number of a process would say
-    /// neither.
-    pub(crate) async fn ended(&self, fs: &dyn Fs, run: &str) -> Result<Option<fs::FileLock>> {
+    pub(crate) async fn run_status(&self, fs: &dyn Fs, run: &str) -> Result<Run> {
         let path = self.run_path(run);
-        if !fs.is_file(&path).await {
-            return Ok(None);
+        if run.is_empty()
+            || fs
+                .metadata(&path)
+                .await?
+                .is_none_or(|file| file.is_dir || file.is_fifo || file.is_symlink)
+        {
+            return Ok(Run::Unknown);
         }
-        fs.try_lock_file(&path, FileLockKind::Exclusive).await
+        let lock = fs.try_lock_file(&path, FileLockKind::Exclusive).await?;
+        Ok(match lock {
+            Some(lock) => Run::Ended(lock),
+            None => Run::Live,
+        })
     }
 
     /// The folders in which notes were saved.

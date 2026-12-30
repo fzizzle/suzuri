@@ -593,17 +593,13 @@ async fn write_in_place(
 ) -> Result<(), Problem> {
     // At the next start the same search finds interrupted notes and study files.
     let (backup, _writing) = if let Some(store) = store {
-        let (backup, writing) = store
+        store
             .put_aside(file_system.as_ref(), path, from.as_bytes())
-            .await?;
-        (backup, Some(writing))
+            .await?
     } else {
         let backup = fs::path_beside(path, LIST);
-        file_system
-            .write_beside(&backup, None, from.as_bytes())
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("cannot put the second file aside"))?;
-        (backup, None)
+        let writing = file_system.write_backup(&backup, from.as_bytes()).await?;
+        (backup, writing)
     };
     let beside = backup.as_path();
     let written = file_system

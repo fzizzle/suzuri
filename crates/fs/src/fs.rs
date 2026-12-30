@@ -185,13 +185,18 @@ pub trait Fs: Send + Sync {
         like: Option<&Path>,
         content: &[u8],
     ) -> io::Result<Option<MTime>>;
+    /// Create a private copy and hold its lock until the note is safe. Flush the copy and,
+    /// on Unix, the directory entry before returning.
+    async fn write_backup(&self, path: &Path, content: &[u8]) -> Result<FileLock>;
+    /// Read an existing copy without creating it. Skip a live writer. The caller must check
+    /// the digest and leave the copy in place, even on a disk without file locks.
+    async fn read_backup(&self, path: &Path) -> io::Result<Option<Vec<u8>>>;
     /// Not every disk can do it.
     async fn change_places(&self, one: &Path, other: &Path) -> io::Result<()>;
     /// Writes over a file that is there, and flushes it to the disk.
     async fn overwrite(&self, path: &Path, content: &[u8]) -> io::Result<MTime>;
-    /// The same, but only while the file has `old`. None if it has something else by now, which then
-    /// stays there. It is read right before it is written, so no more than a moment is left in which
-    /// another program could come in between.
+    /// The same, but lock the opened file before comparing it with `old`. Return None without
+    /// writing if the file is busy or its content has changed.
     async fn overwrite_if(
         &self,
         path: &Path,
@@ -1270,6 +1275,17 @@ impl Fs for RealFs {
         smol::unblock(move || change_places::write_beside(&path, like.as_deref(), &content)).await
     }
 
+    async fn write_backup(&self, path: &Path, content: &[u8]) -> Result<FileLock> {
+        let (path, content) = (path.to_owned(), content.to_owned());
+        let file = smol::unblock(move || change_places::write_backup(&path, &content)).await?;
+        Ok(FileLock::new(file))
+    }
+
+    async fn read_backup(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
+        let path = path.to_owned();
+        smol::unblock(move || change_places::read_backup(&path)).await
+    }
+
     async fn change_places(&self, one: &Path, other: &Path) -> io::Result<()> {
         let (one, other) = (one.to_owned(), other.to_owned());
         smol::unblock(move || change_places::change_places(&one, &other)).await
@@ -1752,6 +1768,7 @@ struct FakeFsState {
     // rather than its path: a file created in place of a removed one is unlocked.
     file_locks: std::collections::HashMap<u64, FakeFileLockHolders>,
     file_lock_waiters: Vec<futures::channel::oneshot::Sender<()>>,
+    cannot_lock_existing: bool,      // SUZURI
     cannot_change_places: bool,      // SUZURI
     is_full: bool,                   // SUZURI
     flushing_takes: Duration,        // SUZURI
@@ -2267,6 +2284,7 @@ impl FakeFs {
             case_sensitive: true,
             file_locks: Default::default(),
             file_lock_waiters: Vec::new(),
+            cannot_lock_existing: false,    // SUZURI
             cannot_change_places: false,    // SUZURI
             is_full: false,                 // SUZURI
             flushing_takes: Duration::ZERO, // SUZURI
@@ -2426,6 +2444,10 @@ impl FakeFs {
         self.state.lock().cannot_change_places = cannot_change_places;
     }
 
+    pub fn set_cannot_lock_existing(&self, cannot_lock: bool) {
+        self.state.lock().cannot_lock_existing = cannot_lock;
+    }
+
     /// Nothing can be written then.
     pub fn set_full(&self, is_full: bool) {
         self.state.lock().is_full = is_full;
@@ -2469,6 +2491,19 @@ impl FakeFs {
         self.check_write(path)?;
         self.write_file_internal(path, content.to_vec(), false)
             .map_err(not_found)
+    }
+
+    fn try_lock_existing(&self, path: &Path) -> io::Result<Option<FileLock>> {
+        let mut state = self.state.lock();
+        let FakeFsEntry::File { inode, .. } = state.entry(path).map_err(not_found)? else {
+            return Err(io::Error::other("this is not a file"));
+        };
+        let inode = *inode;
+        if state.cannot_lock_existing {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        let locked = state.try_lock_inode(inode, FileLockKind::Exclusive);
+        Ok(locked.then(|| self.held_file_lock(inode, FileLockKind::Exclusive)))
     }
 
     fn mtime_of(&self, path: &Path) -> io::Result<MTime> {
@@ -3877,6 +3912,38 @@ impl Fs for FakeFs {
         self.mtime_of(&path).map(Some)
     }
 
+    async fn write_backup(&self, path: &Path, content: &[u8]) -> Result<FileLock> {
+        self.simulate_random_delay().await;
+        let path = normalize_path(path);
+        if self.path_exists(&path) {
+            return Err(io::Error::from(io::ErrorKind::AlreadyExists).into());
+        }
+        self.write_unless_full(&path, content)?;
+        let lock = self
+            .try_lock_existing(&path)
+            .and_then(|lock| lock.ok_or_else(|| io::ErrorKind::WouldBlock.into()));
+        let lock = match lock {
+            Ok(lock) => lock,
+            Err(error) => {
+                self.remove_file(&path, RemoveOptions::default()).await?;
+                return Err(error.into());
+            }
+        };
+        let flushing_takes = self.state.lock().flushing_takes;
+        self.executor.timer(flushing_takes).await;
+        Ok(lock)
+    }
+
+    async fn read_backup(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
+        self.simulate_random_delay().await;
+        let _lock = match self.try_lock_existing(path) {
+            Ok(None) => return Ok(None),
+            Err(error) if error.kind() == io::ErrorKind::Unsupported => None,
+            result => result?,
+        };
+        self.read_file_sync(path).map(Some).map_err(not_found)
+    }
+
     async fn change_places(&self, one: &Path, other: &Path) -> io::Result<()> {
         self.simulate_random_delay().await;
         let (one, other) = (normalize_path(one), normalize_path(other));
@@ -3913,6 +3980,9 @@ impl Fs for FakeFs {
     ) -> io::Result<Option<MTime>> {
         self.simulate_random_delay().await;
         let path = normalize_path(path);
+        let Some(_writing) = self.try_lock_existing(&path)? else {
+            return Ok(None);
+        };
         if self.read_file_sync(&path).map_err(not_found)? != old {
             return Ok(None);
         }

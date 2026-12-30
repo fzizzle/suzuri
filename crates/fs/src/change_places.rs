@@ -20,12 +20,13 @@ pub fn path_beside(path: &Path, label: &str) -> PathBuf {
     static COUNT: AtomicU32 = AtomicU32::new(0);
 
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let name = name.chars().take(40).collect::<String>();
     let process = std::process::id();
     let count = COUNT.fetch_add(1, Ordering::Relaxed);
-    path.with_file_name(format!(
-        "{PREFIX}{name}.{label}.{process:x}-{count:x}{SUFFIX}"
-    ))
+    let tail = format!(".{label}.{process:x}-{count:x}{SUFFIX}");
+    let room = 254usize.saturating_sub(PREFIX.len() + tail.len());
+    let name = name.chars().take(40).collect::<String>();
+    let name = &name[..name.floor_char_boundary(room)];
+    path.with_file_name(format!("{PREFIX}{name}{tail}"))
 }
 
 /// The label of a file that was made to change places with another one.
@@ -98,6 +99,61 @@ pub(crate) fn write_beside(
     let mtime = file.metadata()?.modified()?;
     unfinished.0 = None;
     Ok(Some(MTime(mtime)))
+}
+
+pub(crate) fn write_backup(path: &Path, content: &[u8]) -> io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    let mut unfinished = Unfinished(Some(path));
+    file.try_lock()?;
+    file.write_all(content)?;
+    file.sync_all()?;
+    #[cfg(unix)]
+    {
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        rustix::fs::fsync(std::fs::File::open(parent)?)?;
+    }
+    unfinished.0 = None;
+    Ok(file)
+}
+
+pub(crate) fn read_backup(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Ok(None);
+    }
+    match file.try_lock_shared() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
+        Err(std::fs::TryLockError::Error(error)) => {
+            // A copy on a different disk can still be checked by its digest. Never remove it.
+            if !matches!(
+                error.kind(),
+                io::ErrorKind::Unsupported | io::ErrorKind::ReadOnlyFilesystem
+            ) {
+                return Err(error);
+            }
+        }
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(Some(bytes))
 }
 
 fn is_full(error: &io::Error) -> bool {
@@ -238,6 +294,13 @@ pub(crate) fn overwrite(path: &Path, content: &[u8]) -> io::Result<MTime> {
 pub(crate) fn overwrite_if(path: &Path, old: &[u8], content: &[u8]) -> io::Result<Option<MTime>> {
     let mut options = std::fs::OpenOptions::new();
     let mut file = options.read(true).write(true).open(path)?;
+    // Two names can have different backup folders and still write the same file.
+    // Keep this handle locked through the comparison, truncation and flush.
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
+        Err(std::fs::TryLockError::Error(error)) => return Err(error),
+    }
     let mut there = Vec::with_capacity(old.len());
     file.read_to_end(&mut there)?;
     if there != old {
@@ -295,6 +358,12 @@ mod tests {
             assert_eq!(label_beside(beside_name), Some("0a1b"));
             assert_ne!(path_beside(&path, "0a1b"), beside);
         }
+        let long = Path::new("/notes").join("𐀀".repeat(60));
+        let label = format!("aside-{}", "1".repeat(84));
+        let beside = path_beside(&long, &label);
+        let name = beside.file_name().unwrap().to_str().unwrap();
+        assert!(name.len() < 255);
+        assert_eq!(label_beside(name), Some(label.as_str()));
         for name in ["note.md", ".~note.md", ".~lock.note.md#", "~note.tmp"] {
             assert_eq!(label_beside(name), None);
         }

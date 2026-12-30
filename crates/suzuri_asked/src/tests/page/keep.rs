@@ -593,8 +593,21 @@ async fn last_look_a_shorter_study_file_stops_halfway(cx: &mut TestAppContext) {
     fake.insert_file(path, old.into()).await;
     fake.set_cannot_change_places(true);
     fake.set_stops_halfway();
-    let result = replace(&file_system, path, Some(old), Some("Short."), None).await;
-    assert!(result.is_err());
+    let mut writing = Box::pin(replace(&file_system, path, Some(old), Some("Short."), None));
+    while fake.read_file_sync(path).unwrap() == old.as_bytes() {
+        assert!(futures::poll!(writing.as_mut()).is_pending());
+    }
+    let backup = fake
+        .files()
+        .into_iter()
+        .find(|file| fake.read_file_sync(file).unwrap() == old.as_bytes())
+        .unwrap();
+    let reading = fake
+        .try_lock_file(&backup, fs::FileLockKind::Shared)
+        .await
+        .unwrap();
+    assert!(reading.is_none(), "the writer still needs its backup");
+    assert!(writing.await.is_err());
     let files = fake.files();
     assert!(
         files

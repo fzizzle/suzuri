@@ -160,7 +160,7 @@ pub struct Saved {
 
 /// Whatever goes wrong, the page is to keep what it has, and the file has its old text or the new
 /// one afterwards. Only a file that had to be written over, and can then be given neither, is left
-/// with a part; the old text is then in the store, and found at the next start.
+/// with a part; the old text is then in the store or beside the note.
 pub async fn save(
     fs: &dyn Fs,
     executor: &BackgroundExecutor,
@@ -190,6 +190,7 @@ pub async fn save(
             last_saved: &last_saved,
             questions: &questions,
             recorded: &mut recorded,
+            backups: Vec::new(),
         };
         let mtime = saving.run(&mut kept).await?;
         last_saved.set(new.page, &new.text, new.expected_text());
@@ -232,6 +233,7 @@ struct Saving<'a> {
     /// What is asked about need not be on the page.
     questions: &'a Questions,
     recorded: &'a mut bool,
+    backups: Vec<fs::FileLock>,
 }
 
 impl Saving<'_> {
@@ -401,7 +403,8 @@ impl Saving<'_> {
             Ok(k) => k,
             Err(_) => {
                 *self.recorded = false;
-                let path = self.backup(old).await?;
+                let (path, lock) = self.backup(old).await?;
+                self.backups.push(lock);
                 Kept {
                     note: self.note.into(),
                     path,
@@ -415,13 +418,19 @@ impl Saving<'_> {
         Ok(())
     }
 
-    async fn backup(&self, old: &[u8]) -> Result<PathBuf> {
-        let path = fs::path_beside(self.note, &self.label());
-        self.fs
-            .write_beside(&path, None, old)
-            .await?
-            .context("Could not put the old text aside")?;
-        Ok(path)
+    async fn backup(&self, old: &[u8]) -> Result<(PathBuf, fs::FileLock)> {
+        let name = self.note.file_name().unwrap_or_default();
+        let name = hash(name.as_encoded_bytes());
+        let (file, location) = self.store.local_backup_ids(self.fs, self.note).await?;
+        let run = self.store.run();
+        let label = format!("aside-{name}-{}-{run}~{file}~{location}", hash(old));
+        let path = fs::path_beside(self.note, &label);
+        let lock = self
+            .fs
+            .write_backup(&path, old)
+            .await
+            .context("Could not protect the old copy. Use Save As to save elsewhere.")?;
+        Ok((path, lock))
     }
 
     /// The other version could not be kept, so it goes back to its place. The page has the new one.
@@ -453,15 +462,16 @@ impl Saving<'_> {
     async fn write_over(&mut self, kept: &mut Vec<Kept>) -> Result<MTime> {
         const TRIES: usize = 5;
 
+        let mut previous = None;
         for _ in 0..TRIES {
             let (old, _) = self.fs.read_with_mtime(self.note).await.map_err(say_gone)?;
             let unseen = self.unseen_in(&old);
-            if !unseen.is_nothing() {
+            if !unseen.is_nothing() && previous.as_ref() != Some(&old) {
                 self.keep(&old, &unseen, kept).await?;
             }
             let backup = self.store.put_aside(self.fs, self.note, &old).await;
-            let aside = match &backup {
-                Ok((path, _)) => path.clone(),
+            let (aside, _writing) = match backup {
+                Ok(backup) => backup,
                 Err(_) => {
                     *self.recorded = false;
                     self.backup(&old).await?
@@ -473,8 +483,9 @@ impl Saving<'_> {
                     self.finish_with(&aside).await;
                     return Ok(mtime);
                 }
-                // Somebody else has written it since it was read.
+                // The file changed or is still busy. Keep the same displaced text only once.
                 Ok(None) => {
+                    previous = Some(old);
                     self.finish_with(&aside).await;
                     continue;
                 }
@@ -492,6 +503,10 @@ impl Saving<'_> {
             // Else it is found at the next start.
             if is_as_before {
                 self.finish_with(&aside).await;
+                if error.kind() == io::ErrorKind::Unsupported {
+                    return Err(error)
+                        .context("Cannot write this file safely. Use Save As to save elsewhere.");
+                }
                 return Err(say_gone(error));
             }
             if error.kind() == io::ErrorKind::NotFound {
