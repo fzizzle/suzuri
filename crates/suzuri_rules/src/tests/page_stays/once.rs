@@ -634,20 +634,6 @@ fn the_page_under_search_and_the_line() {
                 Step::Leave,
             ],
         },
-        // The search takes the page to its match and holds it there. The bar that then closes
-        // moves the editor, not the words.
-        Once {
-            what: "a match on a page that is read when the search bar closes",
-            seed: 1,
-            note: LONG_NOTE,
-            steps: &[
-                Step::Reading,
-                Step::Key("pagedown"),
-                Step::Key("ctrl-f"),
-                Step::Letter('a'),
-                Step::Leave,
-            ],
-        },
         Once {
             what: "the formula below a property when the Line opens",
             seed: 364223,
@@ -669,4 +655,25 @@ fn the_page_under_search_and_the_line() {
         let played = super::play(&run, super::STUCK);
         assert!(played.find.is_none(), "{}: {:#?}", case.what, played.find);
     }
+    // The loop above compares no page from before a key with the page after it. Here the word is on
+    // the screen, halfway down a long note that is read: neither the search nor the bar that closes
+    // may move a line.
+    let row = Row {
+        what: "a match on a page that is read when the search bar closes".into(),
+        seed: 1,
+        note: "A line of a long note.\n".repeat(34)
+            + "zebra\n"
+            + &"A line of a long note.\n".repeat(55),
+        steps: vec![
+            (Step::Reading, Stays::Nothing),
+            (Step::Scroll(-20), Stays::Nothing),
+            (Step::Key("ctrl-f"), Stays::Held),
+            (Step::Letter('z'), Stays::Held),
+            (Step::Key("escape"), Stays::LinesOfTheStepBefore),
+        ],
+        parses_late: false,
+        writes: "",
+    };
+    let wrong = super::check(&row);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
 }
