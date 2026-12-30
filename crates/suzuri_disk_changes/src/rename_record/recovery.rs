@@ -369,3 +369,116 @@ async fn restart_refuses_a_record_without_file_identities(cx: &mut TestAppContex
         assert!(told.contains(name), "{told}");
     }
 }
+
+#[cfg(unix)]
+#[gpui::test]
+async fn restart_after_a_device_number_change_needs_a_matching_birth_time(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fs = RealFs::new(None, cx.executor());
+    for with_birth in [true, false] {
+        let folder = vault();
+        let root = folder.path();
+        let record = cut_short(root, fs.as_ref()).await;
+        let mut saved = serde_json::to_value(record).unwrap();
+        let targets = saved["targets"].as_object_mut().unwrap();
+        let has_birth = targets
+            .values()
+            .all(|target| !target["file"]["created"].is_null());
+        for target in targets.values_mut() {
+            let file = &mut target["file"];
+            file["device"] = json!(file["device"].as_u64().unwrap() ^ 1);
+            if !with_birth {
+                file["created"] = json!(null);
+            }
+        }
+        let record: Record = serde_json::from_value(saved).unwrap();
+        let told = record.finish(fs.as_ref()).await.unwrap();
+        let finish = with_birth && has_birth;
+        for name in ["Reader.md", "Second.md"] {
+            assert_eq!(
+                disk::read_to_string(root.join(name)).unwrap(),
+                if finish { AFTER } else { BEFORE },
+                "{told}"
+            );
+        }
+        assert_eq!(told.contains("was finished"), finish, "{told}");
+    }
+}
+
+#[gpui::test]
+async fn restart_does_not_report_links_already_changed_in_an_older_record_or_shared_file(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let fs = RealFs::new(None, cx.executor());
+    for old in [true, false] {
+        let folder = vault();
+        let root = folder.path();
+        let mut record = cut_short(root, fs.as_ref()).await;
+        if old {
+            record.targets.clear();
+        } else {
+            disk::hard_link(root.join("Reader.md"), root.join("Shared.md")).unwrap();
+        }
+        for name in ["Reader.md", "Second.md"] {
+            disk::write(root.join(name), AFTER).unwrap();
+        }
+        assert_eq!(record.finish(fs.as_ref()).await, None);
+    }
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn restart_recognizes_the_renamed_entry_without_writing_through_it(cx: &mut TestAppContext) {
+    use std::os::unix::fs::symlink;
+    cx.executor().allow_parking();
+    let fs = RealFs::new(None, cx.executor());
+    for renamed_alias in [false, true] {
+        for soft in [true, false] {
+            let folder = TempTree::new(json!({"Reader.md": BEFORE}));
+            let root = folder.path();
+            let outside = TempTree::new(json!({"original.md": "untouched"}));
+            let original = outside.path().join("original.md");
+            let reader = root.join("Reader.md");
+            let moved = suzuri_note_text::Move {
+                from: root.join("Old.md"),
+                to: root.join("New.md"),
+            };
+            let link = |path: &Path| {
+                if soft {
+                    symlink(&original, path).unwrap();
+                } else {
+                    disk::hard_link(&original, path).unwrap();
+                }
+            };
+            if renamed_alias {
+                link(&moved.from);
+            } else {
+                disk::rename(&original, &moved.from).unwrap();
+            }
+            let record = restart(root, fs.as_ref(), &moved, Some(&reader)).await;
+            if !renamed_alias {
+                disk::rename(&moved.to, &original).unwrap();
+                link(&moved.to);
+            }
+            let told = record.finish(fs.as_ref()).await;
+            assert_eq!(disk::read_to_string(&original).unwrap(), "untouched");
+            assert_eq!(disk::read_to_string(&moved.to).unwrap(), "untouched");
+            disk::write(&original, "later").unwrap();
+            assert_eq!(disk::read_to_string(&moved.to).unwrap(), "later");
+            assert_eq!(
+                disk::read_to_string(reader).unwrap(),
+                if renamed_alias { AFTER } else { BEFORE },
+                "{told:?}"
+            );
+            assert_eq!(
+                told.as_deref(),
+                Some(if renamed_alias {
+                    "The rename of “Old” was finished."
+                } else {
+                    NOT_FINISHED
+                })
+            );
+        }
+    }
+}
