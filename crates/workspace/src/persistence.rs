@@ -2354,6 +2354,12 @@ impl WorkspaceDb {
         }
     }
 
+    query! {
+        pub(crate) fn editor_ids(workspace_id: WorkspaceId) -> Result<Vec<ItemId>> {
+            SELECT item_id FROM editors WHERE workspace_id = ?
+        }
+    }
+
     // Two windows can hold the same untitled page. Let SQLite compare the text and
     // return a common ID, without pulling every draft into memory on the UI thread.
     fn editor_tabs(

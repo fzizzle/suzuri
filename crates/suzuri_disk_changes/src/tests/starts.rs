@@ -58,14 +58,7 @@ impl Program {
         let cx = &mut window;
         let other = open_file(&workspace, path!("/notes/other.md"), cx).await;
         write(&other, "Second.", OTHER, cx);
-        let untitled = workspace
-            .update_in(cx, |workspace, window, cx| {
-                Editor::new_in_workspace(workspace, window, cx)
-            })
-            .await
-            .unwrap();
-        cx.run_until_parked();
-        untitled.update_in(cx, |editor, window, cx| editor.insert(PAGE, window, cx));
+        new_page(&workspace, PAGE, cx).await;
         let note = open_file(&workspace, path!("/notes/note.md"), cx).await;
         write(&note, "First.", MINE, cx);
         self.fs
@@ -298,15 +291,74 @@ fn the_next_editor_number_can_belong_to_a_different_draft() {
 
 #[test]
 fn the_first_pane_must_not_overwrite_a_draft_in_the_third() {
-    three_panes(true);
+    three_panes(LastTab::Edited, true);
 }
 
 #[test]
 fn the_first_pane_must_not_replace_a_clean_tab_in_the_third() {
-    three_panes(false);
+    three_panes(LastTab::Clean, true);
 }
 
-fn three_panes(dirty: bool) {
+#[test]
+fn the_first_pane_must_not_lose_a_draft_to_be_kept_instead_of_opened() {
+    three_panes(LastTab::Edited, false);
+}
+
+#[test]
+fn the_first_pane_must_not_replace_a_clean_tab_with_drafts_off() {
+    three_panes(LastTab::Clean, false);
+}
+
+#[test]
+fn the_first_pane_must_not_overwrite_an_untitled_page_without_a_folder() {
+    three_panes(LastTab::Untitled, true);
+}
+
+enum LastTab {
+    Clean,
+    Edited,
+    Untitled,
+}
+
+async fn new_page(
+    workspace: &Entity<Workspace>,
+    text: &str,
+    window: &mut VisualTestContext,
+) -> Entity<Editor> {
+    let editor = workspace
+        .update_in(window, |workspace, window, cx| {
+            Editor::new_in_workspace(workspace, window, cx)
+        })
+        .await
+        .unwrap();
+    window.run_until_parked();
+    editor.update_in(window, |editor, window, cx| editor.insert(text, window, cx));
+    window.run_until_parked();
+    editor
+}
+
+async fn reopen(
+    program: &Program,
+    saved: &SessionWorkspace,
+    cx: &mut TestAppContext,
+) -> (Entity<Workspace>, VisualTestContext) {
+    if !saved.paths.is_empty() {
+        return program.open(&[path!("/notes")], cx).await;
+    }
+    let handle = cx
+        .update(|cx| workspace::open_saved_workspace(saved, program.app_state.clone(), true, cx))
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    let workspace = handle
+        .read_with(cx, |root, _| root.workspace().clone())
+        .unwrap();
+    (workspace, VisualTestContext::from_window(handle.into(), cx))
+}
+
+fn three_panes(tab: LastTab, restore_drafts: bool) {
+    let dirty = !matches!(tab, LastTab::Clean);
+    let untitled = matches!(tab, LastTab::Untitled);
     let mut next = None;
     for _ in 0..2 {
         let mut cx = TestAppContext::build(gpui::TestDispatcher::new(1), None);
@@ -319,19 +371,30 @@ fn three_panes(dirty: bool) {
                     json!({"A.md": "A", "B.md": "B", "C.md": "C"}),
                 )
                 .await;
-            let (workspace, mut window) = program
-                .open(&[path!("/notes"), path!("/notes/C.md")], &mut cx)
-                .await;
-            quit(&workspace, &mut window).await;
-
-            let (workspace, mut window) = program.open(&[path!("/notes")], &mut cx).await;
+            let (workspace, mut window) = if untitled {
+                let (workspace, mut window) = program.open(&[], &mut cx).await;
+                new_page(&workspace, "C", &mut window).await;
+                (workspace, window)
+            } else {
+                program
+                    .open(&[path!("/notes"), path!("/notes/C.md")], &mut cx)
+                    .await
+            };
+            let saved = quit(&workspace, &mut window).await;
+            assert_eq!(saved.paths.is_empty(), untitled);
+            let (workspace, mut window) = reopen(&program, &saved, &mut cx).await;
             let third = editors(&mut cx).pop().unwrap();
             let old = third.entity_id().as_u64();
             if dirty {
                 write(&third, "C", MINE, &mut window);
             }
-            open_file(&workspace, path!("/notes/A.md"), &mut window).await;
-            let second = open_file(&workspace, path!("/notes/B.md"), &mut window).await;
+            let second = if untitled {
+                new_page(&workspace, "A", &mut window).await;
+                new_page(&workspace, "B", &mut window).await
+            } else {
+                open_file(&workspace, path!("/notes/A.md"), &mut window).await;
+                open_file(&workspace, path!("/notes/B.md"), &mut window).await
+            };
             let first = workspace.read_with(&cx, |workspace, _| workspace.active_pane().clone());
             for tab in [third, second] {
                 workspace.update_in(&mut window, |workspace, window, cx| {
@@ -345,7 +408,7 @@ fn three_panes(dirty: bool) {
                 });
                 window.run_until_parked();
             }
-            let saved = quit(&workspace, &mut window).await;
+            let mut saved = quit(&workspace, &mut window).await;
             // The desktop gives A the number C got at the previous start. The test
             // process keeps allocating numbers, so repeat its first start to force that reuse.
             if let Some(id) = next {
@@ -368,8 +431,20 @@ fn three_panes(dirty: bool) {
                 .await
                 .unwrap();
             }
+            if !restore_drafts {
+                cx.update(|cx| {
+                    SettingsStore::update_global(cx, |store, cx| {
+                        store.update_user_settings(cx, |settings| {
+                            settings
+                                .session
+                                .get_or_insert_default()
+                                .restore_unsaved_buffers = Some(false);
+                        })
+                    })
+                });
+            }
             for start in 0..2 {
-                let (workspace, mut window) = program.open(&[path!("/notes")], &mut cx).await;
+                let (workspace, mut window) = reopen(&program, &saved, &mut cx).await;
                 wait(SETTLED, &window);
                 let restored = editors(&mut cx);
                 assert_eq!(
@@ -388,7 +463,19 @@ fn three_panes(dirty: bool) {
                     .iter()
                     .map(|editor| page(editor, &window))
                     .collect::<Vec<_>>();
-                assert_eq!(pages, ["A", "B", if dirty { MINE } else { "C" }]);
+                assert_eq!(
+                    pages,
+                    ["A", "B", if dirty && restore_drafts { MINE } else { "C" }]
+                );
+                if dirty && !restore_drafts {
+                    let (store, fs) = cx.update(|cx| KeptVersions::store(cx)).unwrap();
+                    let versions = store
+                        .versions(fs.as_ref(), path!("/notes/C.md").as_ref())
+                        .await
+                        .unwrap();
+                    assert_eq!(versions.len(), 1);
+                    assert_eq!(fs.load(&versions[0].path).await.unwrap(), MINE);
+                }
                 assert_eq!(
                     program
                         .fs
@@ -397,7 +484,7 @@ fn three_panes(dirty: bool) {
                         .unwrap(),
                     "C"
                 );
-                quit(&workspace, &mut window).await;
+                saved = quit(&workspace, &mut window).await;
             }
         });
     }

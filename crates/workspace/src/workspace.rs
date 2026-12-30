@@ -8637,21 +8637,26 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) -> Task<Result<Vec<Option<Box<dyn ItemHandle>>>>> {
-        // SUZURI: Include the other window's drafts before any new tab is written down.
-        let previous = if Self::other_windows_on(serialized_workspace.id, window, cx)
-            .next()
-            .is_none()
-            && ProjectSettings::get_global(cx)
+        // SUZURI: Even clean tabs in later panes still need their row to find the
+        // right file. Keep their numbers protected independently of draft recovery.
+        let mut previous = serialized_workspace.listed_editors();
+        let db = WorkspaceDb::global(cx);
+        if db.has_unsaved_text(serialized_workspace.id) {
+            if ProjectSettings::get_global(cx)
                 .session
                 .restore_unsaved_buffers
-        {
-            serialized_workspace
-                .restore_unlisted_drafts(&WorkspaceDb::global(cx))
-                .log_err()
-                .unwrap_or_default()
-        } else {
-            HashSet::default()
-        };
+                && Self::other_windows_on(serialized_workspace.id, window, cx)
+                    .next()
+                    .is_none()
+            {
+                serialized_workspace
+                    .restore_unlisted_drafts(&db, &previous)
+                    .log_err();
+            }
+            if let Some(ids) = db.editor_ids(serialized_workspace.id).log_err() {
+                previous.extend(ids);
+            }
+        }
         cx.spawn_in(window, async move |workspace, cx| {
             let recent_navigation_history = serialized_workspace.recent_navigation_history.clone();
             workspace.update(cx, |workspace, _| {
@@ -8686,8 +8691,8 @@ impl Workspace {
                     if let Some(serializable_item_handle) = item.to_serializable_item_handle(cx) {
                         item_ids_by_kind
                             .entry(serializable_item_handle.serialized_item_kind())
-                            .or_insert(Vec::new())
-                            .push(item.item_id().as_u64() as ItemId);
+                            .or_insert_with(HashSet::default)
+                            .insert(item.item_id().as_u64());
                     }
 
                     if let Some(project_path) = item.project_path(cx) {
@@ -8809,23 +8814,19 @@ impl Workspace {
                 cx.notify();
             })?;
 
-            // SUZURI: A pane may finish before the next one has read its rows.
-            // Write the deferred tabs now, while their old numbers are still protected.
+            // SUZURI: An early pane can finish before the next has read its rows.
+            // Include pages opened during restore and skip any that have since closed.
             let writes = workspace.update(cx, |workspace, cx| {
-                let mut writes = Vec::new();
-                for item in &all_deserialized_items {
-                    if workspace
-                        .previous_editors
-                        .contains_key(&item.item_id().as_u64())
-                        && workspace.pane_for_item_id(item.item_id()).is_some()
-                        && let Some(item) = item.to_serializable_item_handle(cx)
-                        && item.serialized_item_kind() == "Editor"
-                        && let Some(write) = item.serialize(workspace, false, cx)
-                    {
-                        writes.push(write);
-                    }
-                }
-                writes
+                let deferred = workspace
+                    .items(cx)
+                    .filter(|item| workspace.awaiting_previous_editor(item.item_id().as_u64()))
+                    .filter_map(|item| item.to_serializable_item_handle(cx))
+                    .filter(|item| item.serialized_item_kind() == "Editor")
+                    .collect::<Vec<_>>();
+                deferred
+                    .into_iter()
+                    .filter_map(|item| item.serialize(workspace, false, cx))
+                    .collect::<Vec<_>>()
             })?;
             for result in futures::future::join_all(writes).await {
                 result.log_err();
@@ -8859,15 +8860,16 @@ impl Workspace {
             // the database filling up, we delete items that haven't been loaded now.
             //
             // The items that have been loaded, have been saved after they've been added to the workspace.
-            let clean_up_tasks = workspace.update_in(cx, |_, window, cx| {
-                // SUZURI: The other window can have opened or closed tabs while we loaded.
-                for other in Self::other_windows_on(serialized_workspace.id, window, cx) {
-                    for item in other.items(cx) {
+            let clean_up_tasks = workspace.update_in(cx, |workspace, window, cx| {
+                // SUZURI: Recheck both windows for tabs opened during the restore.
+                let others = Self::other_windows_on(serialized_workspace.id, window, cx);
+                for live in std::iter::once(&*workspace).chain(others) {
+                    for item in live.items(cx) {
                         if let Some(item) = item.to_serializable_item_handle(cx)
                             && let Some(ids) =
                                 item_ids_by_kind.get_mut(&item.serialized_item_kind())
                         {
-                            ids.push(item.item_id().as_u64());
+                            ids.insert(item.item_id().as_u64());
                         }
                     }
                 }
@@ -8877,7 +8879,7 @@ impl Workspace {
                         SerializableItemRegistry::cleanup(
                             item_kind,
                             serialized_workspace.id,
-                            loaded_items,
+                            loaded_items.into_iter().collect(),
                             window,
                             cx,
                         )

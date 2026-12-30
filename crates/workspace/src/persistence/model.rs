@@ -147,14 +147,7 @@ pub(crate) struct SerializedWorkspace {
 // SUZURI: begin. Two windows can write the same layout. The last one to write it need
 // not be the one with the draft. Restore through the editor, including its conflict checks.
 impl SerializedWorkspace {
-    pub(crate) fn restore_unlisted_drafts(
-        &mut self,
-        db: &super::WorkspaceDb,
-    ) -> anyhow::Result<HashSet<ItemId>> {
-        if !matches!(self.location, SerializedWorkspaceLocation::Local) || self.paths.is_empty() {
-            return Ok(HashSet::default());
-        }
-
+    pub(crate) fn listed_editors(&mut self) -> HashSet<ItemId> {
         let mut listed = HashSet::default();
         self.center_group.for_each_pane(&mut |pane| {
             listed.extend(
@@ -165,18 +158,21 @@ impl SerializedWorkspace {
             );
         });
 
-        // Even a clean tab in a later pane still needs its row to find the right file.
-        if !db.has_unsaved_text(self.id) {
-            return Ok(listed);
+        listed
+    }
+
+    pub(crate) fn restore_unlisted_drafts(
+        &mut self,
+        db: &super::WorkspaceDb,
+        listed: &HashSet<ItemId>,
+    ) -> anyhow::Result<()> {
+        if !matches!(self.location, SerializedWorkspaceLocation::Local) || self.paths.is_empty() {
+            return Ok(());
         }
-        let mut previous = listed.clone();
         let mut clean_tabs = BTreeMap::new();
         let mut draft_by_path = BTreeMap::new();
         let mut untitled = BTreeMap::new();
         for (id, path, draft) in db.editor_tabs(self.id)? {
-            if draft.is_some() {
-                previous.insert(id);
-            }
             if let Some(path) = path {
                 if listed.contains(&id) {
                     if draft.is_some() {
@@ -227,7 +223,7 @@ impl SerializedWorkspace {
                 );
             }
         });
-        Ok(previous)
+        Ok(())
     }
 }
 // SUZURI: end
