@@ -20,7 +20,8 @@ pub fn path_beside(path: &Path, label: &str) -> PathBuf {
     static COUNT: AtomicU32 = AtomicU32::new(0);
 
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let name = name.chars().take(40).collect::<String>();
+    // Leave room for both identities in a backup label, even with four-byte characters.
+    let name = name.chars().take(36).collect::<String>();
     let process = std::process::id();
     let count = COUNT.fetch_add(1, Ordering::Relaxed);
     path.with_file_name(format!(
@@ -123,6 +124,36 @@ pub(crate) fn write_backup(path: &Path, content: &[u8]) -> io::Result<std::fs::F
     }
     unfinished.0 = None;
     Ok(file)
+}
+
+pub(crate) fn read_backup(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Ok(None);
+    }
+    match file.try_lock_shared() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
+        Err(std::fs::TryLockError::Error(error)) => {
+            // A copy on a different disk can still be checked by its digest. Never remove it.
+            if !matches!(
+                error.kind(),
+                io::ErrorKind::Unsupported | io::ErrorKind::ReadOnlyFilesystem
+            ) {
+                return Err(error);
+            }
+        }
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(Some(bytes))
 }
 
 fn is_full(error: &io::Error) -> bool {

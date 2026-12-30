@@ -1995,6 +1995,43 @@ async fn backup_beside_a_note_after_the_store_disappears(cx: &mut TestAppContext
     interrupted_save(cx, BackupCase::LostStore).await;
 }
 
+#[gpui::test]
+async fn backup_beside_a_note_cannot_replace_a_writer_lock(cx: &mut TestAppContext) {
+    for available in [true, false] {
+        let fs = disk(cx, OLD).await;
+        fs.set_cannot_change_places(true);
+        fs.set_cannot_lock_existing(true);
+        if !available {
+            fs.insert_file(STORE, Vec::new()).await;
+        }
+        let error = save_page(&fs, &cx.executor(), Some(OLD))
+            .await
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("Save As"), "{error:#}");
+        assert_eq!(text_of(&fs, NOTE.as_ref()), OLD);
+        assert!(beside(&fs, "/notes").is_empty());
+        fs.set_cannot_lock_existing(false);
+        save_page(&fs, &cx.executor(), Some(OLD)).await.unwrap();
+        assert_eq!(text_of(&fs, NOTE.as_ref()), OURS);
+    }
+}
+
+#[gpui::test]
+async fn backup_beside_a_busy_note_keeps_one_copy(cx: &mut TestAppContext) {
+    let fs = disk(cx, THEIRS).await;
+    fs.set_cannot_change_places(true);
+    fs.insert_file(STORE, Vec::new()).await;
+    let _writer = fs
+        .lock_file(NOTE.as_ref(), fs::FileLockKind::Exclusive)
+        .await
+        .unwrap();
+    let saved = save_page(&fs, &cx.executor(), Some(OLD)).await;
+    assert!(saved.is_err());
+    assert_eq!(text_of(&fs, NOTE.as_ref()), THEIRS);
+    assert_eq!(files_beside(&fs), 1);
+}
+
 enum BackupCase {
     Busy,
     AnotherStart,
@@ -2094,6 +2131,17 @@ async fn interrupted_save(cx: &mut TestAppContext, case: BackupCase) {
         );
         assert_eq!(text_of(&fs, &foreign), old);
 
+        fs.set_cannot_lock_existing(true);
+        fs.write(copy, b"part").await.unwrap();
+        assert!(
+            local
+                .opened(fs.as_ref(), note, mixed, mixed)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(text_of(&fs, copy), "part");
+        fs.write(copy, old.as_bytes()).await.unwrap();
         fs.set_read_only_path(STORE.as_ref());
         let pending = local.opened(fs.as_ref(), note, mixed, mixed).await.unwrap();
         assert_eq!(pending.len(), 1);
@@ -2106,6 +2154,7 @@ async fn interrupted_save(cx: &mut TestAppContext, case: BackupCase) {
                 .unwrap()
                 .is_none()
         );
+        fs.set_cannot_lock_existing(false);
         fs.set_read_only_path("/elsewhere".as_ref());
     }
     let restart = Store::new(STORE.into());

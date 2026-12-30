@@ -838,20 +838,26 @@ impl Store {
     }
 
     pub(crate) async fn backup_run(&self, fs: &dyn Fs, note: &Path) -> Result<String> {
-        if self.goes_on.lock().await.is_some() {
-            return Ok(self.run());
+        let run = self.run();
+        if self.goes_on.lock().await.is_some() && fs.is_file(&self.run_path(&run)).await {
+            return Ok(run);
         }
-        self.local_backup_id(fs, note).await
+        let (file, path) = self.local_backup_ids(fs, note).await?;
+        Ok(format!("~{file}~{path}"))
     }
 
-    /// Without a run marker we can offer a copy only for this store and this file.
-    /// A sync to another computer does not preserve the file number.
-    pub(crate) async fn local_backup_id(&self, fs: &dyn Fs, note: &Path) -> Result<String> {
+    /// The file number follows a moved folder. The path survives a replacement or remount.
+    pub(crate) async fn local_backup_ids(
+        &self,
+        fs: &dyn Fs,
+        note: &Path,
+    ) -> Result<(String, String)> {
         let file = fs.metadata(note).await?.context("The note is gone")?;
         anyhow::ensure!(!file.is_symlink, "The note was replaced by a link");
-        let mut identity = self.folder.as_os_str().as_encoded_bytes().to_vec();
-        identity.extend(file.inode.to_le_bytes());
-        Ok(format!("~{}", hash(&identity)))
+        let store = self.folder.as_os_str().as_encoded_bytes();
+        let by_file = hash(&[store, &file.inode.to_le_bytes()].concat());
+        let by_path = hash(&[store, b"\0", note.as_os_str().as_encoded_bytes()].concat());
+        Ok((by_file, by_path))
     }
 
     fn run_path(&self, run: &str) -> PathBuf {

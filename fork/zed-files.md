@@ -265,7 +265,7 @@ Files: `crates/feature_flags/src/flags.rs`, `crates/repl/src/notebook/notebook_u
 
 ### Saving through either name of a note
 
-A note with two names keeps the same file. Before writing in place, `Fs::write_backup` can put a private copy beside the note and hold its lock. On Unix it flushes both the file and its directory. `Fs::overwrite_if` locks the opened file until the write finishes, so two writers using different names take turns. See `crates/suzuri_kept/FORK.md` for recovery.
+A note with two names keeps the same file. Before writing in place, `Fs::write_backup` can put a private copy beside the note and hold its lock. On Unix it flushes both the file and its directory. `Fs::read_backup` opens an existing copy for reading and passes over a live writer. `Fs::overwrite_if` locks the opened file until the write finishes, so two writers using different names take turns. See `crates/suzuri_kept/FORK.md` for recovery.
 
 Files: `crates/fs/src/fs.rs`, `crates/fs/src/change_places.rs`
 

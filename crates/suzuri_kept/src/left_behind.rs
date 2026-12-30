@@ -99,24 +99,29 @@ async fn look_at(
     let name = names.iter().find(|name| hash(name.as_bytes()) == of_note);
     let note = folder.join(name.map_or("a note.md", |name| name));
     let path = folder.join(left);
-    let local = backup && run.starts_with('~');
-    let lock = if local {
-        if name.is_none()
-            || store.local_backup_id(fs, &note).await? != run
-            || !fs.is_file(&path).await
-            || fs.is_symlink(&path).await?
-        {
+    let local = run.strip_prefix('~').filter(|_| backup);
+    let (text, ended) = if let Some(identity) = local {
+        if name.is_none() || !fs.is_file(&path).await || fs.is_symlink(&path).await? {
             return Ok(true);
         }
-        fs.try_lock_file(&path, fs::FileLockKind::Shared).await?
+        let Some((file, location)) = identity.split_once('~') else {
+            return Ok(true);
+        };
+        let (by_file, by_path) = store.local_backup_ids(fs, &note).await?;
+        if file != by_file && location != by_path {
+            return Ok(true);
+        }
+        let Some(text) = fs.read_backup(&path).await? else {
+            return Ok(false);
+        };
+        (text, None)
     } else {
-        store.ended(fs, run).await?
+        let Some(ended) = store.ended(fs, run).await? else {
+            // A second start must leave the folder on the list for the next one.
+            return Ok(!backup);
+        };
+        (fs.load_bytes(&path).await?, Some(ended))
     };
-    let Some(_lock) = lock else {
-        // A second start must leave the folder on the list for the next one.
-        return Ok(!backup);
-    };
-    let text = fs.load_bytes(&path).await?;
     if backup && hash(&text) != expected {
         return Ok(true);
     }
@@ -169,7 +174,7 @@ async fn look_at(
         }
     }
     // Only a known ended run gives permission to remove a file beside a note.
-    if !local {
+    if ended.is_some() {
         remove(fs, &path).await?;
     }
     Ok(true)
