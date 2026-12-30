@@ -1646,6 +1646,44 @@ mod on_disk {
         assert_eq!(mode(&backup), 0o400);
     }
 
+    #[gpui::test]
+    async fn backup_beside_a_note_with_a_read_only_run_marker(cx: &mut TestAppContext) {
+        let disk = Disk::new(cx);
+        let note = disk.note();
+        std::fs::hard_link(&note, disk.folder.path().join("other.md")).unwrap();
+        let fs = disk.fs.as_ref();
+        let home = disk.store.home(fs, &note).await.unwrap();
+        let folder = disk.store.folder_of(&home);
+        fs.create_private_dir(&folder).await.unwrap();
+        let reading = fs
+            .lock_file(&folder.join(".reading"), fs::FileLockKind::Exclusive)
+            .await
+            .unwrap();
+        let saved = disk.save(&note, OURS, "Earlier.\n").await.unwrap();
+        drop(reading);
+        let copy = saved.kept.unwrap().path;
+        assert_eq!(copy.parent(), note.parent());
+        let marker = disk
+            .store
+            .folder_of_seen()
+            .join(format!("{}.run", disk.store.run()));
+        let restart = Store::new(disk.store.folder.clone());
+        drop(disk.store);
+        std::fs::set_permissions(&marker, std::fs::Permissions::from_mode(0o400)).unwrap();
+        if std::fs::OpenOptions::new()
+            .write(true)
+            .open(&marker)
+            .is_ok()
+        {
+            return;
+        }
+        let found = restart.opened(fs, &note, OURS, OURS).await.unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(read(&found[0].path), OLD);
+        assert_eq!(read(copy), OLD);
+        assert_eq!(read(note), OURS);
+    }
+
     /// The second name of a file would go on having the old text.
     #[gpui::test]
     async fn a_file_with_two_names_keeps_both(cx: &mut TestAppContext) {
@@ -2032,16 +2070,25 @@ async fn backup_beside_a_busy_note_keeps_one_copy(cx: &mut TestAppContext) {
     assert_eq!(files_beside(&fs), 1);
 }
 
+#[gpui::test]
+async fn backup_beside_a_note_loses_its_marker_during_the_write(cx: &mut TestAppContext) {
+    interrupted_save(cx, BackupCase::LostMarker).await;
+}
+
 enum BackupCase {
     Busy,
     AnotherStart,
     NoStore,
     Replaced,
     LostStore,
+    LostMarker,
 }
 
 async fn interrupted_save(cx: &mut TestAppContext, case: BackupCase) {
-    let has_marker = matches!(case, BackupCase::Busy | BackupCase::AnotherStart);
+    let has_marker = matches!(
+        case,
+        BackupCase::Busy | BackupCase::AnotherStart | BackupCase::LostMarker
+    );
     let old = "A\n\nB\n\nMore.\n";
     let mixed = "B\n\nA\n\nMore.\n";
     let note = Path::new(NOTE);
@@ -2089,6 +2136,9 @@ async fn interrupted_save(cx: &mut TestAppContext, case: BackupCase) {
     assert_eq!(text_of(&fs, copy), old);
     let marker = store.folder_of_seen().join(format!("{}.run", store.run()));
     assert_eq!(fs.is_file(&marker).await, has_marker);
+    if matches!(case, BackupCase::LostMarker) {
+        fs.remove_file(&marker, Default::default()).await.unwrap();
+    }
     if !has_marker {
         fs.remove_file(STORE.as_ref(), Default::default())
             .await
@@ -2171,7 +2221,10 @@ async fn interrupted_save(cx: &mut TestAppContext, case: BackupCase) {
     assert_eq!(told.len(), 1, "{:?}", fs.files());
     assert_eq!(told[0].note, note);
     assert_eq!(fs.read_file_sync(&told[0].path).unwrap(), old.as_bytes());
-    assert_eq!(fs.is_file(copy).await, !has_marker);
+    assert_eq!(
+        fs.is_file(copy).await,
+        !has_marker || matches!(case, BackupCase::LostMarker)
+    );
     assert_eq!(text_of(&fs, note), mixed);
 }
 
