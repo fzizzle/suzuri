@@ -2,13 +2,14 @@
 //! written, so that a rename that was cut short is finished at the next start. Where there is any
 //! doubt that things are as they were left, nothing is written and the reader is told what is left.
 
+mod journal;
+
 use anyhow::Result;
 use fs::Fs;
 use language::LineEnding;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
-    io::Write as _,
     path::{Path, PathBuf},
 };
 use suzuri_note_text::{ListFate, Move, Write, known_as, list_fate, name_key};
@@ -135,21 +136,6 @@ impl Record {
         })
     }
 
-    /// Written through to the disk, as the move that follows can be the last thing that happens.
-    pub(crate) fn keep(&self, at: &Path) -> Result<()> {
-        if let Some(folder) = at.parent() {
-            std::fs::create_dir_all(folder)?;
-        }
-        let new = at.with_extension("new");
-        let mut file = std::fs::File::create(&new)?;
-        file.write_all(&serde_json::to_vec(self)?)?;
-        #[cfg(test)]
-        check_background("flushing the record");
-        file.sync_all()?;
-        std::fs::rename(new, at)?;
-        Ok(())
-    }
-
     /// Finishes what was cut short. What the reader is to be told, if anything.
     pub(crate) async fn finish(self, fs: &dyn Fs) -> Option<String> {
         self.finish_with(fs, |_, _| {}).await
@@ -223,12 +209,6 @@ impl Record {
             let left = left.join(", ");
             format!("The rename of “{name}” was not finished. Still to change by hand: {left}.")
         })
-    }
-
-    pub(crate) fn read(at: &Path) -> Option<Self> {
-        #[cfg(test)]
-        check_background("reading the record");
-        serde_json::from_slice(&std::fs::read(at).ok()?).ok()
     }
 }
 

@@ -1,11 +1,14 @@
 use super::*;
-use crate::{rename_links, rename_record::Record};
+use crate::{
+    rename_links,
+    rename_record::{CHECK_IO, Record},
+};
 use suzuri_note_text::{Move, Write};
 
-async fn record_for(root: &Path, fs: &RealFs, to: &str) -> Record {
+async fn record_for(root: &Path, fs: &RealFs) -> Record {
     let moved = Move {
         from: root.join("Old.md"),
-        to: root.join(to),
+        to: root.join("New.md"),
     };
     let write = Write {
         path: root.join("Reader.md"),
@@ -28,7 +31,7 @@ async fn the_rename_journal_is_private_even_with_a_stale_file(cx: &mut TestAppCo
     cx.executor().allow_parking();
     let real_fs = RealFs::new(None, cx.executor());
     let folder = TempTree::new(json!({"Old.md": "note", "Reader.md": "[[Old]]"}));
-    let record = record_for(folder.path(), &real_fs, "New.md").await;
+    let record = record_for(folder.path(), &real_fs).await;
     for stale in ["absent", "file", "link"] {
         let journal = TempTree::new(json!({"Other.md": "untouched"}));
         let at = journal.path().join("unfinished.json");
@@ -49,20 +52,16 @@ async fn the_rename_journal_is_private_even_with_a_stale_file(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-async fn a_second_record_does_not_replace_an_unfinished_one(cx: &mut TestAppContext) {
-    cx.executor().allow_parking();
-    let fs = RealFs::new(None, cx.executor());
-    let folder = TempTree::new(json!({"Old.md": "note", "Reader.md": "[[Old]]"}));
-    let journal = TempTree::new(json!({}));
-    let at = journal.path().join("unfinished.json");
-    record_for(folder.path(), &fs, "New.md")
-        .await
-        .keep(&at)
-        .unwrap();
-    let pending = std::fs::read(&at).unwrap();
-    let second = record_for(folder.path(), &fs, "Other.md").await;
-    assert!(second.keep(&at).is_err());
-    assert_eq!(std::fs::read(&at).unwrap(), pending);
+fn an_empty_start_needs_no_workspace(cx: &mut TestAppContext) {
+    let kept = TempTree::new(json!({}));
+    CHECK_IO.set(Some(cx.executor()));
+    let turns = cx.update(|cx| {
+        rename_links::init(kept.path().join("unfinished.json"), cx);
+        rename_links::turns(cx)
+    });
+    cx.run_until_parked();
+    CHECK_IO.set(None);
+    assert!(turns.try_lock().is_some());
 }
 
 #[gpui::test]
@@ -74,9 +73,10 @@ async fn startup_finishes_before_the_next_rename_can_keep_its_record(cx: &mut Te
     let root = folder.path();
     let kept = keep_elsewhere(cx);
     let at = kept.path().join("unfinished.json");
-    record_for(root, &fs, "New.md").await.keep(&at).unwrap();
+    record_for(root, &fs).await.keep(&at).unwrap();
     std::fs::rename(root.join("Old.md"), root.join("New.md")).unwrap();
 
+    CHECK_IO.set(Some(cx.executor()));
     let turns = cx.update(|cx| {
         rename_links::init(at.clone(), cx);
         rename_links::turns(cx)
@@ -87,9 +87,15 @@ async fn startup_finishes_before_the_next_rename_can_keep_its_record(cx: &mut Te
         "the next rename can replace the record"
     );
 
+    cx.run_until_parked();
+    assert!(matches!(
+        std::fs::File::open(&at).unwrap().try_lock(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
     let project = Project::test(fs, [root], cx).await;
     cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
     let _turn = next.await;
+    CHECK_IO.set(None);
     assert!(!at.exists());
     assert_eq!(
         std::fs::read_to_string(root.join("Reader.md")).unwrap(),

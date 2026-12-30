@@ -31,11 +31,13 @@ multi_buffer.workspace = true
 paths.workspace = true
 picker.workspace = true
 project.workspace = true
+same-file = "1"
 serde.workspace = true
 serde_json.workspace = true
 suzuri_kept.workspace = true
 suzuri_line.workspace = true
 suzuri_note_text.workspace = true
+tempfile.workspace = true
 text.workspace = true
 theme.workspace = true
 ui.workspace = true
@@ -58,7 +60,6 @@ menu.workspace = true
 project = { workspace = true, features = ["test-support"] }
 session.workspace = true
 settings = { workspace = true, features = ["test-support"] }
-tempfile.workspace = true
 theme = { workspace = true, features = ["test-support"] }
 theme_settings.workspace = true
 tree-sitter-md.workspace = true

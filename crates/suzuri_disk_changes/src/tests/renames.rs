@@ -97,6 +97,23 @@ async fn before_move(
 }
 
 #[gpui::test]
+async fn a_second_record_does_not_replace_an_unfinished_one(cx: &mut TestAppContext) {
+    let (folder, kept, workspace, mut cx) =
+        open_vault(json!({"Old.md": "first", "Reader.md": "[[Old]]"}), cx).await;
+    let after = before_move(&workspace, folder.path(), &mut cx).await;
+    let at = kept.path().join("unfinished.json");
+    let pending = fs::read(&at).unwrap();
+    drop(after);
+    let refused = rename_file(&workspace, ("Old.md", "Other.md"), &[], &mut cx).await;
+    assert!(refused.is_some());
+    assert_eq!(fs::read(&at).unwrap(), pending);
+    assert_eq!(
+        fs::read_to_string(folder.path().join("Old.md")).unwrap(),
+        "first"
+    );
+}
+
+#[gpui::test]
 async fn a_failed_rename_leaves_another_record_alone(cx: &mut TestAppContext) {
     let (folder, kept, workspace, mut cx) =
         open_vault(json!({"Old.md": "first", "Reader.md": "[[Old]]"}), cx).await;
