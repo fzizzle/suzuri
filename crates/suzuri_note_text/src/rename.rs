@@ -1790,6 +1790,40 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_board_rewrites_only_direct_file_fields_of_file_nodes() {
+        let rename = renaming(&["A.md", "B.canvas"], &["/v"], "A.md", "New.md");
+        let board = r#"{
+  "file": "A.md",
+  "metadata": {"nodes":[{"type":"file","file":"A.md"}]},
+  "n\u006fdes": [
+    {"f\u0069le": "\u0041.md", "extra":{"file":"A.md"}, "type":"f\u0069le"},
+    {"type":"text", "file":"A.md", "text":"plain", "extra":{"text":"[[A]]"}},
+    {"type":"group", "file":"A.md"},
+    {"type":"file", "file":"\u0041.md", "text":"[[A]]"}
+  ],
+  "edges": [{"file":"A.md","text":"[[A]]"}]
+}"#;
+        let (edits, warned) = rename.board(board, Path::new("/v/B.canvas")).unwrap();
+        let wanted = board.replace(r#""\u0041.md""#, r#""New.md""#);
+        assert_eq!(edited(board, &edits), wanted);
+        assert!(!warned);
+    }
+
+    #[test]
+    fn a_board_with_broken_json_or_no_nodes_array_stays_untouched() {
+        let rename = renaming(&["A.md", "B.canvas"], &["/v"], "A.md", "New.md");
+        for board in [
+            r#"{"nodes":[{"type":"file","file":"A.md"}],"edges":[}"#,
+            r#"{"nodes":{"type":"file","file":"A.md"}}"#,
+            r#"[{"type":"file","file":"A.md"}]"#,
+        ] {
+            let (edits, warned) = rename.board(board, Path::new("/v/B.canvas")).unwrap();
+            assert!(edits.is_empty(), "{board}");
+            assert!(!warned, "{board}");
+        }
+    }
+
+    #[test]
     fn explicit_book_keeps_its_folders_when_the_note_moves() {
         let book = "---\nbook: sub/Flow/Notes\n---\n$a = b$\n";
         let renaming = renaming(&["sub/Flow/Notes.md", "R.md"], &["/v"], "R.md", "sub/R.md");
