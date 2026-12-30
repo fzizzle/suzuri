@@ -260,6 +260,91 @@ async fn copy_and_replacement_use_the_visible_selection(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+async fn the_whole_property_card_shows_its_selection(cx: &mut TestAppContext) {
+    use theme::ActiveTheme as _;
+
+    let source = "---\ntitle: One\ncourse: Statics\n---\nBody text.\n";
+    let mut vault = open(cx, source).await;
+    let body = source.find("Body").unwrap();
+    for (range, selected) in [
+        (0..0, false),
+        (0..1, false),
+        (body..0, true),
+        (body..body, false),
+    ] {
+        select(&mut vault, std::slice::from_ref(&range));
+        let field = bounds(&mut vault, "mdlp-property-field-1");
+        let highlighted = vault.cx.update(|window, cx| {
+            let theme = cx.theme();
+            let color = theme
+                .colors()
+                .editor_background
+                .blend(theme.players().local().selection);
+            let at = field.center().scale(window.scale_factor());
+            window
+                .painted_quads()
+                .iter()
+                .any(|quad| quad.bounds.contains(&at) && quad.background == color.into())
+        });
+        assert_eq!(highlighted, selected, "{range:?}");
+        let words = painted_text(vault.cx);
+        assert!(
+            words.contains("course") && words.contains("Statics"),
+            "{words:?}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn selecting_the_opening_property_delimiter_keeps_it_visible(cx: &mut TestAppContext) {
+    let source = "---\ntitle: One\ncourse: Statics\n---\nBody text.\n";
+    let mut vault = open(cx, "").await;
+    for gesture in ["shift-home", "drag", "reverse drag", "find"] {
+        for (action, replacement) in [("X", "X"), ("paste", "π"), ("cut", "")] {
+            set_note(&mut vault, source);
+            if gesture != "find" {
+                select(&mut vault, &[4..4]);
+            }
+            match gesture {
+                "shift-home" => {
+                    key(&mut vault, "end");
+                    vault.cx.dispatch_action(zed_actions::editor::MoveUp);
+                    draw(&mut vault);
+                    vault
+                        .cx
+                        .dispatch_action(editor::actions::SelectToBeginningOfLine::default());
+                }
+                "find" => super::reading_hits::go_to(&mut vault, "---"),
+                _ => {
+                    let mut start = place_of("---", &vault.editor, vault.cx);
+                    start.x -= gpui::px(4.);
+                    let end = start + gpui::point(gpui::px(60.), gpui::px(0.));
+                    if gesture == "drag" {
+                        drag(&mut vault, start, end);
+                    } else {
+                        drag(&mut vault, end, start);
+                    }
+                }
+            }
+            draw(&mut vault);
+            assert_eq!(cursors(&mut vault), [0..3], "{gesture}");
+            assert!(
+                vault.cx.debug_bounds("mdlp-add-property").is_none(),
+                "{gesture}"
+            );
+            key(&mut vault, action);
+            assert_eq!(
+                text(&mut vault),
+                source.replacen("---", replacement, 1),
+                "{gesture} {action}"
+            );
+            key(&mut vault, "undo");
+            assert_eq!(text(&mut vault), source, "undo {gesture} {action}");
+        }
+    }
+}
+
+#[gpui::test]
 async fn a_selection_from_a_property_into_the_body_keeps_its_ends(cx: &mut TestAppContext) {
     let source = "---\ntitle: One\ncourse: Statics\n---\nBody text.\n";
     let field = source.find("course").unwrap();
