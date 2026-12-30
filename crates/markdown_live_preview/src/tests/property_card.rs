@@ -175,6 +175,50 @@ async fn test_property_card_fits_narrow_panes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn find_and_go_to_line_in_properties_show_where_typing_goes(cx: &mut TestAppContext) {
+    use super::{beside::type_text, reading_behaviour::put_cursor, reading_hits::go_to};
+
+    let note = "---\ntitle: Sample Note\ncourse: Statics\n---\n\nBody text.\n";
+    let mut vault = open(cx, note).await;
+    bounds(&mut vault, "mdlp-property-field-1");
+
+    go_to(&mut vault, "Statics");
+    draw(&mut vault);
+    let found = painted_text(vault.cx).contains("course: Statics");
+    type_text(&mut vault, "x");
+    assert_eq!(note_text(&mut vault), note.replace("Statics", "x"));
+    vault.cx.dispatch_action(editor::actions::Undo);
+    draw(&mut vault);
+    assert_eq!(note_text(&mut vault), note);
+
+    go_to(&mut vault, "Body");
+    draw(&mut vault);
+    bounds(&mut vault, "mdlp-property-field-1");
+    put_cursor(&mut vault, 2);
+    draw(&mut vault);
+    let jumped = painted_text(vault.cx).contains("course: Statics");
+    type_text(&mut vault, "new_");
+    assert_eq!(note_text(&mut vault), note.replace("course", "new_course"));
+
+    go_to(&mut vault, "Body");
+    put_cursor(&mut vault, 1);
+    vault
+        .cx
+        .dispatch_action(editor::actions::MoveToEndOfLine::default());
+    vault.cx.dispatch_action(editor::actions::Newline);
+    type_text(&mut vault, "status: draft");
+    assert_eq!(
+        note_text(&mut vault),
+        note.replace("course", "status: draft\nnew_course"),
+        "source visible after Find {found}, Go To Line {jumped}"
+    );
+    assert!(
+        found && jumped,
+        "source visible after Find {found}, Go To Line {jumped}"
+    );
+}
+
+#[gpui::test]
 async fn opening_and_closing_a_wrapped_property_keeps_the_first_draw_still(
     cx: &mut TestAppContext,
 ) {
