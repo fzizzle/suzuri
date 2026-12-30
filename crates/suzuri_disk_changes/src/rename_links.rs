@@ -99,15 +99,23 @@ pub(crate) fn rename(
         let turn = turns.lock_owned().await;
         let fs = project.read_with(cx, |project, _| project.fs().clone());
         // A previous callback or another instance may have stopped since startup.
-        let said = cx
+        let (said, paths) = cx
             .background_spawn({
                 let record = record.clone();
                 let fs = fs.clone();
-                async move { Recovery::read(&record)?.finish(fs.as_ref()).await }
+                async move {
+                    let recovery = Recovery::read(&record)?;
+                    let paths = recovery.paths();
+                    anyhow::Ok((recovery.finish(fs.as_ref()).await?, paths))
+                }
             })
             .await?;
         if let Some(message) = said {
             project.update(cx, |_, cx| say("rename-recovery", message, cx));
+        }
+        // Another instance can have moved the file before this window hears of either name.
+        if let Some(paths) = paths {
+            list_at_once(&project, &paths, cx).await;
         }
         let moved = Move { from, to };
         let plan = agreed(&project, &moved, cx).await?;
@@ -219,17 +227,19 @@ async fn list_at_once(project: &Entity<Project>, notes: &[PathBuf], cx: &mut Asy
         }
         by_folder
             .into_iter()
-            .filter_map(|(folder, mut paths)| {
+            .filter_map(|(folder, paths)| {
                 let worktree = project.worktree_for_id(folder, cx)?;
-                let first = paths.pop()?;
-                worktree.update(cx, |worktree, cx| {
-                    Some(worktree.as_local()?.refresh_entry(first, paths, cx))
-                })
+                Some(
+                    worktree
+                        .read(cx)
+                        .as_local()?
+                        .refresh_entries_for_paths(paths),
+                )
             })
             .collect::<Vec<_>>()
     });
-    for listed in listed {
-        listed.await.log_err();
+    for mut listed in listed {
+        listed.recv().await;
     }
 }
 

@@ -110,6 +110,13 @@ impl Recovery {
         Ok(Self::Saved(saved))
     }
 
+    pub(crate) fn paths(&self) -> Option<[PathBuf; 2]> {
+        match self {
+            Self::Pending(plan, _) => Some([plan.from.clone(), plan.to.clone()]),
+            _ => None,
+        }
+    }
+
     pub(crate) async fn finish(self, fs: &dyn Fs) -> Result<Option<String>> {
         match self {
             Self::Empty => Ok(None),
