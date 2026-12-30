@@ -45,9 +45,9 @@ drawings and properties keep their widgets at either edge (`stays_drawn_when_sel
 The `</>` button opens the source (`source_revealed`). So does a cursor inside a picture link.
 The properties show their source while either end of a selection is inside them. Selecting the
 opening delimiter in visible source keeps it visible, even after saving or undoing an edit.
-A drawn card still guards that delimiter against deletion. A press beside a field keeps the card
- drawn. Selecting the entire card marks
-its background with the editor's selection colour.
+A match or a restored selection shows even one selected dash. A drawn card still guards the
+delimiter against deletion. A press beside a field keeps the card drawn. Selecting the entire
+card marks its background with the editor's selection colour.
 A selection made across a drawn block with the mouse or with shift and the arrows takes the whole
 drawing. Vim selects in the source, and what it chose there stays exactly that when the drawing
 returns, also in a macro, after `g v` or a search, and for `.` (`SourceForCommand::is_choice`). Only

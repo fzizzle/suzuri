@@ -90,9 +90,16 @@ pub(crate) fn reveal_signature(
     snapshot: &MultiBufferSnapshot,
 ) -> RevealSignature {
     let reveals_source = reveals_source(editor);
-    let sheet = editor
-        .addon::<LivePreviewAddon>()
-        .and_then(|addon| addon.sheet.clone());
+    let addon = editor.addon::<LivePreviewAddon>();
+    let sheet = addon.and_then(|addon| addon.sheet.clone());
+    let selected_by_command = addon
+        .and_then(|addon| {
+            addon
+                .source_for_command
+                .before_property_selection
+                .as_deref()
+        })
+        .is_some_and(|before| before != editor.selections.disjoint_anchors());
     let (rows, offsets) = if selections_open_source(editor) {
         (
             selection_row_ranges(editor, snapshot),
@@ -170,9 +177,9 @@ pub(crate) fn reveal_signature(
                             && (editor.selection_is_from_search()
                                 || MultiBufferOffset(selection.end).to_point(snapshot).row
                                     > block.range.start.to_point(snapshot).row
-                                || source_showing())
-                    }) || editor
-                        .addon::<LivePreviewAddon>()
+                                || source_showing()
+                                || selected_by_command)
+                    }) || addon
                         .and_then(|addon| addon.source_revealed.as_ref())
                         .is_some_and(|source| {
                             on_selected_row(source) && on_selected_row(&block.range)
@@ -182,8 +189,7 @@ pub(crate) fn reveal_signature(
             })
             .map(|(index, _)| index)
             .collect(),
-        source_revealed: editor
-            .addon::<LivePreviewAddon>()
+        source_revealed: addon
             .and_then(|addon| addon.source_revealed.clone())
             .map(|range| {
                 let selected = on_selected_row(&range);

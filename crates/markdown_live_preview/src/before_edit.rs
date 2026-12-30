@@ -18,7 +18,8 @@ use collections::HashSet;
 use editor::{
     Editor, RowMotion,
     actions::{
-        Copy, CopyAndTrim, DuplicateLineDown, DuplicateLineUp, MoveLineDown, MoveLineUp, Redo, Undo,
+        Copy, CopyAndTrim, DuplicateLineDown, DuplicateLineUp, MoveLineDown, MoveLineUp, Redo,
+        RedoSelection, SelectAllMatches, SelectNext, SelectPrevious, Undo, UndoSelection,
     },
     display_map::{BlockId, Concealment, CustomBlockId, DisplaySnapshot},
 };
@@ -37,7 +38,9 @@ use crate::{
         AppliedBlock, apply_decorations, rows_intersect, selection_offset_ranges,
         selection_row_ranges,
     },
-    comments, folds, sheet, still_page,
+    comments, folds,
+    markers::BlockRenderKind,
+    sheet, still_page,
 };
 
 /// What of the page is source for now, until the command is done.
@@ -54,6 +57,8 @@ pub(crate) struct SourceForCommand {
     /// The widgets that motion ends in. A command opens more than one
     /// transaction, and the first is before the motion.
     landed_on: Option<HashSet<CustomBlockId>>,
+    /// The selections before a match or selection history command on a note with a card.
+    pub(super) before_property_selection: Option<Arc<[Selection<Anchor>]>>,
     /// The selections before a command started choosing others in the source.
     before_choosing: Option<Arc<[Selection<Anchor>]>>,
     /// The selections the last command chose there. News of a selection can
@@ -221,12 +226,39 @@ pub(crate) fn include_drawn_blocks(
     }
 }
 
-/// Copying works its text out in the same way.
 pub(crate) fn register(editor: &mut Editor, cx: &mut Context<Editor>) -> Vec<Subscription> {
     vec![
         show_source_before::<Copy>(editor, cx),
         show_source_before::<CopyAndTrim>(editor, cx),
+        choosing_text::<SelectNext>(editor, cx),
+        choosing_text::<SelectPrevious>(editor, cx),
+        choosing_text::<SelectAllMatches>(editor, cx),
+        choosing_text::<UndoSelection>(editor, cx),
+        choosing_text::<RedoSelection>(editor, cx),
     ]
+}
+
+/// Matches and selection history choose exact text, even a single dash
+/// at the edge of a drawn property card. Neither needs the page taken off.
+fn choosing_text<A: Action>(editor: &mut Editor, cx: &mut Context<Editor>) -> Subscription {
+    let weak_editor = cx.weak_entity();
+    editor.register_action::<A>(move |_, _, cx| {
+        weak_editor
+            .update(cx, |editor, cx| {
+                let before = editor.selections.disjoint_anchors_arc();
+                if let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
+                    && addon
+                        .applied_blocks
+                        .iter()
+                        .any(|block| matches!(block.kind, BlockRenderKind::Frontmatter))
+                {
+                    addon.source_for_command.before_property_selection = Some(before);
+                    restore_page_after_command(editor, cx);
+                }
+            })
+            .log_err();
+        cx.propagate();
+    })
 }
 
 fn show_source_before<A: Action>(editor: &mut Editor, cx: &mut Context<Editor>) -> Subscription {
@@ -611,6 +643,9 @@ fn restore_page_after_command(editor: &mut Editor, cx: &mut Context<Editor>) {
                     .is_some_and(|addon| !addon.source_for_command.taken_off.is_empty());
                 if putting_back || still_page::selections_need_a_pass(editor, cx) {
                     apply_decorations(editor, cx);
+                }
+                if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+                    addon.source_for_command.before_property_selection = None;
                 }
             })
             // The editor was closed by the command.
