@@ -2765,11 +2765,16 @@ impl Project {
         cx.spawn(async move |project, cx| {
             let this = project.upgrade().context("the folder was closed")?;
             let after = cx.update(|cx| hook(this, from, to, cx)).await?;
-            let moved = project
-                .update(cx, |project, cx| project.move_entry(entry_id, new_path, cx))?
-                .await;
-            cx.update(after).await;
-            moved
+            // SUZURI: Only the question can be cancelled. The move and its link edits
+            // must finish together even if the caller goes away.
+            let moving =
+                project.update(cx, |project, cx| project.move_entry(entry_id, new_path, cx))?;
+            let finish = cx.spawn(async move |cx| {
+                let moved = moving.await;
+                cx.update(|cx| after(moved.is_ok(), cx)).await;
+                moved
+            });
+            cx.update(|cx| suzuri_note::to_the_end(finish, cx)).await
         })
     }
 
