@@ -497,6 +497,8 @@ Files: `crates/vim/src/visual.rs` (`visual_block_motion`)
 
 `TextsThen` remembers the words by buffer and by file, so two tabs, or two windows at Quit, can share an answer. The window also checks for new edits after waiting for saves. `nothing_is_closed_unasked_and_nothing_asked_twice` and `refused_words_after_a_question_survive_discarding_the_note` guard these choices.
 
+If the host disconnects before a guest can save, closing the window asks about the unsaved file. “Cancel” keeps the guest’s edits. “Close Without Saving” allows the window to close. See `test_host_disconnect` in `crates/collab/tests/integration/editor_tests.rs`.
+
 Files: `crates/workspace/src/texts_then.rs`, `crates/workspace/src/pane.rs` (`close_items`, `save_item`), `crates/workspace/src/workspace.rs` (`save_all_internal`)
 
 ### A window closes without a question only if its unsaved words come back

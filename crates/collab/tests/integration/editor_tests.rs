@@ -173,14 +173,24 @@ async fn test_host_disconnect(
         assert!(!workspace.is_edited());
     });
 
-    // Ensure client B is not prompted to save edits when closing window after disconnecting.
-    let can_close: bool = workspace_b
-        .update_in(cx_b, |workspace, window, cx| {
+    // SUZURI: begin. The guest's last edit could not reach the host.
+    for (answer, should_close) in [("Cancel", false), ("Close Without Saving", true)] {
+        let can_close = workspace_b.update_in(cx_b, |workspace, window, cx| {
             workspace.prepare_to_close(CloseIntent::Quit, window, cx)
-        })
-        .await
-        .unwrap();
-    assert!(can_close);
+        });
+        cx_b.run_until_parked();
+        let (_, detail) = cx_b.pending_prompt().expect("unsaved changes warning");
+        assert!(detail.contains("b.txt"), "{detail}");
+        cx_b.simulate_prompt_answer(answer);
+        assert_eq!(can_close.await.unwrap(), should_close);
+        if !should_close {
+            assert_eq!(
+                editor_b.read_with(cx_b, |editor, cx| editor.text(cx)),
+                "Xb-contents"
+            );
+        }
+    }
+    // SUZURI: end
 
     // Allow client A to reconnect to the server.
     server.allow_connections();
