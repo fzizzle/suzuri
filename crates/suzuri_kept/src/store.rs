@@ -165,6 +165,12 @@ fn time_in(name: &str) -> Option<NaiveDateTime> {
     })
 }
 
+pub(crate) enum Run {
+    Live,
+    Ended(fs::FileLock),
+    Unknown,
+}
+
 /// Whoever needs several of its locks at once takes them in this order, so that no two wait for
 /// each other: that of [`Store::last_saved`], `asking`, `changes`.
 #[derive(Clone)]
@@ -837,15 +843,6 @@ impl Store {
         hash(self.run.as_bytes())
     }
 
-    pub(crate) async fn backup_run(&self, fs: &dyn Fs, note: &Path) -> Result<String> {
-        let run = self.run();
-        if self.goes_on.lock().await.is_some() && fs.is_file(&self.run_path(&run)).await {
-            return Ok(run);
-        }
-        let (file, path) = self.local_backup_ids(fs, note).await?;
-        Ok(format!("~{file}~{path}"))
-    }
-
     /// The file number follows a moved folder. The path survives a replacement or remount.
     pub(crate) async fn local_backup_ids(
         &self,
@@ -864,14 +861,19 @@ impl Store {
         self.folder_of_seen().join(format!("{run}.run"))
     }
 
-    /// None if that run goes on, or was not on this computer. The number of a process would say
-    /// neither.
-    pub(crate) async fn ended(&self, fs: &dyn Fs, run: &str) -> Result<Option<fs::FileLock>> {
+    pub(crate) async fn run_status(&self, fs: &dyn Fs, run: &str) -> Run {
         let path = self.run_path(run);
-        if !fs.is_file(&path).await {
-            return Ok(None);
+        if run.is_empty() || !fs.is_file(&path).await {
+            return Run::Unknown;
         }
-        fs.try_lock_file(&path, FileLockKind::Exclusive).await
+        match fs.try_lock_file(&path, FileLockKind::Exclusive).await {
+            Ok(Some(lock)) => Run::Ended(lock),
+            Ok(None) => Run::Live,
+            Err(error) => {
+                log::error!("could not check the run at {path:?}: {error:#}");
+                Run::Unknown
+            }
+        }
     }
 
     /// The folders in which notes were saved.

@@ -2,7 +2,7 @@
 
 use crate::{
     join,
-    store::{Kept, Store, WRITING, Why, hash, names_in, remove},
+    store::{Kept, Run, Store, WRITING, Why, hash, names_in, remove},
 };
 use anyhow::{Context as _, Result};
 use fs::Fs;
@@ -99,32 +99,42 @@ async fn look_at(
     let name = names.iter().find(|name| hash(name.as_bytes()) == of_note);
     let note = folder.join(name.map_or("a note.md", |name| name));
     let path = folder.join(left);
-    let local = run.strip_prefix('~').filter(|_| backup);
-    let (text, ended) = if let Some(identity) = local {
-        if name.is_none() || !fs.is_file(&path).await || fs.is_symlink(&path).await? {
-            return Ok(true);
+    let (run, identity) = match run.split_once('~') {
+        Some((run, identity)) if backup => (run, Some(identity)),
+        _ => (run, None),
+    };
+    let ended = match store.run_status(fs, run).await {
+        // A second start must leave the folder on the list for the next one.
+        Run::Live => return Ok(!backup),
+        Run::Ended(lock) => Some(lock),
+        Run::Unknown => {
+            let Some((file, location)) = identity.and_then(|id| id.split_once('~')) else {
+                return Ok(true);
+            };
+            if name.is_none() {
+                return Ok(true);
+            }
+            let (by_file, by_path) = store.local_backup_ids(fs, &note).await?;
+            if file != by_file && location != by_path {
+                return Ok(true);
+            }
+            None
         }
-        let Some((file, location)) = identity.split_once('~') else {
-            return Ok(true);
-        };
-        let (by_file, by_path) = store.local_backup_ids(fs, &note).await?;
-        if file != by_file && location != by_path {
+    };
+    let text = if backup {
+        if !fs.is_file(&path).await || fs.is_symlink(&path).await? {
             return Ok(true);
         }
         let Some(text) = fs.read_backup(&path).await? else {
             return Ok(false);
         };
-        (text, None)
+        if hash(&text) != expected {
+            return Ok(true);
+        }
+        text
     } else {
-        let Some(ended) = store.ended(fs, run).await? else {
-            // A second start must leave the folder on the list for the next one.
-            return Ok(!backup);
-        };
-        (fs.load_bytes(&path).await?, Some(ended))
+        fs.load_bytes(&path).await?
     };
-    if backup && hash(&text) != expected {
-        return Ok(true);
-    }
     // Names the version that was made of it, or a file that cannot be removed would be told of at
     // every opening.
     let words = String::from_utf8_lossy(&text);

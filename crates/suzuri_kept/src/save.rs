@@ -421,8 +421,9 @@ impl Saving<'_> {
     async fn backup(&self, old: &[u8]) -> Result<(PathBuf, fs::FileLock)> {
         let name = self.note.file_name().unwrap_or_default();
         let name = hash(name.as_encoded_bytes());
-        let run = self.store.backup_run(self.fs, self.note).await?;
-        let label = format!("aside-{name}-{}-{run}", hash(old));
+        let (file, location) = self.store.local_backup_ids(self.fs, self.note).await?;
+        let run = self.store.run();
+        let label = format!("aside-{name}-{}-{run}~{file}~{location}", hash(old));
         let path = fs::path_beside(self.note, &label);
         let lock = self
             .fs

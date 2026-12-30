@@ -20,13 +20,13 @@ pub fn path_beside(path: &Path, label: &str) -> PathBuf {
     static COUNT: AtomicU32 = AtomicU32::new(0);
 
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    // Leave room for both identities in a backup label, even with four-byte characters.
-    let name = name.chars().take(36).collect::<String>();
     let process = std::process::id();
     let count = COUNT.fetch_add(1, Ordering::Relaxed);
-    path.with_file_name(format!(
-        "{PREFIX}{name}.{label}.{process:x}-{count:x}{SUFFIX}"
-    ))
+    let tail = format!(".{label}.{process:x}-{count:x}{SUFFIX}");
+    let room = 254usize.saturating_sub(PREFIX.len() + tail.len());
+    let name = name.chars().take(40).collect::<String>();
+    let name = &name[..name.floor_char_boundary(room)];
+    path.with_file_name(format!("{PREFIX}{name}{tail}"))
 }
 
 /// The label of a file that was made to change places with another one.
@@ -358,6 +358,12 @@ mod tests {
             assert_eq!(label_beside(beside_name), Some("0a1b"));
             assert_ne!(path_beside(&path, "0a1b"), beside);
         }
+        let long = Path::new("/notes").join("𐀀".repeat(60));
+        let label = format!("aside-{}", "1".repeat(84));
+        let beside = path_beside(&long, &label);
+        let name = beside.file_name().unwrap().to_str().unwrap();
+        assert!(name.len() < 255);
+        assert_eq!(label_beside(name), Some(label.as_str()));
         for name in ["note.md", ".~note.md", ".~lock.note.md#", "~note.tmp"] {
             assert_eq!(label_beside(name), None);
         }
