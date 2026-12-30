@@ -42,6 +42,10 @@ pub struct MeasuredPage<'a> {
     pub bounds: Bounds<Pixels>,
     pub line_height: Pixels,
     pub scrolled: f64,
+    /// How far down the editor has moved in the window since the last frame, because the search
+    /// bar opened or closed. An owner that remembers a height under the top of the editor takes
+    /// this off it. `scrolled` has it already.
+    pub bar_moved: Pixels,
 }
 
 impl MeasuredPage<'_> {
@@ -472,13 +476,15 @@ impl Editor {
             bounds,
             line_height,
             scrolled: map.visual_y_for_row(row),
+            bar_moved: Pixels::ZERO,
         };
         // A box travels with its pane. Only a search bar appearing or disappearing
         // asks to keep the line at its old position in the window.
-        if let Goal::Inside { from_top, .. } = &mut hold.goal
-            && let Some(previous) = self.expect_bounds_change
-        {
-            *from_top += previous.top() - bounds.top();
+        let bar_moved = self
+            .expect_bounds_change
+            .map_or(Pixels::ZERO, |previous| bounds.top() - previous.top());
+        if let Goal::Inside { from_top, .. } = &mut hold.goal {
+            *from_top -= bar_moved;
         }
         let y = match hold.goal {
             Goal::Inside { ref rows, .. }
@@ -488,7 +494,13 @@ impl Editor {
             }
             Goal::Restored(None) => 0.,
             Goal::Measured(_, ref measure) => {
-                let to = measure(self, &page_at(position.y), cx)?;
+                let mut page = page_at(position.y);
+                // The very top of a note stays the top.
+                if position.y > 0. {
+                    page.bar_moved = bar_moved;
+                    page.scrolled += page.lines(bar_moved);
+                }
+                let to = measure(self, &page, cx)?;
                 map.row_for_visual_y(to.max(0.))
             }
             Goal::Row(lines)
