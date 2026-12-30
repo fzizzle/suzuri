@@ -192,9 +192,8 @@ pub trait Fs: Send + Sync {
     async fn change_places(&self, one: &Path, other: &Path) -> io::Result<()>;
     /// Writes over a file that is there, and flushes it to the disk.
     async fn overwrite(&self, path: &Path, content: &[u8]) -> io::Result<MTime>;
-    /// The same, but only while the file has `old`. None if it has something else by now, which then
-    /// stays there. It is read right before it is written, so no more than a moment is left in which
-    /// another program could come in between.
+    /// The same, but lock the opened file before comparing it with `old`. Return None without
+    /// writing if the file is busy or its content has changed.
     async fn overwrite_if(
         &self,
         path: &Path,
@@ -2480,6 +2479,16 @@ impl FakeFs {
             .map_err(not_found)
     }
 
+    fn try_lock_existing(&self, path: &Path) -> io::Result<Option<FileLock>> {
+        let mut state = self.state.lock();
+        let FakeFsEntry::File { inode, .. } = state.entry(path).map_err(not_found)? else {
+            return Err(io::Error::other("this is not a file"));
+        };
+        let inode = *inode;
+        let locked = state.try_lock_inode(inode, FileLockKind::Exclusive);
+        Ok(locked.then(|| self.held_file_lock(inode, FileLockKind::Exclusive)))
+    }
+
     fn mtime_of(&self, path: &Path) -> io::Result<MTime> {
         let mut state = self.state.lock();
         match state.entry(path).map_err(not_found)? {
@@ -3890,19 +3899,13 @@ impl Fs for FakeFs {
         self.simulate_random_delay().await;
         let path = normalize_path(path);
         if self.path_exists(&path) {
-            return Err(io::ErrorKind::AlreadyExists.into());
+            return Err(io::Error::from(io::ErrorKind::AlreadyExists).into());
         }
         self.write_unless_full(&path, content)?;
-        let (inode, locked) = {
-            let mut state = self.state.lock();
-            let inode = state.lock_file_inode(&path)?;
-            (inode, state.try_lock_inode(inode, FileLockKind::Exclusive))
-        };
-        if !locked {
+        let Some(lock) = self.try_lock_existing(&path)? else {
             self.remove_file(&path, RemoveOptions::default()).await?;
             anyhow::bail!("could not lock the new backup at {path:?}");
-        }
-        let lock = self.held_file_lock(inode, FileLockKind::Exclusive);
+        };
         let flushing_takes = self.state.lock().flushing_takes;
         self.executor.timer(flushing_takes).await;
         Ok(lock)
@@ -3944,6 +3947,9 @@ impl Fs for FakeFs {
     ) -> io::Result<Option<MTime>> {
         self.simulate_random_delay().await;
         let path = normalize_path(path);
+        let Some(_writing) = self.try_lock_existing(&path)? else {
+            return Ok(None);
+        };
         if self.read_file_sync(&path).map_err(not_found)? != old {
             return Ok(None);
         }

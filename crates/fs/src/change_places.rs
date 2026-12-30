@@ -263,6 +263,13 @@ pub(crate) fn overwrite(path: &Path, content: &[u8]) -> io::Result<MTime> {
 pub(crate) fn overwrite_if(path: &Path, old: &[u8], content: &[u8]) -> io::Result<Option<MTime>> {
     let mut options = std::fs::OpenOptions::new();
     let mut file = options.read(true).write(true).open(path)?;
+    // Two names can have different backup folders and still write the same file.
+    // Keep this handle locked through the comparison, truncation and flush.
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
+        Err(std::fs::TryLockError::Error(error)) => return Err(error),
+    }
     let mut there = Vec::with_capacity(old.len());
     file.read_to_end(&mut there)?;
     if there != old {

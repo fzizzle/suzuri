@@ -2283,6 +2283,12 @@ async fn write_over_reports_half_written_when_restore_fails(cx: &mut TestAppCont
     while text_of(&fs, NOTE.as_ref()) == OLD {
         assert!(futures::poll!(saving.as_mut()).is_pending());
     }
+    let mixed = fs.read_file_sync(NOTE).unwrap();
+    let second = fs
+        .overwrite_if(NOTE.as_ref(), &mixed, THEIRS.as_bytes())
+        .await;
+    assert_eq!(second.unwrap(), None);
+    assert_eq!(fs.read_file_sync(NOTE).unwrap(), mixed);
     fs.set_full(true);
     let error = saving.await.err().expect("save should fail");
     let half = error
