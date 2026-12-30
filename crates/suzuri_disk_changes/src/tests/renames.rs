@@ -690,9 +690,15 @@ async fn test_dragged_files_keep_their_links_beside_files_of_their_names(cx: &mu
     drag_three_together(others, rewritten, cx).await;
 }
 
+enum FolderMoves {
+    Together,
+    OneByOne,
+    Interrupted,
+}
+
 /// A moved folder is listed before the notes in it. The next rename must see them, also when it
 /// follows at once.
-async fn move_two_folders(one_by_one: bool, cx: &mut TestAppContext) {
+async fn move_two_folders(moves: FolderMoves, cx: &mut TestAppContext) {
     let files = json!({
         "Heat": { "Notes.md": "heat [[Flow/Notes]]\n" },
         "Flow": { "Notes.md": "flow [[Heat/Notes]]\n" },
@@ -702,11 +708,27 @@ async fn move_two_folders(one_by_one: bool, cx: &mut TestAppContext) {
     });
     let (folder, _kept, workspace, mut cx) = open_vault(files, cx).await;
     let cx = &mut cx;
-    if one_by_one {
-        drag(&workspace, &["Heat"], "Archive", cx).await;
-        drag(&workspace, &["Flow"], "Archive", cx).await;
-    } else {
-        drag(&workspace, &["Heat", "Flow"], "Archive", cx).await;
+    match moves {
+        FolderMoves::Together => drag(&workspace, &["Heat", "Flow"], "Archive", cx).await,
+        FolderMoves::OneByOne => {
+            drag(&workspace, &["Heat"], "Archive", cx).await;
+            drag(&workspace, &["Flow"], "Archive", cx).await;
+        }
+        FolderMoves::Interrupted => {
+            let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+            let from = folder.path().join("Heat");
+            let to = folder.path().join("Archive/Heat");
+            let after = cx
+                .update(|_, cx| crate::rename_links::rename(project, from.clone(), to.clone(), cx))
+                .await
+                .unwrap();
+            fs::rename(from, to).unwrap();
+            drop(after);
+            assert_eq!(
+                rename_file(&workspace, ("Flow", "Archive/Flow"), &[], cx).await,
+                None
+            );
+        }
     }
     let found = clicked(&workspace, folder.path(), "Reader.md", cx).await;
     let wanted = [
@@ -719,12 +741,17 @@ async fn move_two_folders(one_by_one: bool, cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn test_folders_dragged_together_keep_their_links(cx: &mut TestAppContext) {
-    move_two_folders(false, cx).await;
+    move_two_folders(FolderMoves::Together, cx).await;
 }
 
 #[gpui::test]
 async fn test_folders_moved_one_after_another_keep_their_links(cx: &mut TestAppContext) {
-    move_two_folders(true, cx).await;
+    move_two_folders(FolderMoves::OneByOne, cx).await;
+}
+
+#[gpui::test]
+async fn a_folder_move_after_an_interruption_keeps_each_link(cx: &mut TestAppContext) {
+    move_two_folders(FolderMoves::Interrupted, cx).await;
 }
 
 /// A link with a folder in it, after the folder was moved and moved back, and then another note of
