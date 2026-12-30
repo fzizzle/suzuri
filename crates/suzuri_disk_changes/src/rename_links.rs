@@ -87,16 +87,46 @@ pub(crate) fn rename(
             .and_then(|kept| kept.keep(&record))
             .context("Nothing was renamed, as that could not be written down.")?;
         let arriving = project.read_with(cx, |project, cx| arriving_notes(project, &moved, cx));
-        let after: AfterRename = Box::new(move |cx: &mut App| {
+        let after: AfterRename = Box::new(move |succeeded, cx| {
+            // A save already in flight can replace the source while the move waits. Only a
+            // successful move can vouch for a new inode, before we request another listing.
+            let indexed = if succeeded {
+                let project = project.read(cx);
+                project
+                    .find_project_path(&moved.to, cx)
+                    .and_then(|path| project.entry_for_path(&path, cx))
+                    .map(|entry| entry.inode)
+            } else {
+                None
+            };
             cx.spawn(async move |cx| {
                 list_at_once(&project, &arriving, cx).await;
-                // The callback also runs on failure. A worktree refresh can fail after a good move.
-                if !writes.is_empty()
-                    && entry_at(fs.as_ref(), &moved.to, &moved.from)
+                let writes = if succeeded {
+                    writes
+                } else {
+                    after_error(&project, moved.clone(), original.is_dir, writes, cx).await
+                };
+                if !writes.is_empty() {
+                    let arrived = entry_at(fs.as_ref(), &moved.to, &moved.from)
                         .await
-                        .is_ok_and(|arrived| arrived == original)
-                {
-                    write_links(&project, writes, cx).await;
+                        .is_ok_and(|entry| {
+                            entry.is_symlink == original.is_symlink
+                                && entry.is_dir == original.is_dir
+                                && (entry.inode == original.inode || indexed == Some(entry.inode))
+                        });
+                    if arrived {
+                        write_links(&project, writes, cx).await;
+                    } else {
+                        let files = writes
+                            .iter()
+                            .filter_map(|write| write.path.file_name())
+                            .map(|name| format!("“{}”", name.to_string_lossy()))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let message =
+                            format!("Could not confirm the rename. Check links in {files}.");
+                        project.update(cx, |_, cx| say(message, cx));
+                    }
                 }
                 fs.remove_file(&record, Default::default()).await.log_err();
                 drop(turn);
@@ -529,8 +559,52 @@ async fn write_one(project: &Entity<Project>, write: &Write, cx: &mut AsyncApp) 
         .await
 }
 
+/// A failed refresh returns before the project moves the study list. Never edit a
+/// different list that may already be at the destination.
+async fn after_error(
+    project: &Entity<Project>,
+    moved: Move,
+    is_dir: bool,
+    mut writes: Vec<Write>,
+    cx: &mut AsyncApp,
+) -> Vec<Write> {
+    let (stayed, left) = cx
+        .background_spawn(async move {
+            if is_listed(&moved.from) {
+                return (true, None);
+            }
+            let left = if is_dir {
+                None
+            } else {
+                match list_fate(&moved.from, &moved.to, &|path| {
+                    path.is_file() && is_listed(path)
+                }) {
+                    ListFate::Moves { from, to } => Some((from, to)),
+                    ListFate::Taken(to) => study_file_for(&moved.from).map(|from| (from, to)),
+                    _ => None,
+                }
+            };
+            (false, left)
+        })
+        .await;
+    if stayed {
+        return Vec::new();
+    }
+    if let Some((from, to)) = left {
+        writes.retain(|write| write.path != to);
+        project.update(cx, |_, cx| {
+            cx.emit(project::Event::Toast {
+                notification_id: "study-file-left".into(),
+                message: format!("The study list is still at “{}”.", from.display()),
+                link: None,
+            });
+        });
+    }
+    writes
+}
+
 /// The file must have this name and not the other one, both before and after the move.
-async fn entry_at(fs: &dyn Fs, here: &Path, other: &Path) -> Result<(u64, bool)> {
+async fn entry_at(fs: &dyn Fs, here: &Path, other: &Path) -> Result<fs::Metadata> {
     let entry = fs
         .metadata(here)
         .await?
@@ -560,7 +634,7 @@ async fn entry_at(fs: &dyn Fs, here: &Path, other: &Path) -> Result<(u64, bool)>
             return Err(occupied());
         }
     }
-    Ok((entry.inode, entry.is_symlink))
+    Ok(entry)
 }
 
 #[cfg(test)]
@@ -576,7 +650,10 @@ async fn case_insensitive_lookups_still_need_the_new_spelling(cx: &mut gpui::Tes
     let original = entry_at(fs.as_ref(), &from, &to).await.unwrap();
     assert!(entry_at(fs.as_ref(), &to, &from).await.is_err());
     fs.rename(&from, &to, Default::default()).await.unwrap();
-    assert_eq!(entry_at(fs.as_ref(), &to, &from).await.unwrap(), original);
+    assert_eq!(
+        entry_at(fs.as_ref(), &to, &from).await.unwrap().inode,
+        original.inode
+    );
     assert!(entry_at(fs.as_ref(), &from, &to).await.is_err());
 }
 
