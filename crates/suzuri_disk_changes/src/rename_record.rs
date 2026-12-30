@@ -5,7 +5,7 @@
 mod journal;
 mod target;
 
-pub(crate) use journal::Recovery;
+pub(crate) use journal::{Recovered, Recovery};
 
 use anyhow::Result;
 use fs::Fs;
@@ -202,15 +202,26 @@ impl Record {
         false
     }
 
-    /// Finishes what was cut short. What the reader is to be told, if anything.
+    #[cfg(test)]
     pub(crate) async fn finish(self, fs: &dyn Fs) -> Option<String> {
         self.finish_with(fs, |_, _| {}).await
     }
 
+    #[cfg(test)]
     async fn finish_with(
         self,
         fs: &dyn Fs,
         before_exchange: impl Fn(&Path, &Path),
+    ) -> Option<String> {
+        self.finish_reporting(fs, before_exchange, |_, _| {}).await
+    }
+
+    /// Report only the files actually changed, so their open pages can follow.
+    async fn finish_reporting(
+        self,
+        fs: &dyn Fs,
+        before_exchange: impl Fn(&Path, &Path),
+        mut changed: impl FnMut(&Path, &str),
     ) -> Option<String> {
         let moved = self.targets.get(&self.to);
         let is_moved = is_listed(&self.to)
@@ -278,7 +289,7 @@ impl Record {
             let name = known_as(path);
             match result {
                 Replay::AlreadyDone => continue,
-                Replay::Finished => {}
+                Replay::Finished => changed(path, before),
                 Replay::ByHand => left.push(format!("“{name}”")),
                 Replay::Kept(aside) => {
                     log::warn!("A rename left a second file at {}", aside.display());

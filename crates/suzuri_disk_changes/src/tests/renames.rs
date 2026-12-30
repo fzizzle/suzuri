@@ -144,6 +144,32 @@ async fn another_rename_can_follow_an_interruption(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn recovery_leaves_words_typed_after_the_move_on_the_page(cx: &mut TestAppContext) {
+    let (folder, _kept, workspace, mut cx) = open_vault(
+        json!({"Old.md": "first", "Reader.md": "see [[Old]]", "Next.md": "next"}),
+        cx,
+    )
+    .await;
+    let root = folder.path();
+    let after = before_move(&workspace, root, &mut cx).await;
+    fs::rename(root.join("Old.md"), root.join("New.md")).unwrap();
+    drop(after);
+    let editor = workspace.read_with(&cx, |workspace, cx| {
+        workspace.active_item_as::<Editor>(cx).unwrap()
+    });
+    write(&editor, "see", "mine", &mut cx);
+    assert_eq!(
+        rename_file(&workspace, ("Next.md", "Last.md"), &[], &mut cx).await,
+        None
+    );
+    assert_eq!(page(&editor, &cx), "mine [[Old]]");
+    assert_eq!(
+        fs::read_to_string(root.join("Reader.md")).unwrap(),
+        "see [[New]]"
+    );
+}
+
+#[gpui::test]
 async fn recovery_refreshes_only_names_the_folder_lists(cx: &mut TestAppContext) {
     init_test(cx);
     cx.executor().allow_parking();

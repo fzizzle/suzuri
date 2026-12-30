@@ -1,5 +1,6 @@
-use super::Record;
+use super::{Record, on_page};
 use anyhow::{Context as _, Result, bail, ensure};
+use collections::HashMap;
 use fs::Fs;
 use same_file::Handle;
 use std::{
@@ -72,6 +73,13 @@ pub(crate) enum Recovery {
     Pending(Box<Record>, Journal),
 }
 
+#[derive(Default)]
+pub(crate) struct Recovered {
+    pub message: Option<String>,
+    pub paths: Vec<PathBuf>,
+    pub changed: HashMap<PathBuf, String>,
+}
+
 impl Recovery {
     pub(crate) fn read(at: &Path) -> Result<Self> {
         #[cfg(test)]
@@ -110,42 +118,46 @@ impl Recovery {
         Ok(Self::Saved(saved))
     }
 
-    pub(crate) fn paths(&self) -> Option<Vec<PathBuf>> {
-        let Self::Pending(plan, _) = self else {
-            return None;
-        };
-        // The old folder may already be gone from the listing before its children appear
-        // under the new name. The record knows where each of those notes went.
-        let mut paths = vec![plan.from.clone(), plan.to.clone()];
-        paths.extend(
-            plan.namesakes
-                .iter()
-                .filter(|path| {
-                    path.starts_with(&plan.to)
-                        && **path != plan.to
-                        && suzuri_note_text::is_markdown(path)
-                })
-                .cloned(),
-        );
-        Some(paths)
-    }
-
-    pub(crate) async fn finish(self, fs: &dyn Fs) -> Result<Option<String>> {
-        match self {
-            Self::Empty => Ok(None),
+    pub(crate) async fn finish(self, fs: &dyn Fs) -> Result<Recovered> {
+        let mut result = Recovered::default();
+        result.message = match self {
+            Self::Empty => None,
             Self::Busy => bail!("Please wait for another rename to finish, then try again."),
-            Self::Saved(saved) => Ok(Some(format!(
+            Self::Saved(saved) => Some(format!(
                 "An unfinished rename could not be read. Check the links by hand. The record was kept at “{}”.",
                 saved.display()
-            ))),
+            )),
             Self::Pending(plan, journal) => {
-                let said = plan.finish(fs).await;
+                // The old folder may already be gone from the listing before its children appear
+                // under the new name. The record knows where each of those notes went.
+                result.paths = vec![plan.from.clone(), plan.to.clone()];
+                result.paths.extend(
+                    plan.namesakes
+                        .iter()
+                        .filter(|path| {
+                            path.starts_with(&plan.to)
+                                && **path != plan.to
+                                && suzuri_note_text::is_markdown(path)
+                        })
+                        .cloned(),
+                );
+                let said = plan
+                    .finish_reporting(
+                        fs,
+                        |_, _| {},
+                        |path, before| {
+                            result.paths.push(path.to_owned());
+                            result.changed.insert(path.to_owned(), on_page(before));
+                        },
+                    )
+                    .await;
                 if let Err(error) = journal.retire() {
                     let message = said.as_deref().unwrap_or("The earlier rename was checked.");
                     bail!("{message} Could not clear its record: {error}");
                 }
-                Ok(said)
+                said
             }
-        }
+        };
+        Ok(result)
     }
 }
