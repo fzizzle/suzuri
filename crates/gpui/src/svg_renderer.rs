@@ -106,6 +106,13 @@ pub struct SvgRenderer {
 pub struct ParsedSvg(usvg::Tree);
 
 impl ParsedSvg {
+    /// SUZURI: Natural size of a drawing rendered at scale 1, in logical pixels.
+    pub fn natural_size(&self) -> crate::Size<crate::Pixels> {
+        let scale = SMOOTH_SVG_SCALE_FACTOR;
+        let (w, h) = raster_size(&self.0, SvgSize::ScaleFactor(scale));
+        crate::size(crate::px(w.trunc() / scale), crate::px(h.trunc() / scale))
+    }
+
     /// SUZURI: The parsed document, for what reads a drawing before it is rasterized.
     pub fn tree(&self) -> &usvg::Tree {
         &self.0
@@ -349,7 +356,8 @@ impl SvgRenderer {
     }
 }
 
-fn rasterize_tree(tree: &usvg::Tree, size: SvgSize) -> Result<Pixmap, usvg::Error> {
+// SUZURI: A pending drawing occupies the same room as its finished pixmap.
+fn raster_size(tree: &usvg::Tree, size: SvgSize) -> (f32, f32) {
     // Cap the size of the rendered pixmap to avoid texture allocation panics
     // Related issue: #56466
     const MAX_SIZE: f32 = 8192.0;
@@ -374,6 +382,12 @@ fn rasterize_tree(tree: &usvg::Tree, size: SvgSize) -> Result<Pixmap, usvg::Erro
     width *= scale;
     height *= scale;
 
+    (width, height)
+}
+
+fn rasterize_tree(tree: &usvg::Tree, size: SvgSize) -> Result<Pixmap, usvg::Error> {
+    let svg_size = tree.size();
+    let (width, height) = raster_size(tree, size);
     // Render the SVG to a pixmap with the specified width and height.
     let mut pixmap = resvg::tiny_skia::Pixmap::new(width as u32, height as u32)
         .ok_or(usvg::Error::InvalidSize)?;

@@ -1257,6 +1257,8 @@ async fn paste_at_a_line(cx: &mut TestAppContext, case: PastedPicture) -> Result
     draw(&mut vault);
     let before = sight(&mut vault).y;
 
+    // Even the header arrives after the first frame in this case.
+    vault.cx.executor().set_block_on_ticks(0..=0);
     paste(&mut vault, &picture(case.format, case.size));
     let first = sight(&mut vault);
     draw(&mut vault);
@@ -1281,6 +1283,27 @@ async fn paste_at_a_line(cx: &mut TestAppContext, case: PastedPicture) -> Result
         Ok(())
     } else {
         Err(format!("{}: {}; {last:?}", case.what, problems.join(", ")))
+    }
+}
+
+#[gpui::test]
+async fn a_picture_header_alone_keeps_the_caret_still(cx: &mut TestAppContext) {
+    for case in PASTED_PICTURES {
+        let mut vault = open_note(cx, case.window).await;
+        put_caret(&mut vault, case.caret_line);
+        draw(&mut vault);
+        vault
+            .cx
+            .executor()
+            .set_block_on_ticks(usize::MAX..=usize::MAX);
+        paste(&mut vault, &picture(case.format, case.size));
+        let first = sight(&mut vault);
+        draw(&mut vault);
+        let last = sight(&mut vault);
+        assert!(last.height.is_some_and(|rows| rows > 1), "{}", case.what);
+        assert_eq!(first.height, last.height, "{}", case.what);
+        assert_eq!(first.caret, last.caret, "{}", case.what);
+        assert_eq!(first.viewport, last.viewport, "{}", case.what);
     }
 }
 
@@ -1326,6 +1349,8 @@ async fn leave_before_the_height(
     put_caret(&mut vault, 60);
     draw(&mut vault);
 
+    // Even the header arrives after the first frame in this case.
+    vault.cx.executor().set_block_on_ticks(0..=0);
     paste(&mut vault, &picture(gpui::ImageFormat::Png, (300, 400)));
     let at_leave = sight(&mut vault);
     leave(&mut vault);
@@ -1562,6 +1587,8 @@ async fn paste_over_words(
     );
     draw(&mut vault);
     let old = note_text(&vault.editor, vault.cx);
+    // Even the header arrives after the first frame in this case.
+    vault.cx.executor().set_block_on_ticks(0..=0);
     paste_item(
         &mut vault,
         ClipboardItem::new_image(&picture(gpui::ImageFormat::Png, (300, 400))),

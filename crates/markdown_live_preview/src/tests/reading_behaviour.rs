@@ -2173,3 +2173,48 @@ async fn test_a_line_within_a_drawing_copies_the_painted_block(cx: &mut TestAppC
     assert!(is_marked(drawn, &mut vault));
     assert_eq!(copied(&mut vault).as_deref(), Some("$$\nM = F L\n$$\n"));
 }
+
+#[gpui::test]
+async fn a_box_moves_with_its_pane(cx: &mut TestAppContext) {
+    use workspace::SplitDirection::Down;
+    let note = format!(
+        "Top.\n\n> [!note] Long box\n{}\nEnd.\n",
+        "> a short line\n>\n".repeat(90)
+    );
+    let mut vault = read(cx, &[("Note.md", &note)], "Note.md").await;
+    vault
+        .workspace
+        .update_in(vault.cx, |workspace, window, cx| {
+            let pane = workspace.active_pane().clone();
+            workspace.split_pane(pane, Down, window, cx);
+            workspace.activate_item(&vault.editor, true, true, window, cx);
+        });
+    frames(&mut vault);
+    scroll_to(&mut vault, 34.);
+    let top = |vault: &mut Vault| {
+        vault.editor.read_with(vault.cx, |editor, _| {
+            assert!(
+                editor.remembers_body_line(),
+                "the page starts inside the box"
+            );
+            editor.last_bounds().unwrap().top()
+        })
+    };
+    let before = top(&mut vault);
+    let at = scroll(&mut vault);
+    vault.workspace.update(vault.cx, |workspace, cx| {
+        workspace.swap_pane_in_direction(Down, cx)
+    });
+    frames(&mut vault);
+    assert!(top(&mut vault) > before + gpui::px(200.));
+    let moved = scroll(&mut vault);
+    vault
+        .cx
+        .simulate_resize(gpui::size(gpui::px(720.), gpui::px(600.)));
+    frames(&mut vault);
+    let resized = scroll(&mut vault);
+    assert!(
+        (moved - at).abs() < 0.01 && (resized - at).abs() < 0.01,
+        "scroll before {at}, after swap {moved}, after resize {resized}"
+    );
+}

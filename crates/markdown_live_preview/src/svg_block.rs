@@ -74,6 +74,18 @@ fn drawing_length(text: &str) -> Option<usize> {
     }
 }
 
+/// Only the outer tag is needed to size a drawing with its own dimensions or view box.
+pub(super) fn header_size(
+    bytes: &[u8],
+    renderer: &gpui::SvgRenderer,
+) -> Option<gpui::Size<gpui::Pixels>> {
+    let text = String::from_utf8_lossy(bytes);
+    let tag = &text[text.find(OPENS)?..];
+    let tag = &tag[..opening_tag(tag)?];
+    let root = format!("{}/>", tag.strip_suffix('>')?.trim_end_matches('/'));
+    Some(renderer.parse_svg(root.as_bytes()).ok()?.natural_size())
+}
+
 /// The length of the tag that `text` begins with, where that is one of a drawing.
 fn opening_tag(text: &str) -> Option<usize> {
     let attributes = text.strip_prefix(OPENS)?;

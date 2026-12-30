@@ -89,7 +89,7 @@ enum Goal {
     Heading,
     /// Remember the last page for the next change of height, until an edit or scroll.
     Inside {
-        y: Pixels,
+        from_top: Pixels,
         edits: usize,
         body: (EntityId, Anchor),
         rows: crate::display_map::RowsId,
@@ -303,7 +303,7 @@ impl Editor {
             if drawn.scroll_position.y <= text.to_display_point(map).row().as_f64() {
                 return;
             }
-            let y = self.addons.values().find_map(|addon| {
+            let from_top = self.addons.values().find_map(|addon| {
                 let span = addon.measured_text(
                     self,
                     text,
@@ -314,17 +314,21 @@ impl Editor {
                     cx,
                 )?;
                 let below = span.start - map.visual_y_for_row(drawn.scroll_position.y);
-                Some(drawn.text_hitbox.bounds.top() + drawn.line_height * below as f32)
+                Some(drawn.line_height * below as f32)
             });
             // A cached height can outlive its editor. Naming the line
             // in the actual drawing asks P2 to restore the map for it.
-            let Some(y) = y.or(drawn_y) else { return };
+            let Some(from_top) =
+                from_top.or_else(|| drawn_y.map(|y| y - drawn.text_hitbox.bounds.top()))
+            else {
+                return;
+            };
             let rows = drawn.snapshot.rows_id();
             let edits = self.buffer.read(cx).snapshot(cx).edit_count();
             self.scroll_manager.hold = Some(Hold {
                 text,
                 goal: Goal::Inside {
-                    y,
+                    from_top,
                     edits,
                     body,
                     rows,
@@ -449,7 +453,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<WasScrolled> {
-        let hold = self.scroll_manager.hold.take()?;
+        let mut hold = self.scroll_manager.hold.take()?;
         if !hold.text.is_valid(map.buffer_snapshot()) {
             return None;
         }
@@ -469,14 +473,16 @@ impl Editor {
             line_height,
             scrolled: map.visual_y_for_row(row),
         };
+        // A box travels with its pane. Only a search bar appearing or disappearing
+        // asks to keep the line at its old position in the window.
+        if let Goal::Inside { from_top, .. } = &mut hold.goal
+            && let Some(previous) = self.expect_bounds_change
+        {
+            *from_top += previous.top() - bounds.top();
+        }
         let y = match hold.goal {
-            // The search bar can move every row on screen without changing the map.
             Goal::Inside { ref rows, .. }
-                if *rows == map.rows_id()
-                    && self
-                        .last_position_map
-                        .as_ref()
-                        .is_some_and(|drawn| drawn.text_hitbox.bounds.top() == bounds.top()) =>
+                if *rows == map.rows_id() && self.expect_bounds_change.is_none() =>
             {
                 position.y
             }
@@ -528,9 +534,8 @@ impl Editor {
                         )
                     }
                     Goal::Window(y) => f64::from((y - bounds.top()) / line_height).max(0.),
-                    Goal::Restored(Some(y)) | Goal::Inside { y, .. } => {
-                        f64::from((y - bounds.top()) / line_height)
-                    }
+                    Goal::Inside { from_top, .. } => f64::from(from_top / line_height),
+                    Goal::Restored(Some(y)) => f64::from((y - bounds.top()) / line_height),
                 };
                 let y = map.row_for_visual_y((top - below).max(0.));
                 match *goal {

@@ -204,28 +204,15 @@ impl DrawingCache {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
-        self.load_with_wait(file, page, Duration::ZERO, window, cx)
-    }
-
-    /// Like [Self::load], but the first layout may wait a little for a new file.
-    pub fn load_with_wait(
-        &mut self,
-        file: &Arc<Path>,
-        page: PageColors,
-        wait: Duration,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
         if !self.retired.is_empty() {
             self.flush_retired(Some(window), cx);
         }
 
         let Some(entry) = self.entries.get_mut(file) else {
             let mut entry = Entry::new();
-            self.start_task(file, &mut entry, page, Duration::ZERO, wait, window, cx);
-            let result = entry.current.as_ref().map(|r| r.result.clone());
+            self.start_task(file, &mut entry, page, Duration::ZERO, window, cx);
             self.entries.insert(Arc::clone(file), entry);
-            return result;
+            return None;
         };
 
         if !entry.stale {
@@ -285,7 +272,7 @@ impl DrawingCache {
 
         let mut entry_mut = self.entries.remove(file);
         if let Some(entry) = &mut entry_mut {
-            self.start_task(file, entry, page, delay, Duration::ZERO, window, cx);
+            self.start_task(file, entry, page, delay, window, cx);
         }
         if let Some(entry) = entry_mut {
             let result = entry.current.as_ref().map(|r| r.result.clone());
@@ -367,7 +354,6 @@ impl DrawingCache {
         entry: &mut Entry,
         page: PageColors,
         delay: Duration,
-        wait: Duration,
         window: &Window,
         cx: &mut App,
     ) {
@@ -393,25 +379,17 @@ impl DrawingCache {
         #[cfg(test)]
         let render_count = Arc::clone(&self.render_count);
 
-        let timer = (!delay.is_zero()).then(|| cx.background_executor().timer(delay));
-        let mut bg = cx.background_executor().spawn(async move {
-            if let Some(timer) = timer {
-                timer.await;
-            }
-            #[cfg(test)]
-            {
-                render_count.fetch_add(1, Ordering::SeqCst);
-            }
-            render_drawing(&file_for_bg, existing_bytes, page, &renderer)
-        });
-        if !wait.is_zero()
-            && let Ok(outcome) = cx.foreground_executor().block_with_timeout(wait, &mut bg)
-        {
-            Self::install(entry, page, outcome, cx);
-            return;
-        }
-
         let task = cx.spawn(async move |cx| {
+            if !delay.is_zero() {
+                cx.background_executor().timer(delay).await;
+            }
+            let bg = cx.background_executor().spawn(async move {
+                #[cfg(test)]
+                {
+                    render_count.fetch_add(1, Ordering::SeqCst);
+                }
+                render_drawing(&file_for_bg, existing_bytes, page, &renderer)
+            });
             let outcome = bg.await;
             let _ = this.update(cx, |cache, cx| {
                 cache.finish_load(&file_for_finish, page, generation, outcome, cx);
@@ -453,13 +431,6 @@ impl DrawingCache {
             .map(|pending| pending.waiters)
             .unwrap_or_default();
 
-        Self::install(entry, page, outcome, cx);
-        for view in waiters {
-            cx.notify(view);
-        }
-    }
-
-    fn install(entry: &mut Entry, page: PageColors, outcome: RenderOutcome, cx: &mut App) {
         if let Some(bytes) = outcome.bytes {
             entry.bytes = Some(bytes);
         }
@@ -492,6 +463,10 @@ impl DrawingCache {
         }
         if was_stale && let Some(old_other) = entry.other_side.take() {
             retire_rendered(old_other, None, cx);
+        }
+
+        for view in waiters {
+            cx.notify(view);
         }
     }
 
@@ -789,6 +764,46 @@ mod tests {
         });
         vcx.refresh().expect("refresh");
         last_result.borrow().clone()
+    }
+
+    #[gpui::test]
+    fn a_late_drawing_wakes_its_page_once(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file: Arc<Path> = dir.path().join("late.svg").into();
+        fs::write(&file, SAMPLE_SVG).unwrap();
+        let cache = cx.update(DrawingCache::new);
+        let last_result = Rc::new(RefCell::new(None));
+        let times = Rc::new(std::cell::Cell::new(0));
+        let view = cx.update(|cx| {
+            let view = cx.new(|_| ProbeView {
+                cache: cache.clone(),
+                file,
+                page: dark_page(0x121314),
+                last_result: last_result.clone(),
+            });
+            let times = times.clone();
+            cx.observe(&view, move |_, _| times.set(times.get() + 1))
+                .detach();
+            view
+        });
+        let cx = cx.add_empty_window();
+        cx.executor().set_block_on_ticks(0..=0);
+        let draw = |cx: &mut VisualTestContext| {
+            cx.draw(
+                gpui::Point::default(),
+                gpui::size(gpui::px(200.), gpui::px(120.)),
+                |_, _| view.clone().into_any_element(),
+            );
+        };
+        draw(cx);
+        assert!(last_result.borrow().is_none());
+        assert!(cx.read(|cx| cache.read(cx).is_loading()));
+        draw(cx);
+        cx.run_until_parked();
+        assert_eq!(times.get(), 1);
+        draw(cx);
+        assert!(matches!(&*last_result.borrow(), Some(Ok(_))));
+        assert_eq!(cx.read(|cx| cache.read(cx).render_count()), 1);
     }
 
     #[gpui::test]
