@@ -83,6 +83,7 @@ code; `SUZURI` marks our changes in Zed's files. When you have understood it, ad
 - language: The test of bracket colors waits for its parser
 - language: A table row with nothing in it does not end the tree of a note
 - language: What is taken back while a note is being saved stays taken back
+- language: Undo of what another program wrote
 - languages: Built-in markdown-oxide language server
 - markdown: Optional plain block quote geometry
 - markdown: The first frame of a text has its words, and the diagrams that were drawn before

@@ -8531,7 +8531,13 @@ impl Editor {
             buffer.undo(cx)
         }) {
             let transaction = self.selection_history.transaction(transaction_id);
-            if transaction.is_none() {
+            // SUZURI: What was taken from the file has no selections to give back.
+            let is_from_file = self
+                .buffer
+                .read(cx)
+                .as_singleton()
+                .is_some_and(|buffer| buffer.read(cx).is_from_reload(transaction_id));
+            if transaction.is_none() && !is_from_file {
                 log::error!("No selection history for undone transaction; selection unchanged");
             }
             let selections = transaction.map(|transaction| {

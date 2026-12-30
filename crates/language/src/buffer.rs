@@ -188,6 +188,8 @@ pub struct Buffer {
     encoding: &'static Encoding,
     has_bom: bool,
     reload_with_encoding_txns: HashMap<TransactionId, (&'static Encoding, bool)>,
+    /// SUZURI: The transactions that took the text of the file. No editor made them.
+    reload_txns: HashSet<TransactionId>,
 }
 
 #[derive(Debug)]
@@ -1239,6 +1241,7 @@ impl Buffer {
             encoding: encoding_rs::UTF_8,
             has_bom: false,
             reload_with_encoding_txns: HashMap::default(),
+            reload_txns: HashSet::default(), // SUZURI
         };
         this.resolved_settings = this.compute_resolved_settings(cx);
         this
@@ -1859,6 +1862,11 @@ impl Buffer {
         self.given_up = Some(self.version());
     }
 
+    /// SUZURI: Whether a transaction is one that took the text of the file.
+    pub fn is_from_reload(&self, transaction_id: TransactionId) -> bool {
+        self.reload_txns.contains(&transaction_id)
+    }
+
     /// Reloads the contents of the buffer from disk using the specified encoding.
     ///
     /// This bypasses automatic encoding detection heuristics (like BOM checks) for non-Unicode encodings,
@@ -1964,7 +1972,10 @@ impl Buffer {
                     this.finalize_last_transaction();
                     let old_encoding = this.encoding;
                     let old_has_bom = this.has_bom;
-                    this.apply_diff(diff, cx);
+                    // SUZURI
+                    if let Some(id) = this.apply_diff(diff, cx) {
+                        this.reload_txns.insert(id);
+                    }
                     this.read_link_target = read_link_target; // SUZURI
                     this.link_changed = false; // SUZURI
                     this.encoding = encoding_used;

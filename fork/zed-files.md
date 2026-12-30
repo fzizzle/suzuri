@@ -357,6 +357,12 @@ The rows in `crates/suzuri_rules/src/tests/every_key/taken_back.rs` use `FakeFs`
 
 Files: `crates/language/src/buffer.rs` (`SaveState`, `reload_impl`, `local_save_replaced`, `join_base_version`, `SaveReplaced`), `crates/project/src/buffer_store.rs` (`save_after`, `save_local_buffer`, `reload_buffers`), `crates/editor/src/items.rs` (`wait_for_saves`, `look_at_files`, `save`), `crates/workspace/src/pane.rs` (`save_item`, `reload_on_discard`), `crates/workspace/src/item.rs` (`look_at_files`), `crates/fs/src/fs.rs` (`Fs::write_into`, `HalfWritten`), `crates/worktree/src/worktree.rs` (`write_file_timed`), `crates/multi_buffer/src/multi_buffer.rs` (`on_buffer_event`: `SaveReplaced` ignored)
 
+### Undo of what another program wrote
+
+A reload is a transaction that no editor made, so it has no selections to give back. `Buffer::is_from_reload` tells the editor, which then does not log a fault; any other missing history is still logged. `test_undo_takes_back_what_another_program_wrote` fails if a merge drops it
+
+Files: `crates/language/src/buffer.rs` (`reload_impl`, `is_from_reload`), `crates/editor/src/editor.rs` (`undo`)
+
 ## languages
 
 ### Built-in markdown-oxide language server
