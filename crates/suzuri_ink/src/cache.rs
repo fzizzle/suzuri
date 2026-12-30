@@ -767,6 +767,46 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_late_drawing_wakes_its_page_once(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file: Arc<Path> = dir.path().join("late.svg").into();
+        fs::write(&file, SAMPLE_SVG).unwrap();
+        let cache = cx.update(DrawingCache::new);
+        let last_result = Rc::new(RefCell::new(None));
+        let times = Rc::new(std::cell::Cell::new(0));
+        let view = cx.update(|cx| {
+            let view = cx.new(|_| ProbeView {
+                cache: cache.clone(),
+                file,
+                page: dark_page(0x121314),
+                last_result: last_result.clone(),
+            });
+            let times = times.clone();
+            cx.observe(&view, move |_, _| times.set(times.get() + 1))
+                .detach();
+            view
+        });
+        let cx = cx.add_empty_window();
+        cx.executor().set_block_on_ticks(0..=0);
+        let draw = |cx: &mut VisualTestContext| {
+            cx.draw(
+                gpui::Point::default(),
+                gpui::size(gpui::px(200.), gpui::px(120.)),
+                |_, _| view.clone().into_any_element(),
+            );
+        };
+        draw(cx);
+        assert!(last_result.borrow().is_none());
+        assert!(cx.read(|cx| cache.read(cx).is_loading()));
+        draw(cx);
+        cx.run_until_parked();
+        assert_eq!(times.get(), 1);
+        draw(cx);
+        assert!(matches!(&*last_result.borrow(), Some(Ok(_))));
+        assert_eq!(cx.read(|cx| cache.read(cx).render_count()), 1);
+    }
+
+    #[gpui::test]
     async fn a_picture_is_made_once_for_a_page(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().expect("tempdir");
         let path: Arc<Path> = dir.path().join("diagram.svg").into();

@@ -62,3 +62,20 @@ pub(crate) fn wait<R>(cx: &mut App, act: impl FnOnce(Duration, &mut App) -> R) -
     cx.default_global::<Waited>().0 = Some(waited);
     result
 }
+
+#[cfg(test)]
+#[gpui::test]
+fn the_whole_page_shares_one_wait(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        wait(cx, |left, cx| {
+            assert_eq!(left, PER_FRAME);
+            cx.background_executor().advance_clock(PER_FRAME / 2);
+        });
+        wait(cx, |left, cx| {
+            assert_eq!(left, PER_FRAME / 2);
+            cx.background_executor().advance_clock(PER_FRAME);
+        });
+        wait(cx, |left, _| assert_eq!(left, Duration::ZERO));
+    });
+    cx.update(|cx| wait(cx, |left, _| assert_eq!(left, PER_FRAME)));
+}

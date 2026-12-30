@@ -228,6 +228,8 @@ pub struct Img {
     source: ImageSource,
     style: ImageStyle,
     image_cache: Option<AnyImageCache>,
+    // SUZURI: The header can supply the natural size before the pixels are ready.
+    pending_size: Option<Box<dyn Fn(&mut App) -> Option<crate::Size<Pixels>>>>,
 }
 
 /// Create a new image element.
@@ -238,10 +240,20 @@ pub fn img(source: impl Into<ImageSource>) -> Img {
         source: source.into(),
         style: ImageStyle::default(),
         image_cache: None,
+        pending_size: None,
     }
 }
 
 impl Img {
+    /// SUZURI: Reserve the picture's natural size while it loads.
+    pub fn with_pending_size(
+        mut self,
+        size: impl Fn(&mut App) -> Option<crate::Size<Pixels>> + 'static,
+    ) -> Self {
+        self.pending_size = Some(Box::new(size));
+        self
+    }
+
     /// A list of all format extensions currently supported by this img element
     pub fn extensions() -> &'static [&'static str] {
         // This is the list in [image::ImageFormat::from_extension] + `svg`
@@ -338,6 +350,7 @@ impl Element for Img {
                 cx,
                 |mut style, window, cx| {
                     let mut replacement_id = None;
+                    let mut image_size = None;
 
                     match self.source.use_data(
                         self.image_cache
@@ -379,39 +392,7 @@ impl Element for Img {
                                 frame_index = state.frame_index;
                             }
 
-                            let image_size = data.render_size(frame_index);
-
-                            if style.aspect_ratio.is_none() {
-                                style.aspect_ratio = Some(image_size.width / image_size.height);
-                            }
-
-                            if let Length::Auto = style.size.width {
-                                style.size.width = match style.size.height {
-                                    Length::Definite(DefiniteLength::Absolute(abs_length)) => {
-                                        let height_px = abs_length.to_pixels(window.rem_size());
-                                        Length::Definite(
-                                            px(image_size.width.0 * height_px.0
-                                                / image_size.height.0)
-                                            .into(),
-                                        )
-                                    }
-                                    _ => Length::Definite(image_size.width.into()),
-                                };
-                            }
-
-                            if let Length::Auto = style.size.height {
-                                style.size.height = match style.size.width {
-                                    Length::Definite(DefiniteLength::Absolute(abs_length)) => {
-                                        let width_px = abs_length.to_pixels(window.rem_size());
-                                        Length::Definite(
-                                            px(image_size.height.0 * width_px.0
-                                                / image_size.width.0)
-                                            .into(),
-                                        )
-                                    }
-                                    _ => Length::Definite(image_size.height.into()),
-                                };
-                            }
+                            image_size = Some(data.render_size(frame_index));
 
                             if global_id.is_some()
                                 && data.frame_count() > 1
@@ -432,6 +413,7 @@ impl Element for Img {
                             }
                         }
                         None => {
+                            image_size = self.pending_size.as_ref().and_then(|size| size(cx));
                             if let Some(state) = &mut state {
                                 if let Some((started_loading, _)) = state.started_loading {
                                     if started_loading.elapsed() > LOADING_DELAY
@@ -456,6 +438,38 @@ impl Element for Img {
                         }
                     }
 
+                    // SUZURI: Apply the same width and aspect ratio to both.
+                    if let Some(image_size) = image_size {
+                        if style.aspect_ratio.is_none() {
+                            style.aspect_ratio = Some(image_size.width / image_size.height);
+                        }
+
+                        if let Length::Auto = style.size.width {
+                            style.size.width = match style.size.height {
+                                Length::Definite(DefiniteLength::Absolute(abs_length)) => {
+                                    let height_px = abs_length.to_pixels(window.rem_size());
+                                    Length::Definite(
+                                        px(image_size.width.0 * height_px.0 / image_size.height.0)
+                                            .into(),
+                                    )
+                                }
+                                _ => Length::Definite(image_size.width.into()),
+                            };
+                        }
+
+                        if let Length::Auto = style.size.height {
+                            style.size.height = match style.size.width {
+                                Length::Definite(DefiniteLength::Absolute(abs_length)) => {
+                                    let width_px = abs_length.to_pixels(window.rem_size());
+                                    Length::Definite(
+                                        px(image_size.height.0 * width_px.0 / image_size.width.0)
+                                            .into(),
+                                    )
+                                }
+                                _ => Length::Definite(image_size.height.into()),
+                            };
+                        }
+                    }
                     window.request_layout(style, replacement_id, cx)
                 },
             );

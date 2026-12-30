@@ -25,21 +25,14 @@ struct Row {
 /// A step of a row that still moves the page, and why. It has to move: a row that stays is told, so
 /// that it leaves the list, and so is one that moves and is not named.
 struct StillMoves {
-    /// A name that begins with a colon is that of a row of each note.
     row: &'static str,
     steps: &'static [usize],
     #[allow(dead_code, reason = "for whoever reads the list")]
     why: &'static str,
 }
 
-const NEW_PICTURE: &str = "a picture nobody has seen has no height before it is read";
 const LATE_BOX: &str = "P4: the height of a box is known only once its text is parsed";
 const STILL_MOVES: &[StillMoves] = &[
-    StillMoves {
-        row: ": a picture that arrives late",
-        steps: &[0],
-        why: NEW_PICTURE,
-    },
     StillMoves {
         row: "pictures.md, further down: writing",
         steps: &[5],
@@ -71,26 +64,12 @@ const STILL_MOVES: &[StillMoves] = &[
         steps: &[1],
         why: "half of a name is no note to read, so a note is read ahead only once its name is saved",
     },
-    StillMoves {
-        row: once::SEED_9072,
-        steps: &[3],
-        why: "P4: the size of a drawing is forgotten when the note is opened again",
-    },
-    StillMoves {
-        row: once::SEED_9096,
-        steps: &[0],
-        why: "P4: the size of a drawing is not known before it is read",
-    },
 ];
 
 fn still_moves(row: &str, step: usize) -> bool {
-    STILL_MOVES.iter().any(|known| {
-        let is_row = match known.row.starts_with(": ") {
-            true => row.ends_with(known.row),
-            false => row == known.row,
-        };
-        is_row && known.steps.contains(&step)
-    })
+    STILL_MOVES
+        .iter()
+        .any(|known| known.row == row && known.steps.contains(&step))
 }
 
 /// What is opened at a place, typed in and left again.

@@ -200,6 +200,61 @@ fn picture_cursors(
         .collect()
 }
 
+/// Read enough for the dimensions, not the pixels. A long header or a busy disk
+/// must not keep the rest of the page waiting for this picture.
+fn header_size(path: &Path, cx: &mut App) -> Option<gpui::Size<gpui::Pixels>> {
+    use std::io::{Cursor, Read as _};
+
+    crate::frame_wait::wait(cx, |left, cx| {
+        if left.is_zero() {
+            return None;
+        }
+        let path = path.to_owned();
+        let renderer = cx.svg_renderer();
+        let task = cx.background_executor().spawn(async move {
+            if !path.metadata().ok()?.is_file() {
+                return None;
+            }
+            // One JPEG metadata segment, or the opening tag of an SVG.
+            let mut bytes = Vec::new();
+            std::fs::File::open(&path)
+                .ok()?
+                .take(64 * 1024)
+                .read_to_end(&mut bytes)
+                .ok()?;
+            let size = if is_svg_path(&path) {
+                svg_block::header_size(&bytes, &renderer)?
+            } else {
+                use image::{ImageDecoder as _, metadata::Orientation};
+                let mut decoder = image::ImageReader::new(Cursor::new(bytes))
+                    .with_guessed_format()
+                    .ok()?
+                    .into_decoder()
+                    .ok()?;
+                let (w, h) = decoder.dimensions();
+                // Do not lay out an unverified, possibly damaged header beyond
+                // the maximum side used for drawings on the page.
+                if w.max(h) > 8192 {
+                    return None;
+                }
+                let (w, h) = match decoder.orientation().ok()? {
+                    Orientation::Rotate90
+                    | Orientation::Rotate270
+                    | Orientation::Rotate90FlipH
+                    | Orientation::Rotate270FlipH => (h, w),
+                    _ => (w, h),
+                };
+                gpui::size(gpui::px(w as f32), gpui::px(h as f32))
+            };
+            (size.width > gpui::px(0.) && size.height > gpui::px(0.)).then_some(size)
+        });
+        cx.foreground_executor()
+            .block_with_timeout(left, task)
+            .ok()
+            .flatten()
+    })
+}
+
 /// An Obsidian-style image widget: click to select, showing a border, a
 /// corner drag handle that resizes by rewriting `|width` into the source,
 /// and a code button that reveals the raw markdown.
@@ -220,6 +275,7 @@ pub(super) fn render_image_block(
     image_cache: Entity<RetainAllImageCache>,
     drawing_cache: Entity<suzuri_ink::DrawingCache>,
 ) -> RenderBlock {
+    let dimensions = Arc::new(std::sync::OnceLock::new());
     Arc::new(move |block_cx| {
         let look = Look::of_weak(&editor, block_cx.app);
         let mut style = block_markdown_style(look, block_cx.window, block_cx.app);
@@ -365,6 +421,12 @@ pub(super) fn render_image_block(
                     source
                 };
                 gpui::img(source)
+                    .when_some(image_path.clone(), |image, path| {
+                        let dimensions = dimensions.clone();
+                        image.with_pending_size(move |cx| {
+                            *dimensions.get_or_init(|| header_size(&path, cx))
+                        })
+                    })
                     .id(("mdlp-image", f32::from(max_width) as u64))
                     .paint_as(Rc::new(lamp_pictures::paint_figure))
                     // Not `max_w_full`: a share of its container makes a picture

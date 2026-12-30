@@ -187,7 +187,7 @@ Files: `crates/editor/src/editor.rs` (`Addon::context_menu`), `crates/editor/src
 
 ### A note is shown only once its layout is right
 
-An editor with a live preview can retry its layout when a widget has a different height as drawn. A note records the text at the top inside a box for the next change of height (`reading::remember_top`). The editor measures where that text is before scrolling (`Editor::apply_hold`). Only the editor itself applies a hold. If row geometry changes it repeats the original request within the frame. After ten frames that did not settle it stops, in case two heights take turns.
+An editor with a live preview can retry its layout when a widget has a different height as drawn. A note records the text at the top inside a box for the next change of height (`reading::remember_top`). The editor measures where that text is before scrolling (`Editor::apply_hold`). Only the editor itself applies a hold. If row geometry changes it repeats the original request within the frame. A held line inside a box moves with its pane (`a_box_moves_with_its_pane`). When the search bar opens or closes, the line keeps its position on screen even if no row changed (`the_page_under_search_and_the_line`). After ten frames that did not settle it stops, in case two heights take turns.
 
 Files: `crates/editor/src/settled_layout.rs`, `crates/editor/src/element.rs` (the first lines of `prepaint`, `is_settling`, the end of the prepaint depth), `crates/editor/src/scroll.rs` (`autoscroll_request`), `crates/editor/src/editor.rs` (`Addon::after_layout`, `settling`), `crates/editor/src/display_map/row_layout.rs` (`set_line_height`), `crates/markdown_live_preview/src/callout_block.rs` (`CalloutBodyElement`), `crates/suzuri_clock/src/exam.rs`
 
@@ -270,6 +270,12 @@ A note with two names keeps the same file. Before writing in place, `Fs::write_b
 Files: `crates/fs/src/fs.rs`, `crates/fs/src/change_places.rs`
 
 ## gpui
+
+### The height of a new picture in the first frame
+
+While a picture loads, the page reads its size from the file header within the shared frame budget. GPUI lays out that size as it does the finished picture. `a_picture_that_arrives_late` and `where_a_random_run_moved_it` check that nothing moves.
+
+Files: `crates/gpui/src/elements/img.rs` (`Img::with_pending_size`), `crates/gpui/src/svg_renderer.rs` (`ParsedSvg::natural_size`)
 
 ### Inline code in its own font (`markdown_preview.code_font_family`) within a line of prose
 

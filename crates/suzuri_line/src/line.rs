@@ -318,6 +318,18 @@ pub fn open(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Wor
     let note = workspace
         .active_item_as::<Editor>(cx)
         .filter(|note| is_live_preview_enabled(note.read(cx), cx) || path_of(note, cx).is_some());
+    // Leaving a field puts the caret beside it. Do that before drawing the Line,
+    // so the old selection does not keep a formula open for one more frame.
+    if let Some(note) = &note
+        && note.read(cx).a_field_has_the_keys(window, cx)
+        && note
+            .update(cx, |editor, cx| {
+                markdown_live_preview::leave_note_field(editor, window, cx)
+            })
+            .is_none()
+    {
+        return;
+    }
     let here = open_file(workspace, cx);
     let reader = reader_of(workspace.project(), cx);
     let fs = workspace.app_state().fs.clone();
