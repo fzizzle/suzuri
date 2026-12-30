@@ -234,7 +234,7 @@ async fn a_failed_rename_leaves_another_record_alone(cx: &mut TestAppContext) {
     let other = kept.path().join("another.json");
     fs::write(&other, "another record").unwrap();
     fs::rename(other, &at).unwrap();
-    cx.update(|_, cx| after(false, cx)).await;
+    cx.update(|_, cx| after(false, None, cx)).await;
     assert_eq!(fs::read_to_string(at).unwrap(), "another record");
 }
 
@@ -287,7 +287,7 @@ async fn a_competing_start_leaves_a_live_rename_until_it_finishes(cx: &mut TestA
     assert!(refused.unwrap().contains("another rename"));
     assert_eq!(fs::read(&at).unwrap(), pending);
 
-    cx.update(|_, cx| after(true, cx)).await;
+    cx.update(|_, cx| after(true, None, cx)).await;
     assert_eq!(fs::read_to_string(reader).unwrap(), "[[New]]");
     assert!(!at.exists());
 }
@@ -1349,6 +1349,100 @@ async fn test_a_card_follows_a_move_that_waits_for_a_save(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+async fn test_a_card_follows_a_save_queued_during_a_move(cx: &mut TestAppContext) {
+    init_test(cx);
+    cx.executor().allow_parking();
+    let folder = TempTree::new(json!({ "A.md": "first\n", "Map.canvas": BOARD }));
+    let root = folder.path();
+    let kept = keep_elsewhere(cx);
+    cx.update(|cx| crate::rename_links::init(kept.path().join("unfinished.json"), cx));
+    let disk = RealFs::new(None, cx.executor());
+    let (workspace, editor, mut cx) = open_window(disk.clone(), root, "A.md", cx).await;
+    write(&editor, "first", "saved", &mut cx);
+    let before = disk.metadata(&root.join("A.md")).await.unwrap().unwrap();
+    let project = workspace.read_with(&cx, |workspace, _| workspace.project().clone());
+    let page = cx.read(|cx| note_buffer(&editor, cx).unwrap());
+    let (queued, save) = futures::channel::oneshot::channel();
+    let _subscription = cx.update(|_, cx| {
+        let project = project.clone();
+        let mut queued = Some(queued);
+        cx.subscribe(&page, move |page, event, cx| {
+            if matches!(event, BufferEvent::FileHandleChanged)
+                && page
+                    .read(cx)
+                    .file()
+                    .is_some_and(|file| file.path().as_unix_str() == "New.md")
+                && let Some(queued) = queued.take()
+            {
+                let save = project.update(cx, |project, cx| project.save_buffer(page.clone(), cx));
+                assert!(
+                    !page.read(cx).is_being_saved(),
+                    "the move must have queued the save"
+                );
+                assert!(queued.send(save).is_ok());
+            }
+        })
+    });
+    let (checking, resume) = cx.update(|_, cx| crate::rename_links::before_check(cx));
+    let moving = project.update(&mut cx, |project, cx| {
+        let from = project.find_project_path(root.join("A.md"), cx).unwrap();
+        let entry = project.entry_for_path(&from, cx).unwrap().id;
+        project.rename_entry(entry, (from.worktree_id, rel_path("New.md")).into(), cx)
+    });
+    checking.await.unwrap();
+    let save = save.await.unwrap();
+    cx.run_until_parked();
+    // Give any save that the move has released time to finish before checking the file.
+    if let Some(done) = page.update(&mut cx, |page, _| page.save_ended()) {
+        done.await.unwrap();
+    }
+    resume.send(()).unwrap();
+    moving.await.unwrap();
+    save.await.unwrap();
+    let after = disk.metadata(&root.join("New.md")).await.unwrap().unwrap();
+    assert_ne!(before.inode, after.inode);
+    assert_eq!(fs::read_to_string(root.join("New.md")).unwrap(), "saved\n");
+    assert_eq!(
+        fs::read_to_string(root.join("Map.canvas")).unwrap(),
+        BOARD.replace("A.md", "New.md")
+    );
+}
+
+#[gpui::test]
+async fn test_a_moved_page_can_save_its_own_link(cx: &mut TestAppContext) {
+    let files = json!({ "Reader.md": "[here](Reader.md)\n" });
+    let (folder, _kept, workspace, mut cx) = open_vault(files, cx).await;
+    assert_eq!(
+        rename_file(&workspace, ("Reader.md", "New.md"), &[], &mut cx).await,
+        None
+    );
+    assert_eq!(
+        fs::read_to_string(folder.path().join("New.md")).unwrap(),
+        "[here](New.md)\n"
+    );
+}
+
+#[gpui::test]
+async fn test_a_card_stays_when_another_file_replaces_the_arrival(cx: &mut TestAppContext) {
+    let files = json!({ "A.md": "first\n", "Reader.md": "", "Map.canvas": BOARD });
+    let (folder, _kept, workspace, mut cx) = open_vault(files, cx).await;
+    let project = workspace.read_with(&cx, |workspace, _| workspace.project().clone());
+    let root = folder.path();
+    let (checking, resume) = cx.update(|_, cx| crate::rename_links::before_check(cx));
+    let moving = project.update(&mut cx, |project, cx| {
+        let from = project.find_project_path(root.join("A.md"), cx).unwrap();
+        let entry = project.entry_for_path(&from, cx).unwrap().id;
+        project.rename_entry(entry, (from.worktree_id, rel_path("New.md")).into(), cx)
+    });
+    checking.await.unwrap();
+    fs::rename(root.join("New.md"), root.join("Aside.md")).unwrap();
+    fs::write(root.join("New.md"), "different\n").unwrap();
+    resume.send(()).unwrap();
+    moving.await.unwrap();
+    assert_eq!(fs::read_to_string(root.join("Map.canvas")).unwrap(), BOARD);
+}
+
+#[gpui::test]
 async fn test_a_card_stays_when_a_hard_link_takes_the_name(cx: &mut TestAppContext) {
     let files = json!({ "A.md": "first\n", "Reader.md": "", "Map.canvas": BOARD });
     let (folder, _kept, workspace, mut cx) = open_vault(files, cx).await;
@@ -1365,7 +1459,7 @@ async fn test_a_card_stays_when_a_hard_link_takes_the_name(cx: &mut TestAppConte
         .unwrap();
     // The destination appears between agreement and the move. Both names now have the same inode.
     fs::hard_link(&from, &to).unwrap();
-    cx.update(|_, cx| after(false, cx)).await;
+    cx.update(|_, cx| after(false, None, cx)).await;
     assert_eq!(fs::read_to_string(root.join("Map.canvas")).unwrap(), BOARD);
     let refused = rename_file(&workspace, ("A.md", "a.md"), &[], &mut cx).await;
     assert_eq!(refused.as_deref(), Some("“a” already exists."));
@@ -1388,7 +1482,7 @@ async fn without_a_refresh(
         .await
         .unwrap();
     move_on_disk(&from, &to);
-    cx.update(|_, cx| after(false, cx)).await;
+    cx.update(|_, cx| after(false, None, cx)).await;
     let messages = std::iter::from_fn(|| events.try_recv().ok())
         .filter_map(|event| match event {
             project::Event::Toast { message, .. } => Some(message),

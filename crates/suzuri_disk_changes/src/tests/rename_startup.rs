@@ -197,7 +197,7 @@ async fn restart_rejects_the_same_substitute_as_the_live_move(
     // Preserve the record from just before the callback so both paths see the same move.
     let interrupted = kept.path().join("interrupted.json");
     disk::copy(kept.path().join("unfinished.json"), &interrupted).unwrap();
-    cx.update(|cx| after(true, cx)).await;
+    cx.update(|cx| after(true, None, cx)).await;
     assert_eq!(read_to_string(root.join("Map.canvas")).unwrap(), BOARD);
 
     restart(root, interrupted, fresh).await;

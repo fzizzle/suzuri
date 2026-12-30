@@ -22,7 +22,9 @@ pub type RenameHook =
     fn(Entity<crate::Project>, PathBuf, PathBuf, &mut App) -> Task<Result<AfterRename>>;
 /// The flag reports success of the whole operation, including the worktree refresh.
 /// A failed refresh can still leave the file under its new name.
-pub type AfterRename = Box<dyn FnOnce(bool, &mut App) -> Task<()>>;
+/// Drop the sender after checking the new name and before saving any link edits.
+pub type AfterRename =
+    Box<dyn FnOnce(bool, Option<async_channel::Sender<()>>, &mut App) -> Task<()>>;
 
 struct Renames(RenameHook);
 
