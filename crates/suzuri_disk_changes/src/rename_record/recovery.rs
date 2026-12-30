@@ -185,10 +185,12 @@ async fn restart(
         .unwrap();
     let journal = tempfile::tempdir().unwrap();
     let kept = journal.path().join("rename.json");
-    record.keep(&kept).unwrap();
+    let live = record.keep(&kept).unwrap();
     disk::create_dir_all(moved.to.parent().unwrap()).unwrap();
     disk::rename(&moved.from, &moved.to).unwrap();
-    Record::read(&kept).unwrap()
+    drop(live);
+    let (record, _journal) = Record::read(&kept).unwrap().unwrap();
+    record
 }
 
 #[cfg(unix)]

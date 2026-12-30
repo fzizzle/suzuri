@@ -69,6 +69,115 @@ async fn open_reader(
 }
 
 #[gpui::test]
+async fn journal_io_leaves_the_foreground_free(cx: &mut TestAppContext) {
+    use crate::rename_record::CHECK_IO;
+
+    CHECK_IO.set(Some(cx.executor()));
+    let (folder, _kept, workspace, mut cx) =
+        open_vault(json!({"Old.md": "first", "Reader.md": "[[Old]]"}), cx).await;
+    assert_eq!(rename(&workspace, &[], &mut cx).await, None);
+    CHECK_IO.set(None);
+    assert_eq!(
+        fs::read_to_string(folder.path().join("Reader.md")).unwrap(),
+        "[[New]]"
+    );
+}
+
+async fn before_move(
+    workspace: &Entity<Workspace>,
+    root: &Path,
+    cx: &mut VisualTestContext,
+) -> project::AfterRename {
+    let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+    cx.update(|_, cx| {
+        crate::rename_links::rename(project, root.join("Old.md"), root.join("New.md"), cx)
+    })
+    .await
+    .unwrap()
+}
+
+#[gpui::test]
+async fn a_second_record_does_not_replace_an_unfinished_one(cx: &mut TestAppContext) {
+    let (folder, kept, workspace, mut cx) =
+        open_vault(json!({"Old.md": "first", "Reader.md": "[[Old]]"}), cx).await;
+    let after = before_move(&workspace, folder.path(), &mut cx).await;
+    let at = kept.path().join("unfinished.json");
+    let pending = fs::read(&at).unwrap();
+    drop(after);
+    let refused = rename_file(&workspace, ("Old.md", "Other.md"), &[], &mut cx).await;
+    assert!(refused.is_some());
+    assert_eq!(fs::read(&at).unwrap(), pending);
+    assert_eq!(
+        fs::read_to_string(folder.path().join("Old.md")).unwrap(),
+        "first"
+    );
+}
+
+#[gpui::test]
+async fn a_failed_rename_leaves_another_record_alone(cx: &mut TestAppContext) {
+    let (folder, kept, workspace, mut cx) =
+        open_vault(json!({"Old.md": "first", "Reader.md": "[[Old]]"}), cx).await;
+    let after = before_move(&workspace, folder.path(), &mut cx).await;
+    let at = kept.path().join("unfinished.json");
+    let other = kept.path().join("another.json");
+    fs::write(&other, "another record").unwrap();
+    fs::rename(other, &at).unwrap();
+    cx.update(|_, cx| after(cx)).await;
+    assert_eq!(fs::read_to_string(at).unwrap(), "another record");
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+async fn another_process_cannot_take_a_live_rename(cx: &mut TestAppContext) {
+    let (folder, kept, workspace, mut cx) =
+        open_vault(json!({"Old.md": "first", "Reader.md": "[[Old]]"}), cx).await;
+    let after = before_move(&workspace, folder.path(), &mut cx).await;
+    let at = kept.path().join("unfinished.json");
+    let try_to_take = || {
+        assert!(at.is_file());
+        std::process::Command::new("flock")
+            .args(["--nonblock", "--conflict-exit-code", "73"])
+            .arg(&at)
+            .arg("true")
+            .status()
+            .unwrap()
+            .code()
+    };
+    let during = try_to_take();
+    drop(after);
+    assert_eq!((during, try_to_take()), (Some(73), Some(0)));
+}
+
+#[gpui::test]
+async fn a_competing_start_leaves_a_live_rename_until_it_finishes(cx: &mut TestAppContext) {
+    use crate::rename_links;
+    let (folder, kept, workspace, mut cx) =
+        open_vault(json!({"Old.md": "first", "Reader.md": "[[Old]]"}), cx).await;
+    let root = folder.path();
+    let after = before_move(&workspace, root, &mut cx).await;
+    fs::rename(root.join("Old.md"), root.join("New.md")).unwrap();
+    let at = kept.path().join("unfinished.json");
+    let pending = fs::read(&at).unwrap();
+
+    let turns = cx.update(|_, cx| {
+        rename_links::init(at.clone(), cx);
+        rename_links::turns(cx)
+    });
+    let second = Project::test(RealFs::new(None, cx.executor()), [root], &mut cx.cx).await;
+    cx.cx
+        .add_window(|window, cx| MultiWorkspace::test_new(second, window, cx));
+    let turn = turns.lock_owned().await;
+    let reader = root.join("Reader.md");
+    assert_eq!(fs::read_to_string(&reader).unwrap(), "[[Old]]");
+    assert_eq!(fs::read(&at).unwrap(), pending);
+    drop(turn);
+
+    cx.update(|_, cx| after(cx)).await;
+    assert_eq!(fs::read_to_string(reader).unwrap(), "[[New]]");
+    assert!(!at.exists());
+}
+
+#[gpui::test]
 async fn test_links_follow_a_rename(cx: &mut TestAppContext) {
     let (folder, _kept, workspace, editor, mut cx) = open_reader(cx).await;
     let cx = &mut cx;

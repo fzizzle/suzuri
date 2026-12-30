@@ -2,6 +2,7 @@
 //! written, so that a rename that was cut short is finished at the next start. Where there is any
 //! doubt that things are as they were left, nothing is written and the reader is told what is left.
 
+mod journal;
 mod target;
 
 use anyhow::Result;
@@ -10,11 +11,27 @@ use language::LineEnding;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::Write as _,
     path::{Path, PathBuf},
 };
 use suzuri_note_text::{ListFate, Move, Write, known_as, list_fate, name_key};
 use target::{Replay, Target};
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CHECK_IO: std::cell::RefCell<Option<gpui::BackgroundExecutor>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn check_background(operation: &str) {
+    CHECK_IO.with_borrow(|executor| {
+        if let Some(executor) = executor {
+            assert!(
+                !executor.is_main_thread(),
+                "{operation} blocked the foreground"
+            );
+        }
+    });
+}
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Record {
@@ -39,6 +56,8 @@ pub(crate) struct Record {
 
 /// The files under `searched` that a link can name.
 fn linkable(searched: &Path) -> impl Iterator<Item = PathBuf> {
+    #[cfg(test)]
+    check_background("walking the vault");
     markdown_live_preview::files_by_name(searched.to_path_buf())
         .into_values()
         .flatten()
@@ -145,19 +164,6 @@ impl Record {
                 })
                 .collect(),
         })
-    }
-
-    /// Written through to the disk, as the move that follows can be the last thing that happens.
-    pub(crate) fn keep(&self, at: &Path) -> Result<()> {
-        if let Some(folder) = at.parent() {
-            std::fs::create_dir_all(folder)?;
-        }
-        let new = at.with_extension("new");
-        let mut file = std::fs::File::create(&new)?;
-        file.write_all(&serde_json::to_vec(self)?)?;
-        file.sync_all()?;
-        std::fs::rename(new, at)?;
-        Ok(())
     }
 
     async fn move_list(&self, fs: &dyn Fs, from: &Path, to: &Path) -> bool {
@@ -281,10 +287,6 @@ impl Record {
             let left = left.join(", ");
             format!("The rename of “{name}” was not finished. Still to change by hand: {left}.")
         })
-    }
-
-    pub(crate) fn read(at: &Path) -> Option<Self> {
-        serde_json::from_slice(&std::fs::read(at).ok()?).ok()
     }
 }
 

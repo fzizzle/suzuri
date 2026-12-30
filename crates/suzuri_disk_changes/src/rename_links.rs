@@ -43,20 +43,29 @@ pub(crate) fn init(record: PathBuf, cx: &mut App) {
         record: record.clone(),
         ..Renames::default()
     };
-    // Reserve the first turn before a new rename can replace the record we are about to remove.
-    let cut_short = RefCell::new(Record::read(&record).zip(renames.turns.try_lock_owned()));
+    // Reserve the first turn before looking. With nothing to finish, release it even if no
+    // workspace opens.
+    let turn = renames.turns.try_lock_owned();
+    let startup = cx.background_spawn(async move {
+        let (plan, journal) = Record::read(&record).log_err()??;
+        Some((plan, journal, turn))
+    });
+    let startup = RefCell::new(Some(startup));
     cx.set_global(renames);
     cx.observe_new(move |workspace: &mut Workspace, _, cx| {
-        let Some((cut_short, turn)) = cut_short.take() else {
+        let Some(startup) = startup.take() else {
             return;
         };
         let project = workspace.project().clone();
         let fs = project.read(cx).fs().clone();
-        let record = record.clone();
+        let finished = cx.background_spawn(async move {
+            let (plan, journal, _turn) = startup.await?;
+            let said = plan.finish(fs.as_ref()).await;
+            journal.retire().log_err();
+            said
+        });
         cx.spawn(async move |_, cx| {
-            let said = cut_short.finish(fs.as_ref()).await;
-            fs.remove_file(&record, Default::default()).await.log_err();
-            drop(turn);
+            let said = finished.await;
             if let Some(message) = said {
                 project.update(cx, |_, cx| say(message, cx));
             }
@@ -89,15 +98,24 @@ pub(crate) fn rename(
         let fs = project.read_with(cx, |project, _| project.fs().clone());
         // Saving a page while asking can replace its file. Take its identity after agreement.
         let original = entry_at(fs.as_ref(), &moved.from, &moved.to).await?;
-        Record::new(
-            fs.as_ref(),
-            &moved,
-            plan.searched.clone(),
-            &plan.decision.writes,
-        )
-        .await
-        .and_then(|kept| kept.keep(&record))
-        .context("Nothing was renamed, as that could not be written down.")?;
+        let (journal, plan) = cx
+            .background_spawn({
+                let moved = moved.clone();
+                let fs = fs.clone();
+                async move {
+                    let pending = Record::new(
+                        fs.as_ref(),
+                        &moved,
+                        plan.searched.clone(),
+                        &plan.decision.writes,
+                    )
+                    .await?;
+                    let journal = pending.keep(&record)?;
+                    anyhow::Ok((journal, plan))
+                }
+            })
+            .await
+            .context("Nothing was renamed, as that could not be written down.")?;
         let arriving = project.read_with(cx, |project, cx| arriving_notes(project, &moved, cx));
         let after: AfterRename = Box::new(move |cx: &mut App| {
             cx.spawn(async move |cx| {
@@ -110,7 +128,9 @@ pub(crate) fn rename(
                 {
                     write_links(&project, &plan, cx).await;
                 }
-                fs.remove_file(&record, Default::default()).await.log_err();
+                cx.background_spawn(async move { journal.retire() })
+                    .await
+                    .log_err();
                 drop(turn);
             })
         });
