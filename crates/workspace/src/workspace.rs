@@ -8770,7 +8770,7 @@ impl Workspace {
                                     && let Some(item_ids) = item_ids_by_kind
                                         .get_mut(&serializable_item.serialized_item_kind())
                                 {
-                                    item_ids.push(item.item_id().as_u64() as ItemId);
+                                    item_ids.insert(item.item_id().as_u64());
                                 }
                                 restored_pane.update(cx, |pane, cx| {
                                     let end = pane.items_len();
