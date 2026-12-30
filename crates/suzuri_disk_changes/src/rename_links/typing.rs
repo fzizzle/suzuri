@@ -284,35 +284,67 @@ async fn new_typing_in_the_stale_window_stops_the_rewrite(cx: &mut TestAppContex
     with_a_stale_window(true, cx).await;
 }
 
-async fn saved_during_diff(page: OpenPage, path: &Path, cx: &mut TestAppContext) {
+enum Sibling {
+    StayOpen,
+    Close,
+    OpenAndClose,
+}
+
+async fn saved_during_diff(page: &OpenPage, path: &Path, window: Sibling, cx: &mut TestAppContext) {
     let second = Project::test(page.fs.clone(), [path!("/notes").as_ref()], cx).await;
-    let sibling = open_buffer(&second, path, cx).await;
+    let sibling = match window {
+        Sibling::OpenAndClose => None,
+        _ => Some(open_buffer(&second, path, cx).await),
+    };
+    let kept_open = if matches!(window, Sibling::StayOpen) {
+        sibling.clone()
+    } else {
+        None
+    };
     page.fs.pause_events();
-    let newer = sibling.read_with(cx, |page, _| page.text().replace("more", "mine"));
+    let newer = String::from_utf8(page.fs.read_file_sync(path).unwrap())
+        .unwrap()
+        .replace("more", "mine");
     let text = newer.clone();
     let writer = second.clone();
     let fs = page.fs.clone();
     let saved_path = path.to_path_buf();
-    let other = sibling.clone();
     cx.update(|cx| {
         cx.set_global(AtDiff(Box::new(move |cx| {
-            other.update(cx, |page, cx| page.set_text(text.clone(), cx));
-            let save = writer.update(cx, |project, cx| project.save_buffer(other.clone(), cx));
             cx.spawn(async move |cx| {
-                save.await.unwrap();
+                let other = match sibling {
+                    Some(buffer) => buffer,
+                    None => writer
+                        .update(cx, |project, cx| project.open_local_buffer(&saved_path, cx))
+                        .await
+                        .unwrap(),
+                };
+                other.update(cx, |page, cx| page.set_text(text.clone(), cx));
+                writer
+                    .update(cx, |project, cx| project.save_buffer(other.clone(), cx))
+                    .await
+                    .unwrap();
                 assert_eq!(fs.read_file_sync(saved_path).unwrap(), text.as_bytes());
                 assert!(!other.read_with(cx, |page, _| page.is_dirty() || page.is_being_saved()));
+                let weak = other.downgrade();
+                drop(other);
+                eprintln!(
+                    "sibling released before resuming the rename = {}",
+                    weak.upgrade().is_none()
+                );
             })
         })));
     });
 
-    let result = rewrite(&page, cx).await;
+    let result = rewrite(page, cx).await;
     assert_eq!(
         String::from_utf8(page.fs.read_file_sync(path).unwrap()).unwrap(),
         newer,
         "rename returned {result:?}"
     );
-    assert_eq!(sibling.read_with(cx, |page, _| page.text()), newer);
+    if let Some(sibling) = kept_open {
+        assert_eq!(sibling.read_with(cx, |page, _| page.text()), newer);
+    }
     if path == page.write.path {
         assert!(result.is_err());
         assert_eq!(
@@ -321,33 +353,59 @@ async fn saved_during_diff(page: OpenPage, path: &Path, cx: &mut TestAppContext)
         );
     } else {
         result.unwrap();
-        assert_eq!(disk(&page), page.write.after);
+        assert_eq!(disk(page), page.write.after);
     }
 }
 
 #[gpui::test]
 async fn a_note_saved_during_diff_keeps_its_new_words(cx: &mut TestAppContext) {
     let page = open_page(cx).await;
-    let path = page.write.path.clone();
-    saved_during_diff(page, &path, cx).await;
+    saved_during_diff(&page, &page.write.path, Sibling::StayOpen, cx).await;
 }
 
-#[gpui::test]
-async fn a_board_saved_during_diff_keeps_its_new_words(cx: &mut TestAppContext) {
+async fn open_board(cx: &mut TestAppContext) -> OpenPage {
     let before = r#"{"nodes":[{"type":"file","file":"Old.md"},{"type":"text","text":"more"}]}"#;
-    let page = open_file(
+    open_file(
         "Board.canvas",
         before,
         &before.replace("Old.md", "New.md"),
         cx,
     )
-    .await;
-    let path = page.write.path.clone();
-    saved_during_diff(page, &path, cx).await;
+    .await
+}
+
+#[gpui::test]
+async fn a_board_saved_during_diff_keeps_its_new_words(cx: &mut TestAppContext) {
+    let page = open_board(cx).await;
+    saved_during_diff(&page, &page.write.path, Sibling::StayOpen, cx).await;
 }
 
 #[gpui::test]
 async fn another_note_saved_during_diff_does_not_stop_a_rename(cx: &mut TestAppContext) {
     let page = open_page(cx).await;
-    saved_during_diff(page, Path::new(path!("/notes/Other.md")), cx).await;
+    saved_during_diff(
+        &page,
+        Path::new(path!("/notes/Other.md")),
+        Sibling::StayOpen,
+        cx,
+    )
+    .await;
+}
+
+#[gpui::test]
+async fn a_note_saved_then_closed_keeps_its_new_words(cx: &mut TestAppContext) {
+    let page = open_page(cx).await;
+    saved_during_diff(&page, &page.write.path, Sibling::Close, cx).await;
+}
+
+#[gpui::test]
+async fn a_board_saved_then_closed_keeps_its_new_words(cx: &mut TestAppContext) {
+    let page = open_board(cx).await;
+    saved_during_diff(&page, &page.write.path, Sibling::Close, cx).await;
+}
+
+#[gpui::test]
+async fn a_board_opened_saved_then_closed_during_diff_keeps_its_new_words(cx: &mut TestAppContext) {
+    let page = open_board(cx).await;
+    saved_during_diff(&page, &page.write.path, Sibling::OpenAndClose, cx).await;
 }
