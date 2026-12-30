@@ -314,10 +314,92 @@ fn the_first_pane_must_not_overwrite_an_untitled_page_without_a_folder() {
     three_panes(LastTab::Untitled, true);
 }
 
+#[test]
+fn an_untitled_rescue_must_not_overwrite_an_unread_draft() {
+    three_panes(
+        LastTab::Rescue {
+            reject_write: false,
+        },
+        true,
+    );
+}
+
+#[test]
+fn an_untitled_rescue_survives_a_failed_write_while_opening_panes() {
+    three_panes(LastTab::Rescue { reject_write: true }, true);
+}
+
+#[gpui::test]
+async fn a_new_page_written_before_restore_begins_appears_once(cx: &mut TestAppContext) {
+    let program = Program::new(cx).await;
+    let (workspace, mut window) = program.open(&[path!("/notes")], cx).await;
+    open_file(&workspace, path!("/notes/note.md"), &mut window).await;
+    let saved = quit(&workspace, &mut window).await;
+    let opening = cx
+        .update(|cx| workspace::open_saved_workspace(&saved, program.app_state.clone(), true, cx));
+    let executor = cx.executor();
+    while cx.windows().is_empty() {
+        assert!(executor.tick());
+    }
+    let handle = cx.windows()[0].downcast::<MultiWorkspace>().unwrap();
+    let (id, flush) = handle
+        .update(cx, |root, window, cx| {
+            root.workspace().update(cx, |workspace, cx| {
+                assert!(workspace.is_restoring());
+                let project = workspace.project().clone();
+                let buffer = project.update(cx, |project, cx| {
+                    project.create_local_buffer("", None, false, cx)
+                });
+                let editor = cx.new(|cx| Editor::for_buffer(buffer, Some(project), window, cx));
+                editor.update(cx, |editor, cx| editor.insert(PAGE, window, cx));
+                let id = editor.entity_id().as_u64();
+                workspace.add_item_to_active_pane(Box::new(editor), None, true, window, cx);
+                (id, workspace.flush_serialization(window, cx))
+            })
+        })
+        .unwrap();
+    // Complete the real background write before the next foreground task resumes startup.
+    while executor.dispatcher().as_test().unwrap().tick(true) {}
+    let db = cx.read(|cx| workspace::WorkspaceDb::global(cx));
+    assert_eq!(
+        db.select_row_bound::<_, String>(
+            "SELECT contents FROM editors WHERE workspace_id = ? AND item_id = ?"
+        )
+        .unwrap()((saved.workspace_id, id))
+        .unwrap()
+        .as_deref(),
+        Some(PAGE)
+    );
+    flush.await;
+    opening.await.unwrap();
+    let mut window = VisualTestContext::from_window(handle.into(), cx);
+    wait(SETTLED, &window);
+    let mut pages = editors(cx)
+        .iter()
+        .map(|editor| page(editor, &window))
+        .collect::<Vec<_>>();
+    pages.sort();
+    assert_eq!(pages, [NOTE, PAGE]);
+    let workspace = handle
+        .read_with(cx, |root, _| root.workspace().clone())
+        .unwrap();
+    let saved = quit(&workspace, &mut window).await;
+    program.start(Start::Folder, &saved, cx).await;
+    assert_eq!(editors(cx).len(), 2);
+    assert!(is_on_a_page(PAGE, cx));
+}
+
+#[test]
+fn a_new_page_flushed_during_restore_keeps_the_pinned_draft_too() {
+    three_panes(LastTab::QuitDuringRestore, true);
+}
+
 enum LastTab {
     Clean,
     Edited,
     Untitled,
+    Rescue { reject_write: bool },
+    QuitDuringRestore,
 }
 
 async fn new_page(
@@ -356,9 +438,164 @@ async fn reopen(
     (workspace, VisualTestContext::from_window(handle.into(), cx))
 }
 
+// Slow B's file read until the first pane has caused a workspace write.
+// A page awaiting rescue then opens before the third pane has read C.
+async fn rescue_while_opening(
+    program: &Program,
+    saved: &SessionWorkspace,
+    reject_write: bool,
+    next: &mut Option<u64>,
+    cx: &mut TestAppContext,
+) -> (Entity<Workspace>, VisualTestContext) {
+    let db = cx.read(|cx| workspace::WorkspaceDb::global(cx));
+    db.write(move |conn| {
+        if reject_write {
+            conn.exec(&format!(
+                "CREATE TRIGGER reject_rescue BEFORE INSERT ON editors
+                 WHEN NEW.contents = '{PAGE}' BEGIN SELECT RAISE(FAIL, 'disk full'); END"
+            ))?()?;
+        }
+        conn.exec_bound("INSERT INTO suzuri_unsaved (contents) VALUES (?)")?(PAGE)
+    })
+    .await
+    .unwrap();
+    let (release, blocked) = futures::channel::oneshot::channel::<()>();
+    program.fs.around_lookup(
+        path!("/notes/B.md").as_ref(),
+        Box::pin(async move { blocked.await.unwrap() }),
+        Box::pin(async {}),
+    );
+    let opening =
+        cx.update(|cx| workspace::open_saved_workspace(saved, program.app_state.clone(), true, cx));
+    cx.run_until_parked();
+    let active = cx.windows()[0].downcast::<MultiWorkspace>().unwrap();
+    active
+        .update(cx, |_, window, _| window.activate_window())
+        .unwrap();
+    for _ in 0..3 {
+        cx.executor().advance_clock(SETTLED);
+        cx.run_until_parked();
+    }
+    let needed_flush = !is_on_a_page(PAGE, cx);
+    if needed_flush {
+        active
+            .update(cx, |root, window, cx| {
+                root.workspace().update(cx, |workspace, cx| {
+                    workspace.flush_serialization(window, cx)
+                })
+            })
+            .unwrap()
+            .await;
+        cx.run_until_parked();
+    }
+    let pages = editors(cx);
+    let queued = db
+        .select::<String>("SELECT contents FROM suzuri_unsaved")
+        .unwrap()()
+    .unwrap();
+    let shown = pages
+        .iter()
+        .map(|editor| editor.read_with(cx, |editor, cx| editor.text(cx)))
+        .collect::<Vec<_>>();
+    eprintln!("needed flush {needed_flush}, shown {shown:?}, queued {queued:?}");
+    assert!(
+        pages
+            .iter()
+            .any(|editor| editor.read_with(cx, |editor, cx| editor.text(cx) == "A"))
+    );
+    assert!(!is_on_a_page(MINE, cx));
+    let rescued = pages
+        .iter()
+        .find(|editor| editor.read_with(cx, |editor, cx| editor.text(cx) == PAGE))
+        .expect("the pending page opened while B was still loading");
+    let id = rescued.entity_id().as_u64();
+    if let Some(expected) = *next {
+        assert_eq!(id, expected);
+        let unread = db
+            .select_row_bound::<_, (String, i64)>(
+                "SELECT contents, (SELECT COUNT(*) FROM suzuri_unsaved WHERE contents = ?3)
+             FROM editors WHERE workspace_id = ?1 AND item_id = ?2",
+            )
+            .unwrap()((saved.workspace_id, id, PAGE))
+        .unwrap();
+        assert_eq!(
+            unread,
+            Some((MINE.to_owned(), 1)),
+            "the rescue reused C's number before C opened"
+        );
+    }
+    *next = Some(id);
+    if reject_write {
+        assert_eq!(
+            db.select_row_bound::<_, i64>("SELECT COUNT(*) FROM suzuri_unsaved WHERE contents = ?")
+                .unwrap()(PAGE)
+            .unwrap(),
+            Some(1)
+        );
+        db.write(|conn| conn.exec("DROP TRIGGER reject_rescue")?())
+            .await
+            .unwrap();
+    }
+    release.send(()).unwrap();
+    let handle = opening.await.unwrap();
+    cx.run_until_parked();
+    let workspace = handle
+        .read_with(cx, |root, _| root.workspace().clone())
+        .unwrap();
+    (workspace, VisualTestContext::from_window(handle.into(), cx))
+}
+
+async fn quit_during_restore(
+    program: &Program,
+    saved: &SessionWorkspace,
+    next: &mut Option<u64>,
+    cx: &mut TestAppContext,
+) {
+    let (release, blocked) = futures::channel::oneshot::channel::<()>();
+    program.fs.around_lookup(
+        path!("/notes/B.md").as_ref(),
+        Box::pin(async move {
+            let _ = blocked.await;
+        }),
+        Box::pin(async {}),
+    );
+    let opening =
+        cx.update(|cx| workspace::open_saved_workspace(saved, program.app_state.clone(), true, cx));
+    cx.run_until_parked();
+    let handle = cx.windows()[0].downcast::<MultiWorkspace>().unwrap();
+    let workspace = handle
+        .read_with(cx, |root, _| root.workspace().clone())
+        .unwrap();
+    let mut window = VisualTestContext::from_window(handle.into(), cx);
+    let editor = new_page(&workspace, PAGE, &mut window).await;
+    let id = editor.entity_id().as_u64();
+    let (restoring, pending) = workspace.read_with(cx, |workspace, _| {
+        (
+            workspace.is_restoring(),
+            workspace.awaiting_previous_editor(id),
+        )
+    });
+    assert!(restoring && !is_on_a_page(MINE, cx));
+    assert_eq!(pending, next.is_some());
+    if let Some(expected) = *next {
+        assert_eq!(id, expected);
+    }
+    *next = Some(id);
+    let flush = workspace.update_in(&mut window, |workspace, window, cx| {
+        let written = workspace.flush_serialization(window, cx);
+        window.remove_window();
+        written
+    });
+    flush.await;
+    drop(opening);
+    let _ = release.send(());
+    cx.run_until_parked();
+}
+
 fn three_panes(tab: LastTab, restore_drafts: bool) {
     let dirty = !matches!(tab, LastTab::Clean);
     let untitled = matches!(tab, LastTab::Untitled);
+    let quitting = matches!(tab, LastTab::QuitDuringRestore);
     let mut next = None;
     for _ in 0..2 {
         let mut cx = TestAppContext::build(gpui::TestDispatcher::new(1), None);
@@ -407,6 +644,12 @@ fn three_panes(tab: LastTab, restore_drafts: bool) {
                     );
                 });
                 window.run_until_parked();
+                if quitting && tab.entity_id().as_u64() == old {
+                    let pane = workspace.read_with(&cx, |workspace, _| {
+                        workspace.pane_for_item_id(tab.entity_id()).unwrap()
+                    });
+                    pane.update(&mut cx, |pane, _| pane.set_pinned_count(1));
+                }
             }
             let mut saved = quit(&workspace, &mut window).await;
             // The desktop gives A the number C got at the previous start. The test
@@ -443,14 +686,77 @@ fn three_panes(tab: LastTab, restore_drafts: bool) {
                     })
                 });
             }
+            if quitting {
+                quit_during_restore(&program, &saved, &mut next, &mut cx).await;
+            }
             for start in 0..2 {
-                let (workspace, mut window) = reopen(&program, &saved, &mut cx).await;
+                let (workspace, mut window) = match tab {
+                    LastTab::Rescue { reject_write } if start == 0 => {
+                        rescue_while_opening(&program, &saved, reject_write, &mut next, &mut cx)
+                            .await
+                    }
+                    _ => reopen(&program, &saved, &mut cx).await,
+                };
                 wait(SETTLED, &window);
                 let restored = editors(&mut cx);
+                if quitting {
+                    let panes = workspace.read_with(&cx, |workspace, cx| {
+                        workspace
+                            .panes()
+                            .iter()
+                            .map(|pane| {
+                                let pane = pane.read(cx);
+                                let texts = pane
+                                    .items_of_type::<Editor>()
+                                    .map(|editor| editor.read(cx).text(cx))
+                                    .collect::<Vec<_>>();
+                                (pane.pinned_count(), texts)
+                            })
+                            .collect::<Vec<_>>()
+                    });
+                    let mut pages = restored
+                        .iter()
+                        .map(|editor| page(editor, &window))
+                        .collect::<Vec<_>>();
+                    pages.sort();
+                    assert_eq!(pages, ["A", PAGE, "B", MINE], "panes {panes:?}");
+                    assert_eq!(panes[2], (1, vec![MINE.to_string()]), "{panes:?}");
+                    saved = quit(&workspace, &mut window).await;
+                    continue;
+                }
                 assert_eq!(
                     workspace.read_with(&cx, |workspace, _| workspace.panes().len()),
                     3
                 );
+                if matches!(tab, LastTab::Rescue { .. }) {
+                    let mut pages = restored
+                        .iter()
+                        .map(|editor| page(editor, &window))
+                        .collect::<Vec<_>>();
+                    pages.sort();
+                    assert_eq!(pages, ["A", PAGE, "B", MINE]);
+                    if start == 1 {
+                        let db = cx.read(|cx| workspace::WorkspaceDb::global(cx));
+                        assert_eq!(
+                            db.select_row_bound::<_, i64>(
+                                "SELECT COUNT(*) FROM suzuri_unsaved WHERE contents = ?"
+                            )
+                            .unwrap()(PAGE)
+                            .unwrap(),
+                            Some(0)
+                        );
+                    }
+                    assert_eq!(
+                        program
+                            .fs
+                            .load(path!("/notes/C.md").as_ref())
+                            .await
+                            .unwrap(),
+                        "C"
+                    );
+                    saved = quit(&workspace, &mut window).await;
+                    continue;
+                }
                 assert_eq!(restored.len(), 3);
                 if start == 0 {
                     let id = restored[0].entity_id().as_u64();
