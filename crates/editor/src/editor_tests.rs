@@ -19434,6 +19434,20 @@ async fn test_undo_takes_back_what_another_program_wrote(cx: &mut TestAppContext
         build_editor_with_project(project.clone(), multi_buffer.clone(), window, cx)
     });
 
+    editor.update_in(cx, |editor, window, cx| {
+        editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
+            selections.select_ranges([MultiBufferOffset(1)..MultiBufferOffset(3)])
+        });
+    });
+    let text_and_selection = |cx: &mut VisualTestContext| {
+        editor.update(cx, |editor, cx| {
+            let selection = editor
+                .selections
+                .newest::<MultiBufferOffset>(&editor.display_snapshot(cx));
+            (editor.text(cx), selection.start.0..selection.end.0)
+        })
+    };
+
     fs.save(
         path!("/note.md").as_ref(),
         &"one\ntwo\n".into(),
@@ -19442,17 +19456,15 @@ async fn test_undo_takes_back_what_another_program_wrote(cx: &mut TestAppContext
     .await
     .unwrap();
     cx.run_until_parked();
-    assert_eq!(
-        editor.update(cx, |editor, cx| editor.text(cx)),
-        "one\ntwo\n"
-    );
+    assert_eq!(text_and_selection(cx), ("one\ntwo\n".into(), 1..3));
 
+    // What `undo` asks before it reports a fault.
     let from_file = multi_buffer
         .update(cx, |buffer, cx| buffer.last_transaction_id(cx))
         .unwrap();
-    assert!(buffer.read_with(cx, |buffer, _| buffer.is_from_reload(from_file)));
+    assert!(editor.read_with(cx, |editor, cx| editor.is_undo_accounted_for(from_file, cx)));
     editor.update_in(cx, |editor, window, cx| editor.undo(&Undo, window, cx));
-    assert_eq!(editor.update(cx, |editor, cx| editor.text(cx)), "one\n");
+    assert_eq!(text_and_selection(cx), ("one\n".into(), 1..3));
 
     // A change that went past the editor is not taken for one of the file.
     buffer.update(cx, |buffer, cx| {
@@ -19462,7 +19474,9 @@ async fn test_undo_takes_back_what_another_program_wrote(cx: &mut TestAppContext
     let past_the_editor = multi_buffer
         .update(cx, |buffer, cx| buffer.last_transaction_id(cx))
         .unwrap();
-    assert!(!buffer.read_with(cx, |buffer, _| buffer.is_from_reload(past_the_editor)));
+    assert!(!editor.read_with(cx, |editor, cx| {
+        editor.is_undo_accounted_for(past_the_editor, cx)
+    }));
 }
 
 #[gpui::test]

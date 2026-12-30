@@ -69,6 +69,7 @@ code; `SUZURI` marks our changes in Zed's files. When you have understood it, ad
 - editor: Unsaved text is never taken out of the database while it is nowhere else
 - editor: The line that is written, or the one in the middle of a page that is read
 - editor: The place in a note
+- editor: Undo of a change that an addon made
 - feature_flags: Jupyter notebooks enabled by default
 - fs: Saving through either name of a note
 - gpui: The height of a new picture in the first frame

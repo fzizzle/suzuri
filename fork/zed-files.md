@@ -255,6 +255,12 @@ The place in a note: a note opens at the line that was last at the top of the sc
 
 Files: `crates/editor/src/note_place.rs`, `crates/editor/src/note_place/` (the database, tests), `crates/editor/src/editor.rs` (two methods of `Addon`, `read_metadata_from_db`, the subscriptions), `items.rs` (`for_project_item`, `serialize`, `cleanup`, `deactivated`), `selection.rs`, `held_line.rs` (`hold_opening`, `text_span`), `crates/markdown_live_preview/src/reading/place.rs` (`measured_text`)
 
+### Undo of a change that an addon made
+
+A click on a checkbox, or a change from a table's or picture's controls, writes straight to the buffer. Its maker tells the editor with `leave_selections_on_undo`, so undo leaves the cursor and does not log a fault. `test_undo_of_a_ticked_box_leaves_the_cursor` fails if a merge drops it
+
+Files: `crates/editor/src/editor.rs` (`leave_selections_on_undo`, `is_undo_accounted_for`, `undo`)
+
 ## feature_flags
 
 ### Jupyter notebooks enabled by default
