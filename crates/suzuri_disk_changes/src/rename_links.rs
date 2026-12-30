@@ -166,31 +166,7 @@ async fn agreed(
             format!("{names} have unsaved words, and links in them have to change.")
         };
         ask(question, "Save and rename", cx).await?;
-        let pages = open_pages(cx);
-        let saves = cx.update(|cx| {
-            let now = drafts_in(&pages, cx);
-            let mut approved = HashSet::default();
-            for path in &decision.unsaved {
-                let copies = now.get(path).context("The draft is no longer open.")?;
-                anyhow::ensure!(
-                    Some(copies) == drafts.get(path) && !copies.iter().any(|copy| copy.blocked),
-                    "“{}” changed. Please rename again.",
-                    known_as(path)
-                );
-                approved.extend(copies.iter().map(|copy| copy.buffer));
-            }
-            // Start every approved save before yielding. A queued save could pick up later edits.
-            let mut saves = Vec::new();
-            for (project, buffer) in pages {
-                if approved.remove(&buffer.entity_id()) {
-                    saves.push(project.update(cx, |project, cx| project.save_buffer(buffer, cx)));
-                }
-            }
-            Ok(saves)
-        })?;
-        for saved in futures::future::join_all(saves).await {
-            saved?;
-        }
+        save_drafts(&drafts, &decision.unsaved, cx).await?;
         drafts = open_drafts(cx);
         (decision, searched) = plan(project, moved, &drafts, cx).await?;
         if let Some(path) = decision.unsaved.first() {
@@ -208,9 +184,7 @@ async fn agreed(
                 && current.iter().all(|(path, copies)| {
                     let affected = path.starts_with(&moved.from)
                         || decision.writes.iter().any(|write| write.path == *path);
-                    !affected
-                        || (Some(copies) == drafts.get(path)
-                            && !copies.iter().any(|copy| copy.blocked))
+                    !affected || Some(copies) == drafts.get(path)
                 }),
             "The notes changed. Please rename again."
         );
@@ -241,26 +215,84 @@ struct Draft {
 type Drafts = HashMap<PathBuf, Vec<Draft>>;
 
 fn open_drafts(cx: &mut AsyncApp) -> Drafts {
-    let pages = open_pages(cx);
-    cx.update(|cx| drafts_in(&pages, cx))
-}
-
-fn drafts_in(pages: &[(Entity<Project>, Entity<language::Buffer>)], cx: &App) -> Drafts {
     let mut drafts = Drafts::default();
-    for (_, buffer) in pages {
-        let page = buffer.read(cx);
-        if (page.is_dirty() || page.is_being_saved())
-            && let Some(path) = page_path(buffer, cx)
-        {
-            drafts.entry(path).or_default().push(Draft {
-                buffer: buffer.entity_id(),
-                version: page.version(),
-                text: page.text(),
-                blocked: page.has_conflict() || page.is_being_saved(),
-            });
-        }
+    for (_, buffer) in open_pages(cx) {
+        cx.update(|cx| {
+            let page = buffer.read(cx);
+            if (page.is_dirty() || page.is_being_saved())
+                && let Some(path) = page_path(&buffer, cx)
+            {
+                drafts.entry(path).or_default().push(Draft {
+                    buffer: buffer.entity_id(),
+                    version: page.version(),
+                    text: page.text(),
+                    blocked: page.has_conflict() || page.is_being_saved(),
+                });
+            }
+        });
     }
     drafts
+}
+
+async fn save_drafts(drafts: &Drafts, paths: &[PathBuf], cx: &mut AsyncApp) -> Result<()> {
+    let mut pending: HashMap<gpui::EntityId, (&PathBuf, &Draft)> = HashMap::default();
+    for path in paths {
+        let copies = drafts.get(path).context("The draft is no longer open.")?;
+        pending.extend(copies.iter().map(|copy| (copy.buffer, (path, copy))));
+    }
+    // Two windows replacing the same file at once can each see the other's write as a conflict.
+    while !pending.is_empty() {
+        let pages = open_pages(cx);
+        let saves = cx.update(|cx| {
+            let mut selected = HashSet::default();
+            let mut to_save = Vec::new();
+            let mut later = HashMap::default();
+            for (project, buffer) in pages {
+                let page = buffer.read(cx);
+                let Some((path, draft)) = pending.remove(&buffer.entity_id()) else {
+                    if (page.is_dirty() || page.is_being_saved())
+                        && let Some(path) = page_path(&buffer, cx)
+                        && paths.contains(&path)
+                    {
+                        anyhow::bail!("“{}” changed. Please rename again.", known_as(&path));
+                    }
+                    continue;
+                };
+                anyhow::ensure!(
+                    page_path(&buffer, cx).as_ref() == Some(path)
+                        && page.version() == draft.version
+                        && page.text() == draft.text
+                        && !page.has_conflict()
+                        && !page.is_being_saved()
+                        && (page.is_dirty() || page.saved_version() == &draft.version),
+                    "“{}” changed. Please rename again.",
+                    known_as(path)
+                );
+                if page.is_dirty() {
+                    if selected.insert(path) {
+                        to_save.push((project, buffer));
+                    } else {
+                        later.insert(draft.buffer, (path, draft));
+                    }
+                }
+            }
+            anyhow::ensure!(
+                pending.is_empty(),
+                "A draft was closed. Please rename again."
+            );
+            pending = later;
+            Ok(to_save
+                .into_iter()
+                .map(|(project, buffer)| {
+                    project.update(cx, |project, cx| project.save_buffer(buffer, cx))
+                })
+                .collect::<Vec<_>>())
+        })?;
+        for saved in futures::future::join_all(saves).await {
+            saved?;
+        }
+    }
+    Ok(())
 }
 
 async fn plan(
