@@ -409,6 +409,79 @@ async fn selecting_the_opening_property_delimiter_keeps_it_visible(cx: &mut Test
 }
 
 #[gpui::test]
+async fn property_delimiter_commands_show_each_replacement(cx: &mut TestAppContext) {
+    use editor::actions::{SelectNext, SelectToBeginningOfLine, UndoSelection};
+
+    let source = "---\ntitle: One\ncourse: Statics\n---\nBody --- text.\n";
+    let end = source.rfind("---").unwrap() + 3;
+    for (command, len) in [
+        ("start", 0),
+        ("next", 3),
+        ("next", 2),
+        ("next", 1),
+        ("skip", 1),
+        ("undo", 3),
+        ("undo", 2),
+        ("undo", 1),
+    ] {
+        let mut vault = open(cx, source).await;
+        bounds(&mut vault, "mdlp-add-property");
+        let mut expected = source.to_string();
+        let mut ranges = vec![0..len];
+        match command {
+            "start" => {
+                assert_eq!(cursors(&mut vault), [0..0]);
+                vault.cx.dispatch_action(SelectNext::default());
+                draw(&mut vault);
+                assert_eq!(cursors(&mut vault), [0..0]);
+                bounds(&mut vault, "mdlp-add-property");
+                key(&mut vault, "X");
+                assert_eq!(text(&mut vault), source.replace("Body", "X\nBody"));
+                continue;
+            }
+            "undo" => {
+                select(&mut vault, &[len..len]);
+                vault.cx.dispatch_action(SelectToBeginningOfLine::default());
+                draw(&mut vault);
+                assert_eq!(cursors(&mut vault), [0..len]);
+                assert!(vault.cx.debug_bounds("mdlp-add-property").is_none());
+                let body = place_of("Body", &vault.editor, vault.cx);
+                vault.cx.simulate_click(body, Modifiers::none());
+                draw(&mut vault);
+                bounds(&mut vault, "mdlp-add-property");
+                for _ in 0..3 {
+                    vault.cx.dispatch_action(UndoSelection);
+                    draw(&mut vault);
+                    if cursors(&mut vault) == [0..len] {
+                        break;
+                    }
+                }
+            }
+            _ => {
+                let at = end - len;
+                select(&mut vault, &[at..end]);
+                vault.cx.dispatch_action(SelectNext {
+                    replace_newest: command == "skip",
+                });
+                if command == "next" {
+                    ranges.push(at..end);
+                    expected.replace_range(at..end, "X");
+                }
+            }
+        }
+        draw(&mut vault);
+        assert_eq!(cursors(&mut vault), ranges, "{command} {len}");
+        assert!(
+            vault.cx.debug_bounds("mdlp-add-property").is_none(),
+            "{command} {len}"
+        );
+        expected.replace_range(0..len, "X");
+        key(&mut vault, "X");
+        assert_eq!(text(&mut vault), expected, "{command} {len}");
+    }
+}
+
+#[gpui::test]
 async fn a_selection_from_a_property_into_the_body_keeps_its_ends(cx: &mut TestAppContext) {
     let source = "---\ntitle: One\ncourse: Statics\n---\nBody text.\n";
     let field = source.find("course").unwrap();
