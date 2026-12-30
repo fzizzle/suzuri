@@ -2034,6 +2034,25 @@ impl Dispatch<wl_seat::WlSeat, ()> for WaylandClientStatePtr {
     }
 }
 
+// SUZURI: begin. A compositor can send modifiers before we have a usable keymap.
+fn apply_modifiers(
+    keymap_state: Option<&mut xkb::State>,
+    depressed: u32,
+    latched: u32,
+    locked: u32,
+    group: u32,
+) -> Option<(ModifiersChangedEvent, bool)> {
+    let keymap_state = keymap_state?;
+    let old_layout = keymap_state.serialize_layout(xkb::STATE_LAYOUT_EFFECTIVE);
+    keymap_state.update_mask(depressed, latched, locked, 0, 0, group);
+    let event = ModifiersChangedEvent {
+        modifiers: modifiers_from_xkb(keymap_state),
+        capslock: capslock_from_xkb(keymap_state),
+    };
+    Some((event, group != old_layout))
+}
+// SUZURI: end
+
 impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
     fn event(
         this: &mut Self,
@@ -2119,29 +2138,29 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                 group,
                 ..
             } => {
+                // SUZURI: begin. Only report modifiers we could decode.
+                let Some((event, layout_changed)) = apply_modifiers(
+                    state.keymap_state.as_mut(),
+                    mods_depressed,
+                    mods_latched,
+                    mods_locked,
+                    group,
+                ) else {
+                    return;
+                };
+                state.modifiers = event.modifiers;
+                state.capslock = event.capslock;
                 let focused_window = state.keyboard_focused_window.clone();
-
-                let keymap_state = state.keymap_state.as_mut().unwrap();
-                let old_layout =
-                    keymap_state.serialize_layout(xkbcommon::xkb::STATE_LAYOUT_EFFECTIVE);
-                keymap_state.update_mask(mods_depressed, mods_latched, mods_locked, 0, 0, group);
-                state.modifiers = modifiers_from_xkb(keymap_state);
-                let keymap_state = state.keymap_state.as_mut().unwrap();
-                state.capslock = capslock_from_xkb(keymap_state);
-
-                let input = PlatformInput::ModifiersChanged(ModifiersChangedEvent {
-                    modifiers: state.modifiers,
-                    capslock: state.capslock,
-                });
                 drop(state);
 
                 if let Some(focused_window) = focused_window {
-                    focused_window.handle_input(input);
+                    focused_window.handle_input(PlatformInput::ModifiersChanged(event));
                 }
 
-                if group != old_layout {
+                if layout_changed {
                     this.handle_keyboard_layout_change();
                 }
+                // SUZURI: end
             }
             wl_keyboard::Event::Key {
                 serial,
@@ -2166,7 +2185,11 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                     return;
                 };
 
-                let keymap_state = state.keymap_state.as_ref().unwrap();
+                // SUZURI: begin. Key codes also need the compositor's keymap.
+                let Some(keymap_state) = state.keymap_state.as_ref() else {
+                    return;
+                };
+                // SUZURI: end
                 let keycode = Keycode::from(key + MIN_KEYCODE);
                 let keysym = keymap_state.key_get_one_sym(keycode);
 
@@ -3248,6 +3271,33 @@ mod tests {
     use std::cell::Cell;
 
     use super::*;
+
+    // SUZURI: begin. Exercise startup without a compositor or a window.
+    #[test]
+    fn wayland_modifiers_before_and_after_keymap() {
+        assert!(apply_modifiers(None, 1, 0, 0, 0).is_none());
+
+        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        assert!(!context.get_raw_ptr().is_null());
+        let keymap = xkb::Keymap::new_from_names(
+            &context,
+            "",
+            "pc105",
+            "us,de",
+            "",
+            None,
+            KEYMAP_COMPILE_NO_FLAGS,
+        )
+        .expect("test keymap should compile");
+        let shift = 1 << keymap.mod_get_index(xkb::MOD_NAME_SHIFT);
+        let caps = 1 << keymap.mod_get_index(xkb::MOD_NAME_CAPS);
+        let mut state = xkb::State::new(&keymap);
+        let (pressed, changed) = apply_modifiers(Some(&mut state), shift, 0, caps, 1).unwrap();
+        assert!(pressed.modifiers.shift && pressed.capslock.on && changed);
+        let (released, changed) = apply_modifiers(Some(&mut state), 0, 0, 0, 1).unwrap();
+        assert!(!released.modifiers.shift && !released.capslock.on && !changed);
+    }
+    // SUZURI: end
 
     #[test]
     fn ascii_ranges_map_one_to_one() {

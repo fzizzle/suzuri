@@ -301,6 +301,14 @@ A test build keeps the lines of text that a frame painted (`Window::painted_text
 
 Files: `crates/gpui/src/window.rs`, `crates/gpui/src/text_system/line.rs`, `crates/gpui/src/scene.rs` (`is_inked`)
 
+## gpui_linux
+
+### A Wayland window can open before the keyboard map arrives
+
+Until Wayland supplies a usable keymap, the client skips modifier masks and key codes it cannot interpret. Once the map arrives, `wayland_modifiers_before_and_after_keymap` checks Shift, Caps Lock and changes of layout.
+
+Files: `crates/gpui_linux/src/linux/wayland/client.rs` (`apply_modifiers` and the key handler)
+
 ## grammars
 
 ### Less than in a note
