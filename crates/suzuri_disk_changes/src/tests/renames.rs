@@ -119,6 +119,12 @@ async fn another_rename_can_follow_an_interruption(cx: &mut TestAppContext) {
         };
         assert_eq!(rename_file(&workspace, next, &[], &mut cx).await, None);
         assert_eq!(fs::read_to_string(root.join(next.1)).unwrap(), "next");
+        workspace.read_with(&cx, |workspace, cx| {
+            let project = workspace.project().read(cx);
+            let tree = project.visible_worktrees(cx).next().unwrap().read(cx);
+            assert_eq!(tree.entry_for_path(rel_path("Old.md")).is_some(), !moved);
+            assert_eq!(tree.entry_for_path(rel_path("New.md")).is_some(), moved);
+        });
         assert_eq!(
             fs::read_to_string(root.join("Links.md")).unwrap(),
             if moved { "[[New]]" } else { "[[Old]]" }
