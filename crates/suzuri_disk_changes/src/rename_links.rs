@@ -502,29 +502,71 @@ async fn write_one(project: &Entity<Project>, write: &Write, cx: &mut AsyncApp) 
     let buffer = project
         .update(cx, |project, cx| project.open_local_buffer(&write.path, cx))
         .await?;
-    let diff = buffer.update(cx, |page, cx| {
-        let before = on_page(&write.before);
-        anyhow::ensure!(
-            !page.is_dirty() && !page.has_conflict() && page.text() == before,
-            "changed on its page"
-        );
+    let before = on_page(&write.before);
+    let available = |page: &language::Buffer| {
+        !page.is_dirty() && !page.has_conflict() && !page.is_being_saved()
+    };
+    let (target, current) = buffer.read_with(cx, |page, cx| {
+        anyhow::ensure!(available(page), "changed on its page");
+        Ok((
+            page.file_read(cx).context("no file")?,
+            page.text() == before,
+        ))
+    })?;
+    // The window that started the rename may not have reloaded the draft another window saved.
+    let (project, buffer) = if current {
+        (project.clone(), buffer)
+    } else {
+        let pages = open_pages(cx);
+        cx.update(|cx| {
+            pages.into_iter().find(|(_, other)| {
+                let page = other.read(cx);
+                page_path(other, cx).as_ref() == Some(&write.path)
+                    && page.file_read(cx).as_ref() == Some(&target)
+                    && available(page)
+                    && page.text() == before
+            })
+        })
+        .context("changed on its page")?
+    };
+    let (file, diff) = buffer.read_with(cx, |page, cx| -> Result<_> {
+        let file = project::File::from_dyn(page.file()).context("no file")?;
         // The page takes its line endings from these words, so only the mark is taken off them.
         let after = write.after.strip_prefix('\u{feff}').unwrap_or(&write.after);
-        Ok(page.diff(after.to_string(), cx))
+        Ok((file.clone(), page.diff(after.to_string(), cx)))
     })?;
     let diff = diff.await;
     #[cfg(test)]
     typing::after_diff(cx);
-    buffer.update(cx, |page, cx| {
-        page.finalize_last_transaction();
-        page.apply_diff(diff, cx);
-        page.finalize_last_transaction();
-        // What lay under the reader's sheet stays there.
-        markdown_live_preview::came_from_elsewhere(cx.entity_id(), page.version(), cx);
-    });
-    project
-        .update(cx, |project, cx| project.save_buffer(buffer, cx))
-        .await
+    let pages = open_pages(cx);
+    // Start the save in this update. A queued save would read the page again after later typing.
+    let saving = cx.update(|cx| {
+        let page = buffer.read(cx);
+        anyhow::ensure!(
+            page.version() == diff.base_version
+                && project::File::from_dyn(page.file()) == Some(&file)
+                && page_path(&buffer, cx).as_ref() == Some(&write.path)
+                && page.file_read(cx).as_ref() == Some(&target)
+                && available(page),
+            "changed on its page"
+        );
+        let busy_elsewhere = pages.iter().any(|(_, other)| {
+            let page = other.read(cx);
+            !available(page)
+                && (page_path(other, cx).as_ref() == Some(&write.path)
+                    || page.file_read(cx).as_ref() == Some(&target))
+        });
+        anyhow::ensure!(!busy_elsewhere, "changed in another window");
+        buffer.update(cx, |page, cx| {
+            page.finalize_last_transaction();
+            page.apply_diff(diff, cx);
+            page.finalize_last_transaction();
+            // What lay under the reader's sheet stays there.
+            markdown_live_preview::came_from_elsewhere(cx.entity_id(), page.version(), cx);
+        });
+        Ok(project.update(cx, |project, cx| project.save_buffer(buffer, cx)))
+    })?;
+    saving.await
 }
 
 /// Writes the links once the move is made. The disk says whether it was: a listing can fail after
