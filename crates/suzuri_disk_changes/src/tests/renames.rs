@@ -144,6 +144,57 @@ async fn another_rename_can_follow_an_interruption(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn recovery_refreshes_only_names_the_folder_lists(cx: &mut TestAppContext) {
+    init_test(cx);
+    cx.executor().allow_parking();
+    let folder =
+        TempTree::new(json!({"Old.md": "first", "Reader.md": "[[Old]]", "Next.md": "next"}));
+    let root = folder.path();
+    let kept = keep_elsewhere(cx);
+    cx.update(|cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.project.worktree.file_scan_exclusions =
+                    Some(vec!["**/New.md".to_string()].into());
+            });
+        });
+        crate::rename_links::init(kept.path().join("unfinished.json"), cx);
+    });
+    let (workspace, _, mut cx) =
+        open_window(RealFs::new(None, cx.executor()), root, "Reader.md", cx).await;
+    let tree = workspace.read_with(&cx, |workspace, cx| {
+        workspace
+            .project()
+            .read(cx)
+            .visible_worktrees(cx)
+            .next()
+            .unwrap()
+    });
+    tree.read_with(&cx, |tree, _| {
+        assert!(tree.entry_for_path(rel_path("Old.md")).is_some());
+        assert!(
+            tree.as_local()
+                .unwrap()
+                .settings()
+                .is_path_excluded(rel_path("New.md"))
+        );
+    });
+
+    let after = before_move(&workspace, root, &mut cx).await;
+    fs::rename(root.join("Old.md"), root.join("New.md")).unwrap();
+    drop(after);
+    assert_eq!(
+        rename_file(&workspace, ("Next.md", "Last.md"), &[], &mut cx).await,
+        None
+    );
+    assert_eq!(fs::read_to_string(root.join("New.md")).unwrap(), "first");
+    tree.read_with(&cx, |tree, _| {
+        assert!(tree.entry_for_path(rel_path("Old.md")).is_none());
+        assert!(tree.entry_for_path(rel_path("New.md")).is_none());
+    });
+}
+
+#[gpui::test]
 async fn a_fresh_rename_leaves_the_list_of_manual_changes_visible(cx: &mut TestAppContext) {
     let (folder, _kept, workspace, mut cx) = open_vault(
         json!({"Old.md": "first", "Changed.md": "[[Old]]", "Next.md": "next", "Reader.md": "[[Next]]"}),

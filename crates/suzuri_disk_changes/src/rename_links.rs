@@ -227,14 +227,12 @@ async fn list_at_once(project: &Entity<Project>, notes: &[PathBuf], cx: &mut Asy
         }
         by_folder
             .into_iter()
-            .filter_map(|(folder, paths)| {
+            .filter_map(|(folder, mut paths)| {
                 let worktree = project.worktree_for_id(folder, cx)?;
-                Some(
-                    worktree
-                        .read(cx)
-                        .as_local()?
-                        .refresh_entries_for_paths(paths),
-                )
+                let local = worktree.read(cx).as_local()?;
+                let settings = local.settings();
+                paths.retain(|path| !settings.is_path_excluded(path));
+                (!paths.is_empty()).then(|| local.refresh_entries_for_paths(paths))
             })
             .collect::<Vec<_>>()
     });
