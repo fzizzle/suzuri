@@ -197,7 +197,7 @@ async fn list_at_once(project: &Entity<Project>, notes: &[PathBuf], cx: &mut Asy
             .collect::<Vec<_>>()
     });
     for mut listed in listed {
-        listed.recv().await;
+        futures::StreamExt::next(&mut listed).await;
     }
 }
 
