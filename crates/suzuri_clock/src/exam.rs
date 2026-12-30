@@ -1685,6 +1685,7 @@ impl ExamLayer {
             (_, Some(Line::WasLast)) => Some("Last question."),
             (_, Some(Line::NoAnswer)) => Some("No answer in the note."),
             (_, Some(Line::OnPaper)) => Some("Answer on paper."),
+            (_, Some(Line::ComesTomorrow)) if short => Some("Tomorrow."),
             (_, Some(Line::ComesTomorrow)) => Some("Here again tomorrow."),
             _ => None,
         };
@@ -1762,9 +1763,10 @@ impl ExamLayer {
             exam.has_answer_on_page() && exam.question().is_some_and(|it| it.is_whole_solution);
         v_flex()
             .when(is_whole_solution, |lines| {
-                lines.child(
+                lines.flex_1().min_w_0().child(
                     div()
                         .debug_selector(|| WHOLE.into())
+                        .whitespace_normal()
                         .text_color(cx.theme().colors().text_muted)
                         .child("The note does not say which part answers this. Here is the whole solution."),
                 )
@@ -1900,9 +1902,9 @@ impl PageLayer for ExamLayer {
         };
 
         let has_statement = !exam.has_answer_on_page() && exam.own_part().is_some();
-        // The last question with the way back to the statement takes about 710 px.
+        // The page keys, the reminder to answer on paper and the way out take about 740 px.
         let width = page.text_bounds.size.width - column.left - foot_right(column);
-        let short = width < px(720.);
+        let short = width < px(750.);
         let foot_height = exams.foot_height.clone();
         let top_of_line = page.text_bounds.bottom() - foot_height.get();
         let room = line_cut_at(editor, top_of_line, cx);
