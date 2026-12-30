@@ -273,6 +273,17 @@ struct Reason {
     is_ready: bool,
 }
 
+impl Reason {
+    fn fits_beside(&self, available: Pixels) -> bool {
+        // Wrapping can move an inline formula to the next row but cannot split it.
+        !self.is_high
+            && self.lines.iter().flatten().all(|piece| match piece {
+                Piece::Drawn(width) => *width <= available,
+                Piece::Text(_) | Piece::Mark(_) => true,
+            })
+    }
+}
+
 enum Piece {
     Text(String),
     /// A formula.
@@ -1085,7 +1096,7 @@ impl Room {
         };
 
         if let Some((reason, (spaces, place))) = candidate.reason.as_ref().zip(columns)
-            && !reason.is_high
+            && reason.fits_beside(self.width - self.space * spaces as f32)
         {
             let rows = self.rows(reason, spaces, wrapper);
             let gap = if follows_beside {

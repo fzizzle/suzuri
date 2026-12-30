@@ -1162,6 +1162,38 @@ async fn test_french_labels_are_labels(cx: &mut TestAppContext) {
     }
 }
 
+#[gpui::test]
+async fn test_a_wide_formula_in_a_reason_stays_in_the_column(cx: &mut TestAppContext) {
+    let note =
+        "With $x$:\n\n$$a = x$$\n\nHere $12+23+34+45+56+67+78+89+90+101+112+123$\n\n$$b = 830$$\n";
+    let mut vault = open(cx, note, 1280.).await;
+    for width in [1280., 700.] {
+        vault.cx.simulate_resize(size(px(width), px(900.)));
+        frames(&mut vault);
+        let inline = vault
+            .cx
+            .debug_bounds("mdlp-formula-12+23+34+45+56+67+78+89+90+101+112+123")
+            .expect("the sum is drawn");
+        let (left, right) = active(&mut vault).read_with(vault.cx, |editor, cx| {
+            let bounds = editor.last_bounds().expect("the page is drawn");
+            let column = editor.page_column(cx).expect("a reading column");
+            let half = column.text_width(bounds.size.width) / 2.;
+            (bounds.center().x - half, bounds.center().x + half)
+        });
+        assert!(
+            inline.left() >= left && inline.right() <= right,
+            "{inline:?} outside {left}..{right} at {width}"
+        );
+        let display = formula_with(&mut vault, "b = 830").picture;
+        assert!(display.top() >= inline.bottom(), "{inline:?} {display:?}");
+        if width == 1280. {
+            let short = vault.cx.debug_bounds("mdlp-formula-x").expect("x");
+            let first = formula_with(&mut vault, "a = x").picture;
+            assert!(short.left() > first.right() && short.top() < first.bottom());
+        }
+    }
+}
+
 /// The page keeps the lines of a paragraph, so each of them has to stand in the column of reasons.
 #[gpui::test]
 async fn test_no_line_of_a_reason_is_under_its_formula(cx: &mut TestAppContext) {
