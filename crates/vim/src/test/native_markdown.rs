@@ -916,3 +916,81 @@ async fn vim_matches_in_a_property_delimiter_show_before_the_edit(cx: &mut gpui:
         }
     }
 }
+
+// SUZURI: Anchor each delimiter search at the start of the buffer so the closing one cannot win.
+#[gpui::test]
+async fn vim_search_selection_at_opening_properties(cx: &mut gpui::TestAppContext) {
+    use editor::display_map::DisplayRow;
+    use language::Point;
+
+    let mut cx = markdown_context(cx, "ˇ").await;
+    let state = "---\ntitle: One\ncourse: Statics\n---\nˇBody text.\n";
+    let note = state.replace('ˇ', "");
+    for preview in [false, true] {
+        set_drawn(preview, &mut cx);
+        for (query, target, row) in [
+            ("z z z", "", 0),
+            ("\\ A -", "-", 0),
+            ("\\ A - -", "--", 0),
+            ("\\ A - - -", "---", 0),
+            ("t i t l e", "title", 1),
+        ] {
+            for keys in ["g n", "g shift-n"] {
+                for (edit, replacement) in [("d", ""), ("c X escape", "X")] {
+                    cx.set_state(state, Mode::Normal);
+                    cx.executor().run_until_parked();
+                    let card = cx.update_editor(|editor, _, cx| {
+                        editor.display_snapshot(cx).is_block_line(DisplayRow(0))
+                    });
+                    assert_eq!(card, preview);
+                    cx.simulate_keystrokes(&format!("/ {query} enter"));
+                    cx.executor().run_until_parked();
+                    let found = cx.workspace(|workspace, _, cx| {
+                        workspace
+                            .active_pane()
+                            .read(cx)
+                            .toolbar()
+                            .read(cx)
+                            .item_of_type::<search::BufferSearchBar>()
+                            .expect("search bar")
+                            .read(cx)
+                            .has_active_match()
+                    });
+                    assert_eq!(found, !target.is_empty(), "{query}");
+                    cx.simulate_keystrokes(keys);
+                    cx.executor().run_until_parked();
+                    let range = cx.update_editor(|editor, _, cx| {
+                        if found {
+                            assert!(
+                                !editor.display_snapshot(cx).is_block_line(DisplayRow(0)),
+                                "{query} {keys}"
+                            );
+                        }
+                        let snapshot = editor.buffer().read(cx).snapshot(cx);
+                        assert_eq!(editor.selections.count(), 1);
+                        let selection = editor.selections.newest_anchor();
+                        selection.start.to_point(&snapshot)..selection.end.to_point(&snapshot)
+                    });
+                    if !found {
+                        assert!(range.is_empty());
+                        assert_eq!(cx.buffer_text(), note);
+                        continue;
+                    }
+                    assert_eq!(
+                        range,
+                        Point::new(row, 0)..Point::new(row, target.len() as u32),
+                        "{query} {keys}"
+                    );
+                    assert!(cx.display_text().contains("title: One"), "{query} {keys}");
+                    cx.simulate_keystrokes(edit);
+                    cx.executor().run_until_parked();
+                    assert_eq!(
+                        cx.buffer_text(),
+                        note.replacen(target, replacement, 1),
+                        "{query} {keys} {edit}"
+                    );
+                }
+            }
+        }
+    }
+}
