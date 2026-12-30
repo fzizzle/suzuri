@@ -634,6 +634,20 @@ fn the_page_under_search_and_the_line() {
                 Step::Leave,
             ],
         },
+        // The search takes the page to its match and holds it there. The bar that then closes
+        // moves the editor, not the words.
+        Once {
+            what: "a match on a page that is read when the search bar closes",
+            seed: 1,
+            note: LONG_NOTE,
+            steps: &[
+                Step::Reading,
+                Step::Key("pagedown"),
+                Step::Key("ctrl-f"),
+                Step::Letter('a'),
+                Step::Leave,
+            ],
+        },
         Once {
             what: "the formula below a property when the Line opens",
             seed: 364223,
