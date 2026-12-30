@@ -85,25 +85,30 @@ pub(crate) fn rename(
         // Files that are dragged together are all started at once, and wait here.
         let turn = turns.lock_owned().await;
         let moved = Move { from, to };
-        let (writes, searched) = agreed(&project, &moved, cx).await?;
+        let plan = agreed(&project, &moved, cx).await?;
         let fs = project.read_with(cx, |project, _| project.fs().clone());
         // Saving a page while asking can replace its file. Take its identity after agreement.
         let original = entry_at(fs.as_ref(), &moved.from, &moved.to).await?;
-        Record::new(fs.as_ref(), &moved, searched, &writes)
-            .await
-            .and_then(|kept| kept.keep(&record))
-            .context("Nothing was renamed, as that could not be written down.")?;
+        Record::new(
+            fs.as_ref(),
+            &moved,
+            plan.searched.clone(),
+            &plan.decision.writes,
+        )
+        .await
+        .and_then(|kept| kept.keep(&record))
+        .context("Nothing was renamed, as that could not be written down.")?;
         let arriving = project.read_with(cx, |project, cx| arriving_notes(project, &moved, cx));
         let after: AfterRename = Box::new(move |cx: &mut App| {
             cx.spawn(async move |cx| {
                 list_at_once(&project, &arriving, cx).await;
                 // The callback also runs on failure. A worktree refresh can fail after a good move.
-                if !writes.is_empty()
+                if !plan.decision.writes.is_empty()
                     && entry_at(fs.as_ref(), &moved.to, &moved.from)
                         .await
                         .is_ok_and(|arrived| arrived == original)
                 {
-                    write_links(&project, writes, cx).await;
+                    write_links(&project, &plan, cx).await;
                 }
                 fs.remove_file(&record, Default::default()).await.log_err();
                 drop(turn);
@@ -159,14 +164,12 @@ async fn list_at_once(project: &Entity<Project>, notes: &[PathBuf], cx: &mut Asy
 
 /// What is to be written, once the reader has agreed to all that needs it, and the folder under
 /// which names are looked up.
-async fn agreed(
-    project: &Entity<Project>,
-    moved: &Move,
-    cx: &mut AsyncApp,
-) -> Result<(Vec<Write>, PathBuf)> {
-    let (mut decision, searched) = look(project, moved, cx).await?;
-    if !decision.unsaved.is_empty() {
-        let names = decision
+async fn agreed(project: &Entity<Project>, moved: &Move, cx: &mut AsyncApp) -> Result<Plan> {
+    let mut plan = look(project, moved, cx).await?;
+    let fs = project.read_with(cx, |project, _| project.fs().clone());
+    if !plan.decision.unsaved.is_empty() {
+        let names = plan
+            .decision
             .unsaved
             .iter()
             .map(|path| format!("“{}”", known_as(path)))
@@ -181,9 +184,10 @@ async fn agreed(
             format!("{names} have unsaved words, and links in them have to change.")
         };
         ask(question, "Save and rename", cx).await?;
+        plan.check_scope(fs.as_ref(), moved).await?;
         for (project, buffer) in open_pages(cx) {
             let is_asked = cx.update(|cx| {
-                page_path(&buffer, cx).is_some_and(|path| decision.unsaved.contains(&path))
+                page_path(&buffer, cx).is_some_and(|path| plan.decision.unsaved.contains(&path))
             });
             if is_asked {
                 project
@@ -191,15 +195,16 @@ async fn agreed(
                     .await?;
             }
         }
-        decision = look(project, moved, cx).await?.0;
-        if let Some(path) = decision.unsaved.first() {
+        plan = look(project, moved, cx).await?;
+        if let Some(path) = plan.decision.unsaved.first() {
             anyhow::bail!("“{}” could not be saved.", known_as(path));
         }
     }
-    if !decision.warnings.is_empty() {
-        ask(decision.warnings.join(" "), "Rename anyway", cx).await?;
+    if !plan.decision.warnings.is_empty() {
+        ask(plan.decision.warnings.join(" "), "Rename anyway", cx).await?;
+        plan.check_scope(fs.as_ref(), moved).await?;
     }
-    Ok((decision.writes, searched))
+    Ok(plan)
 }
 
 async fn ask(question: String, yes: &'static str, cx: &mut AsyncApp) -> Result<()> {
@@ -242,11 +247,62 @@ fn page_path(buffer: &Entity<language::Buffer>, cx: &App) -> Option<PathBuf> {
 /// The unsaved words of a page, and whether its file was changed somewhere else too.
 type Unsaved = HashMap<PathBuf, (String, bool)>;
 
-async fn look(
-    project: &Entity<Project>,
-    moved: &Move,
-    cx: &mut AsyncApp,
-) -> Result<(Decision, PathBuf)> {
+struct Plan {
+    decision: Decision,
+    searched: PathBuf,
+    fate: ListFate,
+    real_roots: Vec<PathBuf>,
+}
+
+impl Plan {
+    async fn check(&self, fs: &dyn Fs, path: &Path) -> Result<()> {
+        let real = fs.canonicalize(path).await?;
+        anyhow::ensure!(
+            self.real_roots.iter().any(|root| real.starts_with(root)),
+            "“{}” is outside the opened folder.",
+            known_as(path)
+        );
+        Ok(())
+    }
+
+    async fn check_move(&self, fs: &dyn Fs, from: &Path, to: &Path) -> Result<()> {
+        self.check(fs, from.parent().context("Cannot find the source folder.")?)
+            .await?;
+        self.check(fs, from).await?;
+        // A move may make new folders. Resolve links in the part that exists already.
+        for folder in to.ancestors().skip(1) {
+            if fs.metadata(folder).await?.is_some() {
+                return self.check(fs, folder).await;
+            }
+        }
+        anyhow::bail!("Cannot find the destination folder.")
+    }
+
+    async fn check_scope(&self, fs: &dyn Fs, moved: &Move) -> Result<()> {
+        self.check_move(fs, &moved.from, &moved.to).await?;
+        if let ListFate::Moves { from, to } = &self.fate {
+            self.check_move(fs, from, to).await?;
+        }
+        for path in &self.decision.unsaved {
+            self.check(fs, path).await?;
+        }
+        // Writes name their destinations. Check the files under their current names.
+        for write in &self.decision.writes {
+            if matches!(&self.fate, ListFate::Moves { to, .. } if to == &write.path) {
+                continue;
+            }
+            if let Ok(rest) = write.path.strip_prefix(&moved.to) {
+                let before: PathBuf = moved.from.components().chain(rest.components()).collect();
+                self.check(fs, &before).await?;
+            } else {
+                self.check(fs, &write.path).await?;
+            }
+        }
+        Ok(())
+    }
+}
+
+async fn look(project: &Entity<Project>, moved: &Move, cx: &mut AsyncApp) -> Result<Plan> {
     let mut unsaved = Unsaved::default();
     for (_, buffer) in open_pages(cx) {
         cx.update(|cx| {
@@ -275,16 +331,30 @@ async fn look(
         (files, searched, roots, opened, project.fs().clone())
     });
     let searched = searched.context("The links cannot be looked for here.")?;
+    let mut real_roots = Vec::new();
+    for root in &roots {
+        if let Some(real) = fs.canonicalize(root).await.log_err() {
+            real_roots.push(real);
+        }
+    }
     let files = files.await;
-    let moved = moved.clone();
+    let moving = moved.clone();
+    let disk = fs.clone();
     let looked_under = searched.clone();
-    let decision = cx
+    let (decision, fate) = cx
         .background_spawn(async move {
-            read_and_decide(files, moved, roots, opened, looked_under, unsaved, fs).await
+            read_and_decide(files, moving, roots, opened, looked_under, unsaved, disk).await
         })
         .await
         .map_err(|refusal| anyhow!(refusal))?;
-    Ok((decision, searched))
+    let plan = Plan {
+        decision,
+        searched,
+        fate,
+        real_roots,
+    };
+    plan.check_scope(fs.as_ref(), moved).await?;
+    Ok(plan)
 }
 
 /// A search by name passes over hidden folders. What a move brings out of one is listed here, as it
@@ -355,7 +425,7 @@ async fn read_and_decide(
     searched: PathBuf,
     unsaved: Unsaved,
     fs: Arc<dyn Fs>,
-) -> Result<Decision, String> {
+) -> Result<(Decision, ListFate), String> {
     entry_at(fs.as_ref(), &moved.from, &moved.to)
         .await
         .map_err(|error| error.to_string())?;
@@ -496,19 +566,26 @@ async fn read_and_decide(
         &outside,
         rules,
     );
-    decide(
+    let decision = decide(
         &renaming,
         &notes,
         &lists,
         &boards,
         &fate,
         &suzuri_line::study_places,
-    )
+    )?;
+    Ok((decision, fate))
 }
 
 /// Writes one file, unless it is no longer what the decision was made from.
-async fn write_one(project: &Entity<Project>, write: &Write, cx: &mut AsyncApp) -> Result<()> {
+async fn write_one(
+    project: &Entity<Project>,
+    write: &Write,
+    plan: &Plan,
+    cx: &mut AsyncApp,
+) -> Result<()> {
     let fs = project.read_with(cx, |project, _| project.fs().clone());
+    plan.check(fs.as_ref(), &write.path).await?;
     anyhow::ensure!(fs.load(&write.path).await? == write.before, "changed");
     let buffer = project
         .update(cx, |project, cx| project.open_local_buffer(&write.path, cx))
@@ -587,11 +664,12 @@ async fn case_insensitive_lookups_still_need_the_new_spelling(cx: &mut gpui::Tes
     assert!(entry_at(fs.as_ref(), &from, &to).await.is_err());
 }
 
-async fn write_links(project: &Entity<Project>, writes: Vec<Write>, cx: &mut AsyncApp) {
+async fn write_links(project: &Entity<Project>, plan: &Plan, cx: &mut AsyncApp) {
+    let writes = &plan.decision.writes;
     let mut notes = HashSet::default();
     let mut left = Vec::new();
-    for write in &writes {
-        match write_one(project, write, cx).await {
+    for write in writes {
+        match write_one(project, write, plan, cx).await {
             Ok(()) => {
                 if is_markdown(&write.path) {
                     notes.insert(&write.path);

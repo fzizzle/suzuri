@@ -87,6 +87,20 @@ pub fn decide(
     if let Some(refusal) = refused_name(renaming) {
         return Err(refusal);
     }
+    let require_opened = |path: &Path| {
+        if renaming.is_opened(path) {
+            Ok(())
+        } else {
+            Err(format!(
+                "“{}” is outside the opened folder.",
+                known_as(path)
+            ))
+        }
+    };
+    for moved in renaming.moves() {
+        require_opened(&moved.from)?;
+        require_opened(&moved.to)?;
+    }
     let mut decision = Decision::default();
     match list_fate {
         ListFate::Taken(list) => {
@@ -99,7 +113,11 @@ pub fn decide(
                 .warnings
                 .push(format!("The note would read the study list “{name}”."));
         }
-        ListFate::Nothing | ListFate::Moves { .. } | ListFate::Stays { .. } => {}
+        ListFate::Moves { from, to } => {
+            require_opened(from)?;
+            require_opened(to)?;
+        }
+        ListFate::Nothing | ListFate::Stays { .. } => {}
     }
 
     let no_way = |refusal: Refusal, path: &Path| match refusal {
@@ -131,22 +149,14 @@ pub fn decide(
             .map_err(|refusal| no_way(refusal, &note.path))?;
         let has_to_change =
             !edits.is_empty() || unsaved_edits.is_some_and(|edits| !edits.is_empty());
-        if has_to_change {
-            if !renaming.is_opened(&note.path) {
+        if has_to_change && note.unsaved.is_some() {
+            if note.is_in_conflict {
                 return Err(format!(
-                    "“{}”, outside the opened folder, links to it.",
+                    "Settle “{}” first, then rename.",
                     known_as(&note.path)
                 ));
             }
-            if note.unsaved.is_some() {
-                if note.is_in_conflict {
-                    return Err(format!(
-                        "Settle “{}” first, then rename.",
-                        known_as(&note.path)
-                    ));
-                }
-                decision.unsaved.push(note.path.clone());
-            }
+            decision.unsaved.push(note.path.clone());
         }
         if !edits.is_empty() {
             let path = renaming.after(&note.path);
@@ -238,6 +248,16 @@ pub fn decide(
 
     // As long as anything is left to write, the moved note is the file it was.
     decision.writes.extend(moved_writes);
+
+    let writes = decision.writes.iter().map(|write| &write.path);
+    for path in writes.chain(&decision.unsaved) {
+        if !renaming.is_opened(path) {
+            return Err(format!(
+                "“{}”, outside the opened folder, links to it.",
+                known_as(path)
+            ));
+        }
+    }
     Ok(decision)
 }
 
@@ -403,6 +423,69 @@ mod tests {
                 decision.is_err(),
                 is_refused,
                 "{from} to {to}: {decision:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_list_that_needs_new_words_can_hold_up_a_rename() {
+        let paths = ["in/Old.md", "R.md", "R.study"];
+        let reader = held("R.md", "Read this.", None);
+        let plan = |root: &str, text: &str| {
+            let moved = renaming(&paths, &[root], "in/Old.md", "in/New.md");
+            let list = HeldList {
+                path: "/v/R.study".into(),
+                note: reader.path.clone(),
+                text: text.into(),
+            };
+            decide(
+                &moved,
+                std::slice::from_ref(&reader),
+                &[list],
+                &[],
+                &ListFate::Nothing,
+                &|_, _| Vec::new(),
+            )
+        };
+        let text = r#"{"book":"[[Old]]"}"#;
+        let inside = plan("/v", text).unwrap();
+        assert_eq!(inside.writes[0].after, r#"{"book":"[[New]]"}"#);
+        assert!(plan("/v/in", text).is_err());
+        assert_eq!(plan("/v/in", "{}"), Ok(Decision::default()));
+    }
+
+    #[test]
+    fn moves_and_list_sidecars_stay_inside_the_opened_folders() {
+        let plan = |roots: &[&str], to: &str, fate: &ListFate| {
+            let moved = renaming(&["one/Old.md"], roots, "one/Old.md", to);
+            decide(&moved, &[], &[], &[], fate, &|_, _| Vec::new())
+        };
+        assert_eq!(
+            plan(&["/v/one", "/v/two"], "two/New.md", &ListFate::Nothing),
+            Ok(Decision::default())
+        );
+        assert!(plan(&["/v/one"], "two/New.md", &ListFate::Nothing).is_err());
+        assert!(plan(&["/v/two"], "two/New.md", &ListFate::Nothing).is_err());
+
+        let between_roots = ListFate::Moves {
+            from: "/v/one/Old.study".into(),
+            to: "/v/two/New.study".into(),
+        };
+        assert_eq!(
+            plan(&["/v/one", "/v/two"], "two/New.md", &between_roots),
+            Ok(Decision::default())
+        );
+        for (from, to) in [
+            ("/v/outside/Old.study", "/v/one/New.study"),
+            ("/v/one/Old.study", "/v/outside/New.study"),
+        ] {
+            let fate = ListFate::Moves {
+                from: from.into(),
+                to: to.into(),
+            };
+            assert!(
+                plan(&["/v/one"], "one/New.md", &fate).is_err(),
+                "{from} to {to}"
             );
         }
     }
