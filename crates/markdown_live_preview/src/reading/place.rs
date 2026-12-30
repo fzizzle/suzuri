@@ -258,6 +258,7 @@ pub(super) fn lines_to_row(
         bounds: editor.last_bounds().copied()?,
         line_height: line_height(editor, window, cx),
         scrolled: map.visual_y_for_row(editor.scroll_position(cx).y),
+        bar_moved: px(0.),
     };
     let mut span = |at| editor.text_span(at, None, &map, page.line_height, window, cx);
     let row = span(row.range.start).start..span(row.range.end).end;
@@ -351,9 +352,9 @@ fn show_line_keeping_room(
         // Find the match with the least scroll. If the lines wrap again,
         // keep those same words at the height where the reader found them.
         let top = span.start;
-        let from = arrived
-            .get()
-            .map_or(page.scrolled, |y: Pixels| top - page.lines(y));
+        let from = arrived.get().map_or(page.scrolled, |y: Pixels| {
+            top - page.lines(y - page.bar_moved)
+        });
         let to = page.fit_at(from, span, covered, below);
         if keep {
             arrived.set(Some(page.line_height * (top - to) as f32));
