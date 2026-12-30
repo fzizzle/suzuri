@@ -861,7 +861,8 @@ fn board_strings(json: &str) -> Vec<JsonString> {
     use serde_json::value::RawValue;
     type Object<'a> = BTreeMap<String, &'a RawValue>;
 
-    let Ok(root) = serde_json::from_str::<Object>(json) else {
+    let source = json.strip_prefix('\u{feff}').unwrap_or(json);
+    let Ok(root) = serde_json::from_str::<Object>(source) else {
         return Vec::new();
     };
     let Some(nodes) = root.get("nodes") else {
