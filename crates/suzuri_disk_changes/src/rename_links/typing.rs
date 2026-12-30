@@ -226,3 +226,49 @@ async fn a_rename_skips_a_new_conflict(cx: &mut TestAppContext) {
     assert_eq!(disk(&page), BEFORE);
     assert!(page.buffer.read_with(cx, |page, _| page.has_conflict()));
 }
+
+async fn with_a_stale_window(type_again: bool, cx: &mut TestAppContext) {
+    let mut page = open_page(cx).await;
+    let second = Project::test(page.fs.clone(), [path!("/notes").as_ref()], cx).await;
+    let current = open_buffer(&second, &page.write.path, cx).await;
+    page.fs.pause_events();
+    page.write.before = "see [[Old]]\n\nmine\n".into();
+    page.write.after = "see [[New]]\n\nmine\n".into();
+    current.update(cx, |buffer, cx| {
+        buffer.set_text(page.write.before.clone(), cx)
+    });
+    second
+        .update(cx, |project, cx| project.save_buffer(current.clone(), cx))
+        .await
+        .unwrap();
+    assert_eq!(disk(&page), page.write.before);
+    assert_eq!(page.buffer.read_with(cx, |page, _| page.text()), BEFORE);
+    assert!(!page.buffer.read_with(cx, |page, _| page.is_dirty()));
+    if type_again {
+        let stale = page.buffer.clone();
+        when_diff_is_computed(cx, move |cx| type_in_link(&stale, cx));
+    }
+
+    let result = rewrite(&page, cx).await;
+    if type_again {
+        assert!(result.is_err());
+        assert_eq!(page.buffer.read_with(cx, |page, _| page.text()), TYPED);
+        assert!(page.buffer.read_with(cx, |page, _| page.is_dirty()));
+        assert_eq!(disk(&page), page.write.before);
+    } else {
+        result.unwrap();
+        assert_eq!(disk(&page), page.write.after);
+    }
+    assert_eq!(current.read_with(cx, |page, _| page.text()), disk(&page));
+    assert!(!current.read_with(cx, |page, _| page.is_dirty()));
+}
+
+#[gpui::test]
+async fn a_stale_window_uses_the_draft_saved_in_another_window(cx: &mut TestAppContext) {
+    with_a_stale_window(false, cx).await;
+}
+
+#[gpui::test]
+async fn new_typing_in_the_stale_window_stops_the_rewrite(cx: &mut TestAppContext) {
+    with_a_stale_window(true, cx).await;
+}
