@@ -994,3 +994,81 @@ async fn vim_search_selection_at_opening_properties(cx: &mut gpui::TestAppContex
         }
     }
 }
+
+// SUZURI: Finish the search and draw the page before selecting its match.
+#[gpui::test]
+async fn vim_search_selection_on_a_drawn_card(cx: &mut gpui::TestAppContext) {
+    use editor::display_map::DisplayRow;
+    use language::Point;
+
+    fn settle(cx: &mut VimTestContext) {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(500));
+        cx.executor().run_until_parked();
+        cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.executor().run_until_parked();
+    }
+
+    fn press(cx: &mut VimTestContext, keys: &str) {
+        cx.simulate_keystrokes(keys);
+        settle(cx);
+    }
+
+    let mut cx = markdown_context(cx, "ˇ").await;
+    let state = "ˇ---\ntitle: One\ncourse: Statics\n---\nBody --- text.\n";
+    let note = state.replace('ˇ', "");
+    for preview in [true, false] {
+        set_drawn(preview, &mut cx);
+        for (search, target, close, motion, edit) in [
+            ("\\ A - - -", "---", false, "n", "c X escape"),
+            ("\\ A - - -", "---", false, "n", "d"),
+            ("\\ A - - -", "---", false, "n", "y"),
+            ("\\ A - - -", "---", true, "n", "d"),
+            ("\\ A - - -", "---", false, "shift-n", "d"),
+            ("t e x t", "text", false, "n", "c X escape"),
+        ] {
+            cx.set_state(state, Mode::Normal);
+            settle(&mut cx);
+            press(&mut cx, "escape 5 shift-g 0 f -");
+            cx.update_editor(|editor, _, cx| {
+                let map = editor.display_snapshot(cx);
+                assert_eq!(map.is_block_line(DisplayRow(0)), preview);
+                let caret = editor.selections.newest_anchor().head();
+                assert_eq!(caret.to_point(map.buffer_snapshot()), Point::new(4, 5));
+            });
+            press(&mut cx, "/");
+            press(&mut cx, search);
+            press(&mut cx, "enter");
+            if close {
+                press(&mut cx, "/");
+                press(&mut cx, "escape");
+            }
+            assert_eq!(cx.mode(), Mode::Normal, "{search} after Enter");
+            press(&mut cx, "g");
+            press(&mut cx, motion);
+            assert_eq!(cx.mode(), Mode::Visual);
+            if target == "---" {
+                assert!(cx.display_text().contains("title: One"));
+            }
+            cx.update_editor(|editor, _, cx| {
+                let snapshot = editor.buffer().read(cx).snapshot(cx);
+                let range = editor.selections.newest_anchor().range();
+                assert_eq!(snapshot.text_for_range(range).collect::<String>(), target);
+            });
+            press(&mut cx, edit);
+            if edit == "y" {
+                let copied = cx.read_from_clipboard().and_then(|item| item.text());
+                assert_eq!(copied.as_deref(), Some(target));
+            } else {
+                let replacement = if edit == "d" { "" } else { "X" };
+                assert_eq!(cx.buffer_text(), note.replacen(target, replacement, 1));
+                press(&mut cx, "u");
+            }
+            assert_eq!(cx.buffer_text(), note);
+        }
+    }
+}
