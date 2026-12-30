@@ -308,18 +308,17 @@ async fn open_vault(
     files: serde_json::Value,
     cx: &mut TestAppContext,
 ) -> (TempTree, TempTree, Entity<Workspace>, VisualTestContext) {
-    open_vault_part(files, "", "Reader.md", cx).await
+    open_vault_part(TempTree::new(files), "", "Reader.md", cx).await
 }
 
 async fn open_vault_part(
-    files: serde_json::Value,
+    folder: TempTree,
     opened: &str,
     note: &str,
     cx: &mut TestAppContext,
 ) -> (TempTree, TempTree, Entity<Workspace>, VisualTestContext) {
     init_test(cx);
     cx.executor().allow_parking();
-    let folder = TempTree::new(files);
     let kept = keep_elsewhere(cx);
     cx.update(|cx| crate::rename_links::init(kept.path().join("unfinished.json"), cx));
     let fs = RealFs::new(None, cx.executor());
@@ -336,7 +335,8 @@ async fn test_a_board_outside_the_opened_folder_refuses_a_rename(cx: &mut TestAp
         "board.canvas": board,
         "course": { "A.md": "note" },
     });
-    let (folder, _kept, workspace, mut cx) = open_vault_part(files, "course", "A.md", cx).await;
+    let (folder, _kept, workspace, mut cx) =
+        open_vault_part(TempTree::new(files), "course", "A.md", cx).await;
     let root = folder.path();
     let refused = rename_file(&workspace, ("A.md", "B.md"), &[], &mut cx).await;
     assert_eq!(
@@ -359,7 +359,8 @@ async fn test_a_board_inside_the_opened_folder_follows_a_rename(cx: &mut TestApp
         "board.canvas": r#"{"nodes":[{"type":"file","file":"other.md"}]}"#,
         "course": { "A.md": "note", "board.canvas": board },
     });
-    let (folder, _kept, workspace, mut cx) = open_vault_part(files, "course", "A.md", cx).await;
+    let (folder, _kept, workspace, mut cx) =
+        open_vault_part(TempTree::new(files), "course", "A.md", cx).await;
     let root = folder.path().join("course");
     assert_eq!(
         rename_file(&workspace, ("A.md", "B.md"), &[], &mut cx).await,
@@ -382,7 +383,8 @@ async fn test_a_linked_board_outside_the_opened_folder_refuses_a_rename(cx: &mut
         "original": board,
         "course": { "A.md": "note" },
     });
-    let (folder, _kept, workspace, mut cx) = open_vault_part(files, "course", "A.md", cx).await;
+    let (folder, _kept, workspace, mut cx) =
+        open_vault_part(TempTree::new(files), "course", "A.md", cx).await;
     let root = folder.path();
     let link = root.join("course/board.canvas");
     std::os::unix::fs::symlink("../original", &link).unwrap();
@@ -395,6 +397,37 @@ async fn test_a_linked_board_outside_the_opened_folder_refuses_a_rename(cx: &mut
     );
     assert!(!root.join("course/B.md").exists());
     assert!(refused.is_some());
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn renaming_a_link_leaves_its_target_outside_the_opened_folder_alone(
+    cx: &mut TestAppContext,
+) {
+    let folder = TempTree::new(json!({
+        ".obsidian": {},
+        "outside.md": "[[Old]]",
+        "course": { "Reader.md": "[[Old]]" },
+    }));
+    let root = folder.path().join("course");
+    let target = Path::new("../outside.md");
+    std::os::unix::fs::symlink(target, root.join("Old.md")).unwrap();
+    let (_folder, _kept, workspace, mut cx) =
+        open_vault_part(folder, "course", "Reader.md", cx).await;
+    let read = |file: &str| fs::read_to_string(root.join(file)).unwrap();
+
+    assert!(rename(&workspace, &[], &mut cx).await.is_some());
+    assert_eq!(fs::read_link(root.join("Old.md")).unwrap(), target);
+    assert_eq!(read("../outside.md"), "[[Old]]");
+    assert_eq!(read("Reader.md"), "[[Old]]");
+    assert!(!root.join("New.md").exists());
+
+    fs::write(root.join(target), "untouched").unwrap();
+    assert_eq!(rename(&workspace, &[], &mut cx).await, None);
+    assert_eq!(fs::read_link(root.join("New.md")).unwrap(), target);
+    assert_eq!(read("../outside.md"), "untouched");
+    assert_eq!(read("Reader.md"), "[[New]]");
+    assert!(!root.join("Old.md").exists());
 }
 
 #[cfg(unix)]
