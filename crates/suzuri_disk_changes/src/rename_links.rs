@@ -249,10 +249,9 @@ impl Plan {
         Ok(())
     }
 
-    async fn check_move(&self, fs: &dyn Fs, from: &Path, to: &Path) -> Result<()> {
+    async fn check_parents(&self, fs: &dyn Fs, from: &Path, to: &Path) -> Result<()> {
         self.check(fs, from.parent().context("Cannot find the source folder.")?)
             .await?;
-        self.check(fs, from).await?;
         // A move may make new folders. Resolve links in the part that exists already.
         for folder in to.ancestors().skip(1) {
             if fs.metadata(folder).await?.is_some() {
@@ -263,9 +262,11 @@ impl Plan {
     }
 
     async fn check_scope(&self, fs: &dyn Fs, moved: &Move) -> Result<()> {
-        self.check_move(fs, &moved.from, &moved.to).await?;
+        // The reader can rename a link itself. Only a write through it changes its target.
+        self.check_parents(fs, &moved.from, &moved.to).await?;
         if let ListFate::Moves { from, to } = &self.fate {
-            self.check_move(fs, from, to).await?;
+            self.check_parents(fs, from, to).await?;
+            self.check(fs, from).await?;
         }
         for path in &self.decision.unsaved {
             self.check(fs, path).await?;
