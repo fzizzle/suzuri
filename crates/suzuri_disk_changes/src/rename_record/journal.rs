@@ -110,11 +110,24 @@ impl Recovery {
         Ok(Self::Saved(saved))
     }
 
-    pub(crate) fn paths(&self) -> Option<[PathBuf; 2]> {
-        match self {
-            Self::Pending(plan, _) => Some([plan.from.clone(), plan.to.clone()]),
-            _ => None,
-        }
+    pub(crate) fn paths(&self) -> Option<Vec<PathBuf>> {
+        let Self::Pending(plan, _) = self else {
+            return None;
+        };
+        // The old folder may already be gone from the listing before its children appear
+        // under the new name. The record knows where each of those notes went.
+        let mut paths = vec![plan.from.clone(), plan.to.clone()];
+        paths.extend(
+            plan.namesakes
+                .iter()
+                .filter(|path| {
+                    path.starts_with(&plan.to)
+                        && **path != plan.to
+                        && suzuri_note_text::is_markdown(path)
+                })
+                .cloned(),
+        );
+        Some(paths)
     }
 
     pub(crate) async fn finish(self, fs: &dyn Fs) -> Result<Option<String>> {
