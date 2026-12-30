@@ -643,6 +643,49 @@ async fn test_list_markers(cx: &mut TestAppContext) {
     assert!(cx.buffer_text().contains("- [ ] done task"));
 }
 
+// A click on a box writes to the note without moving the cursor, and so does its undo. Undo must
+// know that, or it reports a fault. A change that nobody answers for is still one.
+#[gpui::test]
+async fn test_undo_of_a_ticked_box_leaves_the_cursor(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state("- [ ] open task\n\nwrittˇen here\n");
+    cx.executor().run_until_parked();
+
+    let marker = cx.update_editor(|editor, _, cx| {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        snapshot.anchor_before(Point::new(0, 2))..snapshot.anchor_after(Point::new(0, 5))
+    });
+    let editor = cx.editor.clone();
+    cx.update(|_, cx| toggle_task_marker(&editor.downgrade(), &marker, false, cx));
+    cx.executor().run_until_parked();
+    cx.assert_editor_state("- [x] open task\n\nwrittˇen here\n");
+
+    cx.update_editor(|editor, window, cx| {
+        let ticked = editor.buffer().read(cx).last_transaction_id(cx).unwrap();
+        assert!(editor.is_undo_accounted_for(ticked, cx));
+        editor.undo(&editor::actions::Undo, window, cx);
+    });
+    cx.executor().run_until_parked();
+    cx.assert_editor_state("- [ ] open task\n\nwrittˇen here\n");
+
+    cx.update_editor(|editor, window, cx| editor.redo(&editor::actions::Redo, window, cx));
+    cx.executor().run_until_parked();
+    cx.assert_editor_state("- [x] open task\n\nwrittˇen here\n");
+
+    cx.update_editor(|editor, _, cx| {
+        let unanswered = editor.buffer().update(cx, |buffer, cx| {
+            buffer.finalize_last_transaction(cx);
+            buffer.edit(
+                [(Point::zero()..Point::zero(), "past the editor\n")],
+                None,
+                cx,
+            );
+            buffer.last_transaction_id(cx).unwrap()
+        });
+        assert!(!editor.is_undo_accounted_for(unanswered, cx));
+    });
+}
+
 #[gpui::test]
 async fn test_block_widgets(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;

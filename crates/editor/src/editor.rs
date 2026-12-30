@@ -1809,6 +1809,8 @@ pub struct TransactionSelections {
 #[derive(Default)]
 struct SelectionHistory {
     selections_by_transaction: HashMap<TransactionId, TransactionSelections>,
+    // SUZURI: Changes an addon made, undo leaves the cursor where it is after them.
+    without_selections: HashSet<TransactionId>,
     mode: SelectionHistoryMode,
     undo_stack: VecDeque<SelectionHistoryEntry>,
     redo_stack: VecDeque<SelectionHistoryEntry>,
@@ -8531,13 +8533,7 @@ impl Editor {
             buffer.undo(cx)
         }) {
             let transaction = self.selection_history.transaction(transaction_id);
-            // SUZURI: What was taken from the file has no selections to give back.
-            let is_from_file = self
-                .buffer
-                .read(cx)
-                .as_singleton()
-                .is_some_and(|buffer| buffer.read(cx).is_from_reload(transaction_id));
-            if transaction.is_none() && !is_from_file {
+            if !self.is_undo_accounted_for(transaction_id, cx) {
                 log::error!("No selection history for undone transaction; selection unchanged");
             }
             let selections = transaction.map(|transaction| {
@@ -8559,6 +8555,29 @@ impl Editor {
             cx.emit(EditorEvent::Edited { transaction_id });
             cx.emit(EditorEvent::TransactionUndone { transaction_id });
         }
+    }
+
+    /// SUZURI: A change made straight in the buffer, such as by a click on a checkbox, has no
+    /// selections to give back. Its maker says so here.
+    pub fn leave_selections_on_undo(&mut self, transaction_id: TransactionId) {
+        self.selection_history
+            .without_selections
+            .insert(transaction_id);
+    }
+
+    /// SUZURI: Whether undo knows what to do with the selections after a transaction. What was
+    /// taken from the file has none to give back.
+    pub fn is_undo_accounted_for(&self, transaction_id: TransactionId, cx: &App) -> bool {
+        self.selection_history.transaction(transaction_id).is_some()
+            || self
+                .selection_history
+                .without_selections
+                .contains(&transaction_id)
+            || self
+                .buffer
+                .read(cx)
+                .as_singleton()
+                .is_some_and(|buffer| buffer.read(cx).is_from_reload(transaction_id))
     }
 
     pub fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {

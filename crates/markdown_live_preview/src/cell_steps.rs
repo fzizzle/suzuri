@@ -167,6 +167,7 @@ pub(super) fn change_note(
         buffer.last_transaction_id(cx)
     });
     let step = step.ok_or(Refusal::Changed)?;
+    editor.leave_selections_on_undo(step);
     crate::sheet::wrote_here(editor);
     remember(editor, step, None, cx);
     Ok(step)
