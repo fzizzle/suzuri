@@ -271,19 +271,20 @@ async fn another_process_cannot_take_a_live_rename(cx: &mut TestAppContext) {
         open_vault(json!({"Old.md": "first", "Reader.md": "[[Old]]"}), cx).await;
     let after = before_move(&workspace, folder.path(), &mut cx).await;
     let at = kept.path().join("unfinished.json");
-    let try_to_take = || {
+    let try_to_take = async || {
         assert!(at.is_file());
-        std::process::Command::new("flock")
+        util::command::new_command("flock")
             .args(["--nonblock", "--conflict-exit-code", "73"])
             .arg(&at)
             .arg("true")
             .status()
+            .await
             .unwrap()
             .code()
     };
-    let during = try_to_take();
+    let during = try_to_take().await;
     drop(after);
-    assert_eq!((during, try_to_take()), (Some(73), Some(0)));
+    assert_eq!((during, try_to_take().await), (Some(73), Some(0)));
 }
 
 #[gpui::test]
