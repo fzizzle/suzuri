@@ -492,6 +492,9 @@ async fn read_and_decide(
     )
 }
 
+#[cfg(test)]
+mod typing;
+
 /// Writes one file, unless it is no longer what the decision was made from.
 async fn write_one(project: &Entity<Project>, write: &Write, cx: &mut AsyncApp) -> Result<()> {
     let fs = project.read_with(cx, |project, _| project.fs().clone());
@@ -510,6 +513,8 @@ async fn write_one(project: &Entity<Project>, write: &Write, cx: &mut AsyncApp) 
         Ok(page.diff(after.to_string(), cx))
     })?;
     let diff = diff.await;
+    #[cfg(test)]
+    typing::after_diff(cx);
     buffer.update(cx, |page, cx| {
         page.finalize_last_transaction();
         page.apply_diff(diff, cx);
