@@ -21,6 +21,7 @@ mod drafts;
 mod moved_links;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod rename_at_save;
+mod rename_startup;
 mod renames;
 mod rules;
 mod spread;

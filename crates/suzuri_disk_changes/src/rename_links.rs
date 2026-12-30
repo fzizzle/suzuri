@@ -32,16 +32,22 @@ struct Renames {
 
 impl Global for Renames {}
 
+#[cfg(test)]
+pub(super) fn turns(cx: &App) -> Arc<futures::lock::Mutex<()>> {
+    cx.global::<Renames>().turns.clone()
+}
+
 /// `record` is the file in which a rename under way is written down.
 pub(crate) fn init(record: PathBuf, cx: &mut App) {
-    cx.set_global(Renames {
+    let renames = Renames {
         record: record.clone(),
         ..Renames::default()
-    });
-    // A rename that was cut short is seen to when the first window opens.
-    let cut_short = RefCell::new(Record::read(&record));
+    };
+    // Reserve the first turn before a new rename can replace the record we are about to remove.
+    let cut_short = RefCell::new(Record::read(&record).zip(renames.turns.try_lock_owned()));
+    cx.set_global(renames);
     cx.observe_new(move |workspace: &mut Workspace, _, cx| {
-        let Some(cut_short) = cut_short.take() else {
+        let Some((cut_short, turn)) = cut_short.take() else {
             return;
         };
         let project = workspace.project().clone();
@@ -50,6 +56,7 @@ pub(crate) fn init(record: PathBuf, cx: &mut App) {
         cx.spawn(async move |_, cx| {
             let said = cut_short.finish(fs.as_ref()).await;
             fs.remove_file(&record, Default::default()).await.log_err();
+            drop(turn);
             if let Some(message) = said {
                 project.update(cx, |_, cx| say(message, cx));
             }
