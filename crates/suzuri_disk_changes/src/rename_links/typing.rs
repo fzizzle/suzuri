@@ -326,12 +326,7 @@ async fn saved_during_diff(page: &OpenPage, path: &Path, window: Sibling, cx: &m
                     .unwrap();
                 assert_eq!(fs.read_file_sync(saved_path).unwrap(), text.as_bytes());
                 assert!(!other.read_with(cx, |page, _| page.is_dirty() || page.is_being_saved()));
-                let weak = other.downgrade();
                 drop(other);
-                eprintln!(
-                    "sibling released before resuming the rename = {}",
-                    weak.upgrade().is_none()
-                );
             })
         })));
     });
