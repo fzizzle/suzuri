@@ -70,6 +70,7 @@ code; `SUZURI` marks our changes in Zed's files. When you have understood it, ad
 - editor: The line that is written, or the one in the middle of a page that is read
 - editor: The place in a note
 - feature_flags: Jupyter notebooks enabled by default
+- gpui: The height of a new picture in the first frame
 - gpui: Inline code in its own font (`markdown_preview.code_font_family`) within a line of prose
 - gpui: An SVG makes Suzuri read no file
 - gpui: A modifier that is held while an input method writes text is no tap by itself

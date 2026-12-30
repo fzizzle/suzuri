@@ -187,7 +187,7 @@ Files: `crates/editor/src/editor.rs` (`Addon::context_menu`), `crates/editor/src
 
 ### A note is shown only once its layout is right
 
-An editor with a live preview can retry its layout when a widget has a different height as drawn. A note records the text at the top inside a box for the next change of height (`reading::remember_top`). The editor measures where that text is before scrolling (`Editor::apply_hold`). Only the editor itself applies a hold. If row geometry changes it repeats the original request within the frame. After ten frames that did not settle it stops, in case two heights take turns.
+An editor with a live preview can retry its layout when a widget has a different height as drawn. A note records the text at the top inside a box for the next change of height (`reading::remember_top`). The editor measures where that text is before scrolling (`Editor::apply_hold`). Only the editor itself applies a hold. If row geometry changes it repeats the original request within the frame. The same rows can move on screen when the search bar closes, so a held line inside a box checks the top of the previous drawing too (`the_page_under_search_and_the_line`). After ten frames that did not settle it stops, in case two heights take turns.
 
 Files: `crates/editor/src/settled_layout.rs`, `crates/editor/src/element.rs` (the first lines of `prepaint`, `is_settling`, the end of the prepaint depth), `crates/editor/src/scroll.rs` (`autoscroll_request`), `crates/editor/src/editor.rs` (`Addon::after_layout`, `settling`), `crates/editor/src/display_map/row_layout.rs` (`set_line_height`), `crates/markdown_live_preview/src/callout_block.rs` (`CalloutBodyElement`), `crates/suzuri_clock/src/exam.rs`
 
@@ -262,6 +262,12 @@ Jupyter notebooks enabled by default (temporary; see "Jupyter notebooks" in `for
 Files: `crates/feature_flags/src/flags.rs`, `crates/repl/src/notebook/notebook_ui.rs`, `crates/repl/src/repl_editor.rs`
 
 ## gpui
+
+### The height of a new picture in the first frame
+
+A page spends the time left in `frame_wait` on a new local picture. If the file takes longer, the same load continues in the background. Other callers wait no time. `a_picture_that_arrives_late` and `where_a_random_run_moved_it` check the height.
+
+Files: `crates/gpui/src/asset_cache.rs` (`CachedLoad::with_wait`), `crates/gpui/src/elements/image_cache.rs` (`RetainAllImageCache::load_with_wait`)
 
 ### Inline code in its own font (`markdown_preview.code_font_family`) within a line of prose
 

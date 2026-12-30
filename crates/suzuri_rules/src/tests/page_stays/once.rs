@@ -386,6 +386,12 @@ pub(super) const JUST_TYPED: &str = "an embedded note whose name is not saved ye
 /// Shortened from random runs. Some still move, as recorded in STILL_MOVES.
 pub(super) const FOUND: &[Once] = &[
     Once {
+        what: "the pictures that appear when a code fence breaks",
+        seed: 364262,
+        note: "```python\nnever ends\n\n![[force.svg|9999]] ![](rod.png){width=0}\n\nBelow.\n",
+        steps: &[Step::Key("right"), Step::Letter('l')],
+    },
+    Once {
         what: "one long line with formulas in two columns, after an exam",
         seed: 248730,
         note: ONE_LONG_LINE,
@@ -470,13 +476,13 @@ pub(super) const FOUND: &[Once] = &[
         steps: &[Step::Exam, Step::Key("down"), Step::Outside(1, false)],
     },
     Once {
-        what: SEED_9072,
+        what: "a drawing that was seen before, in a note opened again",
         seed: 9072,
         note: "a\\\nb  \nc\n%% never closed\n$\nΩ é ü 語中文 😀👨\u{200d}👩\u{200d}👧\u{200d}👦 é\u{302} \u{202e}backwards\u{202c} a\u{a0}b \u{200b}\n![[deep.svg]]\n- [ ] \n- [x]\n1. \n2)\n    indented\n\ttab\nA price of 5 $ and of 7 $.\n- [ ] \n- [x]\n1. \n2)\n~~~\ntildes\n~~~\n>>>>>>>>>>>> very deep\n# A title\nA price of 5 $ and of 7 $.",
         steps: &[Step::Cover, Step::Reopen(false), Step::Exam, Step::Leave],
     },
     Once {
-        what: SEED_9096,
+        what: "a drawing that is new under a letter",
         seed: 9096,
         note: "$$\n\\end{aligned}\n$$ {#eq-a}\n![[deep.svg]]\n",
         steps: &[Step::Letter('u')],
@@ -504,8 +510,6 @@ pub(super) const FOUND: &[Once] = &[
 pub(super) const SEED_18826: &str = "opening search from a new property";
 pub(super) const SEED_9017: &str = "a table in a column that has become narrower";
 pub(super) const SEED_9058: &str = "the rules above what another program wrote";
-pub(super) const SEED_9072: &str = "a drawing that was seen before, in a note opened again";
-pub(super) const SEED_9096: &str = "a drawing that is new under a letter";
 pub(super) const LATE_PARSE: &str = "the parse of a note on a busy computer";
 
 fn watched(steps: impl Iterator<Item = Step>) -> Vec<(Step, Stays)> {
@@ -607,5 +611,48 @@ pub(super) fn in_a_random_run() -> Row {
         steps: watched(steps),
         parses_late: false,
         writes: "",
+    }
+}
+
+// Search runs after the key and the Line glides. Compare the first two frames of each input
+// before the animation advances, as in the random runs.
+#[test]
+fn the_page_under_search_and_the_line() {
+    for case in [
+        Once {
+            what: "the top of an embedded note when the search bar closes",
+            seed: 364163,
+            note: "![[tables#Tables]]\n\n$$x$$ behind $y\n\n$$\n\n# A title\n\n%% never closed\n\n| a |\n| --- | --- | --- |\n| 1 | 2 |\n",
+            steps: &[
+                Step::Key("pagedown"),
+                Step::Exam,
+                Step::Reading,
+                Step::Line,
+                Step::Click(913, 832),
+                Step::Key("ctrl-f"),
+                Step::Letter('e'),
+                Step::Leave,
+            ],
+        },
+        Once {
+            what: "the formula below a property when the Line opens",
+            seed: 364223,
+            note: "---\ntitle: Made-up notes on mechanics and heat\ntags: [everyday, long]\n---\n\n# Made-up notes on mechanics and heat\n\nNothing here was ever measured. The numbers are invented.\n\n## 1. About a bar in tension\n\nWe look at a bar in tension and ask what N does when A is given.\nThe load is $N = 4$ and the size is $A = 3$.\n\n$$\n\\sigma = \\frac{N}{A}\n$$\n\n- The load is taken as constant.\n- The size does not change along the way, so $A' = 0$.\n- Nothing else acts.\n\n",
+            steps: &[
+                Step::Letter('a'),
+                Step::Click(842, 583),
+                Step::WindowClick(966, 63),
+                Step::Line,
+            ],
+        },
+    ] {
+        let run = super::Run {
+            seed: case.seed,
+            note: case.note.into(),
+            steps: case.steps.to_vec(),
+            ..super::Run::default()
+        };
+        let played = super::play(&run, super::STUCK);
+        assert!(played.find.is_none(), "{}: {:#?}", case.what, played.find);
     }
 }

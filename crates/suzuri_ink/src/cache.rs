@@ -204,15 +204,28 @@ impl DrawingCache {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
+        self.load_with_wait(file, page, Duration::ZERO, window, cx)
+    }
+
+    /// Like [Self::load], but the first layout may wait a little for a new file.
+    pub fn load_with_wait(
+        &mut self,
+        file: &Arc<Path>,
+        page: PageColors,
+        wait: Duration,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
         if !self.retired.is_empty() {
             self.flush_retired(Some(window), cx);
         }
 
         let Some(entry) = self.entries.get_mut(file) else {
             let mut entry = Entry::new();
-            self.start_task(file, &mut entry, page, Duration::ZERO, window, cx);
+            self.start_task(file, &mut entry, page, Duration::ZERO, wait, window, cx);
+            let result = entry.current.as_ref().map(|r| r.result.clone());
             self.entries.insert(Arc::clone(file), entry);
-            return None;
+            return result;
         };
 
         if !entry.stale {
@@ -272,7 +285,7 @@ impl DrawingCache {
 
         let mut entry_mut = self.entries.remove(file);
         if let Some(entry) = &mut entry_mut {
-            self.start_task(file, entry, page, delay, window, cx);
+            self.start_task(file, entry, page, delay, Duration::ZERO, window, cx);
         }
         if let Some(entry) = entry_mut {
             let result = entry.current.as_ref().map(|r| r.result.clone());
@@ -354,6 +367,7 @@ impl DrawingCache {
         entry: &mut Entry,
         page: PageColors,
         delay: Duration,
+        wait: Duration,
         window: &Window,
         cx: &mut App,
     ) {
@@ -379,17 +393,25 @@ impl DrawingCache {
         #[cfg(test)]
         let render_count = Arc::clone(&self.render_count);
 
-        let task = cx.spawn(async move |cx| {
-            if !delay.is_zero() {
-                cx.background_executor().timer(delay).await;
+        let timer = (!delay.is_zero()).then(|| cx.background_executor().timer(delay));
+        let mut bg = cx.background_executor().spawn(async move {
+            if let Some(timer) = timer {
+                timer.await;
             }
-            let bg = cx.background_executor().spawn(async move {
-                #[cfg(test)]
-                {
-                    render_count.fetch_add(1, Ordering::SeqCst);
-                }
-                render_drawing(&file_for_bg, existing_bytes, page, &renderer)
-            });
+            #[cfg(test)]
+            {
+                render_count.fetch_add(1, Ordering::SeqCst);
+            }
+            render_drawing(&file_for_bg, existing_bytes, page, &renderer)
+        });
+        if !wait.is_zero()
+            && let Ok(outcome) = cx.foreground_executor().block_with_timeout(wait, &mut bg)
+        {
+            Self::install(entry, page, outcome, cx);
+            return;
+        }
+
+        let task = cx.spawn(async move |cx| {
             let outcome = bg.await;
             let _ = this.update(cx, |cache, cx| {
                 cache.finish_load(&file_for_finish, page, generation, outcome, cx);
@@ -431,6 +453,13 @@ impl DrawingCache {
             .map(|pending| pending.waiters)
             .unwrap_or_default();
 
+        Self::install(entry, page, outcome, cx);
+        for view in waiters {
+            cx.notify(view);
+        }
+    }
+
+    fn install(entry: &mut Entry, page: PageColors, outcome: RenderOutcome, cx: &mut App) {
         if let Some(bytes) = outcome.bytes {
             entry.bytes = Some(bytes);
         }
@@ -463,10 +492,6 @@ impl DrawingCache {
         }
         if was_stale && let Some(old_other) = entry.other_side.take() {
             retire_rendered(old_other, None, cx);
-        }
-
-        for view in waiters {
-            cx.notify(view);
         }
     }
 

@@ -949,7 +949,9 @@ fn cached_image_source(
         return ImageSource::Custom(Arc::new(move |window, cx| {
             let page = lamp_pictures::page_colors(cx);
             drawing_cache.update(cx, |drawing_cache, cx| {
-                drawing_cache.load(&file, page, window, cx)
+                crate::frame_wait::wait(cx, |time, cx| {
+                    drawing_cache.load_with_wait(&file, page, time, window, cx)
+                })
             })
         }));
     }
@@ -962,7 +964,9 @@ fn cached_image_source(
     let image_cache = image_cache.clone();
     ImageSource::Custom(Arc::new(move |window, cx| {
         image_cache.update(cx, |image_cache, cx| {
-            image_cache.load(&resource, window, cx)
+            crate::frame_wait::wait(cx, |time, cx| {
+                image_cache.load_with_wait(&resource, time, window, cx)
+            })
         })
     }))
 }

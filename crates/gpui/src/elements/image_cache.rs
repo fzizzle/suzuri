@@ -170,8 +170,13 @@ impl std::fmt::Debug for ImageCacheItem {
 impl ImageCacheItem {
     /// Starts loading an image into a new cache entry.
     pub fn new(source: &Resource, cx: &mut App) -> Self {
+        Self::with_wait(source, std::time::Duration::ZERO, cx)
+    }
+
+    // SUZURI: The ordinary cache and a page share the same loader.
+    fn with_wait(source: &Resource, wait: std::time::Duration, cx: &mut App) -> Self {
         let future = AssetLogger::<ImageAssetLoader>::load(source.clone(), cx);
-        Self(CachedLoad::new(future, cx))
+        Self(CachedLoad::with_wait(future, wait, cx))
     }
 
     /// Returns the cached result without subscribing to completion notifications.
@@ -247,11 +252,20 @@ impl RetainAllImageCache {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
-        let hash = hash(source);
+        self.load_with_wait(source, std::time::Duration::ZERO, window, cx)
+    }
 
+    /// SUZURI: Give a new picture up to `wait` to supply its size for this layout.
+    pub fn load_with_wait(
+        &mut self,
+        source: &Resource,
+        wait: std::time::Duration,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
         self.0
-            .entry(hash)
-            .or_insert_with(|| ImageCacheItem::new(source, cx))
+            .entry(hash(source))
+            .or_insert_with(|| ImageCacheItem::with_wait(source, wait, cx))
             .use_image(window)
     }
 

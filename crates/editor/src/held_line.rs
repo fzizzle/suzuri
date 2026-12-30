@@ -470,7 +470,16 @@ impl Editor {
             scrolled: map.visual_y_for_row(row),
         };
         let y = match hold.goal {
-            Goal::Inside { ref rows, .. } if *rows == map.rows_id() => position.y,
+            // The search bar can move every row on screen without changing the map.
+            Goal::Inside { ref rows, .. }
+                if *rows == map.rows_id()
+                    && self
+                        .last_position_map
+                        .as_ref()
+                        .is_some_and(|drawn| drawn.text_hitbox.bounds.top() == bounds.top()) =>
+            {
+                position.y
+            }
             Goal::Restored(None) => 0.,
             Goal::Measured(_, ref measure) => {
                 let to = measure(self, &page_at(position.y), cx)?;

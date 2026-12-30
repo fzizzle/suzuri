@@ -24,8 +24,32 @@ enum CachedLoadState<T> {
 
 impl<T: Clone + Send + 'static> CachedLoad<T> {
     pub(crate) fn new(future: impl Future<Output = T> + Send + 'static, cx: &App) -> Self {
-        let state = Rc::new(RefCell::new(CachedLoadState::Loading(FxHashSet::default())));
+        Self::with_wait(future, std::time::Duration::ZERO, cx)
+    }
+
+    // SUZURI: A page can spend what is left of its frame on the first load.
+    // On timeout the same task continues and will wake the view as usual.
+    pub(crate) fn with_wait(
+        future: impl Future<Output = T> + Send + 'static,
+        wait: std::time::Duration,
+        cx: &App,
+    ) -> Self {
         let task = cx.background_executor().spawn(future);
+        #[cfg(not(target_family = "wasm"))]
+        if !wait.is_zero() {
+            return match cx.foreground_executor().block_with_timeout(wait, task) {
+                Ok(result) => Self {
+                    state: Rc::new(RefCell::new(CachedLoadState::Loaded(result))),
+                    _task: Task::ready(()),
+                },
+                Err(task) => Self::pending(task, cx),
+            };
+        }
+        Self::pending(task, cx)
+    }
+
+    fn pending(task: impl Future<Output = T> + 'static, cx: &App) -> Self {
+        let state = Rc::new(RefCell::new(CachedLoadState::Loading(FxHashSet::default())));
         let task = cx.spawn({
             let state = Rc::downgrade(&state);
             async move |cx| {
@@ -180,6 +204,23 @@ mod tests {
         assert_eq!(successful_load.get(), Some(Ok(42)));
         assert_eq!(failed_load.get(), Some(Err("load failed")));
         assert_eq!(failed_load.get(), Some(Err("load failed")));
+    }
+
+    // SUZURI: A timeout leaves the same load running, even if it has already been polled.
+    #[gpui::test]
+    fn a_load_that_outlives_the_frame_still_finishes(cx: &mut TestAppContext) {
+        let (sender, receiver) = oneshot::channel();
+        let load = cx.update(|cx| {
+            CachedLoad::with_wait(
+                async move { receiver.await.expect("test sends a result") },
+                std::time::Duration::from_millis(1),
+                cx,
+            )
+        });
+        assert_eq!(load.get(), None);
+        sender.send(42).unwrap();
+        cx.run_until_parked();
+        assert_eq!(load.get(), Some(42));
     }
 
     #[gpui::test]
