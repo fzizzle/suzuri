@@ -1612,6 +1612,30 @@ mod on_disk {
         }
     }
 
+    #[gpui::test]
+    async fn a_backup_beside_a_note_has_its_own_rights(cx: &mut TestAppContext) {
+        let disk = Disk::new(cx);
+        let note = disk.note();
+        let other = disk.folder.path().join("other.md");
+        std::fs::hard_link(&note, &other).unwrap();
+        std::fs::set_permissions(&note, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::write(&disk.store.folder, b"").unwrap();
+
+        let new = note.with_file_name("new.md");
+        let text = new_text(OURS, None);
+        let saved = save(disk.fs.as_ref(), &disk.executor, &disk.store, &new, text).await;
+        saved.mtime.unwrap();
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().mode() & 0o777;
+        assert_eq!(mode(&new), mode(&disk.store.folder));
+
+        let saved = disk.save(&note, OURS, "Earlier.\n").await.unwrap();
+        let backup = saved.kept.unwrap().path;
+        assert_eq!(read(&other), OURS);
+        assert_eq!(mode(&other), 0o600);
+        assert_eq!(read(&backup), OLD);
+        assert_eq!(mode(&backup), 0o600);
+    }
+
     /// The second name of a file would go on having the old text.
     #[gpui::test]
     async fn a_file_with_two_names_keeps_both(cx: &mut TestAppContext) {
@@ -1892,6 +1916,99 @@ async fn backup_beside_the_note_when_the_store_cannot_be_written(cx: &mut TestAp
             assert_eq!(files_beside(&fs), usize::from(before == THEIRS));
         }
     }
+}
+
+#[gpui::test]
+async fn backup_beside_a_note_survives_an_interrupted_save(cx: &mut TestAppContext) {
+    interrupted_save(cx, true, false).await;
+}
+
+#[gpui::test]
+async fn backup_beside_a_note_survives_another_start(cx: &mut TestAppContext) {
+    interrupted_save(cx, true, true).await;
+}
+
+#[gpui::test]
+async fn backup_beside_a_note_without_a_run_marker(cx: &mut TestAppContext) {
+    interrupted_save(cx, false, true).await;
+}
+
+async fn interrupted_save(cx: &mut TestAppContext, has_marker: bool, another_start: bool) {
+    let old = "A\n\nB\n\nMore.\n";
+    let mixed = "B\n\nA\n\nMore.\n";
+    let note = Path::new(NOTE);
+    let fs = disk(cx, old).await;
+    fs.set_cannot_change_places(true);
+    let store = Store::new(STORE.into());
+    let busy = if has_marker {
+        let home = store.home(fs.as_ref(), note).await.unwrap();
+        let folder = store.folder_of(&home);
+        fs.create_private_dir(&folder).await.unwrap();
+        let writing = folder.join(crate::store::WRITING);
+        Some(
+            fs.lock_file(&writing, fs::FileLockKind::Exclusive)
+                .await
+                .unwrap(),
+        )
+    } else {
+        // Even the folder for the run marker cannot be made.
+        fs.insert_file(STORE, Vec::new()).await;
+        None
+    };
+    fs.set_stops_halfway();
+    let executor = cx.executor();
+    let new = new_text("B\n\nA\n\nxx", Some(old));
+    let mut saving = save(fs.as_ref(), &executor, &store, note, new).boxed_local();
+    while text_of(&fs, note) == old {
+        assert!(futures::poll!(saving.as_mut()).is_pending());
+    }
+    assert_eq!(text_of(&fs, note), mixed);
+    assert!(join::gives_way(old, mixed).is_empty());
+    let copies = beside(&fs, "/notes");
+    assert_eq!(copies.len(), 1);
+    let copy = &copies[0];
+    assert_eq!(text_of(&fs, copy), old);
+    let marker = store.folder_of_seen().join(format!("{}.run", store.run()));
+    assert_eq!(fs.is_file(&marker).await, has_marker);
+    if !has_marker {
+        fs.remove_file(STORE.as_ref(), Default::default())
+            .await
+            .unwrap();
+    }
+
+    // Another start and another window opening the note both leave a live save alone.
+    if another_start {
+        assert!(started_again(&fs, note).await.is_empty());
+        assert_eq!(text_of(&fs, copy), old);
+    }
+    drop(saving);
+    drop(store);
+    drop(busy);
+
+    let other = Store::new("/another store".into());
+    assert!(
+        other
+            .opened(fs.as_ref(), note, mixed, mixed)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(text_of(&fs, copy), old);
+    let restart = Store::new(STORE.into());
+    let mut told = clean_up(fs.as_ref(), &restart).await.unwrap();
+    told.extend(restart.all_untold(fs.as_ref()).await.unwrap());
+    if !has_marker {
+        told.extend(
+            restart
+                .opened(fs.as_ref(), note, mixed, mixed)
+                .await
+                .unwrap(),
+        );
+    }
+    assert_eq!(told.len(), 1, "{:?}", fs.files());
+    assert_eq!(told[0].note, note);
+    assert_eq!(fs.read_file_sync(&told[0].path).unwrap(), old.as_bytes());
+    assert_eq!(text_of(&fs, note), mixed);
 }
 
 #[gpui::test]
