@@ -498,6 +498,16 @@ mod typing;
 /// Writes one file, unless it is no longer what the decision was made from.
 async fn write_one(project: &Entity<Project>, write: &Write, cx: &mut AsyncApp) -> Result<()> {
     let fs = project.read_with(cx, |project, _| project.fs().clone());
+    // A clean window may still show an older draft, or have finished saving a newer one.
+    let saved = open_pages(cx)
+        .into_iter()
+        .map(|(_, buffer)| {
+            let state = buffer.read_with(cx, |page, _| {
+                (page.saved_version().clone(), page.saved_mtime())
+            });
+            (buffer.entity_id(), state)
+        })
+        .collect::<HashMap<_, _>>();
     anyhow::ensure!(fs.load(&write.path).await? == write.before, "changed");
     let buffer = project
         .update(cx, |project, cx| project.open_local_buffer(&write.path, cx))
@@ -550,13 +560,26 @@ async fn write_one(project: &Entity<Project>, write: &Write, cx: &mut AsyncApp) 
                 && available(page),
             "changed on its page"
         );
-        let busy_elsewhere = pages.iter().any(|(_, other)| {
+        for (_, other) in &pages {
+            if other == &buffer {
+                continue;
+            }
             let page = other.read(cx);
-            !available(page)
-                && (page_path(other, cx).as_ref() == Some(&write.path)
-                    || page.file_read(cx).as_ref() == Some(&target))
-        });
-        anyhow::ensure!(!busy_elsewhere, "changed in another window");
+            if page_path(other, cx).as_ref() != Some(&write.path)
+                && page.file_read(cx).as_ref() != Some(&target)
+            {
+                continue;
+            }
+            let unchanged = saved
+                .get(&other.entity_id())
+                .is_some_and(|(version, mtime)| {
+                    page.saved_version() == version && page.saved_mtime() == *mtime
+                });
+            anyhow::ensure!(
+                available(page) && (unchanged || page.text() == before),
+                "changed in another window"
+            );
+        }
         buffer.update(cx, |page, cx| {
             page.finalize_last_transaction();
             page.apply_diff(diff, cx);
