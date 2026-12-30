@@ -1900,7 +1900,9 @@ impl PageLayer for ExamLayer {
         };
 
         let has_statement = !exam.has_answer_on_page() && exam.own_part().is_some();
-        let short = page.text_bounds.size.width - column.left < px(660.);
+        // The last question with the way back to the statement takes about 710 px.
+        let width = page.text_bounds.size.width - column.left - foot_right(column);
+        let short = width < px(720.);
         let foot_height = exams.foot_height.clone();
         let top_of_line = page.text_bounds.bottom() - foot_height.get();
         let room = line_cut_at(editor, top_of_line, cx);
@@ -2003,6 +2005,10 @@ fn asked_end(
     })
 }
 
+fn foot_right(column: TextColumn) -> Pixels {
+    column.left.min(px(24.))
+}
+
 fn line_at_foot(
     line: gpui::Div,
     selector: &'static str,
@@ -2013,7 +2019,7 @@ fn line_at_foot(
         .debug_selector(move || selector.into())
         .w_full()
         .pl(column.left)
-        .pr(column.left.min(px(24.)))
+        .pr(foot_right(column))
         .pt_2()
         .pb_4()
         .bg(background(cx))
