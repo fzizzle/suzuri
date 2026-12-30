@@ -730,13 +730,31 @@ async fn move_two_folders(moves: FolderMoves, cx: &mut TestAppContext) {
             );
         }
     }
-    let found = clicked(&workspace, folder.path(), "Reader.md", cx).await;
     let wanted = [
         "Archive/Heat/Notes.md",
         "Archive/Flow/Notes.md",
         "Stress/Notes.md",
     ];
-    assert_eq!(found, wanted);
+    let written = fs::read_to_string(folder.path().join("Reader.md")).unwrap();
+    let (editor, listed) = workspace.read_with(cx, |workspace, cx| {
+        let project = workspace.project().read(cx);
+        let tree = project.visible_worktrees(cx).next().unwrap().read(cx);
+        let listed = wanted.map(|path| tree.entry_for_path(rel_path(path)).is_some());
+        (workspace.active_item_as::<Editor>(cx).unwrap(), listed)
+    });
+    let shown = page(&editor, cx);
+    let found = clicked(&workspace, folder.path(), "Reader.md", cx).await;
+    assert_eq!(
+        found, wanted,
+        "disk {written:?}, page {shown:?}, listed {listed:?}"
+    );
+    assert_eq!(listed, [true; 3]);
+    assert_eq!(shown, written);
+    let targets = suzuri_note_text::destinations(&written)
+        .into_iter()
+        .map(|link| suzuri_note_text::WikilinkTarget::key(&link.target(&written)))
+        .collect::<Vec<_>>();
+    assert_eq!(targets, wanted.map(suzuri_note_text::WikilinkTarget::key));
 }
 
 #[gpui::test]
