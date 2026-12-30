@@ -720,9 +720,9 @@ impl Stand {
         let back = self.at.step > 0 || self.at.shows != Shows::Task || self.at.leaf > 0;
         // In a narrow window there is no room for both.
         let held = self.held().filter(|_| fit.is_wide || !back);
-        // With both Back and Hold, the full return instruction needs about 41 rem in all.
+        // With Back and Hold, the full return line takes just over 43 editor rem.
         let short = !fit.is_wide
-            || (finished && back && held.is_some() && room.width < window.rem_size() * 42.);
+            || (finished && back && held.is_some() && room.width < window.rem_size() * 44.);
         let space = key("space");
         let (name, words) = match (finished, short) {
             (true, true) => ("stand-finish", format!("Click or {space} to return.")),
