@@ -18,7 +18,7 @@ use ui::prelude::*;
 
 use crate::{
     LivePreviewAddon,
-    blocks::{rows_intersect, selection_offset_ranges, selection_row_ranges},
+    blocks::{AppliedBlock, rows_intersect, selection_offset_ranges, selection_row_ranges},
     embeds::EmbedState,
     equation_numbers::{self, Stand},
     formula_ink::FormulaInk,
@@ -86,6 +86,7 @@ pub(crate) fn selections_open_source(editor: &Editor) -> bool {
 pub(crate) fn reveal_signature(
     editor: &Editor,
     markers: &MarkerSet,
+    applied_blocks: &[AppliedBlock],
     snapshot: &MultiBufferSnapshot,
 ) -> RevealSignature {
     let reveals_source = reveals_source(editor);
@@ -133,7 +134,7 @@ pub(crate) fn reveal_signature(
             .blocks
             .iter()
             .enumerate()
-            .filter(|(index, block)| match block.kind {
+            .filter(|(_, block)| match block.kind {
                 BlockRenderKind::Heading { .. } => {
                     !editor.selection_is_from_search() && touched(&block.range)
                 }
@@ -152,23 +153,24 @@ pub(crate) fn reveal_signature(
                         if inside(selection.start) {
                             return true;
                         }
-                        // A drag can start at column zero. Keep the source in place until
-                        // release, or the editor will select the card instead of the delimiter.
-                        let was_open = editor
-                            .addon::<LivePreviewAddon>()
-                            .and_then(|addon| addon.last_reveal.as_ref())
-                            .is_some_and(|last| last.reveals_block(*index));
+                        // A save can clear the reveal cache and Undo can replace the markers.
+                        // Keep a drag on the source the reader actually sees at column zero.
+                        let source_showing = || {
+                            !applied_blocks.iter().any(|drawn| {
+                                matches!(drawn.kind, BlockRenderKind::Frontmatter)
+                                    && drawn.range.start.to_offset(snapshot).0 == start
+                            })
+                        };
                         if selection.is_empty() {
-                            return was_open
-                                && editor.has_pending_selection()
-                                && (selection.start == start || selection.start == end);
+                            return editor.has_pending_selection()
+                                && (selection.start == start || selection.start == end)
+                                && source_showing();
                         }
-                        let opening = block.range.start.to_point(snapshot).row;
                         inside(selection.end)
-                            && (was_open
-                                || editor.selection_is_from_search()
+                            && (editor.selection_is_from_search()
                                 || MultiBufferOffset(selection.end).to_point(snapshot).row
-                                    > opening)
+                                    > block.range.start.to_point(snapshot).row
+                                || source_showing())
                     }) || editor
                         .addon::<LivePreviewAddon>()
                         .and_then(|addon| addon.source_revealed.as_ref())
@@ -204,7 +206,7 @@ pub(crate) fn selections_need_a_pass(editor: &Editor, cx: &mut Context<Editor>) 
         return true;
     };
     let snapshot = editor.buffer().read(cx).snapshot(cx);
-    if reveal_signature(editor, markers, &snapshot) != *last_reveal {
+    if reveal_signature(editor, markers, &addon.applied_blocks, &snapshot) != *last_reveal {
         return true;
     }
     if addon.applied_blocks.is_empty() {

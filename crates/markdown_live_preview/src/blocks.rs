@@ -296,7 +296,7 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
         addon.source_revealed = source_revealed.clone();
     }
-    let reveal = reveal_signature(editor, &markers, &snapshot);
+    let reveal = reveal_signature(editor, &markers, &applied_blocks, &snapshot);
     let base_directory = buffer_base_directory(editor, cx);
     let project = editor.project().cloned();
     let ancestors = embed_ancestors(editor, cx);

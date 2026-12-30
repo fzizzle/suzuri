@@ -44,8 +44,9 @@ slider diagrams stay drawn, with the source beside them or in the open row. Tabl
 drawings and properties keep their widgets at either edge (`stays_drawn_when_selected`).
 The `</>` button opens the source (`source_revealed`). So does a cursor inside a picture link.
 The properties show their source while either end of a selection is inside them. Selecting the
-opening delimiter in visible source keeps it visible. A drawn card still guards that delimiter
-against deletion. A press beside a field keeps the card drawn. Selecting the entire card marks
+opening delimiter in visible source keeps it visible, even after saving or undoing an edit.
+A drawn card still guards that delimiter against deletion. A press beside a field keeps the card
+ drawn. Selecting the entire card marks
 its background with the editor's selection colour.
 A selection made across a drawn block with the mouse or with shift and the arrows takes the whole
 drawing. Vim selects in the source, and what it chose there stays exactly that when the drawing
