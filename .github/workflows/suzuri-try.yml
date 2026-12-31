@@ -1,0 +1,102 @@
+# Chosen tests of any pushed branch, on GitHub in place of the desk's computer: long random runs, all of a
+# crate, a trial that is thrown away. GitHub starts it on request only from the default branch.
+#   gh workflow run suzuri-try.yml -R fzizzle/suzuri -f ref=BRANCH -f crates="suzuri_rules" \
+#     -f filter="test(any_note)" -f env="ANY_NOTE_RUNS=100 ANY_NOTE_SEED=5000"
+name: Suzuri, try
+run-name: ${{ github.event_name == 'schedule' && 'Warm the Ubuntu package cache' || format('Try {0} on {1}{2}', inputs.crates, inputs.ref, inputs.parts != '1' && format(' ({0} parts)', inputs.parts) || '') }}
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch or commit
+        required: true
+      crates:
+        description: Crates, with spaces between
+        required: true
+      parts:
+        description: Number of test partitions
+        type: choice
+        options: ['1', '2', '3']
+        default: '1'
+      filter:
+        description: Which tests, as nextest wants it, for instance test(any_note)
+        default: all()
+      env:
+        description: Settings for the tests, NAME=VALUE with spaces between
+        default: ''
+permissions:
+  contents: read
+env:
+  CC: clang
+  CXX: clang++
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+jobs:
+  packages:
+    if: github.repository == 'fzizzle/suzuri' && github.event_name == 'schedule'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: fzizzle/suzuri/.github/actions/suzuri-ubuntu@main
+
+  tests:
+    if: github.repository == 'fzizzle/suzuri' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-22.04
+    name: ${{ inputs.parts == '1' && 'tests' || format('tests ({0}/{1})', matrix.part, inputs.parts) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(inputs.parts == '3' && '[1,2,3]' || inputs.parts == '2' && '[1,2]' || '[1]') }}
+    # A red test here is an answer that somebody asked for, not a broken program: the job shows it, the run
+    # ends well, and nobody gets a letter. `on-github wait` reads the jobs. Trains go through suzuri-check.yml.
+    continue-on-error: true
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+      - name: Free disk space
+        run: nohup sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL > /dev/null 2>&1 &
+      - uses: fzizzle/suzuri/.github/actions/suzuri-ubuntu@main
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: check-tests
+          save-if: false
+      - uses: taiki-e/install-action@a6b2e2dcd845ddd7f509ce4f3ed3d922b80cc5d9
+        with:
+          tool: nextest
+      # As in suzuri-check.yml: without them the export tests would pass untried.
+      - name: Pandoc, Typst and pdftotext
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pandoc="$(sed -nE 's/^const PANDOC_TAG: &str = "(.+)";/\1/p' crates/markdown_export/src/pandoc.rs)"
+          typst="$(sed -nE 's/^const TYPST_TAG: &str = "(.+)";/\1/p' crates/typeset_preview/src/typeset_preview.rs)"
+          mkdir "$RUNNER_TEMP/export" && cd "$RUNNER_TEMP/export"
+          gh release download "$pandoc" -R jgm/pandoc -p '*-linux-amd64.tar.gz'
+          gh release download "$typst" -R typst/typst -p 'typst-x86_64-unknown-linux-musl.tar.xz'
+          for archive in ./*.tar.*; do tar -xf "$archive"; done
+          sudo install ./*/bin/pandoc ./typst-*/typst /usr/local/bin/
+          pandoc --version && typst --version && pdftotext -v
+          echo "SUZURI_NEEDS_TOOLS=1" >> "$GITHUB_ENV"
+      - name: Tests
+        env:
+          CRATES: ${{ inputs.crates }}
+          FILTER: ${{ inputs.filter }}
+          SETTINGS: ${{ inputs.env }}
+          PART: ${{ matrix.part }}
+          PARTS: ${{ inputs.parts }}
+        run: |
+          packages=()
+          for crate in $CRATES; do packages+=(-p "$crate"); done
+          partition=()
+          if [[ "$PARTS" != 1 ]]; then
+            partition=(--partition "count:$PART/$PARTS")
+            # Later partitions can be empty, while part one still requires a matching test.
+            [[ "$PART" == 1 ]] || partition+=(--no-tests=pass)
+          fi
+          for setting in $SETTINGS; do export "${setting?}"; done
+          cargo nextest run --locked "${packages[@]}" --profile github --no-fail-fast "${partition[@]}" -E "$FILTER"
