@@ -281,6 +281,13 @@ pub(super) const DRAWN_LATE: &[Once] = &[
         note: "A diagram:\n\n```mermaid\nflowchart LR\n```\n\n",
         steps: &[Step::Cover, Step::Reading, Step::Column(0), Step::Leave],
     },
+    Once {
+        what: "a diagram whose lines were changed just before the page was read",
+        seed: 365072,
+        note: "\n![A rod](rod.png)\n\nThe same, narrower:\n\n![[rod.png|120]]\n\nA drawing:\n\n\
+               ![[force.svg]]\n\nA diagram:\n\n```mermaid\nflowchart LR\n  Stress --> Strain\n```\n",
+        steps: &[Step::Click(109, 952), Step::Key("alt-up"), Step::Exam],
+    },
 ];
 
 pub(super) const AFTER_MUCH_ELSE: &[Once] = &[
