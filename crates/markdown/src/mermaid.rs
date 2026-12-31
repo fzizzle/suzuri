@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use ui::{CopyButton, ScrollAxes, Scrollbars, TintColor, Tooltip, WithScrollbar, prelude::*};
 
 use crate::parser::{CodeBlockKind, MarkdownEvent, MarkdownTag};
@@ -92,7 +92,9 @@ impl MermaidState {
             };
             let zoom = zoom_for_offset(*source_offset);
             let contents = diagram.contents.clone();
-            *cached = Arc::new(CachedMermaidDiagram::new(contents, zoom, fallback, cx));
+            *cached = Arc::new(CachedMermaidDiagram::new(
+                contents, zoom, fallback, None, cx,
+            ));
         }
     }
 
@@ -122,6 +124,7 @@ impl MermaidState {
         &mut self,
         parsed: &ParsedMarkdown,
         zoom_for_offset: impl Fn(usize) -> f32,
+        wait_until: Option<Instant>, // SUZURI
         cx: &mut Context<Markdown>,
     ) {
         let mut new_order = Vec::new();
@@ -159,6 +162,7 @@ impl MermaidState {
                         new_content.clone(),
                         zoom,
                         fallback,
+                        wait_until, // SUZURI
                         cx,
                     )),
                 );
@@ -247,11 +251,26 @@ impl MermaidState {
     }
 }
 
+// SUZURI: begin
+fn keep_render(
+    value: anyhow::Result<(Arc<ParsedSvg>, Arc<RenderImage>)>,
+    parsed_svg: &OnceLock<Arc<ParsedSvg>>,
+    render_image: &OnceLock<anyhow::Result<Arc<RenderImage>>>,
+) {
+    let value = value.map(|(tree, image)| {
+        parsed_svg.set(tree).ok();
+        image
+    });
+    render_image.set(value).ok();
+}
+// SUZURI: end
+
 impl CachedMermaidDiagram {
     fn new(
         contents: ParsedMarkdownMermaidDiagramContents,
         zoom: f32,
         fallback_image: Option<(Arc<RenderImage>, f32)>,
+        wait_until: Option<Instant>, // SUZURI
         cx: &mut Context<Markdown>,
     ) -> Self {
         let render_image = Arc::new(OnceLock::<anyhow::Result<Arc<RenderImage>>>::new());
@@ -265,37 +284,44 @@ impl CachedMermaidDiagram {
             zoom,
         };
 
+        // SUZURI: begin. The first picture can be waited for, as the first parse can.
+        let mut render = cx.background_spawn(async move {
+            let svg_string =
+                mermaid_render::render_to_svg(&contents.contents, &mermaid_theme, &svg_renderer)?;
+            let tree = svg_renderer
+                .parse_svg(svg_string.as_bytes())
+                .map_err(|error| anyhow::anyhow!("{error}"))?;
+            let tree = Arc::new(tree);
+            let scale = contents.scale as f32 / 100.0 * zoom;
+            let image = svg_renderer
+                .render_parsed(&tree, scale)
+                .map_err(|error| anyhow::anyhow!("{error}"))?;
+            anyhow::Ok((tree, image))
+        });
+        let in_time = wait_until.and_then(|until| {
+            let left = until.saturating_duration_since(cx.background_executor().now());
+            let executor = cx.foreground_executor();
+            executor.block_with_timeout(left, &mut render).ok()
+        });
+        let late = match in_time {
+            Some(value) => {
+                keep_render(value, &parsed_svg, &render_image);
+                None
+            }
+            None => Some(render),
+        };
+        // SUZURI: end
+
         let task = cx.spawn({
             let render_image = render_image.clone();
             let parsed_svg = parsed_svg.clone();
             let fallback_image = fallback_image.clone();
             async move |this, cx| {
-                let value = cx
-                    .background_spawn(async move {
-                        let svg_string = mermaid_render::render_to_svg(
-                            &contents.contents,
-                            &mermaid_theme,
-                            &svg_renderer,
-                        )?;
-                        let tree = svg_renderer
-                            .parse_svg(svg_string.as_bytes())
-                            .map_err(|error| anyhow::anyhow!("{error}"))?;
-                        let tree = Arc::new(tree);
-                        let scale = contents.scale as f32 / 100.0 * zoom;
-                        let image = svg_renderer
-                            .render_parsed(&tree, scale)
-                            .map_err(|error| anyhow::anyhow!("{error}"))?;
-                        anyhow::Ok((tree, image))
-                    })
-                    .await;
-                let value = match value {
-                    Ok((tree, image)) => {
-                        parsed_svg.set(tree).ok();
-                        Ok(image)
-                    }
-                    Err(error) => Err(error),
-                };
-                render_image.set(value).ok();
+                // SUZURI: begin
+                if let Some(render) = late {
+                    keep_render(render.await, &parsed_svg, &render_image);
+                }
+                // SUZURI: end
                 // SUZURI: begin
                 this.update(cx, |this, cx| {
                     let cached = this.mermaid_state.cache.get(&drawing.contents);
@@ -1948,7 +1974,7 @@ mod tests {
         for (source, succeeds) in [("flowchart TD\n  A --> B", true), ("not a diagram", false)] {
             let contents = mermaid_contents(source);
             markdown.update(cx, |markdown, cx| {
-                let cached = CachedMermaidDiagram::new(contents.clone(), 1.0, None, cx);
+                let cached = CachedMermaidDiagram::new(contents.clone(), 1.0, None, None, cx);
                 markdown
                     .mermaid_state
                     .cache
