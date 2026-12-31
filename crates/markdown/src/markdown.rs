@@ -29,7 +29,7 @@ use std::ops::Range;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use collections::{HashMap, HashSet};
 use gpui::{
@@ -1333,10 +1333,15 @@ impl Markdown {
         // SUZURI: begin. The first parse can be waited for.
         let parsed = self.start_background_parse(cx);
         self.pending_parse = match self.options.first_parse_timeout.take() {
-            Some(timeout) => match cx.foreground_executor().block_with_timeout(timeout, parsed) {
-                Ok((parsed, images)) => return self.take_parsed(parsed, images, cx),
-                Err(parsed) => Some(Self::take_when_parsed(parsed, cx)),
-            },
+            Some(timeout) => {
+                let until = cx.background_executor().now() + timeout;
+                match cx.foreground_executor().block_with_timeout(timeout, parsed) {
+                    Ok((parsed, images)) => {
+                        return self.take_parsed(parsed, images, Some(until), cx);
+                    }
+                    Err(parsed) => Some(Self::take_when_parsed(parsed, cx)),
+                }
+            }
             None => Some(Self::take_when_parsed(parsed, cx)),
         };
         // SUZURI: end
@@ -1482,7 +1487,7 @@ impl Markdown {
         cx.spawn(async move |this, cx| {
             let (parsed, images_by_source_offset) = parsed.await;
             this.update(cx, |this, cx| {
-                this.take_parsed(parsed, images_by_source_offset, cx)
+                this.take_parsed(parsed, images_by_source_offset, None, cx)
             })
             .ok();
         })
@@ -1492,6 +1497,7 @@ impl Markdown {
         &mut self,
         parsed: ParsedMarkdown,
         images_by_source_offset: HashMap<usize, Arc<Image>>,
+        wait_until: Option<Instant>, // SUZURI: for the first diagrams
         cx: &mut Context<Self>,
     ) {
         self.parsed_markdown = Arc::new(parsed);
@@ -1514,6 +1520,7 @@ impl Markdown {
                         .get(&source_offset)
                         .map_or(1.0, |view| view.zoom)
                 },
+                wait_until, // SUZURI
                 cx,
             );
         } else {
