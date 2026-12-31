@@ -1,18 +1,134 @@
-# GitHub starts timed runs only from the default branch, and what a run stores for the default branch
-# every other branch can read. That is all this file is for: what it runs stands in study-tools.
-name: Suzuri, each night
+name: Suzuri nightly Linux on Sengi
+run-name: Nightly Linux on Sengi at 20b2ef3e86
 on:
-  schedule:
-    - cron: '23 2 * * *'
   workflow_dispatch:
+    inputs:
+      ref:
+        type: string
+        required: true
+        default: '20b2ef3e86b459f7081bdc97b8370ee9a32545f5'
 permissions:
   contents: read
+concurrency:
+  group: sengi-nightly-linux
+  cancel-in-progress: false
+env:
+  CC: clang
+  CXX: clang++
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  # A push: what differs from the joined line. A call: all that the fork has changed.
+  SINCE: ${{ inputs.ref && '--all' || '--since FETCH_HEAD' }}
 jobs:
-  check:
-    uses: fzizzle/suzuri/.github/workflows/suzuri-check.yml@study-tools
-    with:
-      ref: study-tools
-  mac:
-    uses: fzizzle/suzuri/.github/workflows/suzuri-save-tests-mac.yml@study-tools
-    with:
-      ref: study-tools
+  # Every agent reads CLAUDE.md before any work. It had grown to 122,000 letters.
+  rules:
+    if: github.repository == 'fzizzle/suzuri'
+    runs-on: sengi-basic-8-ubuntu-2404
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+      - run: script/check-rules
+
+  # Each part builds all the tests and runs a sixth of them.
+  tests:
+    if: github.repository == 'fzizzle/suzuri'
+    strategy:
+      max-parallel: 3
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6]
+    runs-on: sengi-basic-8-ubuntu-2404
+    timeout-minutes: 120
+    steps:
+      - &checkout
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+      - &libraries
+        uses: fzizzle/suzuri/.github/actions/suzuri-ubuntu@e9b81d9c9a5bc762576e185b7cd17af460949fa0
+      # Only a run for main stores it: what is stored for main can be read by every branch.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: sengi-ubuntu-2404-tests
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.part == 1 }}
+          # A red test at night says nothing against what was built.
+          cache-on-failure: true
+      - &nextest
+        uses: taiki-e/install-action@a6b2e2dcd845ddd7f509ce4f3ed3d922b80cc5d9
+        with:
+          tool: nextest
+      - &compared
+        name: Fetch what it is compared with
+        env:
+          REF: ${{ inputs.ref }}
+        run: |
+          base=lane/next
+          [ -z "$REF" ] || base="$(sed -nE 's/^FORK_BEGAN = "([0-9a-f]+)"$/\1/p' script/suzuri-check)"
+          git fetch --quiet --depth=1 origin "$base"
+      # The versions that the app fetches for itself. Without them the tests of the export pass without a
+      # look; SUZURI_NEEDS_TOOLS lets a test fail instead.
+      - name: Pandoc, Typst and pdftotext
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pandoc="$(sed -nE 's/^const PANDOC_TAG: &str = "(.+)";/\1/p' crates/markdown_export/src/pandoc.rs)"
+          typst="$(sed -nE 's/^const TYPST_TAG: &str = "(.+)";/\1/p' crates/typeset_preview/src/typeset_preview.rs)"
+          mkdir "$RUNNER_TEMP/export" && cd "$RUNNER_TEMP/export"
+          gh release download "$pandoc" -R jgm/pandoc -p '*-linux-amd64.tar.gz'
+          gh release download "$typst" -R typst/typst -p 'typst-x86_64-unknown-linux-musl.tar.xz'
+          for archive in ./*.tar.*; do tar -xf "$archive"; done
+          sudo install ./*/bin/pandoc ./typst-*/typst /usr/local/bin/
+          pandoc --version && typst --version && pdftotext -v
+          echo "SUZURI_NEEDS_TOOLS=1" >> "$GITHUB_ENV"
+      - name: Longer random runs, others each night
+        if: inputs.ref
+        run: |
+          echo "REAL_PENS_RUNS=100" >> "$GITHUB_ENV"
+          echo "REAL_PENS_SEED=$(( $(date +%-j) * 1000 ))" >> "$GITHUB_ENV"
+          echo "ANY_NOTE_RUNS=300" >> "$GITHUB_ENV"
+          echo "ANY_NOTE_SEED=$(( $(date +%-j) * 1000 ))" >> "$GITHUB_ENV"
+          echo "TABLE_RUNS=500" >> "$GITHUB_ENV"
+          echo "TABLE_SEED=$(( $(date +%-j) * 1000 ))" >> "$GITHUB_ENV"
+      - run: script/suzuri-check tests $SINCE --part ${{ matrix.part }}/6
+      - uses: actions/upload-artifact@v6
+        if: ${{ !cancelled() }}
+        with:
+          name: tests-${{ matrix.part }}
+          retention-days: 14
+          path: target/nextest/github/*.xml
+
+  lint:
+    needs: rules
+    if: ${{ !cancelled() && github.repository == 'fzizzle/suzuri' && inputs.ref }}
+    runs-on: sengi-basic-8-ubuntu-2404
+    timeout-minutes: 120
+    steps:
+      - *checkout
+      - *libraries
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: sengi-ubuntu-2404-lint
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - *compared
+      - run: script/suzuri-check lint $SINCE
+
+  # The tests that measure time, only when called at night.
+  time:
+    needs: lint
+    if: ${{ !cancelled() && github.repository == 'fzizzle/suzuri' && inputs.ref }}
+    runs-on: sengi-basic-8-ubuntu-2404
+    timeout-minutes: 120
+    steps:
+      - *checkout
+      - *libraries
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: sengi-ubuntu-2404-tests
+          save-if: false
+      - *nextest
+      - *compared
+      - run: script/suzuri-check tests $SINCE --timed
