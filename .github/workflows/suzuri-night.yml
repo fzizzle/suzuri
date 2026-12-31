@@ -1,5 +1,5 @@
 # GitHub starts timed runs only from the default branch, and what a run stores for the default branch
-# every other branch can read. That is all this file is for: what it runs stands in lane/next.
+# every other branch can read. That is all this file is for: what it runs stands in study-tools.
 name: Suzuri, each night
 on:
   schedule:
@@ -9,10 +9,10 @@ permissions:
   contents: read
 jobs:
   check:
-    uses: fzizzle/suzuri/.github/workflows/suzuri-check.yml@lane/next
+    uses: fzizzle/suzuri/.github/workflows/suzuri-check.yml@study-tools
     with:
-      ref: lane/next
+      ref: study-tools
   mac:
-    uses: fzizzle/suzuri/.github/workflows/suzuri-save-tests-mac.yml@lane/next
+    uses: fzizzle/suzuri/.github/workflows/suzuri-save-tests-mac.yml@study-tools
     with:
-      ref: lane/next
+      ref: study-tools
